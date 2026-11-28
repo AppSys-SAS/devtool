@@ -361,7 +361,7 @@ size of the file and the percentage when it is known; for an encrypted file, the
 | Backend | Progress |
 |---|---|
 | `cdn`, `s3`, `sftp` | bytes sent and received, against the size of the file |
-| `git` | bytes `git push` reports as written, compressed, so a file git compresses well moves fast to its end; on pull, the file is fetched while the backend lists its files, so only the copy out of the working copy is counted |
+| `git` | bytes `git push` reports as written, compressed, so a file git compresses well moves fast to its end; on pull, the file is fetched while the backend lists its files, so only the copy out of the local copy of the repository is counted |
 | `scripts` | on pull, the size of `%{ADT:FILE}` while the command writes it, against the size the `list` command gave; on push, the `progress: <bytes>` lines of the command, see [Scripts](/configuration/environment/scripts#progress) |
 
 When the size of a file is not known, the page shows the bytes received and the speed with a moving bar.
