@@ -60,10 +60,16 @@ describe('CommandSecrets', () => {
     expect(secrets.scrub(`${accented} ab`)).toBe(`${accented} ••••`)
   })
 
+  it('leaves a short value alone when it is part of a word split by a terminal escape sequence', async () => {
+    const secrets = secretsOf()
+    await secrets.resolve('{{ auth://username }}')
+    expect(secrets.scrub('ada\u001b[0mm, \u001b[1mada\u001b[0m')).toBe('ada\u001b[0mm, \u001b[1m••••\u001b[0m')
+  })
+
   it('leaves the parameters of terminal escape sequences alone', async () => {
     const secrets = secretsOf({ runShell: async () => '1' })
     await secrets.resolve('{{ $(printf 1) }}')
-    expect(secrets.scrub('\u001b[1;32mok 1\u001b[0m\u001b(B1')).toBe('\u001b[1;32mok ••••\u001b[0m\u001b(B••••')
+    expect(secrets.scrub('\u001b[1;32mok 1\u001b[0m \u001b(B1')).toBe('\u001b[1;32mok ••••\u001b[0m \u001b(B••••')
   })
 
   it('hides a longer value whole although it holds a shorter one', async () => {

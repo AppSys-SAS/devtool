@@ -141,8 +141,9 @@ export function directoryCommandRoute (projectSlug: string, directorySlug: strin
 }
 
 /**
- * Starts a command of a directory without leaving the current page: as its main command when it is one,
- * else in a terminal of its own; its inputs are asked in a dialog when not given and needed.
+ * Starts a command of a directory without leaving the current page: as its main command when it is one and
+ * the main terminal of the directory, if any, runs it; else in a terminal of its own. Its inputs are asked
+ * in a dialog when not given and needed.
  * @param projectSlug The slug of the project.
  * @param directory The directory.
  * @param command The command.
@@ -150,7 +151,9 @@ export function directoryCommandRoute (projectSlug: string, directorySlug: strin
  */
 export function startDirectoryCommand (projectSlug: string, directory: DirectoryDefinition, command: DirectoryExtra, inputs?: CommandInputValue[]): void {
   const main = directory.defaultAction?.shortcut
-  if (main?.type === 'command' && main.slug === command.slug) {
+  const primarySlug = configStore.getDirectoryStreamPrimary(projectSlug, directory.slug)
+  const primary = configStore.commandStreams.value.find(stream => stream.slug === primarySlug)
+  if (main?.type === 'command' && main.slug === command.slug && (!primary || primary.command === command.slug)) {
     startDefaultCommand(projectSlug, directory, inputs)
     return
   }

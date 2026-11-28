@@ -12,16 +12,32 @@ function hasOwnTitle (element: HTMLElement): boolean {
 }
 
 /**
+ * Takes back the tooltip this mechanism wrote on an element.
+ * @param element The element.
+ */
+function removeClippedTitle (element: HTMLElement): void {
+  if (element.dataset.clippedTitle !== undefined) {
+    element.removeAttribute('title')
+    delete element.dataset.clippedTitle
+  }
+}
+
+/**
  * Gives a clipping element the whole of its text as its tooltip while the text does not fit, and takes the
- * tooltip back once it fits again; an element or ancestor carrying a tooltip of its own is left alone.
+ * tooltip back once it fits again or once an ancestor carries a tooltip of its own; an element carrying a
+ * tooltip of its own is left alone.
  * @param element The element clipping its text with an ellipsis.
  */
 export function syncClippedTitle (element: HTMLElement): void {
   if (element.dataset.clippedTitle !== undefined && element.getAttribute('title') !== element.dataset.clippedTitle) {
     delete element.dataset.clippedTitle
   }
-  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+  if (hasOwnTitle(element)) {
+    return
+  }
+  for (let node = element.parentElement; node; node = node.parentElement) {
     if (hasOwnTitle(node)) {
+      removeClippedTitle(element)
       return
     }
   }
@@ -31,9 +47,8 @@ export function syncClippedTitle (element: HTMLElement): void {
   if (clipped && text) {
     element.title = text
     element.dataset.clippedTitle = text
-  } else if (element.dataset.clippedTitle !== undefined) {
-    element.removeAttribute('title')
-    delete element.dataset.clippedTitle
+  } else {
+    removeClippedTitle(element)
   }
 }
 

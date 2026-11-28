@@ -1,14 +1,32 @@
 import { describe, expect, it } from 'vitest'
-import { mapAnsiText, stripAnsi } from '../../src/ansi.js'
+import { replaceVisible, stripAnsi } from '../../src/ansi.js'
 
-describe('mapAnsiText', () => {
-  it('changes the runs of text and leaves the escape sequences untouched', () => {
-    const text = '\x1b[1;32mok\x1b[0m done\x1b]0;title\x07 end'
-    expect(mapAnsiText(text, run => run.toUpperCase())).toBe('\x1b[1;32mOK\x1b[0m DONE\x1b]0;title\x07 END')
+describe('replaceVisible', () => {
+  it('replaces the matches of the visible text, leaving the escape sequences around them untouched', () => {
+    const text = '\x1b[1;32mok\x1b[0m done\x1b]0;ok\x07 ok'
+    expect(replaceVisible(text, /ok/g, '<>')).toBe('\x1b[1;32m<>\x1b[0m done\x1b]0;ok\x07 <>')
   })
 
-  it('changes a text without escape sequence as one run', () => {
-    expect(mapAnsiText('plain', run => `<${run}>`)).toBe('<plain>')
+  it('matches across escape sequences, keeping them after the replacement', () => {
+    expect(replaceVisible('a\x1b[1mb\x1b[0mc', /abc/g, '<>')).toBe('<>\x1b[1m\x1b[0m')
+  })
+
+  it('never matches inside an escape sequence', () => {
+    expect(replaceVisible('\x1b[1;32m1', /\b1\b/g, '<>')).toBe('\x1b[1;32m<>')
+  })
+
+  it('replaces in a text without escape sequence like a plain replace', () => {
+    expect(replaceVisible('a b a', /a/g, 'x')).toBe('x b x')
+  })
+
+  it('leaves empty matches alone', () => {
+    expect(replaceVisible('\x1b[1ma\x1b[0mb', /x*/g, '-')).toBe('\x1b[1ma\x1b[0mb')
+  })
+
+  it('searches from the start of the text whatever the last index of the pattern', () => {
+    const pattern = /ada/g
+    pattern.lastIndex = 5
+    expect(replaceVisible('ada ada', pattern, '-')).toBe('- -')
   })
 })
 

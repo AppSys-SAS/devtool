@@ -73,6 +73,18 @@ describe('syncClippedTitle', () => {
     expect(element.hasAttribute('title')).toBe(false)
   })
 
+  it('takes its tooltip back once an ancestor gets a tooltip of its own', () => {
+    const { element: parent } = fakeElement()
+    const { element } = fakeElement({ text: 'Clipped', wide: true, parent })
+    syncClippedTitle(element)
+    expect(element.getAttribute('title')).toBe('Clipped')
+
+    parent.setAttribute('title', 'Parent tooltip')
+    syncClippedTitle(element)
+    expect(element.hasAttribute('title')).toBe(false)
+    expect(element.dataset.clippedTitle).toBeUndefined()
+  })
+
   it('gives a tooltip under an ancestor whose tooltip it wrote itself', () => {
     const { element: parent } = fakeElement({ text: 'Clipped parent', wide: true })
     syncClippedTitle(parent)

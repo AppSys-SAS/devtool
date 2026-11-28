@@ -9,6 +9,7 @@ import type { ServerContextLike } from './types.js'
 import { LISTEN_ADDRESS } from './utils.js'
 
 const MCP_PATH = '/mcp'
+const INCOMPLETE_STATE_CODE = 1011
 
 interface WsConnection extends WebSocket {
   isAlive?: boolean
@@ -44,7 +45,8 @@ export class DevtoolHttp {
   }
 
   /**
-   * Listens to the WebSocket connections of the interfaces and keeps them alive.
+   * Listens to the WebSocket connections of the interfaces and keeps them alive, closing a connection whose
+   * initial state could not be sent.
    */
   private create (): void {
     this.wss.on('connection', ws => {
@@ -61,6 +63,7 @@ export class DevtoolHttp {
 
       this.context.onNewConnection(wsConnection).catch((error: unknown) => {
         logger.error('HTTP', 'WS connection', error instanceof Error ? error.message : 'Unknown WS connection error')
+        wsConnection.close(INCOMPLETE_STATE_CODE, 'The devtool could not send its state, see its logs.')
       })
     })
 

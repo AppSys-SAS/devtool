@@ -22,7 +22,8 @@ class WsStore {
   private socket: WebSocket | null = null
 
   /**
-   * Opens the connection to the server, leaving the handshake timeout to the browser.
+   * Opens the connection to the server, leaving the handshake timeout to the browser; once closed, the
+   * interface shows the reason the server gave, if any.
    */
   connect (): void {
     if (this.socket) {
@@ -114,9 +115,9 @@ class WsStore {
       }
     }
 
-    this.socket.onclose = () => {
+    this.socket.onclose = event => {
       if (!this.error.value) {
-        this.error.value = 'The connection has been lost.'
+        this.error.value = event.reason || 'The connection has been lost.'
       }
       this.disconnect(true)
     }
