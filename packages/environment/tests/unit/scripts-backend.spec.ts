@@ -306,7 +306,9 @@ describe.skipIf(!hasBash)('scripts backend commands', () => {
     process.emit('SIGTERM', 'SIGTERM')
 
     await expect(download).rejects.toThrow('download of shared failed')
-    expect(() => kill(sleeper, 0)).toThrow()
+    await vi.waitFor(() => {
+      expect(() => kill(sleeper, 0)).toThrow()
+    })
     expect(process.listenerCount('SIGTERM')).toBe(listeners)
     expect(raised).toEqual(listeners === 0 ? ['SIGTERM'] : [])
   }, 10_000)
@@ -330,7 +332,9 @@ describe.skipIf(!hasBash)('scripts backend commands', () => {
     process.emit('SIGTERM', 'SIGTERM')
 
     await expect(download).rejects.toThrow('download of shared failed')
-    expect(() => kill(sleeper, 0)).toThrow()
+    await vi.waitFor(() => {
+      expect(() => kill(sleeper, 0)).toThrow()
+    })
     expect(stopping).toHaveBeenCalledOnce()
     expect(raised).toEqual([])
   }, 10_000)

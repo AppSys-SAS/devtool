@@ -263,5 +263,5 @@ export function pathInside (filePath: string): string | null {
   if (canonical === '..' || canonical.startsWith('../')) {
     return null
   }
-  return canonical === '.' ? '' : canonical
+  return canonical === '.' || canonical === './' ? '' : canonical
 }

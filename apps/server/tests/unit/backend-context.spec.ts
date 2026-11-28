@@ -58,6 +58,8 @@ describe('createBackendContext', () => {
     await expect(context.resolve(`{{ $(sleep 30 & echo $! > "${pidFile}"; wait) }}`)).rejects.toThrow('did not end within')
     const child = Number((await fs.readFile(pidFile, 'utf-8')).trim())
     expect(child).toBeGreaterThan(0)
-    expect(() => process.kill(child, 0)).toThrow()
+    await vi.waitFor(() => {
+      expect(() => process.kill(child, 0)).toThrow()
+    })
   })
 })

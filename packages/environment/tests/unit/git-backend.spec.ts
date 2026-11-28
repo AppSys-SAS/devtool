@@ -611,6 +611,20 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     }
   }, 20_000)
 
+  it('refuses a run of git whose error output grows without bound, though git succeeds', async () => {
+    const backend = backendOf('team')
+    await backend.upload('api/config.yml', await localFile('a', 'port: 3000\n'), 'application/yaml')
+    const bin = path.join(folder, 'bin')
+    await fs.mkdir(bin)
+    await fs.writeFile(path.join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" ls-remote "*) head -c 70000000 /dev/zero >&2; exit 0;; esac\nexec "${execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()}" "$@"\n`, { mode: 0o755 })
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`)
+    try {
+      await expect(backend.list()).rejects.toThrow('git wrote more than')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  }, 20_000)
+
   it('leaves out a file whose name is not text rather than reading another file for it', async () => {
     await backendOf('team').upload('keep.yml', await localFile('a', 'keep'), 'application/yaml')
     const copy = path.join(folder, 'raw.git')
@@ -629,7 +643,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     expect(await textOf(await backend.download(lookalike))).toBe('text name')
   })
 
-  it.skipIf(!gitAtLeast(2, 41))('pushes the first file into an empty repository whose object format is not the default of git', async () => {
+  it.skipIf(!hasGit || !gitAtLeast(2, 41))('pushes the first file into an empty repository whose object format is not the default of git', async () => {
     await fs.rm(remote, { recursive: true })
     execFileSync('git', ['init', '-q', '--bare', '--object-format=sha256', '--initial-branch=main', remote])
     const backend = backendOf('team')
@@ -662,6 +676,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     { spelling: '.', folder: '' },
     { spelling: './', folder: '' },
     { spelling: '/', folder: '' },
+    { spelling: 'sub/../', folder: '' },
     { spelling: 'sub/', folder: 'sub/' },
     { spelling: './sub', folder: 'sub/' },
     { spelling: 'sub//deep/./', folder: 'sub/deep/' }
