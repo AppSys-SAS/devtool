@@ -368,6 +368,30 @@ describe('s3 backend', () => {
     await backend.close()
   }, 10_000)
 
+  it.each([
+    { spelling: '.', stored: '' },
+    { spelling: './', stored: '' },
+    { spelling: '/', stored: '' },
+    { spelling: './environment', stored: 'environment/' },
+    { spelling: 'environment//', stored: 'environment/' },
+    { spelling: '/environment/./deep/', stored: 'environment/deep/' }
+  ])('stores, lists, reads and deletes its objects under the prefix written $spelling', async ({ spelling, stored }) => {
+    const backend = backendOf({ prefix: spelling })
+    await backend.upload('api/config.yml', await localFile('config.yml', 'port: 3000\n'), 'application/yaml')
+    expect([...objects.keys()]).toEqual([`${stored}api/config.yml`])
+    expect((await filesOf(backend)).map(file => file.path)).toEqual(['api/config.yml'])
+    expect(await textOf(await backend.download('api/config.yml'))).toBe('port: 3000\n')
+    await backend.remove('api/config.yml')
+    expect(objects.size).toBe(0)
+    await backend.close()
+  })
+
+  it('refuses a prefix leaving the bucket', () => {
+    for (const spelling of ['..', '../outside', 'environment/../../outside']) {
+      expect(s3.readOptions({ bucket: BUCKET, prefix: spelling }, { type: 's3', slug: 'archive', default: false, encryption: null, groups: { pull: null, push: null } }, 'environment.backends.archive').problems).toEqual([{ setting: 'environment.backends.archive.prefix', message: 'must be a folder inside the bucket' }])
+    }
+  })
+
   it('stores at the root of the bucket without prefix', async () => {
     const backend = backendOf()
     await backend.upload('notes.txt', await localFile('notes.txt', 'hello'), 'text/plain')

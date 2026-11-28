@@ -6,11 +6,10 @@ import path from 'node:path'
 import { pipeline, type Readable } from 'node:stream'
 import { promisify } from 'node:util'
 import { scratchPath, withFileLock } from '../directory.js'
-import { BACKEND_IDLE_MS, type BackendContext, type BackendSettings, type BackendType, byteCounter, type EnvironmentBackend, lineReader, PossiblyStoredError, readText, type RemoteFile, STDIO_GRACE_MS, type TransferOptions } from './backend.js'
+import { BACKEND_IDLE_MS, type BackendContext, type BackendSettings, type BackendType, byteCounter, type EnvironmentBackend, lineReader, pathInside, PossiblyStoredError, readText, type RemoteFile, STDIO_GRACE_MS, type TransferOptions } from './backend.js'
 
 const execFileAsync = promisify(execFile)
 const queues = new Map<string, Promise<unknown>>()
-const COMMIT_MARKER = '@@devtool-commit@@'
 const DEFAULT_IDENTITY = ['-c', 'user.name=devtool', '-c', 'user.email=devtool@localhost']
 const PROGRESS_LINE = /^(Enumerating|Counting|Delta compression|Compressing|Writing|Total) /
 const WRITTEN_PATTERN = /^Writing objects:.*?, (\d+(?:\.\d+)?) (bytes|KiB|MiB|GiB)/
@@ -22,6 +21,8 @@ const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null']
 const REMOTE_COMMANDS = new Set(['ls-remote', 'fetch', 'push'])
 const SSH_COMMAND = `ssh -o ConnectTimeout=${IDLE_SECONDS} -o ServerAliveInterval=${Math.max(1, Math.round(IDLE_SECONDS / 4))} -o ServerAliveCountMax=3`
 const WORKING_COPY_WAIT_MS = 10 * 60_000
+const CONFIG_VARIABLES = new Set(['GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'])
+const OTHER_FOREIGN_VARIABLES = ['GIT_NAMESPACE', 'GIT_GLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']
 
 /** Settings of a git repository storing the files, each push a commit. */
 export interface GitSettings extends BackendSettings {
@@ -29,7 +30,7 @@ export interface GitSettings extends BackendSettings {
   /** Address of the repository, as `git clone` takes it. */
   url: string
   branch: string
-  /** Folder of the files in the repository, empty for its root, else ending with `/`. */
+  /** Folder of the files in the repository, canonical: empty for its root, else ending with `/`. */
   path: string
 }
 
@@ -42,6 +43,7 @@ class GitBackend implements EnvironmentBackend {
   readonly boundsItself = true
   private _identity: Promise<string[]> | null = null
   private _sshCommand: Promise<Record<string, string>> | null = null
+  private _foreignVariables: Promise<Set<string>> | null = null
 
   /**
    * @param _settings The repository, its branch and the folder of the files.
@@ -51,7 +53,8 @@ class GitBackend implements EnvironmentBackend {
   constructor (private readonly _settings: GitSettings, private readonly _folder: string, private readonly _cacheDir: string) {}
 
   /**
-   * Lists the tracked files of the folder, each dated and versioned by the last commit changing it.
+   * Lists the tracked files of the folder, each dated and versioned by the last commit of the branch
+   * changing it, merges included, the commits of merged branches left out.
    * @param signal Abandons the listing, stopping its exchanges with the remote.
    * @returns The files.
    */
@@ -61,21 +64,29 @@ class GitBackend implements EnvironmentBackend {
         return []
       }
       const prefix = this._settings.path
-      const tracked = (await this.git(['ls-files', '-z', '--', prefix === '' ? '.' : prefix])).split('\0').filter(file => file !== '')
+      const depth = prefix.split('/').length - 1
+      const tracked = (await this.git(['ls-files', '-z', '--', prefix || '.'])).split('\0').filter(file => file !== '')
       const commits = new Map<string, { sha: string, date: Date }>()
-      let current: { sha: string, date: Date } | null = null
-      for (const line of (await this.git(['-c', 'core.quotePath=false', 'log', `--format=${COMMIT_MARKER}%H %cI`, '--name-only', '--', prefix === '' ? '.' : prefix])).split('\n')) {
-        if (line.startsWith(COMMIT_MARKER)) {
-          const [sha, date] = line.slice(COMMIT_MARKER.length).split(' ')
+      const entries = (await this.git(['log', '-z', '--first-parent', '--root', '--no-show-signature', '--encoding=UTF-8', '--format=%x00%H %cI', '--name-only', '--', prefix || '.'])).split('\0').slice(0, -1)
+      let current = { sha: '', date: new Date(0) }
+      let afterHeader = false
+      for (let index = 0; index < entries.length; index++) {
+        if (entries[index] === '') {
+          const [sha, date] = entries[++index].split(' ')
           current = { sha, date: new Date(date) }
-        } else if (line !== '' && current !== null && !commits.has(line)) {
-          commits.set(line, current)
+          afterHeader = true
+          continue
+        }
+        const file = afterHeader ? entries[index].replace(/^\n/, '') : entries[index]
+        afterHeader = false
+        if (!commits.has(file)) {
+          commits.set(file, current)
         }
       }
       return Promise.all(tracked.map(async file => {
         const commit = commits.get(file)
         const { size } = await fs.stat(path.join(this._folder, file))
-        return { path: file.slice(prefix.length), size, updatedAt: commit?.date ?? new Date(0), version: commit?.sha ?? '' }
+        return { path: file.split('/').slice(depth).join('/'), size, updatedAt: commit?.date ?? new Date(0), version: commit?.sha ?? '' }
       }))
     }, signal)
   }
@@ -92,12 +103,13 @@ class GitBackend implements EnvironmentBackend {
       if (!(await this.sync(signal))) {
         return null
       }
-      const source = await fs.stat(this.pathOf(filePath)).catch(() => null)
+      const stored = path.join(this._folder, this.pathOf(filePath))
+      const source = await fs.stat(stored).catch(() => null)
       if (!source?.isFile()) {
         return null
       }
       const temporary = await scratchPath(this._cacheDir, 'git')
-      await fs.copyFile(this.pathOf(filePath), temporary)
+      await fs.copyFile(stored, temporary)
       return { temporary, size: source.size }
     }, signal)
     if (copy === null) {
@@ -121,11 +133,12 @@ class GitBackend implements EnvironmentBackend {
   async upload (filePath: string, localFile: string, _mediaType: string, { onProgress, signal }: TransferOptions = {}): Promise<void> {
     await this.serialize(async () => {
       await this.sync(signal)
-      const target = this.pathOf(filePath)
+      const stored = this.pathOf(filePath)
+      const target = path.join(this._folder, stored)
       await fs.mkdir(path.dirname(target), { recursive: true })
       await fs.copyFile(localFile, target)
       const { size } = await fs.stat(target)
-      await this.git(['add', '--', this._settings.path + filePath], undefined, signal)
+      await this.git(['add', '--', stored], undefined, signal)
       await this.commitAndPush(`devtool: push ${filePath}`, (bytes, all) => onProgress?.(all ? Math.max(bytes, size) : bytes, size), signal)
     }, signal)
   }
@@ -136,10 +149,11 @@ class GitBackend implements EnvironmentBackend {
    */
   async remove (filePath: string): Promise<void> {
     await this.serialize(async () => {
-      if (!(await this.sync()) || !(await fs.stat(this.pathOf(filePath)).then(() => true, () => false))) {
+      const stored = this.pathOf(filePath)
+      if (!(await this.sync()) || !(await fs.stat(path.join(this._folder, stored)).then(() => true, () => false))) {
         return
       }
-      await this.git(['rm', '-q', '--', this._settings.path + filePath])
+      await this.git(['rm', '-q', '--', stored])
       await this.commitAndPush(`devtool: remove ${filePath}`)
     })
   }
@@ -216,7 +230,7 @@ class GitBackend implements EnvironmentBackend {
    * @param signal Cancels the commit and the push.
    */
   private async commitAndPush (message: string, onWritten?: (bytes: number, all: boolean) => void, signal?: AbortSignal): Promise<void> {
-    const staged = await execFileAsync('git', ['-C', this._folder, 'diff', '--cached', '--quiet']).then(() => false, () => true)
+    const staged = await this.git(['diff', '--cached', '--quiet']).then(() => false, () => true)
     if (!staged) {
       return
     }
@@ -260,21 +274,21 @@ class GitBackend implements EnvironmentBackend {
    * @returns The options to give git.
    */
   private async identity (): Promise<string[]> {
-    this._identity ??= execFileAsync('git', ['-C', this._folder, 'config', 'user.email']).then(() => [], () => DEFAULT_IDENTITY)
+    this._identity ??= this.git(['config', 'user.email']).then(() => [], () => DEFAULT_IDENTITY)
     return this._identity
   }
 
   /**
-   * Gives the path of a file in the working copy, refusing paths leaving the folder of the files.
-   * @param filePath The path of the file.
-   * @returns The absolute path.
+   * Gives the path of a file in the repository, refusing paths leaving the folder of the files.
+   * @param filePath The path of the file in the folder of the files.
+   * @returns The path from the root of the repository.
    */
   private pathOf (filePath: string): string {
-    const relative = path.posix.normalize(filePath)
-    if (relative.startsWith('../') || relative === '..' || path.posix.isAbsolute(relative)) {
+    const relative = pathInside(filePath)
+    if (relative === null) {
       throw new Error(`${filePath} leaves the folder of the repository`)
     }
-    return path.join(this._folder, this._settings.path, relative)
+    return this._settings.path + relative
   }
 
   /**
@@ -287,24 +301,27 @@ class GitBackend implements EnvironmentBackend {
     if (process.env.GIT_SSH_COMMAND !== undefined || process.env.GIT_SSH !== undefined) {
       return {}
     }
-    this._sshCommand ??= execFileAsync('git', ['-C', this._folder, 'config', '--get', 'core.sshCommand']).then(() => ({}), () => ({ GIT_SSH_COMMAND: SSH_COMMAND }))
+    this._sshCommand ??= this.git(['config', '--get', 'core.sshCommand']).then(() => ({}), () => ({ GIT_SSH_COMMAND: SSH_COMMAND }))
     return this._sshCommand
   }
 
   /**
-   * Runs git in the working copy, in the C locale so its messages read the same on every machine,
-   * never asking for credentials nor running hooks, its HTTP exchanges with the remote failing once
-   * they move no data for a while. It ends at most a second after git exited, whatever the programs
-   * git started still hold.
+   * Runs git in the working copy, whatever repository the environment of the process points git at,
+   * in the C locale so its messages read the same on every machine, taking paths as written rather
+   * than as patterns, never asking for credentials nor running hooks, its HTTP exchanges with the
+   * remote failing once they move no data for a while. It ends at most a second after git exited,
+   * whatever the programs git started still hold.
    * @param args The arguments of git.
    * @param onStderr Told each piece of the error output as git writes it.
    * @param signal Stops git, which settles only once git exited.
    * @returns The standard output.
    */
   private async git (args: string[], onStderr?: (text: string) => void, signal?: AbortSignal): Promise<string> {
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', ...REMOTE_COMMANDS.has(args[0]) ? await this.sshCommand() : {} }
+    const env = await this.environment(REMOTE_COMMANDS.has(args[0])).catch((error: unknown) => {
+      throw this.failure(args, error)
+    })
     signal?.throwIfAborted()
-    const run = execFileAsync('git', ['-C', this._folder, ...TRANSPORT_LIMITS, ...NO_HOOKS, ...args], { env, maxBuffer: 64 * 1024 * 1024 })
+    const run = execFileAsync('git', ['-C', this._folder, '--literal-pathspecs', ...TRANSPORT_LIMITS, ...NO_HOOKS, ...args], { env, maxBuffer: 64 * 1024 * 1024 })
     const { child } = run
     let grace: NodeJS.Timeout | undefined
     /**
@@ -335,12 +352,46 @@ class GitBackend implements EnvironmentBackend {
       return stdout
     } catch (error) {
       signal?.throwIfAborted()
-      const stderr = (error as { stderr?: string }).stderr?.split(/[\r\n]+/).filter(line => line.trim() !== '' && !PROGRESS_LINE.test(line)).join('\n')
-      const shown = args.filter((arg, index) => !arg.startsWith('user.') && !(arg === '-c' && args[index + 1]?.startsWith('user.')))
-      throw new Error(`git ${shown.join(' ')} failed for ${this._settings.slug}: ${stderr || (error as Error).message}`, { cause: error })
+      throw this.failure(args, error)
     } finally {
       signal?.removeEventListener('abort', stop)
     }
+  }
+
+  /**
+   * Gives the environment git runs in: the one of the process, in the C locale and never asking for
+   * credentials, without the variables pointing git at another repository or making it read paths
+   * as patterns, as git itself names them; those carrying configuration are kept, as git keeps them
+   * when it runs in another repository.
+   * @param remote Whether git reaches the remote, given then the SSH command bounding its exchanges.
+   * @returns The variables.
+   */
+  private async environment (remote: boolean): Promise<NodeJS.ProcessEnv> {
+    this._foreignVariables ??= execFileAsync('git', ['rev-parse', '--local-env-vars']).then(({ stdout }) => {
+      return new Set([...stdout.split('\n').filter(name => name !== '' && !CONFIG_VARIABLES.has(name)), ...OTHER_FOREIGN_VARIABLES])
+    }, (error: unknown) => {
+      this._foreignVariables = null
+      throw error
+    })
+    const foreign = await this._foreignVariables
+    return {
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !foreign.has(name))),
+      GIT_TERMINAL_PROMPT: '0',
+      LC_ALL: 'C',
+      ...remote ? await this.sshCommand() : {}
+    }
+  }
+
+  /**
+   * Describes a failed run of git, naming the backend and the command, the identity options left out.
+   * @param args The arguments of git.
+   * @param error Why git failed, its error output told when it wrote one.
+   * @returns The error to raise.
+   */
+  private failure (args: string[], error: unknown): Error {
+    const stderr = (error as { stderr?: string }).stderr?.split(/[\r\n]+/).filter(line => line.trim() !== '' && !PROGRESS_LINE.test(line)).join('\n')
+    const shown = args.filter((arg, index) => !arg.startsWith('user.') && !(arg === '-c' && args[index + 1]?.startsWith('user.')))
+    return new Error(`git ${shown.join(' ')} failed for ${this._settings.slug}: ${stderr || (error as Error).message}`, { cause: error })
   }
 
   /**
@@ -395,9 +446,12 @@ export const git: BackendType<GitSettings> = {
     if (url === null) {
       return { options: null, problems: [{ setting: `${setting}.url`, message: 'must be the address of the repository' }] }
     }
-    const folder = readText(section.path)?.replace(/^\/+|\/+$/g, '') ?? ''
+    const folder = pathInside(readText(section.path) ?? '')
+    if (folder === null) {
+      return { options: null, problems: [{ setting: `${setting}.path`, message: 'must be a folder inside the repository' }] }
+    }
     return {
-      options: { ...shared, type: 'git', url, branch: readText(section.branch) ?? 'main', path: folder === '' ? '' : `${folder}/` },
+      options: { ...shared, type: 'git', url, branch: readText(section.branch) ?? 'main', path: folder === '' || folder.endsWith('/') ? folder : `${folder}/` },
       problems: []
     }
   },

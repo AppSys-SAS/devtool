@@ -24,7 +24,7 @@ Each push makes one commit, `devtool: push api/config.yml`, and pushes it; when 
 because someone pushed meanwhile, the devtool rebases once and pushes again. A file that did not
 change makes no commit. The branch is created by the first push when the repository does not have it.
 
-It runs the `git` of your machine with its credentials, never asking for them: an SSH key or agent, or
+It runs the `git` of your machine, 2.29 or later, with its credentials, never asking for them: an SSH key or agent, or
 a credential helper, must let `git push` work without a prompt. Commits carry your git identity, or
 `devtool <devtool@localhost>` when git has none, and are signed when your git signs commits; your git
 hooks, such as a global `core.hooksPath`, never run in the working copy.
@@ -48,10 +48,11 @@ time. Clone the repository elsewhere to read its history.
 | `type` | `git` | required | |
 | `url` | string | required | Address of the repository, as `git clone` takes it. |
 | `branch` | string | `main` | Branch holding the files. |
-| `path` | string | root of the repository | Folder of the files in the repository. |
+| `path` | string | root of the repository | Folder of the files in the repository; `.` or `/` for its root. |
 | `default` | boolean | `false` | See [Backends](/configuration/environment/backends#the-default-backend). |
 | `encryption` | map | none | See [Encryption](/configuration/environment/encryption). |
 
 ### Warnings
 
 - `environment.backends.<name>.url: must be the address of the repository`
+- `environment.backends.<name>.path: must be a folder inside the repository`
