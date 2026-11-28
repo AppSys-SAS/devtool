@@ -1,32 +1,33 @@
 import { describe, expect, it } from 'vitest'
-import { replaceVisible, stripAnsi } from '../../src/ansi.js'
+import { ansiSequences, stripAnsi, unfinishedAnsiStart, visibleText } from '../../src/ansi.js'
 
-describe('replaceVisible', () => {
-  it('replaces the matches of the visible text, leaving the escape sequences around them untouched', () => {
-    const text = '\x1b[1;32mok\x1b[0m done\x1b]0;ok\x07 ok'
-    expect(replaceVisible(text, /ok/g, '<>')).toBe('\x1b[1;32m<>\x1b[0m done\x1b]0;ok\x07 <>')
+describe('ansiSequences', () => {
+  it('lists the complete escape sequences of a text, leaving its other characters out', () => {
+    expect(ansiSequences('a\x1b[1mb\x1b]0;t\x07c\x1b[')).toEqual(['\x1b[1m', '\x1b]0;t\x07'])
+  })
+})
+
+describe('visibleText', () => {
+  it('gives the visible characters and their place in the output', () => {
+    expect(visibleText('a\x1b[1mb\x1b]0;t\x07c')).toEqual({ text: 'abc', offsets: [0, 5, 12] })
+  })
+})
+
+describe('unfinishedAnsiStart', () => {
+  it.each([
+    ['an unfinished color', 'ok \x1b[1;3', 3],
+    ['a lone escape', 'ok \x1b', 3],
+    ['an unfinished window title', 'ok \x1b]0;title', 3]
+  ])('finds %s at the end', (_label, text, start) => {
+    expect(unfinishedAnsiStart(text)).toBe(start)
   })
 
-  it('matches across escape sequences, keeping them after the replacement', () => {
-    expect(replaceVisible('a\x1b[1mb\x1b[0mc', /abc/g, '<>')).toBe('<>\x1b[1m\x1b[0m')
-  })
-
-  it('never matches inside an escape sequence', () => {
-    expect(replaceVisible('\x1b[1;32m1', /\b1\b/g, '<>')).toBe('\x1b[1;32m<>')
-  })
-
-  it('replaces in a text without escape sequence like a plain replace', () => {
-    expect(replaceVisible('a b a', /a/g, 'x')).toBe('x b x')
-  })
-
-  it('leaves empty matches alone', () => {
-    expect(replaceVisible('\x1b[1ma\x1b[0mb', /x*/g, '-')).toBe('\x1b[1ma\x1b[0mb')
-  })
-
-  it('searches from the start of the text whatever the last index of the pattern', () => {
-    const pattern = /ada/g
-    pattern.lastIndex = 5
-    expect(replaceVisible('ada ada', pattern, '-')).toBe('- -')
+  it.each([
+    ['a finished color', 'ok \x1b[1m'],
+    ['a finished window title', 'ok \x1b]0;title\x1b\\'],
+    ['no escape sequence', 'ok']
+  ])('gives the length of an output ending with %s', (_label, text) => {
+    expect(unfinishedAnsiStart(text)).toBe(text.length)
   })
 })
 

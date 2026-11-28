@@ -89,6 +89,18 @@ test.describe('terminal', () => {
     await expect(page.locator('.xterm-rows')).toContainText('watch-e2e')
   })
 
+  test('hides a value read even when the command writes it in two parts', async ({ page }) => {
+    await page.goto('/p/demo/d/app')
+    const row = page.getByRole('button', { name: /^Split value/ }).locator('..')
+    await row.getByRole('button', { name: 'Start' }).click()
+    await expect(page).toHaveURL(/\/p\/demo\/d\/app\/s\/[^/]+$/)
+
+    const terminal = page.locator('.xterm-rows')
+    await expect(terminal).toContainText('user ••••, adam')
+    await expect(terminal).toContainText('bye a')
+    await expect(terminal).not.toContainText('user ada')
+  })
+
   test('keeps the page of a terminal on reload', async ({ page }) => {
     const streams = watchStreams(page, 'watch')
     const row = page.getByRole('complementary').first().getByRole('button', { name: 'Watch', exact: true }).locator('..')
