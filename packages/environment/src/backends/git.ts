@@ -18,11 +18,14 @@ const UNIT_BYTES: Record<string, number> = { bytes: 1, KiB: 1024, MiB: 1024 ** 2
 const IDLE_SECONDS = Math.max(1, Math.round(BACKEND_IDLE_MS / 1000))
 const TRANSPORT_LIMITS = ['-c', 'http.lowSpeedLimit=1', '-c', `http.lowSpeedTime=${IDLE_SECONDS}`]
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null']
-const REMOTE_COMMANDS = new Set(['ls-remote', 'fetch', 'push'])
+const EXACT_PATHS = ['--literal-pathspecs', '-c', 'core.precomposeUnicode=false']
+const REMOTE_COMMANDS = new Set(['clone', 'ls-remote', 'fetch', 'push'])
 const SSH_COMMAND = `ssh -o ConnectTimeout=${IDLE_SECONDS} -o ServerAliveInterval=${Math.max(1, Math.round(IDLE_SECONDS / 4))} -o ServerAliveCountMax=3`
-const WORKING_COPY_WAIT_MS = 10 * 60_000
+const COPY_WAIT_MS = 10 * 60_000
 const CONFIG_VARIABLES = new Set(['GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'])
 const OTHER_FOREIGN_VARIABLES = ['GIT_NAMESPACE', 'GIT_GLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']
+const FILE_MODES = new Set(['100644', '100755'])
+const TREE_ENTRY = /^(\d+) (\w+) ([0-9a-f]+) +(\d+|-)\t(.*)$/s
 
 /** Settings of a git repository storing the files, each push a commit. */
 export interface GitSettings extends BackendSettings {
@@ -34,8 +37,33 @@ export interface GitSettings extends BackendSettings {
   path: string
 }
 
+/** A file of a commit, as its tree holds it. */
+interface StoredFile {
+  /** Path from the root of the repository. */
+  path: string
+  /** Name of its content in the object store. */
+  object: string
+  size: number
+}
+
+/** How to run git, besides its arguments. */
+interface GitOptions {
+  /** Told each piece of the error output as git writes it. */
+  onStderr?: (text: string) => void
+  /** Stops git, which settles only once git exited. */
+  signal?: AbortSignal
+  /** Written to the standard input of git. */
+  input?: string
+  /** Index file git reads and writes instead of the one of the repository. */
+  index?: string
+  /** Folder git runs in, the copy of the repository unless told otherwise. */
+  folder?: string
+}
+
 /**
- * Files of the environment in a git repository, through a working copy kept in the cache folder.
+ * Files of the environment in a git repository, through a bare copy of it kept in the cache folder:
+ * files are read from and written to the object store of git, never through a working tree, so their
+ * bytes, names and links are the ones of the repository.
  * Its exchanges are bounded by git itself: one that moves no data for a while fails, one that moves
  * slowly runs to its end, and what git or SSH asks the developer is not timed.
  */
@@ -47,27 +75,30 @@ class GitBackend implements EnvironmentBackend {
 
   /**
    * @param _settings The repository, its branch and the folder of the files.
-   * @param _folder The working copy of the repository.
+   * @param _folder The bare copy of the repository.
    * @param _cacheDir The cache folder of the devtool, holding the copies being read.
    */
   constructor (private readonly _settings: GitSettings, private readonly _folder: string, private readonly _cacheDir: string) {}
 
   /**
-   * Lists the tracked files of the folder, each dated and versioned by the last commit of the branch
-   * changing it, merges included, the commits of merged branches left out.
+   * Lists the files of the folder, each dated and versioned by the last commit of the branch
+   * changing it, merges included, the commits of merged branches left out; links and submodules of
+   * the repository are no files.
    * @param signal Abandons the listing, stopping its exchanges with the remote.
    * @returns The files.
    */
   async list (signal?: AbortSignal): Promise<RemoteFile[]> {
     return this.serialize(async () => {
-      if (!(await this.sync(signal))) {
+      const tip = await this.sync(signal)
+      if (tip === null) {
         return []
       }
       const prefix = this._settings.path
       const depth = prefix.split('/').length - 1
-      const tracked = (await this.git(['ls-files', '-z', '--', prefix || '.'])).split('\0').filter(file => file !== '')
+      const folder = prefix === '' ? [] : ['--', prefix]
+      const files = await this.filesAt(tip, folder)
       const commits = new Map<string, { sha: string, date: Date }>()
-      const entries = (await this.git(['log', '-z', '--first-parent', '--root', '--no-show-signature', '--encoding=UTF-8', '--format=%x00%H %cI', '--name-only', '--', prefix || '.'])).split('\0').slice(0, -1)
+      const entries = (await this.git(['log', '-z', '--first-parent', '--root', '--no-show-signature', '--encoding=UTF-8', '--format=%x00%H %cI', '--name-only', tip, ...folder])).split('\0').slice(0, -1)
       let current = { sha: '', date: new Date(0) }
       let afterHeader = false
       for (let index = 0; index < entries.length; index++) {
@@ -83,34 +114,32 @@ class GitBackend implements EnvironmentBackend {
           commits.set(file, current)
         }
       }
-      return Promise.all(tracked.map(async file => {
-        const commit = commits.get(file)
-        const { size } = await fs.stat(path.join(this._folder, file))
-        return { path: file.split('/').slice(depth).join('/'), size, updatedAt: commit?.date ?? new Date(0), version: commit?.sha ?? '' }
-      }))
+      return files.map(file => {
+        const commit = commits.get(file.path)
+        return { path: file.path.split('/').slice(depth).join('/'), size: file.size, updatedAt: commit?.date ?? new Date(0), version: commit?.sha ?? '' }
+      })
     }, signal)
   }
 
   /**
-   * Opens a stored file, copied out of the working copy so later operations do not change it while
-   * it is read; a copy that cannot be removed once read is left to the next process.
+   * Opens a stored file, its content written out of the object store into a temporary file so later
+   * operations do not change it while it is read; a copy that cannot be removed once read is left to
+   * the next process.
    * @param filePath The path of the file.
    * @param options Follows the bytes read from the copy, and abandons the download.
-   * @returns Its content, or null when the repository does not hold it.
+   * @returns Its content, or null when the repository holds no such file.
    */
   async download (filePath: string, { onProgress, signal }: TransferOptions = {}): Promise<Readable | null> {
     const copy = await this.serialize(async () => {
-      if (!(await this.sync(signal))) {
+      const stored = this.pathOf(filePath)
+      const tip = await this.sync(signal)
+      const file = tip === null ? undefined : (await this.filesAt(tip, ['--', stored])).find(entry => entry.path === stored)
+      if (file === undefined) {
         return null
       }
-      const stored = path.join(this._folder, this.pathOf(filePath))
-      const source = await fs.stat(stored).catch(() => null)
-      if (!source?.isFile()) {
-        return null
-      }
-      const temporary = await scratchPath(this._cacheDir, 'git')
-      await fs.copyFile(stored, temporary)
-      return { temporary, size: source.size }
+      const scratch = path.dirname(await scratchPath(this._cacheDir, 'git'))
+      const name = (await this.git([`--git-dir=${this._folder}`, 'unpack-file', file.object], { signal, folder: scratch })).trim()
+      return { temporary: path.join(scratch, name), size: file.size }
     }, signal)
     if (copy === null) {
       return null
@@ -123,7 +152,8 @@ class GitBackend implements EnvironmentBackend {
   }
 
   /**
-   * Commits a local file into the repository and pushes it, nothing being committed when it did not change.
+   * Stores the bytes of a local file at a path of the repository and pushes the commit, nothing
+   * being committed when the file did not change; git refuses a path it cannot hold.
    * @param filePath The path of the file in the repository folder.
    * @param localFile The local file.
    * @param _mediaType Unused, a file of the repository having no media type.
@@ -132,14 +162,13 @@ class GitBackend implements EnvironmentBackend {
    */
   async upload (filePath: string, localFile: string, _mediaType: string, { onProgress, signal }: TransferOptions = {}): Promise<void> {
     await this.serialize(async () => {
-      await this.sync(signal)
       const stored = this.pathOf(filePath)
-      const target = path.join(this._folder, stored)
-      await fs.mkdir(path.dirname(target), { recursive: true })
-      await fs.copyFile(localFile, target)
-      const { size } = await fs.stat(target)
-      await this.git(['add', '--', stored], undefined, signal)
-      await this.commitAndPush(`devtool: push ${filePath}`, (bytes, all) => onProgress?.(all ? Math.max(bytes, size) : bytes, size), signal)
+      const tip = await this.sync(signal)
+      const { size } = await fs.stat(localFile)
+      const object = (await this.git(['hash-object', '-w', '--no-filters', '--', localFile], { signal })).trim()
+      await this.commitAndPush(tip, `devtool: push ${filePath}`, async index => {
+        await this.git(['update-index', '--add', '--cacheinfo', `100644,${object},${stored}`], { index, signal })
+      }, (bytes, all) => onProgress?.(all ? Math.max(bytes, size) : bytes, size), signal)
     }, signal)
   }
 
@@ -150,11 +179,14 @@ class GitBackend implements EnvironmentBackend {
   async remove (filePath: string): Promise<void> {
     await this.serialize(async () => {
       const stored = this.pathOf(filePath)
-      if (!(await this.sync()) || !(await fs.stat(path.join(this._folder, stored)).then(() => true, () => false))) {
+      const tip = await this.sync()
+      const file = tip === null ? undefined : (await this.filesAt(tip, ['--', stored])).find(entry => entry.path === stored)
+      if (file === undefined) {
         return
       }
-      await this.git(['rm', '-q', '--', stored])
-      await this.commitAndPush(`devtool: remove ${filePath}`)
+      await this.commitAndPush(tip, `devtool: remove ${filePath}`, async index => {
+        await this.git(['update-index', '-z', '--index-info'], { index, input: `0 ${file.object}\t${stored}\0` })
+      })
     })
   }
 
@@ -166,75 +198,121 @@ class GitBackend implements EnvironmentBackend {
   }
 
   /**
-   * Brings the working copy to the branch of the remote, creating the working copy on first use, and
-   * again, empty, while the remote has no such branch yet, so that nothing an earlier operation left
-   * is pushed with the next file. A rebase an earlier process left unfinished is undone first, and
-   * what a cancelled operation left staged is discarded.
-   * @param signal Stops the exchanges with the remote, which leave the working copy as it was.
-   * @returns False when the remote has no such branch yet.
+   * Brings the copy of the repository to the branch of the remote, creating the copy on first use
+   * and in place of one an earlier devtool kept with a working tree.
+   * @param signal Stops the exchanges with the remote, which leave the copy as it was.
+   * @returns The last commit of the branch, null when the remote has no such branch yet.
    */
-  private async sync (signal?: AbortSignal): Promise<boolean> {
-    if (!(await fs.stat(path.join(this._folder, '.git')).then(() => true, () => false))) {
-      await this.create()
-    } else {
+  private async sync (signal?: AbortSignal): Promise<string | null> {
+    const bare = await fs.stat(path.join(this._folder, 'HEAD')).then(stat => stat.isFile(), () => false)
+    const worktree = await fs.stat(path.join(this._folder, '.git')).then(() => true, () => false)
+    if (bare && !worktree) {
       await this.git(['remote', 'set-url', 'origin', this._settings.url])
-      if (await this.rebasing()) {
-        await this.git(['rebase', '--abort'])
-      }
+    } else {
+      await fs.rm(this._folder, { recursive: true, force: true })
+      await this.create(signal)
     }
     const { branch } = this._settings
-    if ((await this.git(['ls-remote', '--heads', 'origin', branch], undefined, signal)).trim() === '') {
-      await fs.rm(this._folder, { recursive: true, force: true })
-      await this.create()
-      await this.git(['symbolic-ref', 'HEAD', `refs/heads/${branch}`])
-      return false
+    const ref = `refs/heads/${branch}`
+    if (!(await this.git(['ls-remote', 'origin', ref], { signal })).split('\n').some(line => line.endsWith(`\t${ref}`))) {
+      return null
     }
-    await this.git(['fetch', '-q', 'origin', branch], undefined, signal)
-    signal?.throwIfAborted()
-    await this.git(['checkout', '-q', '-f', '-B', branch, `origin/${branch}`])
-    await this.git(['reset', '-q', '--hard', `origin/${branch}`])
-    await this.git(['clean', '-q', '-fd'])
-    return true
+    await this.git(['fetch', '-q', '--no-tags', 'origin', `+${ref}:refs/remotes/origin/${branch}`], { signal })
+    return (await this.git(['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`])).trim()
   }
 
   /**
-   * Creates the working copy, empty, its remote set.
+   * Creates the bare copy of the repository, in the object format of the remote, cloned aside then
+   * moved in place, so that an interrupted creation leaves no copy.
+   * @param signal Stops the clone.
    */
-  private async create (): Promise<void> {
-    await fs.mkdir(this._folder, { recursive: true })
-    await this.git(['init', '-q'])
-    await this.git(['remote', 'add', 'origin', this._settings.url])
+  private async create (signal?: AbortSignal): Promise<void> {
+    await fs.mkdir(path.dirname(this._folder), { recursive: true })
+    const temporary = await scratchPath(this._cacheDir, 'git')
+    await this.git(['clone', '-q', '--bare', '--single-branch', '--no-tags', '--', this._settings.url, temporary], { signal, folder: path.dirname(temporary) })
+    await fs.rename(temporary, this._folder)
   }
 
   /**
-   * Tells whether a rebase is under way in the working copy, whichever way git runs it.
-   * @returns True while a rebase is unfinished.
+   * Gives the files of a commit, links and submodules left out.
+   * @param commit The commit.
+   * @param paths The options and paths limiting the files, every file when empty.
+   * @returns The files.
    */
-  private async rebasing (): Promise<boolean> {
-    for (const state of ['rebase-merge', 'rebase-apply']) {
-      const statePath = (await this.git(['rev-parse', '--git-path', state])).trim()
-      if (await fs.stat(path.resolve(this._folder, statePath)).then(() => true, () => false)) {
-        return true
+  private async filesAt (commit: string, paths: string[]): Promise<StoredFile[]> {
+    const files: StoredFile[] = []
+    for (const entry of (await this.git(['ls-tree', '-r', '-z', '-l', '--full-tree', commit, ...paths])).split('\0')) {
+      const [, mode, type, object, size, file] = TREE_ENTRY.exec(entry) ?? []
+      if (type === 'blob' && FILE_MODES.has(mode)) {
+        files.push({ path: file, object, size: Number(size) })
       }
     }
-    return false
+    return files
   }
 
   /**
-   * Commits what is staged and pushes it, rebasing once on the remote when the push is refused, a
-   * rebase that fails being undone. A cancel stops git at any step; one that stops a push leaves the
-   * remote free to take the commit still, which the next sync tells.
+   * Commits a change on the last commit of the branch and pushes it, nothing being committed when
+   * the change leaves the files as they were. When the push fails, the change is committed once more
+   * on the last commit of the branch then and pushed again. A cancel stops git at any step; one that
+   * stops a push leaves the remote free to take the commit still, which the next sync tells.
+   * @param base The last commit of the branch, null when the remote has no such branch yet.
    * @param message The message of the commit.
+   * @param change Changes the index holding the files of the base.
    * @param onWritten Told the bytes git reports as written to the remote, as it writes them, and
    * whether it wrote them all.
    * @param signal Cancels the commit and the push.
    */
-  private async commitAndPush (message: string, onWritten?: (bytes: number, all: boolean) => void, signal?: AbortSignal): Promise<void> {
-    const staged = await this.git(['diff', '--cached', '--quiet']).then(() => false, () => true)
-    if (!staged) {
+  private async commitAndPush (base: string | null, message: string, change: (index: string) => Promise<void>, onWritten?: (bytes: number, all: boolean) => void, signal?: AbortSignal): Promise<void> {
+    const commit = await this.commitOn(base, message, change, signal)
+    if (commit === null) {
       return
     }
-    await this.git([...(await this.identity()), 'commit', '-q', '-m', message], undefined, signal)
+    try {
+      await this.push(commit, onWritten, signal)
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error
+      }
+      const again = await this.commitOn(await this.sync(signal), message, change, signal)
+      if (again !== null) {
+        await this.push(again, onWritten, signal)
+      }
+    }
+  }
+
+  /**
+   * Makes the commit of a change on a base, in an index of its own, signed when git signs commits.
+   * @param base The commit holding the files changed, null for none.
+   * @param message The message of the commit.
+   * @param change Changes the index holding the files of the base.
+   * @param signal Cancels the commit.
+   * @returns The commit, null when the change leaves the files as they were.
+   */
+  private async commitOn (base: string | null, message: string, change: (index: string) => Promise<void>, signal?: AbortSignal): Promise<string | null> {
+    const index = await scratchPath(this._cacheDir, 'index')
+    try {
+      await this.git(base === null ? ['read-tree', '--empty'] : ['read-tree', base], { index, signal })
+      const before = (await this.git(['write-tree'], { index, signal })).trim()
+      await change(index)
+      const tree = (await this.git(['write-tree'], { index, signal })).trim()
+      if (tree === before) {
+        return null
+      }
+      const signs = (await this.git(['config', '--type=bool', '--get', 'commit.gpgSign']).catch(() => '')).trim() === 'true'
+      return (await this.git([...(await this.identity()), 'commit-tree', tree, ...(base === null ? [] : ['-p', base]), '-m', message, ...(signs ? ['-S'] : [])], { signal })).trim()
+    } finally {
+      await fs.rm(index, { force: true }).catch(() => undefined)
+    }
+  }
+
+  /**
+   * Pushes a commit as the last commit of the branch, a cancelled push telling that the remote may
+   * still take it.
+   * @param commit The commit.
+   * @param onWritten Told the bytes git reports as written to the remote, and whether it wrote them all.
+   * @param signal Cancels the push.
+   */
+  private async push (commit: string, onWritten?: (bytes: number, all: boolean) => void, signal?: AbortSignal): Promise<void> {
     /**
      * Reports the bytes of a "Writing objects" progress line of git, and whether git wrote them all.
      * @param line A complete line of the error output of git.
@@ -245,28 +323,10 @@ class GitBackend implements EnvironmentBackend {
         onWritten?.(Math.round(Number(written[1]) * UNIT_BYTES[written[2]]), WRITTEN_ALL.test(line))
       }
     }
-    /**
-     * Pushes the commit, a cancelled push telling that the remote may still take it.
-     */
-    const pushCommit = async (): Promise<void> => {
-      signal?.throwIfAborted()
-      await this.git(['push', '--progress', 'origin', `HEAD:${this._settings.branch}`], lineReader(onLine), signal).catch((error: unknown) => {
-        throw signal?.aborted ? new PossiblyStoredError(`the push to ${this._settings.slug} was cancelled while the remote may have taken the commit`, { cause: error }) : error
-      })
-    }
-    try {
-      await pushCommit()
-    } catch (error) {
-      if (signal?.aborted) {
-        throw error
-      }
-      await this.git(['fetch', '-q', 'origin', this._settings.branch], undefined, signal)
-      await this.git([...(await this.identity()), 'rebase', '-q', `origin/${this._settings.branch}`], undefined, signal).catch(async (failure: unknown) => {
-        await this.git(['rebase', '--abort']).catch(() => undefined)
-        throw failure
-      })
-      await pushCommit()
-    }
+    signal?.throwIfAborted()
+    await this.git(['push', '--progress', 'origin', `${commit}:refs/heads/${this._settings.branch}`], { onStderr: lineReader(onLine), signal }).catch((error: unknown) => {
+      throw signal?.aborted ? new PossiblyStoredError(`the push to ${this._settings.slug} was cancelled while the remote may have taken the commit`, { cause: error }) : error
+    })
   }
 
   /**
@@ -293,36 +353,38 @@ class GitBackend implements EnvironmentBackend {
 
   /**
    * Gives the SSH command git runs to reach the remote, failing a connection that cannot be opened
-   * or whose server stops answering, unless the developer chose their own, the configuration of the
-   * working copy included.
+   * or whose server stops answering, unless the developer chose their own.
    * @returns The environment variable setting it, none when the developer chose a command.
    */
   private async sshCommand (): Promise<Record<string, string>> {
     if (process.env.GIT_SSH_COMMAND !== undefined || process.env.GIT_SSH !== undefined) {
       return {}
     }
-    this._sshCommand ??= this.git(['config', '--get', 'core.sshCommand']).then(() => ({}), () => ({ GIT_SSH_COMMAND: SSH_COMMAND }))
+    this._sshCommand ??= this.git(['config', '--get', 'core.sshCommand'], { folder: path.dirname(this._folder) }).then(() => ({}), () => ({ GIT_SSH_COMMAND: SSH_COMMAND }))
     return this._sshCommand
   }
 
   /**
-   * Runs git in the working copy, whatever repository the environment of the process points git at,
-   * in the C locale so its messages read the same on every machine, taking paths as written rather
-   * than as patterns, never asking for credentials nor running hooks, its HTTP exchanges with the
-   * remote failing once they move no data for a while. It ends at most a second after git exited,
+   * Runs git on the copy of the repository, whatever repository the environment of the process points
+   * git at, in the C locale so its messages read the same on every machine, taking paths byte for
+   * byte rather than as patterns, never asking for credentials nor running hooks, its HTTP exchanges with
+   * the remote failing once they move no data for a while. It ends at most a second after git exited,
    * whatever the programs git started still hold.
    * @param args The arguments of git.
-   * @param onStderr Told each piece of the error output as git writes it.
-   * @param signal Stops git, which settles only once git exited.
+   * @param options How to run git, besides its arguments.
    * @returns The standard output.
    */
-  private async git (args: string[], onStderr?: (text: string) => void, signal?: AbortSignal): Promise<string> {
-    const env = await this.environment(REMOTE_COMMANDS.has(args[0])).catch((error: unknown) => {
+  private async git (args: string[], { onStderr, signal, input, index, folder = this._folder }: GitOptions = {}): Promise<string> {
+    const env = await this.environment(REMOTE_COMMANDS.has(args[0]), index).catch((error: unknown) => {
       throw this.failure(args, error)
     })
     signal?.throwIfAborted()
-    const run = execFileAsync('git', ['-C', this._folder, '--literal-pathspecs', ...TRANSPORT_LIMITS, ...NO_HOOKS, ...args], { env, maxBuffer: 64 * 1024 * 1024 })
+    const run = execFileAsync('git', ['-C', folder, ...EXACT_PATHS, ...TRANSPORT_LIMITS, ...NO_HOOKS, ...args], { env, maxBuffer: 64 * 1024 * 1024 })
     const { child } = run
+    if (input !== undefined) {
+      child.stdin?.on('error', () => undefined)
+      child.stdin?.end(input)
+    }
     let grace: NodeJS.Timeout | undefined
     /**
      * Stops reading the output of git, which the programs git started may still hold once it exited.
@@ -364,9 +426,10 @@ class GitBackend implements EnvironmentBackend {
    * as patterns, as git itself names them; those carrying configuration are kept, as git keeps them
    * when it runs in another repository.
    * @param remote Whether git reaches the remote, given then the SSH command bounding its exchanges.
+   * @param index Index file git uses instead of the one of the repository.
    * @returns The variables.
    */
-  private async environment (remote: boolean): Promise<NodeJS.ProcessEnv> {
+  private async environment (remote: boolean, index?: string): Promise<NodeJS.ProcessEnv> {
     this._foreignVariables ??= execFileAsync('git', ['rev-parse', '--local-env-vars']).then(({ stdout }) => {
       return new Set([...stdout.split('\n').filter(name => name !== '' && !CONFIG_VARIABLES.has(name)), ...OTHER_FOREIGN_VARIABLES])
     }, (error: unknown) => {
@@ -378,6 +441,7 @@ class GitBackend implements EnvironmentBackend {
       ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !foreign.has(name))),
       GIT_TERMINAL_PROMPT: '0',
       LC_ALL: 'C',
+      ...index === undefined ? {} : { GIT_INDEX_FILE: index },
       ...remote ? await this.sshCommand() : {}
     }
   }
@@ -395,9 +459,9 @@ class GitBackend implements EnvironmentBackend {
   }
 
   /**
-   * Runs the operations on the working copy one after the other, whichever backend of the process
-   * uses it, and holding a lock that other processes using it wait for. An operation cancelled while
-   * it waits gives up at once and never starts.
+   * Runs the operations on the copy of the repository one after the other, whichever backend of the
+   * process uses it, and holding a lock that other processes using it wait for. An operation
+   * cancelled while it waits gives up at once and never starts.
    * @param task The operation.
    * @param signal Cancels the operation.
    * @returns What the operation gives.
@@ -406,13 +470,13 @@ class GitBackend implements EnvironmentBackend {
     let started = false
     /**
      * Starts the operation once the earlier ones of the process ended and no other process uses the
-     * working copy, unless it was cancelled meanwhile.
+     * copy of the repository, unless it was cancelled meanwhile.
      * @returns What the operation gives.
      */
     const start = async (): Promise<T> => {
       started = true
       signal?.throwIfAborted()
-      return withFileLock(`${this._folder}.lock`, `the working copy of ${this._settings.slug}`, task, WORKING_COPY_WAIT_MS, signal)
+      return withFileLock(`${this._folder}.lock`, `the copy of the repository of ${this._settings.slug}`, task, COPY_WAIT_MS, signal)
     }
     const run = (queues.get(this._folder) ?? Promise.resolve()).then(start, start)
     queues.set(this._folder, run.catch(() => undefined))

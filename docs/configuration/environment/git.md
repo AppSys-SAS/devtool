@@ -17,17 +17,21 @@ environment:
       path: environment
 ```
 
-The devtool keeps a working copy of the repository in its cache folder
+The devtool keeps a bare copy of the repository in its cache folder
 (`<adt.cacheDir>/environment/git/`, in a folder named after a hash of the backend name, one process
-using it at a time) and brings it to the remote branch before each operation.
+using it at a time) and fetches the remote branch before each operation. Files are read from and
+written to git itself, never through a working tree: their bytes stay exactly as pushed, whatever
+your line ending settings or the `.gitattributes` and `.gitignore` of the repository, and a link
+committed in the repository is not a file of the environment.
 Each push makes one commit, `devtool: push api/config.yml`, and pushes it; when the remote refuses it
-because someone pushed meanwhile, the devtool rebases once and pushes again. A file that did not
-change makes no commit. The branch is created by the first push when the repository does not have it.
+because someone pushed meanwhile, the devtool makes the commit again on what was pushed and pushes
+again. A file that did not change makes no commit. The branch is created by the first push when the
+repository does not have it.
 
 It runs the `git` of your machine, 2.29 or later, with its credentials, never asking for them: an SSH key or agent, or
 a credential helper, must let `git push` work without a prompt. Commits carry your git identity, or
-`devtool <devtool@localhost>` when git has none, and are signed when your git signs commits; your git
-hooks, such as a global `core.hooksPath`, never run in the working copy.
+`devtool <devtool@localhost>` when git has none, and are signed when your git signs commits
+(`commit.gpgSign`); your git hooks, such as a global `core.hooksPath`, never run.
 
 ::: warning Large files
 Git keeps every version of every file forever. Database archives and bucket snapshots of a few
@@ -35,8 +39,8 @@ megabytes pushed every day make the repository grow fast; keep them on another b
 :::
 
 ::: tip
-Do not edit the working copy in the cache folder: the devtool resets it to the remote branch each
-time. Clone the repository elsewhere to read its history.
+Do not edit the copy in the cache folder: the devtool fetches the remote branch each time. Clone
+the repository elsewhere to read its history.
 :::
 
 ## Reference
