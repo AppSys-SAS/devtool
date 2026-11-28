@@ -673,7 +673,7 @@
           "required": ["type", "url"],
           "properties": {
             "type": { "const": "git", "description": "A git repository, each push a commit, read and written with the git of the machine." },
-            "url": { "type": "string", "description": "Address of the repository, as git clone takes it." },
+            "url": { "type": "string", "description": "Address of the repository, as git clone takes it; a relative local path is read from the folder of the configuration file." },
             "branch": { "type": "string", "default": "main" },
             "path": { "type": "string", "description": "Folder of the files in the repository; its root when omitted, `.` or `/`." }
           }
