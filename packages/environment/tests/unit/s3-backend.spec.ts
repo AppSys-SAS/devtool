@@ -387,7 +387,7 @@ describe('s3 backend', () => {
   })
 
   it('refuses a prefix leaving the bucket', () => {
-    for (const spelling of ['..', '../outside', 'environment/../../outside']) {
+    for (const spelling of ['..', '../outside', 'environment/../../outside', '/../outside', '/environment/../../outside']) {
       expect(s3.readOptions({ bucket: BUCKET, prefix: spelling }, { type: 's3', slug: 'archive', default: false, encryption: null, groups: { pull: null, push: null } }, 'environment.backends.archive').problems).toEqual([{ setting: 'environment.backends.archive.prefix', message: 'must be a folder inside the bucket' }])
     }
   })

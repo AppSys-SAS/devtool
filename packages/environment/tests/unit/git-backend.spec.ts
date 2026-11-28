@@ -87,14 +87,38 @@ function remoteLog (): string[] {
  * Pushes a commit made in a clone of the test remote, the way someone else changes the repository.
  * @param change - Makes the change in the folder of the clone.
  * @param config - Options of git for the commit, such as `-c` settings.
+ * @param branch - The branch of the remote receiving the commit.
+ * @returns The commit.
  */
-async function pushFromClone (change: (clone: string) => Promise<void>, config: string[] = []): Promise<void> {
+async function pushFromClone (change: (clone: string) => Promise<void>, config: string[] = [], branch = 'main'): Promise<string> {
   const clone = await fs.mkdtemp(path.join(folder, 'clone-'))
   execFileSync('git', ['clone', '-q', remote, clone], { stdio: 'ignore' })
   await change(clone)
-  for (const args of [['add', '-A'], ['commit', '-q', '-m', 'change'], ['push', '-q', 'origin', 'HEAD:main']]) {
+  for (const args of [['add', '-A'], ['commit', '-q', '-m', 'change'], ['push', '-q', 'origin', `HEAD:refs/heads/${branch}`]]) {
     execFileSync('git', ['-C', clone, '-c', 'user.name=dev', '-c', 'user.email=dev@example.dev', ...config, ...args], { stdio: 'ignore' })
   }
+  return execFileSync('git', ['-C', clone, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+}
+
+/**
+ * Makes the next push the remote receives be refused, the branch having moved meanwhile to a commit
+ * someone else made.
+ * @param commit - The commit the branch moves to.
+ */
+async function moveBranchOnNextPush (commit: string): Promise<void> {
+  const moved = path.join(folder, 'moved')
+  await fs.writeFile(path.join(remote, 'hooks', 'pre-receive'), `#!/bin/sh\n[ -e "${moved}" ] && exit 0\ntouch "${moved}"\nenv -u GIT_QUARANTINE_PATH git update-ref refs/heads/main ${commit}\nexit 1\n`, { mode: 0o755 })
+}
+
+/**
+ * Tells whether the git of the machine is at least a version.
+ * @param major - The major version.
+ * @param minor - The minor version.
+ * @returns True when it is that version or a later one.
+ */
+function gitAtLeast (major: number, minor: number): boolean {
+  const [, foundMajor, foundMinor] = /(\d+)\.(\d+)/.exec(execFileSync('git', ['--version'], { encoding: 'utf8' })) ?? []
+  return Number(foundMajor) > major || (Number(foundMajor) === major && Number(foundMinor) >= minor)
 }
 
 /**
@@ -357,7 +381,8 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
   it('versions each file by the last commit of the branch changing it, whatever the history and the settings of git', async () => {
     const key = path.join(folder, 'signing-key')
     execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key])
-    await fs.writeFile(process.env.GIT_CONFIG_GLOBAL!, `[user]\n\tname = dev\n\temail = dev@example.dev\n\tsigningkey = ${key}\n[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[log]\n\tshowSignature = true\n\tshowRoot = false\n[i18n]\n\tlogOutputEncoding = UTF-16\n`)
+    const signing = gitAtLeast(2, 34) ? `[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[user]\n\tsigningkey = ${key}\n` : ''
+    await fs.writeFile(process.env.GIT_CONFIG_GLOBAL!, `[user]\n\tname = dev\n\temail = dev@example.dev\n${signing}[log]\n\tshowSignature = true\n\tshowRoot = false\n[i18n]\n\tlogOutputEncoding = UTF-16\n`)
     const backend = backendOf('team')
     await backend.upload('@@devtool-commit@@odd', await localFile('a', 'odd'), 'application/yaml')
     await backend.upload('plain.yml', await localFile('b', 'plain'), 'application/yaml')
@@ -516,6 +541,103 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     expect(await backend.list()).toEqual([])
   })
 
+  it.each([
+    { action: 'upload', theirs: 'port: 4000\n', refused: true, remote: 'port: 4000\n', last: 'change' },
+    { action: 'upload', theirs: 'port: 5000\n', refused: false, remote: 'port: 5000\n', last: 'change' },
+    { action: 'upload', theirs: 'other file', refused: false, remote: 'port: 5000\n', last: 'devtool: push api/config.yml' },
+    { action: 'remove', theirs: 'port: 4000\n', refused: true, remote: 'port: 4000\n', last: 'change' },
+    { action: 'remove', theirs: null, refused: false, remote: null, last: 'change' }
+  ])('pushes its $action again only when the push refused left the file as it was, $theirs pushed meanwhile', async ({ action, theirs, refused, remote: expected, last }) => {
+    const backend = backendOf('team')
+    await backend.upload('api/config.yml', await localFile('a', 'port: 3000\n'), 'application/yaml')
+    await moveBranchOnNextPush(await pushFromClone(async clone => {
+      if (theirs === null) {
+        await fs.rm(path.join(clone, 'api', 'config.yml'))
+      } else {
+        await fs.writeFile(path.join(clone, theirs === 'other file' ? 'other.yml' : 'api/config.yml'), theirs)
+      }
+    }, [], 'elsewhere'))
+
+    const pushed = action === 'upload' ? backend.upload('api/config.yml', await localFile('b', 'port: 5000\n'), 'application/yaml') : backend.remove('api/config.yml')
+    if (refused) {
+      await expect(pushed).rejects.toThrow('api/config.yml changed in team meanwhile')
+    } else {
+      await pushed
+    }
+    expect(expected === null ? null : remoteFile('api/config.yml').content.toString()).toBe(expected)
+    expect(remoteLog()[0]).toBe(last)
+  })
+
+  it('keeps the mode of an executable file it pushes again', async () => {
+    await pushFromClone(async clone => fs.writeFile(path.join(clone, 'run.sh'), 'echo one\n', { mode: 0o755 }))
+    const backend = backendOf('team')
+    await backend.upload('run.sh', await localFile('a', 'echo one\n'), 'text/plain')
+    expect(remoteLog()).toEqual(['change'])
+    await backend.upload('run.sh', await localFile('b', 'echo two\n'), 'text/plain')
+    expect(remoteFile('run.sh')).toEqual({ mode: '100755', content: Buffer.from('echo two\n') })
+  })
+
+  it('reads a relative address of a repository from the folder of the configuration', async () => {
+    await backendOf('team', { url: path.basename(remote) }).upload('api/config.yml', await localFile('a', 'port: 3000\n'), 'application/yaml')
+    expect(remoteLog()).toEqual(['devtool: push api/config.yml'])
+    expect(await textOf(await backendOf('team', { url: path.basename(remote) }).download('api/config.yml'))).toBe('port: 3000\n')
+  })
+
+  it('lists its files whatever the diff order file of the developer', async () => {
+    const backend = backendOf('team')
+    await backend.upload('api/config.yml', await localFile('a', 'port: 3000\n'), 'application/yaml')
+    await fs.writeFile(process.env.GIT_CONFIG_GLOBAL!, '[diff]\n\torderFile = missing-order-file\n')
+    expect((await backend.list())!.map(file => file.path)).toEqual(['api/config.yml'])
+  })
+
+  it('stops the local reading of a listing it abandons', async () => {
+    const backend = backendOf('team')
+    await backend.upload('api/config.yml', await localFile('a', 'port: 3000\n'), 'application/yaml')
+    const bin = path.join(folder, 'bin')
+    const logging = path.join(folder, 'logging')
+    await fs.mkdir(bin)
+    await fs.writeFile(path.join(bin, 'git'), `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = log ] && touch "${logging}" && sleep 30; done\nexec "${execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()}" "$@"\n`, { mode: 0o755 })
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`)
+    try {
+      const listing = new AbortController()
+      const listed = backend.list(listing.signal)
+      await vi.waitFor(async () => fs.access(logging), { timeout: 10_000 })
+      const started = Date.now()
+      listing.abort(new Error('abandoned'))
+      await expect(listed).rejects.toThrow()
+      expect(Date.now() - started).toBeLessThan(5000)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  }, 20_000)
+
+  it('leaves out a file whose name is not text rather than reading another file for it', async () => {
+    await backendOf('team').upload('keep.yml', await localFile('a', 'keep'), 'application/yaml')
+    const copy = path.join(folder, 'raw.git')
+    const index = path.join(folder, 'raw-index')
+    const run = (args: string[], input?: Buffer | string): string => execFileSync('git', ['--git-dir', copy, '-c', 'user.name=dev', '-c', 'user.email=dev@example.dev', ...args], { input, encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: index } }).trim()
+    execFileSync('git', ['clone', '-q', '--bare', remote, copy])
+    const raw = run(['hash-object', '-w', '--stdin'], 'raw name')
+    const text = run(['hash-object', '-w', '--stdin'], 'text name')
+    const lookalike = `caf${String.fromCodePoint(0xfffd)}.yml`
+    run(['read-tree', 'main'])
+    run(['update-index', '-z', '--index-info'], Buffer.concat([Buffer.from(`100644 ${raw}\tcaf`), Buffer.from([0xe9]), Buffer.from(`.yml\x00100644 ${text}\t${lookalike}\x00`)]))
+    run(['push', '-q', 'origin', `${run(['commit-tree', run(['write-tree']), '-p', 'main', '-m', 'raw names'])}:refs/heads/main`])
+
+    const backend = backendOf('team')
+    expect((await backend.list())!.map(file => file.path).sort()).toEqual([lookalike, 'keep.yml'])
+    expect(await textOf(await backend.download(lookalike))).toBe('text name')
+  })
+
+  it.skipIf(!gitAtLeast(2, 41))('pushes the first file into an empty repository whose object format is not the default of git', async () => {
+    await fs.rm(remote, { recursive: true })
+    execFileSync('git', ['init', '-q', '--bare', '--object-format=sha256', '--initial-branch=main', remote])
+    const backend = backendOf('team')
+    await backend.upload('api/config.yml', await localFile('a', 'port: 3000\n'), 'application/yaml')
+    expect((await backend.list())!.map(file => file.version.length)).toEqual([64])
+    expect(await textOf(await backendOf('other').download('api/config.yml'))).toBe('port: 3000\n')
+  })
+
   it('removes a file, a missing one counting as removed', async () => {
     const backend = backendOf('team')
     await backend.upload('team files/db dump.gz', await localFile('a', 'dump'), 'application/gzip')
@@ -567,7 +689,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
   })
 
   it('refuses a folder leaving the repository', () => {
-    for (const spelling of ['..', '../outside', 'sub/../../outside']) {
+    for (const spelling of ['..', '../outside', 'sub/../../outside', '/../outside', '/sub/../../outside']) {
       expect(git.readOptions({ url: remote, path: spelling }, { type: 'git', slug: 'team', default: true, encryption: null, groups: { pull: null, push: null } }, 'environment.backends.team')).toEqual({ options: null, problems: [{ setting: 'environment.backends.team.path', message: 'must be a folder inside the repository' }] })
     }
   })
