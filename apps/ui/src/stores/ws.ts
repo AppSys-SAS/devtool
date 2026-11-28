@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import type { EnvironmentKeyChoicePayload, FileEntryPayload, PortConflictAction, SidebarOrderChange } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, PortConflictAction, SidebarOrderChange } from '@appsys-sas/devtool-shared'
 import configStore from './config'
 import filesStore from './files'
 import certificatesStore from './certificates'
@@ -285,19 +285,30 @@ class WsStore {
   }
 
   /**
-   * Asks the server to pull or push environment items.
-   * @param direction Whether the backend copies replace the local ones, or the reverse.
+   * Asks the server to run an action over environment items.
+   * @param action Pull or push the items, restore their local data from their local copies, or remove those copies.
    * @param targets The items, with the tables of the databases and the keys of the YAML files (null for the whole item).
+   * @param revision The configuration the items were chosen on, the server refusing the action once it changed.
    */
-  envRun (direction: 'pull' | 'push', targets: { path: string, tables: string[] | null, keys: EnvironmentKeyChoicePayload[] | null }[]): void {
-    this.send('envRun', { direction, targets })
+  envRun (action: EnvironmentAction, targets: { path: string, tables: string[] | null, keys: EnvironmentKeyChoicePayload[] | null }[], revision: number): void {
+    this.send('envRun', { action, targets, revision })
   }
 
   /**
-   * Asks the server to forget the last finished pull or push.
+   * Asks the server to cancel transfers of a pull or a push in progress.
+   * @param run The run.
+   * @param index The step of the item, null for every step not finished.
    */
-  envDismissRun (): void {
-    this.send('envDismissRun', {})
+  envCancel (run: string, index: number | null): void {
+    this.send('envCancel', { run, index })
+  }
+
+  /**
+   * Asks the server to forget a finished run.
+   * @param run The run.
+   */
+  envDismissRun (run: string): void {
+    this.send('envDismissRun', { run })
   }
 
   /**

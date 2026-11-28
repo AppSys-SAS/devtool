@@ -1,9 +1,9 @@
 import { createReadStream } from 'node:fs'
 import fs from 'node:fs/promises'
-import { pipeline, Readable, Transform, type TransformCallback } from 'node:stream'
+import { pipeline, Readable } from 'node:stream'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { accessToken, type AuthOptions } from '@appsys-sas/devtool-auth'
-import { type BackendSettings, type BackendType, type EnvironmentBackend, readText, type RemoteFile } from './backend.js'
+import { type BackendSettings, type BackendType, byteCounter, type EnvironmentBackend, knownSize, PossiblyStoredError, readText, type RemoteFile, type TransferOptions } from './backend.js'
 
 /** Settings of a CDN serving the devtool files API under `<url>/devtool`. */
 export interface CdnSettings extends BackendSettings {
@@ -25,24 +25,6 @@ export class CdnRequestError extends Error {
 }
 
 /**
- * Builds a stream failing at its end when it did not carry an exact length.
- * @param expected The expected length in bytes, or null to accept any.
- * @returns The transform checking the length.
- */
-function lengthCheck (expected: number | null): Transform {
-  let received = 0
-  return new Transform({
-    transform (chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback): void {
-      received += chunk.length
-      callback(null, chunk)
-    },
-    flush (callback: TransformCallback): void {
-      callback(expected !== null && received !== expected ? new Error(`incomplete download: ${received} of ${expected} bytes`) : null)
-    }
-  })
-}
-
-/**
  * Files of the devtool on a CDN, read and written with the access token of the signed-in developer.
  */
 class CdnBackend implements EnvironmentBackend {
@@ -54,33 +36,37 @@ class CdnBackend implements EnvironmentBackend {
 
   /**
    * Lists the stored files, with their size and their last upload.
+   * @param signal Abandons the request.
    * @returns The files, or null when the CDN cannot list them.
    */
-  async list (): Promise<RemoteFile[] | null> {
-    const response = await this.request('GET', '')
+  async list (signal?: AbortSignal): Promise<RemoteFile[] | null> {
+    const response = await this.request('GET', '', { signal })
     if (response.status === 404) {
       await response.body?.cancel()
       return null
     }
     await this.assertOk(response)
-    const { files } = (await response.json()) as { files: { path: string, size: number, updatedAt: string }[] }
-    return files.map(file => ({ path: file.path, size: file.size, updatedAt: new Date(file.updatedAt), version: new Date(file.updatedAt).toISOString() }))
+    const { files } = (await response.json()) as { files: { path: string, size?: unknown, updatedAt: string }[] }
+    return files.map(file => ({ path: file.path, size: knownSize(file.size), updatedAt: new Date(file.updatedAt), version: new Date(file.updatedAt).toISOString() }))
   }
 
   /**
-   * Opens a file; the stream fails when the file arrives incomplete.
+   * Opens a file; the stream fails when the file arrives incomplete. The size of a compressed answer
+   * is the size of its compressed bytes, so the bytes of such a file are counted without total.
    * @param path The path of the file.
+   * @param options Follows the bytes received, and abandons the request.
    * @returns The content, or null when the file does not exist.
    */
-  async download (path: string): Promise<Readable | null> {
-    const response = await this.request('GET', path)
+  async download (path: string, { onProgress, signal }: TransferOptions = {}): Promise<Readable | null> {
+    const response = await this.request('GET', path, { signal })
     if (response.status === 404) {
       await response.body?.cancel()
       return null
     }
     await this.assertOk(response)
     const length = response.headers.get('content-length')
-    return pipeline(Readable.fromWeb(response.body as WebReadableStream<Uint8Array>), lengthCheck(length === null ? null : Number(length)), () => undefined)
+    const encoded = (response.headers.get('content-encoding') ?? 'identity') !== 'identity'
+    return pipeline(Readable.fromWeb(response.body as WebReadableStream<Uint8Array>), byteCounter(length === null || encoded ? null : knownSize(Number(length)), onProgress), () => undefined)
   }
 
   /**
@@ -88,14 +74,32 @@ class CdnBackend implements EnvironmentBackend {
    * @param path The path of the file on the CDN.
    * @param localFile The local file.
    * @param mediaType The media type served with the file.
+   * @param options Follows the bytes sent, and cancels the request; a cancel once the whole file
+   * was sent tells that the CDN may have stored it.
    */
-  async upload (path: string, localFile: string, mediaType: string): Promise<void> {
+  async upload (path: string, localFile: string, mediaType: string, { onProgress, signal }: TransferOptions = {}): Promise<void> {
     const { size } = await fs.stat(localFile)
-    await this.assertOk(await this.request('PUT', path, {
-      headers: { 'Content-Type': mediaType, 'Content-Length': String(size) },
-      body: Readable.toWeb(createReadStream(localFile)) as ReadableStream<Uint8Array>,
-      duplex: 'half'
-    }))
+    const source = createReadStream(localFile)
+    const counted = pipeline(source, byteCounter(size, onProgress), () => undefined)
+    let sent = false
+    counted.once('end', () => {
+      sent = true
+    })
+    try {
+      await this.assertOk(await this.request('PUT', path, {
+        headers: { 'Content-Type': mediaType, 'Content-Length': String(size) },
+        body: Readable.toWeb(counted, { strategy: { highWaterMark: 0 } }) as ReadableStream<Uint8Array>,
+        duplex: 'half',
+        signal
+      }))
+    } catch (error) {
+      if (signal?.aborted && sent) {
+        throw new PossiblyStoredError('the upload to the CDN was cancelled once the whole file was sent', { cause: error })
+      }
+      throw error
+    } finally {
+      source.destroy()
+    }
   }
 
   /**

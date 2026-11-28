@@ -751,21 +751,32 @@ export interface AuthSessionPayload {
 
 /** Size and last change of a copy of an environment item, the date in ISO format. */
 export interface EnvironmentCopyPayload {
-  size: number
+  /** Its size in bytes, null when its backend does not give it. */
+  size: number | null
   updatedAt: string
+  /** For the copy of a backend, what changes whenever it is written; null for a local copy. */
+  version: string | null
 }
 
 /** An item of the development environment with its local copy and its copy on its backend. */
 export interface EnvironmentItemPayload {
   path: string
   kind: 'file' | 'database' | 'bucket' | 'redis'
+  /** The name of the group the item is listed in. */
+  section: string
   /** The name of the backend storing the item, null when the environment declares none. */
   backend: string | null
   /** Whether the file is encrypted before it reaches its backend. */
   encrypted: boolean
   engine: string | null
   container: string | null
+  /** The database of the container a database item names, null for the default one of its image or another kind of item. */
+  database: string | null
   bucket: string | null
+  /** Whether some tables or key groups of the item can be pulled, or pushed, alone. */
+  parts: { pull: boolean, push: boolean }
+  /** Whether the groups of the developer let them pull and push the item. */
+  allowed: { pull: boolean, push: boolean }
   /** The Redis server and database number, without credentials. */
   redis: string | null
   /** Whether the item is a configuration file whose keys can be pulled or pushed one by one. */
@@ -773,8 +784,11 @@ export interface EnvironmentItemPayload {
   local: EnvironmentCopyPayload | null
   /** The copy of the backend, null when there is none, "unknown" when the backend could not list its files. */
   remote: EnvironmentCopyPayload | null | 'unknown'
-  /** Dates of both copies, in ISO format, when a pull or a push last made them equal. */
-  synced: { localUpdatedAt: string, remoteUpdatedAt: string } | null
+  /**
+   * Dates of both copies, in ISO format, and the version of the copy of the backend, null when it
+   * gives none, when a pull or a push last made them equal.
+   */
+  synced: { localUpdatedAt: string, remoteUpdatedAt: string, remoteVersion: string | null } | null
   /** What the local copy of a PEM file holds, null for any other item. */
   pem: EnvironmentPemPayload | null
 }
@@ -813,11 +827,21 @@ export interface EnvironmentStepPayload {
   target: string
   status: 'pending' | 'running' | 'done' | 'skipped' | 'failed'
   detail: string | null
+  /** The bytes the backend moved and the size of the file, null when it does not know it, while the item is transferred. */
+  progress: { done: number, total: number | null } | null
 }
 
-/** A pull or a push of environment items, running or finished. */
+/**
+ * What a run does to each of its items: pull or push it, restore its local data from its local copy,
+ * or remove that copy.
+ */
+export type EnvironmentAction = 'pull' | 'push' | 'restore' | 'remove'
+
+/** A run over environment items, running or finished. */
 export interface EnvironmentRunPayload {
-  direction: 'pull' | 'push'
+  /** Identifies the run, so that a request about it never reaches another one. */
+  id: string
+  action: EnvironmentAction
   steps: EnvironmentStepPayload[]
   finished: boolean
 }
@@ -842,7 +866,11 @@ export interface EnvironmentPayload {
   items: EnvironmentItemPayload[]
   /** Why the copies of a backend are unknown, by backend, or why the environment could not be read. */
   error: string | null
+  /** Whether the items are being described again, their copies on the backends listed again. */
+  refreshing: boolean
   run: EnvironmentRunPayload | null
+  /** Identifies the environment and sign-in settings the items were described from, changing only when they change. */
+  revision: number
 }
 
 /** A secret the server asks the developer to type, such as the password of encrypted files. */

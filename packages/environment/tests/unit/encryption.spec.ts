@@ -2,10 +2,12 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { Readable } from 'node:stream'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { BackendContext, EnvironmentBackend, RemoteFile } from '../../src/backends/backend.js'
-import { decrypt, encrypt, encrypted, EncryptionSecret, keyFileKey, passwordFileKey, plainLengthOf, readEncryption } from '../../src/backends/encryption.js'
+import { PassThrough, Readable } from 'node:stream'
+import { setImmediate } from 'node:timers/promises'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BackendContext, EnvironmentBackend, RemoteFile, TransferOptions } from '../../src/backends/backend.js'
+import { decrypt, encrypt, encrypted, EncryptionSecret, keyFileKey, passwordFileKey, plainBytesOf, plainLengthOf, readEncryption } from '../../src/backends/encryption.js'
+import { progressRecorder } from './progress-fixtures.js'
 
 const KEY = randomBytes(32)
 
@@ -25,16 +27,21 @@ async function bytesOf (stream: AsyncIterable<Buffer>): Promise<Buffer> {
 }
 
 /**
- * Builds a backend keeping its files in memory.
+ * Builds a backend keeping its files in memory, reporting each transfer whole at once.
  * @returns The backend and its files.
  */
 function memoryBackend (): { backend: EnvironmentBackend, files: Map<string, Buffer> } {
   const files = new Map<string, Buffer>()
   const backend: EnvironmentBackend = {
     list: async (): Promise<RemoteFile[]> => [...files].map(([filePath, content]) => ({ path: filePath, size: content.length, updatedAt: new Date(0), version: String(content.length) })),
-    download: async (filePath: string) => (files.has(filePath) ? Readable.from([files.get(filePath)!]) : null),
-    upload: async (filePath: string, localFile: string) => {
+    download: async (filePath: string, { onProgress }: TransferOptions = {}) => {
+      const content = files.get(filePath)
+      onProgress?.(content?.length ?? 0, content?.length ?? null)
+      return content ? Readable.from([content]) : null
+    },
+    upload: async (filePath: string, localFile: string, _mediaType: string, { onProgress }: TransferOptions = {}) => {
       files.set(filePath, await fs.readFile(localFile))
+      onProgress?.(files.get(filePath)!.length, files.get(filePath)!.length)
     },
     remove: async (filePath: string) => {
       files.delete(filePath)
@@ -127,7 +134,121 @@ describe('encrypted', () => {
     expect((await store.list())?.[0].size).toBe(11)
     expect((await bytesOf((await store.download('api/config.yml'))!)).toString()).toBe('name: acme\n')
     expect(await store.download('absent.yml')).toBeNull()
-    await expect(fs.stat(`${local}.sealed`)).rejects.toThrow()
+    expect(await fs.readdir(folder)).toEqual(['config.yml'])
+  })
+
+  it('reports the progress of the encrypted file its backend moves in bytes of content, as its listing does', async () => {
+    const { backend, files } = memoryBackend()
+    const store = encrypted(backend, new EncryptionSecret({ key: KEY.toString('base64') }, contextOf().context, 'team'))
+    const local = path.join(folder, 'db.gz')
+    await fs.writeFile(local, randomBytes(100_000))
+
+    const sent = progressRecorder()
+    await store.upload('api/db.gz', local, 'application/gzip', { onProgress: sent.onProgress })
+    expect(files.get('api/db.gz')!.length).toBeGreaterThan(100_000)
+    expect(sent.reports).toEqual([[100_000, 100_000]])
+
+    const received = progressRecorder()
+    await bytesOf((await store.download('api/db.gz', { onProgress: received.onProgress }))!)
+    expect(received.reports).toEqual([[100_000, 100_000]])
+    expect((await store.list())?.[0].size).toBe(100_000)
+  })
+
+  it.each([0, 1, 65535, 65536, 65537, 200_000])('counts %i bytes of content in their encrypted file, and none in its header', async length => {
+    const sealed = await bytesOf(encrypt(Readable.from([randomBytes(length)]), keyFileKey(KEY), 'api/db.gz'))
+    expect(plainBytesOf(sealed.length)).toBe(length)
+    expect(plainBytesOf(10)).toBe(0)
+  })
+
+  it('passes the signal of a listing and the options of a transfer to its backend, and how its backend is bounded', async () => {
+    const { backend } = memoryBackend()
+    const list = vi.spyOn(backend, 'list')
+    const download = vi.spyOn(backend, 'download')
+    const store = encrypted(backend, new EncryptionSecret({ key: KEY.toString('base64') }, contextOf().context, 'team'))
+    const cancel = new AbortController()
+
+    await store.list(cancel.signal)
+    await store.download('absent.gz', { signal: cancel.signal })
+    expect(list).toHaveBeenCalledWith(cancel.signal)
+    expect(download).toHaveBeenCalledWith('absent.gz', { signal: cancel.signal })
+    expect(store.boundsItself).toBeUndefined()
+    expect(encrypted({ ...backend, boundsItself: true }, new EncryptionSecret({ key: KEY.toString('base64') }, contextOf().context, 'team')).boundsItself).toBe(true)
+  })
+
+  it('stops encrypting an upload once cancelled, its backend never reached and no file left', async () => {
+    const { backend } = memoryBackend()
+    const upload = vi.spyOn(backend, 'upload')
+    const store = encrypted(backend, new EncryptionSecret({ key: KEY.toString('base64') }, contextOf().context, 'team'))
+    const local = path.join(folder, 'db.gz')
+    await fs.writeFile(local, randomBytes(100_000))
+    const cancel = new AbortController()
+    cancel.abort(new Error('cancelled'))
+
+    await expect(store.upload('api/db.gz', local, 'application/gzip', { signal: cancel.signal })).rejects.toThrow('cancelled')
+    expect(upload).not.toHaveBeenCalled()
+    expect(await fs.readdir(folder)).toEqual(['db.gz'])
+  })
+
+  it('stops an encryption cancelled while it runs, its backend never reached and no file left', async () => {
+    const { backend } = memoryBackend()
+    const upload = vi.spyOn(backend, 'upload')
+    const store = encrypted(backend, new EncryptionSecret({ key: KEY.toString('base64') }, contextOf().context, 'team'))
+    const local = path.join(folder, 'db.gz')
+    await fs.writeFile(local, randomBytes(64 * 1024 * 1024))
+    const cancel = new AbortController()
+    const uploading = store.upload('api/db.gz', local, 'application/gzip', { signal: cancel.signal })
+    await vi.waitFor(async () => {
+      const sealed = (await fs.readdir(folder)).find(name => name.endsWith('.sealed'))
+      expect(sealed && (await fs.stat(path.join(folder, sealed))).size).toBeGreaterThan(0)
+    }, { timeout: 10_000, interval: 5 })
+    cancel.abort(new Error('cancelled'))
+
+    await expect(uploading).rejects.toThrow()
+    expect(upload).not.toHaveBeenCalled()
+    expect(await fs.readdir(folder)).toEqual(['db.gz'])
+  }, 20_000)
+
+  it('closes the stored file when its decrypted content is closed before being read', async () => {
+    const { backend, files } = memoryBackend()
+    const store = encrypted(backend, new EncryptionSecret({ key: KEY.toString('base64') }, contextOf().context, 'team'))
+    const local = path.join(folder, 'db.gz')
+    await fs.writeFile(local, randomBytes(1000))
+    await store.upload('api/db.gz', local, 'application/gzip')
+    const stored = Readable.from([files.get('api/db.gz')!])
+    const plain = await encrypted({ ...backend, download: async () => stored }, new EncryptionSecret({ key: KEY.toString('base64') }, contextOf().context, 'team')).download('api/db.gz')
+
+    plain!.destroy()
+    await setImmediate()
+    expect(stored.destroyed).toBe(true)
+  })
+
+  it('closes the stored file when its decrypted content is closed while waiting for it', async () => {
+    const { backend } = memoryBackend()
+    const stalled = new PassThrough()
+    stalled.write(Buffer.alloc(10))
+    const plain = await encrypted({ ...backend, download: async () => stalled }, new EncryptionSecret({ key: KEY.toString('base64') }, contextOf().context, 'team')).download('api/db.gz')
+    plain!.resume()
+    await setImmediate()
+
+    plain!.destroy()
+    await setImmediate()
+    expect(stalled.destroyed).toBe(true)
+  })
+
+  it('keeps the secret when a download fails for another reason than the secret', async () => {
+    const { backend, files } = memoryBackend()
+    const { context, asked } = contextOf(['correct horse', 'correct horse'])
+    const secret = new EncryptionSecret({ prompt: true }, context, 'team')
+    const local = path.join(folder, 'db.gz')
+    await fs.writeFile(local, randomBytes(1000))
+    await encrypted(backend, secret).upload('api/db.gz', local, 'application/gzip')
+    const failing = new PassThrough()
+    failing.write(files.get('api/db.gz')!.subarray(0, 100))
+    setTimeout(() => failing.destroy(new Error('connection reset')), 50)
+
+    await expect(bytesOf((await encrypted({ ...backend, download: async () => failing }, secret).download('api/db.gz'))!)).rejects.toThrow('connection reset')
+    await bytesOf((await encrypted(backend, secret).download('api/db.gz'))!)
+    expect(asked).toEqual(['team'])
   })
 
   it('encrypts twice when a file and its backend both declare a secret', async () => {

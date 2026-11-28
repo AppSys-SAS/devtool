@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import { createWriteStream } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -16,6 +15,7 @@ import {
   type EnvironmentItem,
   type EnvironmentOptions,
   type EnvironmentSelection,
+  itemStoredAt,
   listTables,
   mediaTypeOf,
   overwritesLocalData,
@@ -23,7 +23,12 @@ import {
   readEnvironmentOptions,
   redisDatabaseName,
   SHARED_CONFIG_PATH,
-  type TransferResult
+  canonicalBackendPath,
+  sharedConfigItem,
+  transfersParts,
+  type TransferDirection,
+  type TransferResult,
+  writeLocalFile
 } from '@appsys-sas/devtool-environment'
 import { CONFIG_FOLDER_VARIABLE, loadMergedConfig, resolveDefaultConfigPaths } from '@appsys-sas/devtool-config'
 import runProxy from '@appsys-sas/devtool-proxy'
@@ -89,7 +94,7 @@ async function openEnvironment (configPaths: string[], bootstrap = true): Promis
   }
 
   try {
-    const result = await environment.pull({ item: { kind: 'file', path: SHARED_CONFIG_PATH, backend: options.defaultBackend, encryption: null, ignore: null }, tables: null })
+    const result = await environment.pull({ item: sharedConfigItem(options)!, tables: null })
     if (!result.done) {
       throw new Error(`${SHARED_CONFIG_PATH} is not on ${options.defaultBackend}`)
     }
@@ -108,19 +113,31 @@ async function closeBackends (backends: Map<string, EnvironmentBackend>): Promis
 }
 
 /**
- * Runs a task on a backend of the environment, then closes the backends.
+ * Runs a task on a file of a backend of the environment, when the groups of the item stored there,
+ * or else of the backend, let the developer transfer in the direction of the task, then closes the
+ * backends. The task receives the path in its canonical form, the one the groups were checked for;
+ * a path differing from the one of an item by its letter case, Unicode form or path spelling only is
+ * refused.
  * @param name The name of the backend, the default one when missing.
- * @param task Uses the backend.
+ * @param filePath The path of the file in the backend.
+ * @param direction Whether the task reads the file, or writes or deletes it.
+ * @param task Uses the backend on the canonical path.
  */
-async function withBackend (name: string | undefined, task: (backend: EnvironmentBackend) => Promise<void>): Promise<void> {
-  const { options, backends } = await openEnvironment(resolveDefaultConfigPaths(), false)
+async function withBackend (name: string | undefined, filePath: string, direction: TransferDirection, task: (backend: EnvironmentBackend, filePath: string) => Promise<void>): Promise<void> {
+  const { options, backends, environment } = await openEnvironment(resolveDefaultConfigPaths(), false)
   try {
     const slug = name ?? options.defaultBackend!
     const backend = backends.get(slug)
-    if (!backend) {
+    const settings = options.backends.find(candidate => candidate.slug === slug)
+    if (!backend || !settings) {
       throw new Error(`no backend named ${slug} in environment.backends (${[...backends.keys()].join(', ')})`)
     }
-    await task(backend)
+    const canonical = canonicalBackendPath(filePath)
+    const refusal = await environment.refusal(itemStoredAt(options.items, slug, canonical) ?? settings, direction)
+    if (refusal !== null) {
+      throw new Error(`${canonical} on ${slug}: ${refusal}`)
+    }
+    await task(backend, canonical)
   } finally {
     await closeBackends(backends)
   }
@@ -146,7 +163,7 @@ async function signIn (options: AuthOptions): Promise<void> {
 function describeItem (item: EnvironmentItem): string {
   switch (item.kind) {
     case 'database':
-      return `${item.path} (${item.engine} database of container ${item.container})`
+      return `${item.path} (${item.engine} database ${item.database === null ? '' : `${item.database} `}of container ${item.container})`
     case 'bucket':
       return `${item.path} (bucket ${item.bucket})`
     case 'redis':
@@ -166,22 +183,43 @@ function targetOf (selection: EnvironmentSelection): string {
 }
 
 /**
- * Asks which items, and which tables of the databases or key groups of the Redis databases, to transfer.
- * @param options The environment.
- * @param verb What is done with them.
+ * Keeps the items the groups of the developer let transfer in a direction, reporting the others as skipped.
+ * @param environment The environment.
+ * @param items The items.
+ * @param direction The direction.
+ * @returns The items that may be transferred.
+ */
+async function transferableItems (environment: Environment, items: EnvironmentItem[], direction: TransferDirection): Promise<EnvironmentItem[]> {
+  const allowed: EnvironmentItem[] = []
+  for (const item of items) {
+    const refusal = await environment.refusal(item, direction)
+    if (refusal === null) {
+      allowed.push(item)
+    } else {
+      logger.warn('CLI', 'Env', `${item.path}: skipped, ${refusal}`)
+    }
+  }
+  return allowed
+}
+
+/**
+ * Asks which items, and which tables of the databases or key groups of the Redis databases when they
+ * can be transferred alone, to transfer.
+ * @param candidates The items to choose from.
+ * @param direction The direction of the transfer.
  * @returns The selections.
  */
-async function chooseSelections (options: EnvironmentOptions, verb: string): Promise<EnvironmentSelection[]> {
+async function chooseSelections (candidates: EnvironmentItem[], direction: TransferDirection): Promise<EnvironmentSelection[]> {
   const items = await checkbox({
-    message: `Items to ${verb}`,
-    choices: options.items.map(item => ({ name: describeItem(item), value: item })),
+    message: `Items to ${direction}`,
+    choices: candidates.map(item => ({ name: describeItem(item), value: item })),
     required: true,
     pageSize: 15
   })
 
   const selections: EnvironmentSelection[] = []
   for (const item of items) {
-    if (item.kind !== 'database' && item.kind !== 'redis') {
+    if ((item.kind !== 'database' && item.kind !== 'redis') || !transfersParts(item, direction)) {
       selections.push({ item, tables: null })
       continue
     }
@@ -253,15 +291,22 @@ async function transfer (selections: EnvironmentSelection[], run: (selection: En
 }
 
 /**
- * Pulls or pushes items of the environment, chosen by targets or interactively.
+ * Pulls or pushes items of the environment, chosen by targets or interactively; without target, the
+ * items the groups of the developer do not let transfer are skipped.
  * @param direction Whether the copies of the backends replace the local ones, or the reverse.
  * @param targets The targets, every item when empty.
  * @param flags Whether to choose interactively and whether local data may be replaced without asking.
  */
-async function syncEnvironment (direction: 'pull' | 'push', targets: string[], flags: { interactive?: boolean, yes?: boolean }): Promise<void> {
+async function syncEnvironment (direction: TransferDirection, targets: string[], flags: { interactive?: boolean, yes?: boolean }): Promise<void> {
   const { options, backends, environment } = await openEnvironment(resolveDefaultConfigPaths())
   try {
-    const selections = flags.interactive ? await chooseSelections(options, direction) : parseTargets(options, targets)
+    let selections: EnvironmentSelection[]
+    if (targets.length > 0 && !flags.interactive) {
+      selections = parseTargets(options, targets)
+    } else {
+      const items = await transferableItems(environment, options.items, direction)
+      selections = flags.interactive && items.length > 0 ? await chooseSelections(items, direction) : items.map(item => ({ item, tables: null }))
+    }
     if (direction === 'push') {
       await transfer(selections, selection => environment.push(selection))
       return
@@ -446,8 +491,8 @@ async function main (): Promise<void> {
     .command('pull <path> [destination]')
     .description('Download a file; `-` as destination writes it to the standard output')
     .option('-b, --backend <name>', 'backend of environment.backends, the default one when omitted')
-    .action(async (filePath: string, destination: string | undefined, flags: { backend?: string }) => {
-      await withBackend(flags.backend, async backend => {
+    .action(async (given: string, destination: string | undefined, flags: { backend?: string }) => {
+      await withBackend(flags.backend, given, 'pull', async (backend, filePath) => {
         const content = await backend.download(filePath)
         if (!content) {
           throw new Error(`no such file: ${filePath}`)
@@ -458,13 +503,7 @@ async function main (): Promise<void> {
         }
 
         const target = path.resolve(destination ?? path.basename(filePath))
-        const partial = `${target}.part`
-        try {
-          await pipeline(content, createWriteStream(partial, { mode: 0o600 }))
-          await fs.rename(partial, target)
-        } finally {
-          await fs.rm(partial, { force: true })
-        }
+        await writeLocalFile(target, content)
         logger.info('CLI', 'Pull', `${filePath} -> ${target}`)
       })
     })
@@ -474,8 +513,8 @@ async function main (): Promise<void> {
     .description('Upload a file, replacing the stored one')
     .option('-b, --backend <name>', 'backend of environment.backends, the default one when omitted')
     .option('-t, --type <mediaType>', 'media type of the file, guessed from its name when omitted')
-    .action(async (filePath: string, localFile: string, flags: { backend?: string, type?: string }) => {
-      await withBackend(flags.backend, async backend => {
+    .action(async (given: string, localFile: string, flags: { backend?: string, type?: string }) => {
+      await withBackend(flags.backend, given, 'push', async (backend, filePath) => {
         await backend.upload(filePath, path.resolve(localFile), flags.type ?? mediaTypeOf(filePath))
         logger.info('CLI', 'Push', `${localFile} -> ${filePath}`)
       })
@@ -485,8 +524,8 @@ async function main (): Promise<void> {
     .command('rm <path>')
     .description('Delete a file')
     .option('-b, --backend <name>', 'backend of environment.backends, the default one when omitted')
-    .action(async (filePath: string, flags: { backend?: string }) => {
-      await withBackend(flags.backend, async backend => {
+    .action(async (given: string, flags: { backend?: string }) => {
+      await withBackend(flags.backend, given, 'push', async (backend, filePath) => {
         await backend.remove(filePath)
         logger.info('CLI', 'Remove', filePath)
       })

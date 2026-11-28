@@ -29,10 +29,10 @@ export function redisKeyGroup (key: Buffer): string {
  * Gives the group of the key of a snapshot record.
  *
  * @param header - The header of a key record.
- * @returns The group, or null when the record holds no key.
+ * @returns The group, or null when the record is not a valid key record.
  */
 export function redisRecordGroup (header: RecordHeader): string | null {
-  return header.type === 'key' && typeof header.key === 'string' ? redisKeyGroup(Buffer.from(header.key, 'base64')) : null
+  return header.type === 'key' && typeof header.key === 'string' && Number.isSafeInteger(header.ttl) && (header.ttl as number) >= 0 ? redisKeyGroup(Buffer.from(header.key, 'base64')) : null
 }
 
 /**
@@ -52,13 +52,26 @@ async function connect (url: string): Promise<Redis> {
  *
  * @param url - The database.
  * @param operation - The operation.
+ * @param signal - Abandons the operation, closing the connection, which fails the command waiting.
  * @returns What the operation returns.
  */
-async function withRedis<T> (url: string, operation: (client: Redis) => Promise<T>): Promise<T> {
+async function withRedis<T> (url: string, operation: (client: Redis) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted()
   const client = await connect(url)
+  /**
+   * Closes the connection once the operation is abandoned.
+   */
+  const abandon = (): void => {
+    client.disconnect()
+  }
+  signal?.addEventListener('abort', abandon, { once: true })
   try {
-    return await operation(client)
+    signal?.throwIfAborted()
+    const result = await operation(client)
+    signal?.throwIfAborted()
+    return result
   } finally {
+    signal?.removeEventListener('abort', abandon)
     await client.quit().catch(() => client.disconnect())
   }
 }
@@ -100,16 +113,17 @@ async function bytesOf (body: AsyncIterable<Buffer>): Promise<Buffer> {
  * Lists the key groups of a Redis database.
  *
  * @param url - The database.
+ * @param signal - Abandons the listing.
  * @returns The groups, sorted.
  */
-export async function listRedisGroups (url: string): Promise<string[]> {
+export async function listRedisGroups (url: string, signal?: AbortSignal): Promise<string[]> {
   return withRedis(url, async client => {
     const groups = new Set<string>()
     for await (const key of keysOf(client)) {
       groups.add(redisKeyGroup(key))
     }
     return [...groups].sort()
-  })
+  }, signal)
 }
 
 /**
@@ -119,9 +133,10 @@ export async function listRedisGroups (url: string): Promise<string[]> {
  * @param url - The database.
  * @param archive - The archive being written.
  * @param groups - The key groups to write, or null for every key.
+ * @param signal - Abandons the snapshot.
  * @returns The number of keys written.
  */
-export async function snapshotRedis (url: string, archive: ArchiveWriter, groups: string[] | null): Promise<number> {
+export async function snapshotRedis (url: string, archive: ArchiveWriter, groups: string[] | null, signal?: AbortSignal): Promise<number> {
   return withRedis(url, async client => {
     let count = 0
     for await (const key of keysOf(client)) {
@@ -137,7 +152,7 @@ export async function snapshotRedis (url: string, archive: ArchiveWriter, groups
       }
     }
     return count
-  })
+  }, signal)
 }
 
 /**
@@ -147,9 +162,9 @@ export async function snapshotRedis (url: string, archive: ArchiveWriter, groups
  * @param url - The database.
  * @param records - The key records of a Redis snapshot.
  * @param groups - The key groups to restore, or null for the whole database.
- * @returns The number of keys restored and their groups.
+ * @returns The number of keys restored.
  */
-export async function restoreRedis (url: string, records: AsyncIterable<ArchiveRecord>, groups: string[] | null): Promise<{ count: number, groups: Set<string> }> {
+export async function restoreRedis (url: string, records: AsyncIterable<ArchiveRecord>, groups: string[] | null): Promise<number> {
   return withRedis(url, async client => {
     if (groups === null) {
       await client.flushdb()
@@ -161,20 +176,18 @@ export async function restoreRedis (url: string, records: AsyncIterable<ArchiveR
       }
     }
 
-    const restored = new Set<string>()
     let count = 0
     for await (const { header, body } of records) {
       const group = redisRecordGroup(header)
-      if (group === null || typeof header.ttl !== 'number') {
+      if (group === null) {
         throw new Error('not a Redis snapshot')
       }
 
       if (groups === null || groups.includes(group)) {
-        await client.restore(Buffer.from(header.key as string, 'base64'), header.ttl, await bytesOf(body), 'REPLACE')
-        restored.add(group)
+        await client.restore(Buffer.from(header.key as string, 'base64'), header.ttl as number, await bytesOf(body), 'REPLACE')
         count += 1
       }
     }
-    return { count, groups: restored }
+    return count
   })
 }

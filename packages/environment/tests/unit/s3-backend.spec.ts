@@ -5,12 +5,18 @@ import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import type { BackendContext, BackendSettings, EnvironmentBackend, RemoteFile } from '../../src/backends/backend.js'
+import { setTimeout as delay } from 'node:timers/promises'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { type BackendContext, type BackendSettings, type EnvironmentBackend, PossiblyStoredError, type RemoteFile } from '../../src/backends/backend.js'
 import { s3 } from '../../src/backends/s3.js'
+import { expectCompleteProgress, openDescriptors, progressContent, progressRecorder } from './progress-fixtures.js'
+
+vi.mock('../../src/backends/backend.js', async original => ({ ...await original<typeof import('../../src/backends/backend.js')>(), BACKEND_IDLE_MS: 1_000 }))
 
 const BUCKET = 'acme-dev'
 const PAGE_SIZE = 2
+const SLOW_CHUNKS = 8
+const SLOW_GAP_MS = 400
 
 interface StoredObject {
   body: Buffer
@@ -21,6 +27,7 @@ interface StoredObject {
 
 const objects = new Map<string, StoredObject>()
 const requests: string[] = []
+const drained: string[] = []
 let server: Server
 let endpoint: string
 let local: string
@@ -71,6 +78,24 @@ async function answer (request: IncomingMessage, response: ServerResponse): Prom
   const [, bucket, ...keyParts] = url.pathname.split('/')
   const key = keyParts.map(decodeURIComponent).join('/')
   requests.push(`${request.method} ${key}`)
+  if (key === 'never/read.gz') {
+    request.pause()
+    return
+  }
+  if (key === 'never/answered.gz' || url.searchParams.get('prefix') === 'never/') {
+    request.on('end', () => drained.push(key))
+    request.resume()
+    return
+  }
+  if (key === 'slow/body.gz') {
+    response.writeHead(200, { 'Content-Length': String(SLOW_CHUNKS), 'ETag': '"slow"' })
+    for (let sent = 0; sent < SLOW_CHUNKS; sent++) {
+      await delay(SLOW_GAP_MS)
+      response.write('x')
+    }
+    response.end()
+    return
+  }
   if (bucket !== BUCKET) {
     response.writeHead(404, { 'Content-Type': 'application/xml' }).end('<Error><Code>NoSuchBucket</Code></Error>')
     return
@@ -161,7 +186,7 @@ async function localFile (name: string, content: string): Promise<string> {
  * @returns The backend.
  */
 function backendOf (section: Record<string, unknown> = {}): EnvironmentBackend {
-  const shared: BackendSettings = { type: 's3', slug: 'archive', default: false, encryption: null }
+  const shared: BackendSettings = { type: 's3', slug: 'archive', default: false, encryption: null, groups: { pull: null, push: null } }
   const { options, problems } = s3.readOptions({
     bucket: BUCKET,
     endpoint,
@@ -193,6 +218,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  server.closeAllConnections()
   await new Promise<void>(resolve => {
     server.close(() => resolve())
   })
@@ -201,6 +227,7 @@ afterAll(async () => {
 beforeEach(async () => {
   objects.clear()
   requests.length = 0
+  drained.length = 0
   local = await fs.mkdtemp(path.join(os.tmpdir(), 'devtool-s3-'))
 })
 
@@ -235,6 +262,135 @@ describe('s3 backend', () => {
     expect((await filesOf(backend))[0].version).not.toBe(before)
     expect(await textOf(await backend.download('api/config.yml'))).toBe('port: 4000\n')
     await backend.close()
+  })
+
+  it('reports the bytes it sends and receives, against the size of the object', async () => {
+    const backend = backendOf()
+    const content = progressContent()
+    const file = path.join(local, 'db.gz')
+    await fs.writeFile(file, content)
+
+    const sent = progressRecorder()
+    await backend.upload('api/db.gz', file, 'application/gzip', { onProgress: sent.onProgress })
+    expect(objects.get('api/db.gz')?.body.equals(content)).toBe(true)
+    expectCompleteProgress(sent.reports, content.length)
+
+    const received = progressRecorder()
+    const stream = await backend.download('api/db.gz', { onProgress: received.onProgress })
+    const chunks: Buffer[] = []
+    for await (const chunk of stream ?? []) {
+      chunks.push(chunk as Buffer)
+    }
+    expect(Buffer.concat(chunks).equals(content)).toBe(true)
+    expectCompleteProgress(received.reports, content.length)
+    await backend.close()
+  })
+
+  it('closes the local file when the service refuses an upload before reading it', async () => {
+    const backend = backendOf({ bucket: 'unknown-bucket' })
+    const file = path.join(local, 'db.gz')
+    await fs.writeFile(file, progressContent())
+    const before = openDescriptors()
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await expect(backend.upload('api/db.gz', file, 'application/gzip')).rejects.toThrow()
+    }
+    await delay(100)
+    expect(openDescriptors() - before).toBeLessThan(3)
+    await backend.close()
+  })
+
+  it('abandons a listing its signal cancels before the service answers', async () => {
+    const backend = backendOf({ prefix: 'never' })
+    const cancel = new AbortController()
+    setTimeout(() => cancel.abort(new Error('cancelled')), 100)
+    await expect(backend.list(cancel.signal)).rejects.toThrow()
+    expect(cancel.signal.aborted).toBe(true)
+    await backend.close()
+  }, 10_000)
+
+  it('abandons a download its signal cancels before the object answers', async () => {
+    const backend = backendOf()
+    const cancel = new AbortController()
+    setTimeout(() => cancel.abort(new Error('cancelled')), 100)
+    await expect(backend.download('never/answered.gz', { signal: cancel.signal })).rejects.toThrow()
+    expect(cancel.signal.aborted).toBe(true)
+    await backend.close()
+  }, 10_000)
+
+  it('abandons an upload its signal cancels once the service read the whole file, telling that it may have stored it', async () => {
+    const backend = backendOf()
+    objects.set('never/answered.gz', { body: Buffer.from('stored'), contentType: 'application/gzip', etag: 'stored', updatedAt: new Date() })
+    const cancel = new AbortController()
+    const upload = backend.upload('never/answered.gz', await localFile('db.gz', 'replacement'), 'application/gzip', { signal: cancel.signal })
+    await vi.waitFor(() => expect(drained).toContain('never/answered.gz'))
+    cancel.abort(new Error('cancelled'))
+    await expect(upload).rejects.toThrow(PossiblyStoredError)
+    expect(objects.get('never/answered.gz')?.body.toString()).toBe('stored')
+    await backend.close()
+  }, 10_000)
+
+  it('abandons an upload its signal cancels while its file is sent, telling nothing was stored', async () => {
+    const backend = backendOf()
+    const file = path.join(local, 'big.gz')
+    await fs.writeFile(file, Buffer.alloc(32 * 1024 * 1024, 7))
+    const cancel = new AbortController()
+    setTimeout(() => cancel.abort(new Error('cancelled')), 300)
+    const error: unknown = await backend.upload('never/read.gz', file, 'application/gzip', { signal: cancel.signal }).catch((failure: unknown) => failure)
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(PossiblyStoredError)
+    await backend.close()
+  }, 10_000)
+
+  it('reads a body that keeps coming for longer than the silence it tolerates', async () => {
+    const backend = backendOf()
+    const started = Date.now()
+    expect(await textOf(await backend.download('slow/body.gz'))).toBe('x'.repeat(SLOW_CHUNKS))
+    expect(Date.now() - started).toBeGreaterThan(2_000)
+    await backend.close()
+  }, 15_000)
+
+  it('fails an upload whose service reads the whole file then never answers, the stored object left as it was', async () => {
+    const backend = backendOf()
+    objects.set('never/answered.gz', { body: Buffer.from('stored'), contentType: 'application/gzip', etag: 'stored', updatedAt: new Date() })
+    const started = Date.now()
+    await expect(backend.upload('never/answered.gz', await localFile('db.gz', 'replacement'), 'application/gzip')).rejects.toThrow()
+    expect(Date.now() - started).toBeLessThan(5_000)
+    expect(objects.get('never/answered.gz')?.body.toString()).toBe('stored')
+    await backend.close()
+  }, 10_000)
+
+  it('fails an upload whose file cannot be read whole rather than waiting for it', async () => {
+    const backend = backendOf()
+    const folder = path.join(local, 'not-a-file')
+    await fs.mkdir(folder)
+    await expect(backend.upload('api/db.gz', folder, 'application/gzip')).rejects.toThrow('EISDIR')
+    expect(objects.has('api/db.gz')).toBe(false)
+    await backend.close()
+  }, 10_000)
+
+  it.each([
+    { spelling: '.', stored: '' },
+    { spelling: './', stored: '' },
+    { spelling: '/', stored: '' },
+    { spelling: 'environment/../', stored: '' },
+    { spelling: './environment', stored: 'environment/' },
+    { spelling: 'environment//', stored: 'environment/' },
+    { spelling: '/environment/./deep/', stored: 'environment/deep/' }
+  ])('stores, lists, reads and deletes its objects under the prefix written $spelling', async ({ spelling, stored }) => {
+    const backend = backendOf({ prefix: spelling })
+    await backend.upload('api/config.yml', await localFile('config.yml', 'port: 3000\n'), 'application/yaml')
+    expect([...objects.keys()]).toEqual([`${stored}api/config.yml`])
+    expect((await filesOf(backend)).map(file => file.path)).toEqual(['api/config.yml'])
+    expect(await textOf(await backend.download('api/config.yml'))).toBe('port: 3000\n')
+    await backend.remove('api/config.yml')
+    expect(objects.size).toBe(0)
+    await backend.close()
+  })
+
+  it('refuses a prefix leaving the bucket', () => {
+    for (const spelling of ['..', '../outside', 'environment/../../outside', '/../outside', '/environment/../../outside']) {
+      expect(s3.readOptions({ bucket: BUCKET, prefix: spelling }, { type: 's3', slug: 'archive', default: false, encryption: null, groups: { pull: null, push: null } }, 'environment.backends.archive').problems).toEqual([{ setting: 'environment.backends.archive.prefix', message: 'must be a folder inside the bucket' }])
+    }
   })
 
   it('stores at the root of the bucket without prefix', async () => {

@@ -593,11 +593,34 @@
       ]
     },
     "backendName": { "type": "string", "description": "Name of a backend of environment.backends; the default backend when omitted." },
+    "transferGroup": {
+      "description": "Groups of the identity provider of the auth section, the developer needing one of them; false lets nobody.",
+      "oneOf": [
+        { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "examples": [["developers"]] },
+        { "const": false }
+      ]
+    },
+    "transferGroups": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Who may pull and who may push; a direction left out lets everyone.",
+      "properties": {
+        "pull": { "$ref": "#/$defs/transferGroup" },
+        "push": { "$ref": "#/$defs/transferGroup" }
+      }
+    },
+    "archiveFormat": {
+      "type": "string",
+      "enum": ["devtool", "native"],
+      "default": "devtool",
+      "description": "devtool: the framed archive of the devtool. native: the archive of the engine's own tools (mongodump --archive --gzip, pg_dump -Fc, gzipped mariadb-dump), or a tar.gz of the objects for a bucket."
+    },
     "backendShared": {
       "type": "object",
       "properties": {
         "default": { "type": "boolean", "default": false, "description": "Items naming no backend, and the shared configuration, use this one; the first backend when none is marked." },
-        "encryption": { "$ref": "#/$defs/encryption" }
+        "encryption": { "$ref": "#/$defs/encryption" },
+        "groups": { "$ref": "#/$defs/transferGroups", "description": "Who may pull and push the items of the backend, unless an item names its own groups." }
       }
     },
     "backend": {
@@ -621,7 +644,7 @@
           "properties": {
             "type": { "const": "s3", "description": "An S3 bucket, on AWS or any S3 compatible service." },
             "bucket": { "type": "string" },
-            "prefix": { "type": "string", "description": "Prefix of the keys of the files." },
+            "prefix": { "type": "string", "description": "Folder of the files in the bucket; its root when omitted, `.` or `/`." },
             "endpoint": { "type": "string", "description": "Address of an S3 compatible service; AWS when omitted." },
             "region": { "type": "string", "default": "us-east-1" },
             "accessKeyId": { "type": "string", "description": "Value blocks are read; the default AWS credentials when omitted." },
@@ -652,23 +675,27 @@
           "required": ["type", "url"],
           "properties": {
             "type": { "const": "git", "description": "A git repository, each push a commit, read and written with the git of the machine." },
-            "url": { "type": "string", "description": "Address of the repository, as git clone takes it." },
+            "url": { "type": "string", "description": "Address of the repository, as git clone takes it; a relative local path is read from the folder of the configuration file." },
             "branch": { "type": "string", "default": "main" },
-            "path": { "type": "string", "description": "Folder of the files in the repository; its root when omitted." }
+            "path": { "type": "string", "description": "Folder of the files in the repository; its root when omitted, `.` or `/`." }
           }
         },
         {
           "type": "object",
           "allOf": [{ "$ref": "#/$defs/backendShared" }],
           "unevaluatedProperties": false,
-          "required": ["type", "list", "download", "upload", "remove"],
+          "required": ["type", "list", "download"],
+          "anyOf": [
+            { "required": ["upload", "remove"] },
+            { "required": ["groups"], "properties": { "groups": { "required": ["push"], "properties": { "push": { "const": false } } } } }
+          ],
           "properties": {
             "type": { "const": "scripts", "description": "Your own commands, for any storage the other backends do not reach." },
             "cwd": { "type": "string", "default": ".", "description": "Folder the commands run in, relative to the configuration folder." },
             "list": { "$ref": "#/$defs/plainArgs", "description": "Prints { \"files\": [ { \"path\", \"size\", \"updatedAt\", \"version\" } ] }." },
             "download": { "$ref": "#/$defs/plainArgs", "description": "Writes %{ADT:PATH} to %{ADT:FILE}; exits 2 when the file does not exist." },
-            "upload": { "$ref": "#/$defs/plainArgs", "description": "Stores %{ADT:FILE} as %{ADT:PATH}." },
-            "remove": { "$ref": "#/$defs/plainArgs", "description": "Deletes %{ADT:PATH}." },
+            "upload": { "$ref": "#/$defs/plainArgs", "description": "Stores %{ADT:FILE} as %{ADT:PATH}; optional when groups.push is false." },
+            "remove": { "$ref": "#/$defs/plainArgs", "description": "Deletes %{ADT:PATH}; optional when groups.push is false." },
             "env": { "$ref": "#/$defs/stringMap", "description": "Environment variables of the commands; value blocks are read." }
           }
         }
@@ -703,6 +730,19 @@
           "items": { "$ref": "#/$defs/encryptionRule" }
         },
         "folder": { "type": "string", "description": "Local mirror of the files of the backends. Default: the parent of the configuration folder." },
+        "sections": {
+          "type": "object",
+          "description": "How the Environment page groups the items.",
+          "additionalProperties": false,
+          "properties": {
+            "by": { "enum": ["folder", "type"], "description": "Groups by the first folder of the item paths, or by type of item (file, database, bucket, redis). Default: folder." },
+            "names": {
+              "type": "object",
+              "description": "The name shown for a folder or a type, in place of the default one.",
+              "additionalProperties": { "type": "string", "pattern": "\\S" }
+            }
+          }
+        },
         "mcp": { "$ref": "#/$defs/mcpRules" },
         "files": {
           "type": "array",
@@ -726,6 +766,7 @@
                     "examples": [["connections.*.lastUsedAt"]]
                   },
                   "pull": { "$ref": "#/$defs/pull" },
+                  "groups": { "$ref": "#/$defs/transferGroups", "description": "Who may pull and push it, replacing the groups of its backend direction by direction, except a direction the backend sets to false." },
                   "mcp": { "$ref": "#/$defs/mcpRules" }
                 }
               }
@@ -742,9 +783,12 @@
               "path": { "type": "string", "description": "Archive of the database in the environment folder." },
               "engine": { "type": "string", "enum": ["postgres", "mariadb", "mongodb"] },
               "container": { "type": "string", "description": "Docker container running the database." },
+              "database": { "type": "string", "pattern": "\\S", "description": "Database of the container; the one the image creates when omitted (POSTGRES_DB, MARIADB_DATABASE, MONGO_INITDB_DATABASE)." },
+              "format": { "$ref": "#/$defs/archiveFormat" },
               "backend": { "$ref": "#/$defs/backendName" },
               "encryption": { "$ref": "#/$defs/encryption" },
               "pull": { "$ref": "#/$defs/pull" },
+              "groups": { "$ref": "#/$defs/transferGroups", "description": "Who may pull and push it, replacing the groups of its backend direction by direction, except a direction the backend sets to false." },
               "mcp": { "$ref": "#/$defs/mcpRules" }
             }
           }
@@ -758,9 +802,11 @@
             "properties": {
               "path": { "type": "string", "description": "Snapshot of the bucket in the environment folder." },
               "bucket": { "type": "string" },
+              "format": { "$ref": "#/$defs/archiveFormat" },
               "backend": { "$ref": "#/$defs/backendName" },
               "encryption": { "$ref": "#/$defs/encryption" },
               "pull": { "$ref": "#/$defs/pull" },
+              "groups": { "$ref": "#/$defs/transferGroups", "description": "Who may pull and push it, replacing the groups of its backend direction by direction, except a direction the backend sets to false." },
               "mcp": { "$ref": "#/$defs/mcpRules" }
             }
           }
@@ -777,6 +823,7 @@
               "backend": { "$ref": "#/$defs/backendName" },
               "encryption": { "$ref": "#/$defs/encryption" },
               "pull": { "$ref": "#/$defs/pull" },
+              "groups": { "$ref": "#/$defs/transferGroups", "description": "Who may pull and push it, replacing the groups of its backend direction by direction, except a direction the backend sets to false." },
               "mcp": { "$ref": "#/$defs/mcpRules" }
             }
           }

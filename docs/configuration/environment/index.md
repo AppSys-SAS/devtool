@@ -134,10 +134,101 @@ credentials found in the environment of that container. Foreign keys are not che
 loaded, so tables can come back in any order.
 
 - `postgres` and `mariadb`: the official images.
-- `mongodb`: its collections are its tables. The database is `MONGO_INITDB_DATABASE`, and the root
-  credentials `MONGO_INITDB_ROOT_USERNAME` and `MONGO_INITDB_ROOT_PASSWORD` are used when set.
+- `mongodb`: its collections are its tables. The root credentials `MONGO_INITDB_ROOT_USERNAME` and
+  `MONGO_INITDB_ROOT_PASSWORD` are used when set.
 
 A pull drops and recreates the database. A push dumps it, then sends the archive.
+
+A pull of a database, a bucket or a Redis database reads the whole archive first, so a truncated or
+corrupted one changes nothing, and replaces the local copy of the archive, and records the item as
+synchronized, only once its data is restored: after a restore that fails, the item still shows behind
+its backend. A pull records an item as synchronized only when the copy of its backend was
+listed before it ran and did not change meanwhile; otherwise its result says so, and the item stays
+behind its backend. One transfer of an item runs at a time, whether from the CLI, the server or an
+agent: another one, or saving the file in the Config tab, is refused until it ends, with
+`<path> is in use` from the same process, or `<path> is in use by another process`. That second message names the lock, a file of
+the `.devtool-locks` folder of the environment folder, which no item may use: remove it should a
+transfer stopped abruptly leave it behind.
+
+### Several databases in one container
+
+The database is the one the image creates (`POSTGRES_DB`, `MARIADB_DATABASE`,
+`MONGO_INITDB_DATABASE`), unless the item names another one with `database`. Several items can then share
+a container:
+
+```yaml [config.yml]
+environment:
+  databases:
+    - { path: shop/catalog.gz, engine: mongodb, container: mongo, database: catalog }
+    - { path: shop/orders.gz, engine: mongodb, container: mongo, database: orders }
+```
+
+Every operation of an item (tables, dump, reset, restore) touches its own database only.
+
+### Native archives
+
+By default the archive is the devtool's own format: the schema, then the rows of each table. With
+`format: native`, it is the archive of the engine's own tools instead, which you can make or read
+without the devtool:
+
+| Engine | Archive | Restored with |
+|---|---|---|
+| `mongodb` | `mongodump --archive --gzip --db <database>` | `mongorestore --archive --gzip --drop` |
+| `postgres` | `pg_dump -Fc <database>` | `pg_restore` |
+| `mariadb` | `mariadb-dump <database>`, gzipped | `mariadb` |
+
+```yaml [config.yml]
+environment:
+  databases:
+    - { path: shop/catalog.archive.gz, engine: mongodb, container: mongo, database: catalog, format: native }
+```
+
+A native archive holds one database, dumped as the table shows: a MongoDB archive of several databases,
+or a MariaDB dump made with `--databases`, is refused. Dumped from a database of another name, a
+MongoDB or PostgreSQL archive is restored into the database of the item.
+
+MongoDB dumps a database that does not exist as an empty archive: a push of a `mongodb` database
+without collection is refused (`the database <name> has no collection`), and so is a pull of an archive
+listing no collection.
+
+The archive is sent whole into the container before anything changes, then restored there by the tool
+of the engine: a pull interrupted while the archive is sent changes nothing. An archive the engine
+refuses, because it is of another engine, truncated or corrupted, leaves the database as it was:
+
+- `postgres` restores the archive into a new database, which takes the place of the database only once
+  wholly restored, keeping its encoding, locale, locale provider and owner. Sequences keep the values of the archive.
+  The privileges the archive grants apply to the roles the server has; those granted to other roles
+  are skipped. Objects belong to `POSTGRES_USER`. Should the former database not be dropped once replaced, the pull succeeds and
+  names it.
+- `mongodb` restores the archive into a temporary database first, then saves the database and
+  restores the archive into it, putting the saved copy back when that restore fails: a restore takes
+  three times the time, and the room of two more copies of the database meanwhile.
+- `mariadb` saves the database first, and puts it back when the server refuses a step of the restore.
+  The dump is loaded in the sandbox mode of the client, without local files: it can neither run
+  commands nor read files of the container. The sandbox mode needs MariaDB 10.5.25, 10.6.18, 10.11.8,
+  11.4.2 or later. The database keeps its character set and collation. A
+  database `mariadb-dump` cannot save, such as one holding a view of a dropped table, is not replaced
+  (`the database could not be saved before its restore`): repair it, or drop it to restore the
+  archive into a new database.
+
+Should a saved database not be put back either, the error names the file of the container keeping
+its dump. The temporary databases a restore creates are named `adt_staging_` or `adt_replaced_`
+followed by 16 random hexadecimal digits; a restore drops no other database than the one it
+replaces, and a pull that cannot drop a temporary database succeeds and names it. A pull replaces the
+data of the database: stop the applications writing to it first, since what they write while the
+pull runs may be lost, even when the database is put back.
+
+A native archive is run by the engine with the rights of its administrator, as when you restore it
+by hand: its statements may reach other databases of the container. Pull native archives only from
+a backend whose pushes you trust, and restrict who may push them with [groups](#who-may-pull-and-push).
+
+The tables you can choose are those holding rows: the partitions of a partitioned `postgres` table,
+not the table itself. A pull of some tables restores only those, every one having to be in the
+archive: their collections replaced for `mongodb`; their rows replaced in one transaction for
+`postgres`, the sequences they own, or that the tables they inherit from or are partitions of own, set
+after their highest value in the same transaction. A native `mariadb` archive is a SQL script,
+restored whole only. A push always dumps the whole database: the tables of a native archive cannot be
+replaced one by one.
 
 ## Buckets and S3
 
@@ -148,8 +239,62 @@ environment:
   s3: { endpoint: "http://localhost:9000", accessKeyId: minioadmin, secretAccessKey: minioadmin }
 ```
 
-A bucket is saved as a snapshot, media types kept, and emptied before a pull restores it. `s3` tells
-where your local S3 server is; `region` defaults to `us-east-1`.
+A bucket is saved as a snapshot, media types kept. A pull stores every object of the snapshot, then
+deletes the objects the bucket held before and the snapshot does not hold; an object the server refuses
+to delete fails the pull, naming it. A key an S3 server could store under another key or refuse,
+starting with `/` or holding an empty, `.` or `..` segment, is refused by a push and by a pull. `s3` tells where your local S3 server is;
+`region` defaults to `us-east-1`.
+
+With `format: native`, the snapshot is a `tar.gz` of the objects, the path of each file in the archive
+being its key, without the `./` the tar command writes before it. A pull reads the whole archive first,
+so a truncated or corrupted one leaves the bucket as it is, then stores every file with the media type
+of its extension; a push writes the objects of the bucket to the archive, each behind `./`, as
+`tar -czf uploads.tar.gz -C <folder> .` does. Folders of the archive are skipped; links, which have no
+object to become, are refused.
+
+```yaml [config.yml]
+environment:
+  buckets:
+    - { path: api/uploads.tar.gz, bucket: uploads, format: native }
+```
+
+::: tip
+On macOS, `tar` adds `._*` files holding extended attributes. Make the archive with
+`COPYFILE_DISABLE=1 tar -czf uploads.tar.gz -C <folder> .` so they do not become objects.
+:::
+
+## Who may pull and push
+
+`groups` lets only some developers pull or push, by the groups the [identity provider](/configuration/auth)
+gives them. It goes on a [backend](/configuration/environment/backends), for all its items, or on an
+item, which replaces the groups of its backend direction by direction. A direction a backend sets to
+`false` stays refused for all its items:
+
+```yaml [config.yml]
+environment:
+  backends:
+    team:
+      type: scripts
+      list: [./dumps.sh, list]
+      download: [./dumps.sh, download, "%{ADT:PATH}", "%{ADT:FILE}"]
+      groups: { pull: [developers], push: false }
+  databases:
+    - { path: shop/orders.gz, engine: mongodb, container: mongo, database: orders, groups: { pull: [admins] } }
+```
+
+- a list of groups: the developer needs one of them, and must be signed in with `devtool login`;
+- `false`: nobody, such as a backend serving archives read-only;
+- left out: everyone.
+
+A refused transfer stops before reaching the backend, from the CLI, the interface or an agent. Reading
+the copy of a backend, to compare the keys of a configuration file for instance, needs the pull groups
+too.
+The Environment page hides Pull or Push when they are refused for the selected items, `devtool env`
+without target skips the refused items, and a scheduled pull reports them as skipped.
+
+Groups are checked by the devtool, from the groups of your session: they keep developers from
+transferring by mistake, they do not replace the access rights of the backend itself. Give a backend
+storing sensitive data credentials that only the right people hold.
 
 ## Redis
 
@@ -197,9 +342,9 @@ devtool env pull api/db.gz:public.user,public.session
 devtool env push -i                       # choose items and tables
 ```
 
-- `devtool env pull [targets...]` replaces the local copies by those of their backends, then restores
-  the databases, buckets and Redis data they hold. It asks before replacing local data, unless you pass
-  `--yes`.
+- `devtool env pull [targets...]` restores the databases, buckets and Redis data from the copies of
+  their backends, then replaces the local copies, and replaces the local configuration files. It asks
+  before replacing local data, unless you pass `--yes`.
 - `devtool env push [targets...]` dumps the local databases, buckets and Redis data, then sends the local
   copies to their backends. You need write rights on them.
 - A target is a path, tables of a database (`api/db.gz:public.user,public.session`) or key groups of a
@@ -208,7 +353,66 @@ devtool env push -i                       # choose items and tables
 - `-i` chooses items, tables and key groups interactively.
 
 The Environment page shows the same actions, with the state of each item, its backend and whether it is
-encrypted. `devtool server` never
+encrypted. **Refresh** lists the copies of the backends again; a backend that fails, or does not answer
+within a minute, is named with the reason above the items, whose local copies stay shown. A checkbox
+on each group, and one next to the number of items selected, selects all its items at once. While a pull or a push runs, each item shows the bytes its backend moved and the speed, with the
+size of the file and the percentage when it is known; for an encrypted file, the bytes of its content:
+
+| Backend | Progress |
+|---|---|
+| `cdn`, `s3`, `sftp` | bytes sent and received, against the size of the file |
+| `git` | bytes `git push` reports as written, compressed, so a file git compresses well moves fast to its end; on pull, the file is fetched while the backend lists its files, so only the copy out of the local copy of the repository is counted |
+| `scripts` | on pull, the size of `%{ADT:FILE}` while the command writes it, against the size the `list` command gave; on push, the `progress: <bytes>` lines of the command, see [Scripts](/configuration/environment/scripts#progress) |
+
+When the size of a file is not known, the page shows the bytes received and the speed with a moving bar.
+
+A pull can be cancelled while its file moves, a push until it ends, its dump included, item by item
+or whole. A pulled archive goes to a temporary file next to the local copy, so a cancelled item keeps
+its local data, its local copy and its synchronization record; once an archive is complete, its
+restore always runs to its end. A pushed dump replaces the local copy only once stored, and every
+backend replaces its copy only once the whole file is stored, so a failed or cancelled push leaves
+both copies as they were, except when the backend may already have the file: once the whole file
+was sent to a CDN backend, or handed to the HTTP client of an S3 backend (at once for a small file),
+while git exchanges with its remote, or once the `upload` command of a scripts backend started.
+Such a cancel says that the backend may have stored it all the same, and the refresh that follows
+shows whether it did. An SFTP upload is cancelled only while its file is written or between the
+renames that put it in place, so it never replaces the stored file; when its connection drops while
+the server renames, the push fails saying the stored file may have been replaced.
+
+A transfer also stops when its backend shows no activity for a minute: a listing that does not
+answer, a download that sends nothing, an upload that, once it reported some progress, reports none
+before it sent the whole file. A transfer that keeps moving data is never stopped, however long it
+takes. Once the whole file is sent, the backend's own connection bounds the wait for its answer: S3
+and SFTP give up after a minute of silence and the CDN after five minutes. A git backend is bounded by
+git itself: an exchange that moves no data for a minute fails, its SSH connection must open and its
+server keep answering within a minute (unless you set your own SSH command), and what git or SSH asks
+you, such as approving a key or signing a commit, is never timed; cancel it to stop it.
+The time the developer takes to type a password or to approve the reading of a secret is not counted;
+what a backend reads before its first transfer must be given within five minutes, what it reads when
+a transfer starts, such as the secrets of the `upload` command of a scripts backend, waits until you
+give it or cancel the transfer. A failed or interrupted transfer
+reports why; once the file is stored or restored, what fails afterwards, such as recording the item
+as synchronized, is told without failing the transfer.
+
+For databases, buckets and Redis databases, the page also offers:
+
+- **Restore**: restores the local data from the local copy, without reaching the backend, the whole
+  item or some of its tables or key groups.
+- **Remove local copy**: deletes the local copy, whose data stays restored, to free the disk. The
+  item stays up to date until the copy of its backend changes; a pull downloads a copy again.
+
+The page groups the items by the first segment of their path: their first folder, or their file name
+for an item at the root of the environment. `sections` groups them by type instead,
+and renames groups:
+
+```yaml
+environment:
+  sections:
+    by: type                                  # folder (default) or type
+    names: { database: Databases of the team } # a folder, or file, database, bucket, redis
+```
+
+`devtool server` never
 downloads anything on its own: pulls are manual, or scheduled with `pull`. When the devtool configuration
 itself is missing, the Environment page offers to pull it.
 
@@ -238,6 +442,7 @@ To read or change a single file of a backend, outside the items, use
 | `backends` | map | none | Where the files are stored, by name. See [Backends](/configuration/environment/backends). |
 | `encryption` | list | none | Encryption rules by path pattern. See [Encryption](/configuration/environment/encryption). |
 | `folder` | string | parent of the configuration folder | Local mirror of the files of the backends, relative to the configuration folder. |
+| `sections` | map | `{ by: folder }` | How the Environment page groups the items: `by` is `folder` (first folder of the path) or `type`; `names` maps a folder, or `file`, `database`, `bucket`, `redis`, to the name shown. |
 | `files` | list | none | Files synchronized and shown in Configs. |
 | `databases` | list | none | Databases saved as archives. |
 | `buckets` | list | none | S3 buckets saved as snapshots. |
@@ -259,6 +464,7 @@ A path, or:
 | `encryption` | map | `environment.encryption` | `{ key }`, `{ password }` or `{ prompt: true }`. |
 | `ignore` | list | none | [Keys](#ignored-keys) left out of the synchronization, each copy keeping its values. |
 | `pull` | map | none | Scheduled pull. |
+| `groups` | map | the groups of its backend | [Who may pull and push](#who-may-pull-and-push) it. |
 | `mcp` | rules | `environment.mcp` | Agent permissions; `keys` allowed. |
 
 ### environment.databases[]
@@ -268,9 +474,12 @@ A path, or:
 | `path` | string | required | Archive in the environment folder. |
 | `engine` | `postgres`, `mariadb`, `mongodb` | required | Database engine. |
 | `container` | string | required | Docker container running it. |
+| `database` | string | the database of the image | [Database of the container](#several-databases-in-one-container). |
+| `format` | `devtool`, `native` | `devtool` | [Archive format](#native-archives). |
 | `backend` | string | the default backend | Name of the backend storing it. |
 | `encryption` | map | `environment.encryption` | `{ key }`, `{ password }` or `{ prompt: true }`. |
 | `pull` | map | none | Scheduled pull. |
+| `groups` | map | the groups of its backend | [Who may pull and push](#who-may-pull-and-push) it. |
 | `mcp` | rules | `environment.mcp` | Agent permissions. |
 
 ### environment.buckets[]
@@ -279,9 +488,11 @@ A path, or:
 |---|---|---|---|
 | `path` | string | required | Snapshot in the environment folder. |
 | `bucket` | string | required | Name of the bucket. |
+| `format` | `devtool`, `native` | `devtool` | `native`: a `tar.gz` of the objects. |
 | `backend` | string | the default backend | Name of the backend storing it. |
 | `encryption` | map | `environment.encryption` | `{ key }`, `{ password }` or `{ prompt: true }`. |
 | `pull` | map | none | Scheduled pull. |
+| `groups` | map | the groups of its backend | [Who may pull and push](#who-may-pull-and-push) it. |
 | `mcp` | rules | `environment.mcp` | Agent permissions. |
 
 ### environment.redis[]
@@ -293,7 +504,15 @@ A path, or:
 | `backend` | string | the default backend | Name of the backend storing it. |
 | `encryption` | map | `environment.encryption` | `{ key }`, `{ password }` or `{ prompt: true }`. |
 | `pull` | map | none | Scheduled pull. |
+| `groups` | map | the groups of its backend | [Who may pull and push](#who-may-pull-and-push) it. |
 | `mcp` | rules | `environment.mcp` | Agent permissions. |
+
+### groups
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `pull` | list of groups, or `false` | everyone | Groups allowed to pull, the developer needing one of them; `false` for nobody. |
+| `push` | list of groups, or `false` | everyone | Groups allowed to push, the developer needing one of them; `false` for nobody. |
 
 ### environment.s3
 
@@ -327,3 +546,21 @@ Environment page shows the error and `devtool env` stops.
   ...`: see [Encryption](/configuration/environment/encryption#warnings-and-errors).
 - `invalid ignore of <path> in the environment: must be a list of key paths, such as
   connections.*.lastUsedAt`, `... needs a YAML, JSON, TOML, XML or .env file`: see [Ignored keys](#ignored-keys).
+- `invalid format of <path> in the environment: must be devtool or native`
+- `invalid sections in the environment: ...`: `sections` takes only `by` and `names`; `by` is `folder`
+  or `type`, and `names` maps texts to texts that are not blank.
+- `invalid path of <path> in the environment: write it <canonical path>`: a path without `./`, leading
+  `/` or `..` segments; `<path> is declared twice in the environment`: each item has its own path;
+  `<path> and <path> differ only by letter case, Unicode form or path spelling`: a backend or a disk
+  ignoring letter case, or taking `\` for `/`, would store them as one file (`api\.\config.yml` and
+  `api/config.yml`, for instance).
+- `invalid groups of <path> in the environment: ...`: `pull` and `push` take a non-empty list of groups,
+  or `false`.
+
+When a transfer is refused, the item reports why:
+
+- `<direction> is disabled`;
+- `<direction> needs one of the groups <groups>`, followed by `sign in with devtool login` when nobody
+  is signed in;
+- `... is a native archive: push the whole database`, for a push of some tables of a native archive;
+- `... is a native mariadb archive: pull the whole database`, for a pull of some of its tables.

@@ -1,12 +1,13 @@
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { type EnvironmentItem, type EnvironmentOptions, overwritesLocalData, parseTargets, readEnvironmentOptions, SHARED_CONFIG_PATH } from '../../src/environment.js'
+import { canonicalBackendPath, type EnvironmentItem, type EnvironmentOptions, itemStoredAt, overwritesLocalData, parseTargets, readEnvironmentOptions, sectionOf, SHARED_CONFIG_PATH, transfersParts } from '../../src/environment.js'
 
-const fileItem: EnvironmentItem = { kind: 'file', path: 'api/config.yml', backend: null, encryption: null, ignore: null }
-const databaseItem: EnvironmentItem = { kind: 'database', path: 'api/db.gz', backend: null, encryption: null, engine: 'postgres', container: 'postgres' }
-const bucketItem: EnvironmentItem = { kind: 'bucket', path: 'api/s3.gz', backend: null, encryption: null, bucket: 'uploads-dev' }
-const redisItem: EnvironmentItem = { kind: 'redis', path: 'api/redis.gz', backend: null, encryption: null, url: 'redis://localhost:6379/0' }
+const open = { groups: { pull: null, push: null } }
+const fileItem: EnvironmentItem = { kind: 'file', path: 'api/config.yml', backend: null, encryption: null, ...open, ignore: null }
+const databaseItem: EnvironmentItem = { kind: 'database', path: 'api/db.gz', backend: null, encryption: null, ...open, engine: 'postgres', container: 'postgres', database: null, format: 'devtool' }
+const bucketItem: EnvironmentItem = { kind: 'bucket', path: 'api/s3.gz', backend: null, encryption: null, ...open, bucket: 'uploads-dev', format: 'devtool' }
+const redisItem: EnvironmentItem = { kind: 'redis', path: 'api/redis.gz', backend: null, encryption: null, ...open, url: 'redis://localhost:6379/0' }
 
 /**
  * Builds an environment made of the given items.
@@ -15,7 +16,7 @@ const redisItem: EnvironmentItem = { kind: 'redis', path: 'api/redis.gz', backen
  * @returns The environment, with no backend, configuration file, auto pull nor S3 server.
  */
 function environmentOf (items: EnvironmentItem[]): EnvironmentOptions {
-  return { folder: '/example/env', backends: [], defaultBackend: null, items, configFiles: [], autoPulls: [], s3: null }
+  return { folder: '/example/env', backends: [], defaultBackend: null, items, configFiles: [], autoPulls: [], sections: { by: 'folder', names: new Map() }, s3: null }
 }
 
 /**
@@ -67,6 +68,7 @@ describe('readEnvironmentOptions', () => {
         items: [],
         configFiles: [],
         autoPulls: [],
+        sections: { by: 'folder', names: new Map() },
         s3: null
       })
     })
@@ -82,11 +84,11 @@ describe('readEnvironmentOptions', () => {
         backends: [],
         defaultBackend: null,
         items: [
-          { kind: 'file', path: 'devtool/config.yml', backend: null, encryption: null, ignore: null },
-          { kind: 'file', path: 'api/config.yml', backend: null, encryption: null, ignore: null },
-          { kind: 'file', path: 'devtool/docker-compose.yml', backend: null, encryption: null, ignore: null },
-          { kind: 'database', path: 'api/db.gz', backend: null, encryption: null, engine: 'postgres', container: 'postgres' },
-          { kind: 'bucket', path: 'api/s3.gz', backend: null, encryption: null, bucket: 'uploads-dev' }
+          { ...fileItem, path: 'devtool/config.yml' },
+          fileItem,
+          { ...fileItem, path: 'devtool/docker-compose.yml' },
+          databaseItem,
+          bucketItem
         ],
         configFiles: [
           { path: 'devtool/config.yml', display: true, local: true },
@@ -94,6 +96,7 @@ describe('readEnvironmentOptions', () => {
           { path: 'devtool/docker-compose.yml', display: true, local: false }
         ],
         autoPulls: [],
+        sections: { by: 'folder', names: new Map() },
         s3: { endpoint: 'http://localhost:9000', accessKeyId: 'minioadmin', secretAccessKey: 'minioadmin', region: 'us-east-1' }
       })
     })
@@ -107,6 +110,43 @@ describe('readEnvironmentOptions', () => {
       })
 
       expect(options.items.map(item => item.kind)).toEqual(['file', 'database', 'bucket', 'redis'])
+    })
+  })
+
+  describe('sections', () => {
+    /**
+     * Names the group of each item of a section declaring some items of every kind.
+     *
+     * @param sections - The raw `sections` setting.
+     * @returns The group of each item, in their order.
+     */
+    function groupsOf (sections: unknown): string[] {
+      const options = read({
+        sections,
+        files: ['.team/api/config.yml', 'readme.md', 'constructor/config.yml'],
+        databases: [{ path: '.team/api/db.gz', engine: 'postgres', container: 'postgres' }],
+        redis: [{ path: 'cache/redis.gz', url: 'redis://localhost:6379/0' }]
+      })
+      return options.items.map(item => sectionOf(options.sections, item))
+    }
+
+    it('groups by the first folder of the item paths unless renamed, names of the prototype of an object left out', () => {
+      expect(groupsOf({ names: { '.team': 'Team' } })).toEqual(['Team', 'readme.md', 'constructor', 'Team', 'cache'])
+      expect(groupsOf(undefined)).toEqual(['.team', 'readme.md', 'constructor', '.team', 'cache'])
+    })
+
+    it('groups by kind of item, with default names unless renamed', () => {
+      expect(groupsOf({ by: 'type', names: { database: 'Bases' } })).toEqual(['Files', 'Files', 'Files', 'Bases', 'Redis databases'])
+    })
+
+    it('refuses an unknown grouping and names that are not texts', () => {
+      expect(() => read({ sections: { by: 'kind' } })).toThrow('invalid sections in the environment: {"by":"kind"}, only by and names are read, by must be folder or type')
+      expect(() => read({ sections: { names: { api: '' } } })).toThrow('invalid sections in the environment')
+      expect(() => read({ sections: { names: { api: 42 } } })).toThrow('invalid sections in the environment')
+      expect(() => read({ sections: { names: ['api'] } })).toThrow('invalid sections in the environment')
+      expect(() => read({ sections: { names: null } })).toThrow('invalid sections in the environment')
+      expect(() => read({ sections: 'type' })).toThrow('invalid sections in the environment')
+      expect(() => read({ sections: { by: 'folder', nmes: {} } })).toThrow('invalid sections in the environment')
     })
   })
 
@@ -334,8 +374,30 @@ describe('readEnvironmentOptions', () => {
   describe('databases', () => {
     it.each(['postgres', 'mariadb', 'mongodb'])('reads a %s database', engine => {
       expect(read({ databases: [{ path: 'api/db.gz', engine, container: 'db' }] }).items).toEqual([
-        { kind: 'database', path: 'api/db.gz', backend: null, encryption: null, engine, container: 'db' }
+        { ...databaseItem, engine, container: 'db' }
       ])
+    })
+
+    it('reads the database of the container and the archive format', () => {
+      expect(read({ databases: [{ path: 'api/db.gz', engine: 'mongodb', container: 'mongo', database: 'catalog', format: 'native' }] }).items).toEqual([
+        { ...databaseItem, engine: 'mongodb', container: 'mongo', database: 'catalog', format: 'native' }
+      ])
+    })
+
+    it('lets several items name databases of one container', () => {
+      const options = read({
+        databases: [
+          { path: 'api/catalog.gz', engine: 'mongodb', container: 'mongo', database: 'catalog' },
+          { path: 'api/orders.gz', engine: 'mongodb', container: 'mongo', database: 'orders' }
+        ]
+      })
+      expect(options.items.map(item => item.kind === 'database' && [item.container, item.database])).toEqual([['mongo', 'catalog'], ['mongo', 'orders']])
+    })
+
+    it('rejects a blank or non-string database, and an unknown format', () => {
+      expect(() => readEnvironmentOptions({ databases: [{ path: 'api/db.gz', engine: 'postgres', container: 'db', database: ' ' }] })).toThrow('invalid database in the environment')
+      expect(() => readEnvironmentOptions({ databases: [{ path: 'api/db.gz', engine: 'postgres', container: 'db', database: 3 }] })).toThrow('invalid database in the environment')
+      expect(() => readEnvironmentOptions({ databases: [{ path: 'api/db.gz', engine: 'postgres', container: 'db', format: 'sql' }] })).toThrow('invalid format of api/db.gz in the environment: must be devtool or native')
     })
 
     it('leaves databases out of the configuration files', () => {
@@ -373,6 +435,11 @@ describe('readEnvironmentOptions', () => {
 
       expect(options.items).toEqual([bucketItem])
       expect(options.configFiles).toEqual([])
+    })
+
+    it('reads the archive format of a bucket', () => {
+      expect(read({ buckets: [{ path: 'api/s3.tar.gz', bucket: 'uploads-dev', format: 'native' }] }).items).toEqual([{ ...bucketItem, path: 'api/s3.tar.gz', format: 'native' }])
+      expect(() => readEnvironmentOptions({ buckets: [{ path: 'api/s3.gz', bucket: 'uploads-dev', format: 'zip' }] })).toThrow('invalid format of api/s3.gz')
     })
 
     it('rejects a bucket without a string path or bucket name', () => {
@@ -473,6 +540,75 @@ describe('readEnvironmentOptions', () => {
     })
   })
 
+  describe('paths', () => {
+    it('refuses an item path that is not in its canonical form, so its groups cannot be bypassed through an alias', () => {
+      expect(() => readEnvironmentOptions({ files: [{ path: 'api/./config.yml', groups: { pull: ['admins'] } }] })).toThrow('invalid path of api/./config.yml in the environment: write it api/config.yml')
+      expect(() => readEnvironmentOptions({ databases: [{ path: '/api/db.gz', engine: 'postgres', container: 'db' }] })).toThrow('write it api/db.gz')
+      expect(() => readEnvironmentOptions({ files: ['../secrets.yml'] })).toThrow('is not a path inside the backend')
+      for (const outside of ['x\\..', '..\\x', '‥/x']) {
+        expect(() => readEnvironmentOptions({ files: [outside] }), outside).toThrow(`${outside} is not a path inside the backend`)
+      }
+    })
+
+    it('refuses an item path inside the folder holding the locks of the transfers, whatever its spelling', () => {
+      for (const reserved of ['.devtool-locks', '.DEVTOOL-LOCKS', '.devtool-locks/x.lock', '.DEVTOOL-LOCKS/x.lock', '.devtool-locks\\x.lock']) {
+        expect(() => readEnvironmentOptions({ files: [reserved] }), reserved).toThrow(`invalid path of ${reserved} in the environment: .devtool-locks holds the locks of the transfers`)
+      }
+    })
+
+    it('refuses an item path named like a temporary file of a transfer, or inside a folder named so', () => {
+      for (const temporary of ['api/config.yml.0b5c2f0e-3d1a-4f6b-9c2d-1e2f3a4b5c6d.part', 'api/config.yml.0b5c2f0e-3d1a-4f6b-9c2d-1e2f3a4b5c6d.part/inner.yml']) {
+        expect(() => readEnvironmentOptions({ files: [temporary] }), temporary).toThrow(`invalid path of ${temporary} in the environment: its name is the one of a temporary file of a transfer`)
+      }
+    })
+
+    it('refuses an item path declared twice', () => {
+      expect(() => readEnvironmentOptions({ files: ['api/config.yml'], buckets: [{ path: 'api/config.yml', bucket: 'b' }] })).toThrow('api/config.yml is declared twice in the environment')
+    })
+
+    it('refuses item paths differing only by letter case, Unicode form or path spelling, which one store may hold as one file', () => {
+      expect(() => readEnvironmentOptions({ files: ['api/config.yml', 'API/config.yml'] })).toThrow(
+        'API/config.yml and api/config.yml differ only by letter case, Unicode form or path spelling, which a backend or a disk may store as one file: declare one of them'
+      )
+      expect(() => readEnvironmentOptions({ files: ['api/café.yml'.normalize('NFC'), 'api/café.yml'.normalize('NFD')] })).toThrow('differ only by letter case, Unicode form or path spelling')
+      for (const alias of ['api\\config.yml', 'api\\.\\config.yml', 'api\\other\\..\\config.yml']) {
+        expect(() => readEnvironmentOptions({ files: ['api/config.yml', alias] }), alias).toThrow('differ only by letter case, Unicode form or path spelling')
+      }
+    })
+  })
+
+  describe('groups', () => {
+    const backends = {
+      team: { type: 'cdn', url: 'https://files.example.dev/', groups: { pull: ['developers'], push: false } },
+      nas: { type: 'sftp', host: 'nas.example.dev', username: 'dev' }
+    }
+
+    it('reads the groups of a backend, everyone being let in a direction it leaves out', () => {
+      const options = read({ backends })
+      expect(options.backends.map(backend => backend.groups)).toEqual([{ pull: ['developers'], push: false }, { pull: null, push: null }])
+    })
+
+    it('gives each item the groups of its backend, its own groups replacing them except where the backend refuses everyone', () => {
+      const options = read({
+        backends,
+        files: ['api/config.yml', { path: 'api/keys.yml', groups: { pull: ['admins'], push: ['admins'] } }],
+        databases: [{ path: 'api/db.gz', engine: 'postgres', container: 'postgres', backend: 'nas', groups: { pull: false } }]
+      })
+      expect(options.items.map(item => [item.path, item.groups])).toEqual([
+        ['api/config.yml', { pull: ['developers'], push: false }],
+        ['api/keys.yml', { pull: ['admins'], push: false }],
+        ['api/db.gz', { pull: false, push: null }]
+      ])
+    })
+
+    it('rejects groups that are not a non-empty list or false', () => {
+      expect(() => readEnvironmentOptions({ backends: { team: { ...backends.team, groups: { push: [] } } } })).toThrow('environment.backends.team.groups push must be a non-empty list of groups, or false')
+      expect(() => readEnvironmentOptions({ backends: { team: { ...backends.team, groups: { write: false } } } })).toThrow('write is unknown: only pull and push')
+      expect(() => readEnvironmentOptions({ files: [{ path: 'api/config.yml', groups: ['admins'] }] })).toThrow('invalid groups of api/config.yml in the environment: must be a map of pull and push groups')
+      expect(() => readEnvironmentOptions({ files: [{ path: 'api/config.yml', groups: { pull: true } }] })).toThrow('invalid groups of api/config.yml in the environment: pull must be')
+    })
+  })
+
   describe('encryption', () => {
     const rules = [{ paths: ['secrets/**', '**/*.env'], password: '{{ op://dev/env/password }}' }, { paths: ['api/*'], prompt: true }]
 
@@ -495,6 +631,61 @@ describe('readEnvironmentOptions', () => {
       expect(() => readEnvironmentOptions({ encryption: [{ paths: ['*'] }] })).toThrow('environment.encryption[0] needs paths and must be')
       expect(() => readEnvironmentOptions({ files: [{ path: 'api/config.yml', encryption: { prompt: 'yes' } }] })).toThrow('invalid encryption of api/config.yml')
     })
+  })
+})
+
+describe('canonicalBackendPath', () => {
+  it('gives every spelling of a path the form items are declared with', () => {
+    for (const spelling of ['shop/orders.gz', './shop/orders.gz', '/shop/orders.gz', 'shop//orders.gz', 'shop/./orders.gz', 'tmp/../shop/orders.gz']) {
+      expect(canonicalBackendPath(spelling)).toBe('shop/orders.gz')
+    }
+  })
+
+  it('refuses a path outside the backend or naming its root', () => {
+    for (const spelling of ['', '.', './', '/', 'shop/../', '/shop/..', '..', '../shop/orders.gz', 'shop/../../orders.gz', '/../shop/orders.gz', '/shop/../../orders.gz', './../orders.gz']) {
+      expect(() => canonicalBackendPath(spelling)).toThrow('is not a path inside the backend')
+    }
+  })
+})
+
+describe('itemStoredAt', () => {
+  const items = [{ ...databaseItem, backend: 'team' }, { ...fileItem, backend: 'archive' }]
+
+  it('finds the item a backend stores at a path, and none at another path or on another backend', () => {
+    expect(itemStoredAt(items, 'team', 'api/db.gz')).toBe(items[0])
+    expect(itemStoredAt(items, 'team', 'api/other.gz')).toBeNull()
+    expect(itemStoredAt(items, 'team', 'api/config.yml')).toBeNull()
+  })
+
+  it('refuses a path naming an item in another letter case, Unicode form or path spelling, which a backend may store as the same file', () => {
+    expect(() => itemStoredAt(items, 'team', 'API/db.gz')).toThrow('API/db.gz names the item api/db.gz in another letter case, Unicode form or path spelling: write its path exactly')
+    const aliases: [string, string][] = [
+      ['api/café.gz'.normalize('NFC'), 'api/café.gz'.normalize('NFD')],
+      ['api/config.yml', 'api\\config.yml'],
+      ['api/config.yml', 'api\\.\\config.yml'],
+      ['api/config.yml', 'api\\\\config.yml'],
+      ['api/config.yml', 'api\\other\\..\\config.yml'],
+      ['api/config.yml', '.\\API\\config.yml'],
+      ['api/nested/config.yml', 'api\\nested/config.yml'],
+      ['api/straße.gz', 'api/strasse.gz'],
+      ['api/ſecret.gz', 'api/secret.gz'],
+      ['api/οδος.gz', 'api/οδοσ.gz'],
+      ['api/ﬁle.gz', 'api/file.gz']
+    ]
+    for (const [declared, written] of aliases) {
+      expect(() => itemStoredAt([{ ...databaseItem, backend: 'team', path: declared }], 'team', written), written).toThrow('write its path exactly')
+    }
+    expect(itemStoredAt([...items, { ...databaseItem, backend: 'team', path: 'API/db.gz' }], 'team', 'API/db.gz')?.path).toBe('API/db.gz')
+  })
+})
+
+describe('transfersParts', () => {
+  it('lets some tables or key groups be chosen except in a native archive pushed or a native mariadb archive', () => {
+    const native = { ...databaseItem, format: 'native' as const }
+    expect([transfersParts(databaseItem, 'pull'), transfersParts(databaseItem, 'push')]).toEqual([true, true])
+    expect([transfersParts(native, 'pull'), transfersParts(native, 'push')]).toEqual([true, false])
+    expect([transfersParts({ ...native, engine: 'mariadb' }, 'pull'), transfersParts({ ...native, engine: 'mariadb' }, 'push')]).toEqual([false, false])
+    expect([transfersParts(redisItem, 'pull'), transfersParts(fileItem, 'pull'), transfersParts(bucketItem, 'pull')]).toEqual([true, false, false])
   })
 })
 

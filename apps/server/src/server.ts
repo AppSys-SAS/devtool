@@ -359,14 +359,20 @@ export class DevtoolServer implements McpServerHost {
     }
 
     if (message.type === 'envRun') {
-      this.environment.run(message.data.direction, message.data.targets).catch((error: unknown) => {
+      const { revision } = message.data
+      this.environment.run(message.data.action, message.data.targets, [], Number.isInteger(revision) ? revision : -1).catch((error: unknown) => {
         logger.warn('Server', 'Environment', `Run failed: ${error instanceof Error ? error.message : String(error)}`)
       })
       return
     }
 
+    if (message.type === 'envCancel') {
+      this.environment.cancel(message.data.run, message.data.index)
+      return
+    }
+
     if (message.type === 'envDismissRun') {
-      await this.environment.dismissRun()
+      await this.environment.dismissRun(message.data.run)
       return
     }
 

@@ -60,6 +60,32 @@ export function formatBytes (bytes: number): string {
 }
 
 /**
+ * Gives the share of a transfer done.
+ * @param done The bytes moved.
+ * @param total The size of the file, null when unknown.
+ * @returns The whole percentage done, at most 100 and 100 for an empty file, null when the size is unknown.
+ */
+export function progressPercent (done: number, total: number | null): number | null {
+  if (total === null) {
+    return null
+  }
+  return total === 0 ? 100 : Math.min(100, Math.floor((done * 100) / total))
+}
+
+/**
+ * Formats the progress of a transfer for reading.
+ * @param done The bytes moved.
+ * @param total The size of the file, null when unknown.
+ * @param bytesPerSecond The speed of the transfer, null when unknown.
+ * @returns The bytes moved, with the size and the percentage when the size is known, then the speed
+ * when known, such as `1.5 MB / 3.0 MB · 50% · 2.0 MB/s` or `1.5 MB · 2.0 MB/s`.
+ */
+export function formatProgress (done: number, total: number | null, bytesPerSecond: number | null = null): string {
+  const moved = total === null ? formatBytes(done) : `${formatBytes(done)} / ${formatBytes(total)} · ${progressPercent(done, total)}%`
+  return bytesPerSecond === null ? moved : `${moved} · ${formatBytes(bytesPerSecond)}/s`
+}
+
+/**
  * Formats a date relatively to now.
  * @param date The date, in ISO format.
  * @param now The current time, in milliseconds since the epoch.
