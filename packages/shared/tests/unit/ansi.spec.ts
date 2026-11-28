@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { stripAnsi } from '../../src/ansi.js'
+import { mapAnsiText, stripAnsi } from '../../src/ansi.js'
+
+describe('mapAnsiText', () => {
+  it('changes the runs of text and leaves the escape sequences untouched', () => {
+    const text = '\x1b[1;32mok\x1b[0m done\x1b]0;title\x07 end'
+    expect(mapAnsiText(text, run => run.toUpperCase())).toBe('\x1b[1;32mOK\x1b[0m DONE\x1b]0;title\x07 END')
+  })
+
+  it('changes a text without escape sequence as one run', () => {
+    expect(mapAnsiText('plain', run => `<${run}>`)).toBe('<plain>')
+  })
+})
 
 describe('stripAnsi', () => {
   it('removes color sequences', () => {

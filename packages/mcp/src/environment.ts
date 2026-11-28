@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import net from 'node:net'
 import { SHARED_CONFIG_PATH } from '@appsys-sas/devtool-environment'
-import { environmentRules, type ForgeKind, integrationKey, logger, MCP_LEVELS, type McpAction, type McpRule, type McpRules } from '@appsys-sas/devtool-shared'
+import { environmentRules, type ForgeKind, integrationKey, loadBalancerAddress, logger, MCP_LEVELS, type McpAction, type McpRule, type McpRules, serviceUrl } from '@appsys-sas/devtool-shared'
 import { z } from 'zod'
 import { maskValues } from './files.js'
 import type { McpHost } from './host.js'
@@ -127,7 +127,7 @@ export function environmentTools (host: McpHost): McpTool[] {
       readOnly: true,
       run: async ({ section }) => {
         const { config } = host
-        const lbPort = config.adt.ports.loadBalancer
+        const loadBalancer = loadBalancerAddress(config)
         const sections = await Promise.all(
           Object.values(config.projects)
             .filter(item => (!section || item.slug === section) && item.mcp.read.level !== 'deny')
@@ -150,7 +150,7 @@ export function environmentTools (host: McpHost): McpTool[] {
                     services: await Promise.all(
                       Object.values(project.loadBalancer).map(async rule => ({
                         service: rule.slug,
-                        urls: rule.hosts.map(name => `https://${name}${lbPort === 443 ? '' : `:${lbPort}`}${rule.prefix ?? ''}`),
+                        urls: rule.hosts.map(name => `${serviceUrl(name, loadBalancer)}${rule.prefix ?? ''}`),
                         targets: await describeTargets(rule.targets)
                       }))
                     ),

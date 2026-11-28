@@ -2,12 +2,13 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Icon } from '@iconify/vue'
-import { FolderTree, Globe, Play, RotateCcw, ScrollText, Sparkles, Square } from '@lucide/vue'
-import type { DirectoryDefinition, HostAccess } from '@appsys-sas/devtool-shared'
+import { FolderTree, Play, RotateCcw, ScrollText, Sparkles, Square } from '@lucide/vue'
+import type { DirectoryDefinition } from '@appsys-sas/devtool-shared'
 import SummaryRow from '@/components/project/SummaryRow.vue'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
-import { commandLine, commandName, iconFromMeta, runDirectoryCommand, startDefaultCommand } from '@/lib/directory-commands'
+import { commandLine, commandName, directoryCommandRoute, iconFromMeta, startDefaultCommand } from '@/lib/directory-commands'
+import { directoryServices } from '@/lib/services'
 import { defaultShortcut } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import configStore from '@/stores/config'
@@ -35,18 +36,7 @@ const commands = computed(() => Object.values(props.directory.extras).filter(com
 const scripts = computed(() => Object.values(props.directory.extras).filter(command => command.script))
 const files = computed(() => Object.values(props.directory.files))
 
-const services = computed(() => {
-  const hosts = new Map<string, HostAccess>()
-  for (const rule of Object.values(props.directory.loadBalancer)) {
-    for (const host of rule.hosts) {
-      if (hosts.get(host) !== 'network') {
-        hosts.set(host, rule.access)
-      }
-    }
-  }
-
-  return [...hosts].map(([host, access]) => ({ host, access }))
-})
+const services = computed(() => directoryServices(props.directory))
 
 const defaultAction = computed(() => defaultShortcut(props.projectSlug, props.directory))
 
@@ -134,20 +124,19 @@ const directoryRoute = computed(() => ({ name: 'directory', params: { projectSlu
         v-if="commands.length"
         label="Commands"
       >
-        <button
+        <RouterLink
           v-for="command in commands"
           :key="command.slug"
-          type="button"
+          :to="directoryCommandRoute(projectSlug, directory.slug, command.slug)"
           :class="CHIP"
           :title="commandLine(command.args)"
-          @click="runDirectoryCommand(projectSlug, directory.slug, command)"
         >
           <Icon
             :icon="iconFromMeta(command.meta)"
             class="size-3.5 shrink-0 text-muted-foreground"
           />
           <span class="truncate">{{ commandName(command) }}</span>
-        </button>
+        </RouterLink>
       </SummaryRow>
 
       <SummaryRow
@@ -200,12 +189,15 @@ const directoryRoute = computed(() => ({ name: 'directory', params: { projectSlu
         <a
           v-for="service in services"
           :key="service.host"
-          :href="`https://${service.host}`"
+          :href="service.url"
           target="_blank"
           rel="noopener"
           :class="CHIP"
         >
-          <Globe class="size-3.5 shrink-0 text-muted-foreground" />
+          <Icon
+            :icon="service.icon"
+            class="size-3.5 shrink-0 text-muted-foreground"
+          />
           <span class="truncate">{{ service.host }}</span>
           <span
             :class="cn('rounded px-1 text-[10px] uppercase', service.access === 'network' ? 'bg-valid/15 text-valid' : 'bg-muted text-muted-foreground')"

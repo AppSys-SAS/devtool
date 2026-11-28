@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { parseEnv } from 'node:util'
 import { AUTH_VALUES, type AuthValue } from '@appsys-sas/devtool-auth'
-import { stripAnsi } from '@appsys-sas/devtool-shared'
+import { mapAnsiText, stripAnsi } from '@appsys-sas/devtool-shared'
 import { parse as parseYaml } from 'yaml'
 import { OpTerminal } from './op-terminal.js'
 
@@ -15,7 +15,7 @@ const VALUE_SOURCES = {
   auth: new RegExp(`^auth://(${AUTH_VALUES.join('|')})$`)
 } satisfies Record<string, RegExp>
 const MAX_OUTPUT_LENGTH = 8192
-const MIN_SCRUBBED_LENGTH = 4
+const MIN_SUBSTRING_LENGTH = 4
 const SCRUBBED = '••••'
 
 /** An answer the server types when the output of a command asks its question. */
@@ -84,6 +84,19 @@ function parseValueFile (file: string, content: string): unknown {
 }
 
 /**
+ * Builds the pattern finding a value as a whole word: a value starting with a word character touches no
+ * word character before it, and one ending with a word character none after it.
+ * @param value The value.
+ * @returns The pattern, finding every occurrence.
+ */
+function wholeWord (value: string): RegExp {
+  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const before = /^[\p{L}\p{N}_]/u.test(value) ? String.raw`(?<![\p{L}\p{M}\p{N}_])` : ''
+  const after = /[\p{L}\p{M}\p{N}_]$/u.test(value) ? String.raw`(?![\p{L}\p{M}\p{N}_])` : ''
+  return new RegExp(`${before}${escaped}${after}`, 'gu')
+}
+
+/**
  * Reads the value blocks of the texts of a command, `{{ op://<vault>/<item>/<field> }}` from
  * 1Password in a terminal of its own, `{{ file://<path>#<pointer> }}` from a file,
  * `{{ $(<command>) }}` from the output of a shell command and `{{ auth://<value> }}` from the
@@ -134,15 +147,20 @@ export class CommandSecrets {
   }
 
   /**
-   * Hides the values read in output.
+   * Hides the values read in output, the longest first so that a shorter one never splits a longer one:
+   * anywhere for a value of at least four characters; as a whole word outside the terminal escape sequences
+   * for a shorter one holding a letter or a digit, so that it masks no part of other words.
    * @param text The output.
    * @returns The output, each value replaced by a mask.
    */
   scrub (text: string): string {
     let scrubbed = text
-    for (const value of this._values.values()) {
-      if (value.length >= MIN_SCRUBBED_LENGTH) {
+    for (const value of [...new Set(this._values.values())].sort((left, right) => right.length - left.length)) {
+      if (value.length >= MIN_SUBSTRING_LENGTH) {
         scrubbed = scrubbed.replaceAll(value, SCRUBBED)
+      } else if (/[\p{L}\p{N}]/u.test(value)) {
+        const pattern = wholeWord(value)
+        scrubbed = mapAnsiText(scrubbed, run => run.replace(pattern, SCRUBBED))
       }
     }
     return scrubbed

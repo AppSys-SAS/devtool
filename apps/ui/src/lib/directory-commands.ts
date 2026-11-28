@@ -9,8 +9,11 @@ import {
   type DirectoryExtra,
   type ProjectDefinition
 } from '@appsys-sas/devtool-shared'
+import type { RouteLocationRaw } from 'vue-router'
+import router from '@/router'
 import commandInputsStore from '@/stores/command-inputs'
 import commandRunsStore from '@/stores/command-runs'
+import type { CommandStreamStore } from '@/stores/command-stream'
 import configStore from '@/stores/config'
 import wsStore from '@/stores/ws'
 
@@ -127,6 +130,67 @@ export function runDirectoryCommand (projectSlug: string, directorySlug: string,
 }
 
 /**
+ * Gives the route of the page of a command of a directory.
+ * @param projectSlug The slug of the project.
+ * @param directorySlug The slug of the directory.
+ * @param commandSlug The slug of the command.
+ * @returns The route.
+ */
+export function directoryCommandRoute (projectSlug: string, directorySlug: string, commandSlug: string): RouteLocationRaw {
+  return { name: 'directory-command', params: { projectSlug, directorySlug, commandSlug } }
+}
+
+/**
+ * Starts a command of a directory without leaving the current page: as its main command when it is one,
+ * else in a terminal of its own; its inputs are asked in a dialog when not given and needed.
+ * @param projectSlug The slug of the project.
+ * @param directory The directory.
+ * @param command The command.
+ * @param inputs The values of its inputs, when already typed.
+ */
+export function startDirectoryCommand (projectSlug: string, directory: DirectoryDefinition, command: DirectoryExtra, inputs?: CommandInputValue[]): void {
+  const main = directory.defaultAction?.shortcut
+  if (main?.type === 'command' && main.slug === command.slug) {
+    startDefaultCommand(projectSlug, directory, inputs)
+    return
+  }
+  runDirectoryCommand(projectSlug, directory.slug, command, { inputs, redirect: false })
+}
+
+/**
+ * Finds the latest terminal of a command of a directory, running or not: its main terminal whoever started
+ * it, else one started from the interface, the other terminals of agents and of commands running in the
+ * background being left out.
+ * @param projectSlug The slug of the project.
+ * @param directorySlug The slug of the directory.
+ * @param commandSlug The slug of the command.
+ * @returns Its terminal, null when it has none.
+ */
+export function latestCommandStream (projectSlug: string, directorySlug: string, commandSlug: string): CommandStreamStore | null {
+  return configStore.commandStreams.value
+    .filter(stream => stream.projectSlug === projectSlug && stream.directorySlug === directorySlug && stream.command === commandSlug
+      && (stream.primary || (stream.origin === null && stream.tag === null)))
+    .at(-1) ?? null
+}
+
+/**
+ * Starts a command from its start button and shows its page: again in its latest terminal when it has one,
+ * else at once when it has no input, else asking its inputs on its page with `form: page`, in a dialog otherwise.
+ * @param projectSlug The slug of the project.
+ * @param directory The directory.
+ * @param command The command.
+ */
+export function startCommandFromButton (projectSlug: string, directory: DirectoryDefinition, command: DirectoryExtra): void {
+  const stream = latestCommandStream(projectSlug, directory.slug, command.slug)
+  if (stream) {
+    wsStore.updateCommandStream(stream.slug, 'start')
+  } else if (command.form !== 'page' || commandInputs(command.args).length === 0) {
+    startDirectoryCommand(projectSlug, directory, command)
+  }
+  void router.push(directoryCommandRoute(projectSlug, directory.slug, command.slug))
+}
+
+/**
  * Starts the commands of a section declared with `startWithSection`, the main command of a directory as
  * its main command, each one only when it does not run already.
  * @param project The section.
@@ -162,13 +226,15 @@ export function stopSection (projectSlug: string): void {
 
 /**
  * Starts the default command of a directory, again with the same values when it already ran; the
- * values of its inputs are its default ones when they are enough, else asked in a dialog.
+ * values of its inputs are those given, else its default ones when they are enough, else asked in a dialog.
  * @param projectSlug The slug of the project.
  * @param directory The directory.
+ * @param inputs The values of its inputs, when already typed.
  */
 export function startDefaultCommand (
   projectSlug: string,
-  directory: Pick<DirectoryDefinition, 'slug' | 'name' | 'args' | 'env' | 'killSignal' | 'notifications' | 'defaultAction' | 'extras'>
+  directory: Pick<DirectoryDefinition, 'slug' | 'name' | 'args' | 'env' | 'killSignal' | 'notifications' | 'defaultAction' | 'extras'>,
+  inputs?: CommandInputValue[]
 ): void {
   const streamSlug = configStore.getDirectoryStreamPrimary(projectSlug, directory.slug)
   if (streamSlug) {
@@ -182,12 +248,14 @@ export function startDefaultCommand (
   }
   const action = directory.defaultAction?.shortcut
   const command = action?.type === 'command' ? directory.extras[action.slug] : undefined
-  const start = (inputs: CommandInputValue[]): void =>
-    wsStore.newCommandStream(projectSlug, directory.slug, true, expandCommandArgs(args, inputs), directory.env, directory.killSignal, directory.notifications, directory.name, {
+  const start = (values: CommandInputValue[]): void =>
+    wsStore.newCommandStream(projectSlug, directory.slug, true, expandCommandArgs(args, values), directory.env, directory.killSignal, directory.notifications, directory.name, {
       command: command?.slug,
-      inputs
+      inputs: values
     })
-  if (command) {
+  if (inputs) {
+    start(inputs)
+  } else if (command) {
     withInputs(command, false, start)
   } else {
     start([])

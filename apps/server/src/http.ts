@@ -59,7 +59,9 @@ export class DevtoolHttp {
         void this.onMessage(wsConnection, message as Buffer)
       })
 
-      void this.context.onNewConnection(wsConnection)
+      this.context.onNewConnection(wsConnection).catch((error: unknown) => {
+        logger.error('HTTP', 'WS connection', error instanceof Error ? error.message : 'Unknown WS connection error')
+      })
     })
 
     this.setupPingPong()

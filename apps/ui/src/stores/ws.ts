@@ -14,6 +14,9 @@ class WsStore {
 
   loading = ref(false)
 
+  /** Whether the whole state of the server has been received since the connection opened. */
+  ready = ref(false)
+
   error = ref<string | null>(null)
 
   private socket: WebSocket | null = null
@@ -27,6 +30,7 @@ class WsStore {
     }
 
     this.loading.value = true
+    this.ready.value = false
     this.error.value = null
     this.connected.value = false
     configStore.loadConfig(null)
@@ -83,6 +87,9 @@ class WsStore {
             break
           case 'streamRedirect':
             configStore.streamRedirect(payload.data as never)
+            break
+          case 'ready':
+            this.ready.value = true
             break
           case 'streamOutput':
             configStore.streamOutput(payload.data as never)
@@ -350,11 +357,16 @@ class WsStore {
     this.send('fileRename', { space, from, to })
   }
 
+  /**
+   * Closes the connection to the server and forgets the state it sent.
+   * @param alreadyClosed Whether the connection is already closed.
+   */
   disconnect (alreadyClosed = false): void {
     if (!alreadyClosed && this.socket) {
       this.socket.close()
     }
     this.loading.value = false
+    this.ready.value = false
     this.connected.value = false
     this.socket = null
     configStore.reset()

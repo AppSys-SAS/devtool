@@ -81,17 +81,22 @@ devices of your network reach it too, such as a phone testing your site. See
 
 ## Open a service from the sidebar
 
-A project can show a globe button that opens one of its hosts in a new tab, with the
+A project can show a button that opens one of its hosts in a new tab, with the
 [shortcut](/configuration/projects) `service:<slug>[:<index>]`. The index picks a host of `hosts`, `0` by
-default.
+default. The button shows a globe, or the icon of `meta.icon`.
 
 ```yaml [config.yml]
 projects:
   api:
     services:
-      api: { hosts: [ api.example.dev, docs.api.example.dev ], target: 3000 }
+      api: { hosts: [ api.example.dev, docs.api.example.dev ], target: 3000, meta: { icon: lucide:server } }
     icons: [ "service:api", "service:api:1" ]
 ```
+
+The interface opens each host over HTTPS once a certificate is declared, plain HTTP otherwise, on the
+port of the load balancer, or on [`adt.ports.public`](/configuration/devtool) when browsers reach it
+through `devtool proxy`. The port is left out when it is the default of the scheme: `443` for HTTPS,
+`80` for HTTP.
 
 ## The load balancer
 
@@ -129,6 +134,7 @@ instead.
 | `prefix` | string | | Removed from the path before forwarding. |
 | `preserveHost` | boolean | `false` | Forward the original `Host` header. |
 | `access` | `local` or `network` | `local` | Who may connect. |
+| `meta.icon` | Iconify name | `lucide:globe` | Icon of the service in the interface; a bare name gets the `lucide:` prefix. |
 
 A target URL in `https://` is reached in HTTPS and implies `tls`.
 

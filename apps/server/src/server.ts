@@ -252,25 +252,29 @@ export class DevtoolServer implements McpServerHost {
 
   /**
    * Sends a new interface the configuration, the CDN sign-in state, the development environment, the
-   * certificates, the pull requests and issues, the command streams and the agents; the pull requests
-   * and issues are read from the first interface on.
+   * certificates, the pull requests and issues, the command streams and the agents, then tells it the
+   * state is complete; the pull requests and issues are read from the first interface on.
    * @param ws The connection of the interface.
    */
   async onNewConnection (ws: WebSocket): Promise<void> {
-    await this.http.sendToWsConnections('config', this.configWrapper.getForClient(this.version), ws)
-    await this.http.sendToWsConnections('authSession', await this.authSession.status(), ws)
-    await this.http.sendToWsConnections('environment', this.environment.state(), ws)
-    for (const request of this.secretPrompts.waiting()) {
-      await this.http.sendToWsConnections('secretRequest', request, ws)
+    try {
+      await this.http.sendToWsConnections('config', this.configWrapper.getForClient(this.version), ws)
+      await this.http.sendToWsConnections('authSession', await this.authSession.status(), ws)
+      await this.http.sendToWsConnections('environment', this.environment.state(), ws)
+      for (const request of this.secretPrompts.waiting()) {
+        await this.http.sendToWsConnections('secretRequest', request, ws)
+      }
+      await this.http.sendToWsConnections('certificates', this.certificates.state(), ws)
+      await this.http.sendToWsConnections('forgeItems', this.forgeItems.state(), ws)
+      this.forgeItems.start()
+      for (const stream of this.commandStreams) {
+        await stream.sendUpdate(ws)
+        await stream.sendOutput(null, ws)
+      }
+      await this.mcp.sendTo(ws)
+    } finally {
+      await this.http.sendToWsConnections('ready', null, ws)
     }
-    await this.http.sendToWsConnections('certificates', this.certificates.state(), ws)
-    await this.http.sendToWsConnections('forgeItems', this.forgeItems.state(), ws)
-    this.forgeItems.start()
-    for (const stream of this.commandStreams) {
-      await stream.sendUpdate(ws)
-      await stream.sendOutput(null, ws)
-    }
-    await this.mcp.sendTo(ws)
   }
 
   /**

@@ -2,7 +2,7 @@ import path from 'node:path'
 import fs from 'node:fs/promises'
 import net from 'node:net'
 import type { AgentAction, AgentDefinition, CertificateAcme, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode } from '@appsys-sas/devtool-shared'
-import { AGENT_ACTIONS, DEFAULT_AGENT_PROMPTS, defaultMcpRules, integrationKey, isMcpLevel, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
+import { AGENT_ACTIONS, DEFAULT_AGENT_PROMPTS, defaultMcpRules, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
 import { type AuthOptions, readAuthOptions } from '@appsys-sas/devtool-auth'
 import { readBackends } from '@appsys-sas/devtool-environment'
 import { type LegoOptionValue, legoRunArgs } from '@appsys-sas/devtool-certs'
@@ -67,7 +67,8 @@ function defaultAdt (): AdtDefinition {
     shell: null,
     ports: {
       server: 6730,
-      loadBalancer: 6731
+      loadBalancer: 6731,
+      public: null
     },
     notifications: true,
     access: 'local',
@@ -214,6 +215,7 @@ export class DevtoolConfigure {
       displayName: this.adt.displayName,
       warnings: this.warnings,
       loadBalancers: Object.keys(this.loadBalancers),
+      loadBalancer: loadBalancerAddress(this),
       integrations: this.integrations,
       projects: this.projects,
       sidebar: this.adt.sidebar,
@@ -397,6 +399,14 @@ export class DevtoolConfigure {
       }
       if (Number.isInteger(adt.ports.loadBalancer) && (adt.ports.loadBalancer as number) > 0) {
         this.adt.ports.loadBalancer = adt.ports.loadBalancer as number
+      }
+      if (adt.ports.public !== undefined) {
+        const port = adt.ports.public as number
+        if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+          this.adt.ports.public = port
+        } else {
+          this.addWarning('adt.ports.public', 'must be a port between 1 and 65535')
+        }
       }
     }
 
@@ -933,7 +943,8 @@ export class DevtoolConfigure {
         prefix: typeof lb.prefix === 'string' ? lb.prefix : null,
         pathNot: typeof lb.pathNot === 'string' ? lb.pathNot : null,
         preserveHost,
-        access: this.readAccess(`${setting}.access`, lb.access)
+        access: this.readAccess(`${setting}.access`, lb.access),
+        meta: lb.meta
       }
     }
 
@@ -1521,17 +1532,17 @@ export class DevtoolConfigure {
   }
 
   /**
-   * Reads where the page of a directory asks for the inputs of a command, `dialog`, `inline` or `inlineExpanded`.
+   * Reads where the inputs of a command are asked, `dialog`, `inline`, `inlineExpanded` or `page`.
    * @param slug Names the setting in warnings.
    * @param value The raw setting.
    * @returns The form, null when the setting is missing or invalid.
    */
   private readForm (slug: string, value: unknown): CommandForm | null {
-    if (value === 'dialog' || value === 'inline' || value === 'inlineExpanded') {
+    if (value === 'dialog' || value === 'inline' || value === 'inlineExpanded' || value === 'page') {
       return value
     }
     if (value !== undefined) {
-      this.addWarning(slug, 'must be dialog, inline or inlineExpanded')
+      this.addWarning(slug, 'must be dialog, inline, inlineExpanded or page')
     }
     return null
   }

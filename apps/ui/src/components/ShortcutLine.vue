@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Icon } from '@iconify/vue'
+import { Play, RotateCcw, Square, Trash2 } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
+import { Button } from '@/components/ui/button'
 import type { SidebarShortcut } from '@/lib/shortcuts'
+import wsStore from '@/stores/ws'
 
 const props = defineProps<{
   shortcut: SidebarShortcut
@@ -14,7 +17,18 @@ const COUNT_CLASS = 'rounded-full bg-sky-500/20 px-1.5 text-[10px] leading-4 fon
 
 const route = useRoute()
 const router = useRouter()
-const active = computed(() => props.shortcut.route !== null && router.resolve(props.shortcut.route).fullPath === route.fullPath)
+const stream = computed(() => props.shortcut.command?.stream() ?? null)
+const running = computed(() => stream.value?.status === 'RUNNING')
+const active = computed(() => {
+  if (stream.value !== null && route.params.streamSlug === stream.value.slug) {
+    return true
+  }
+  if (props.shortcut.route === null) {
+    return false
+  }
+  const target = router.resolve(props.shortcut.route).path
+  return route.path === target || route.path.startsWith(`${target}/`)
+})
 </script>
 
 <template>
@@ -35,21 +49,85 @@ const active = computed(() => props.shortcut.route !== null && router.resolve(pr
       :class="COUNT_CLASS"
     >{{ shortcut.count }}</span>
   </button>
-  <button
+  <div
     v-else
-    type="button"
-    class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-accent/60"
-    :class="{ 'bg-accent': active }"
-    @click="shortcut.open()"
+    class="group relative flex w-full items-center rounded-md transition-colors hover:bg-accent/60"
+    :class="{
+      'bg-accent': active,
+      'bg-accent/60': running && !active,
+      'border border-destructive/40': stream?.status === 'ERROR',
+      'border border-valid/40': stream?.status === 'STOPPED'
+    }"
   >
-    <Icon
-      :icon="shortcut.icon"
-      class="size-3.5 shrink-0 text-muted-foreground"
-    />
-    <span class="min-w-0 flex-1 truncate">{{ shortcut.name }}</span>
     <span
-      v-if="shortcut.count"
-      :class="COUNT_CLASS"
-    >{{ shortcut.count }}</span>
-  </button>
+      v-if="stream?.unread"
+      class="pointer-events-none absolute -top-0.5 -right-0.5 z-10"
+    >
+      <span class="relative flex size-3">
+        <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-75" />
+        <span class="relative inline-flex size-3 rounded-full bg-sky-500" />
+      </span>
+    </span>
+    <button
+      type="button"
+      class="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-sm"
+      @click="shortcut.open()"
+    >
+      <Icon
+        :icon="shortcut.icon"
+        class="size-3.5 shrink-0 text-muted-foreground"
+      />
+      <span class="min-w-0 flex-1 truncate">{{ shortcut.name }}</span>
+      <span
+        v-if="shortcut.count"
+        :class="COUNT_CLASS"
+      >{{ shortcut.count }}</span>
+    </button>
+    <div
+      v-if="shortcut.command"
+      class="flex shrink-0 items-center gap-0.5 pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+    >
+      <template v-if="stream && running">
+        <Button
+          size="icon"
+          variant="ghost"
+          class="size-6"
+          title="Stop"
+          @click="wsStore.updateCommandStream(stream.slug, 'stop')"
+        >
+          <Square class="size-3.5" />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          class="size-6"
+          title="Restart"
+          @click="wsStore.updateCommandStream(stream.slug, 'restart')"
+        >
+          <RotateCcw class="size-3.5" />
+        </Button>
+      </template>
+      <template v-else>
+        <Button
+          v-if="stream"
+          size="icon"
+          variant="ghost"
+          class="size-6"
+          title="Close"
+          @click="wsStore.updateCommandStream(stream.slug, 'close')"
+        >
+          <Trash2 class="size-3.5" />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          class="size-6"
+          title="Start"
+          @click="shortcut.command.start()"
+        >
+          <Play class="size-3.5" />
+        </Button>
+      </template>
+    </div>
+  </div>
 </template>

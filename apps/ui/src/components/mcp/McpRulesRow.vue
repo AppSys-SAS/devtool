@@ -62,10 +62,7 @@ function change (action: McpAction, level: McpLevel | null): void {
     class="flex flex-wrap items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-accent/40"
     :style="{ paddingLeft: `${0.5 + depth * 1.25}rem` }"
   >
-    <span
-      class="min-w-0 flex-1 truncate"
-      :title="`${label} ${kind}`"
-    >
+    <span class="min-w-0 flex-1 basis-48 break-words">
       <span class="font-mono">{{ label }}</span>
       <span class="ml-1.5 text-muted-foreground">{{ kind }}</span>
       <span
@@ -74,35 +71,37 @@ function change (action: McpAction, level: McpLevel | null): void {
         :title="file"
       >→ {{ shortPath(file) }}</span>
     </span>
-    <span
-      v-for="action in MCP_ACTIONS"
-      :key="action"
-      class="flex w-24 items-center gap-1"
-      :title="actions.includes(action) && !edit ? `${action}: ${rules[action].level}, from ${rules[action].from}` : undefined"
-    >
-      <template v-if="actions.includes(action)">
-        <span class="text-muted-foreground">{{ caption ?? action }}</span>
-        <McpLevelSelect
-          v-if="edit"
-          :level="staged(action) ? staged(action)!.level : rules[action].level"
-          :title="staged(action) ? `Changed, written to ${staged(action)!.file === 'local' ? 'the personal override' : 'the declaring file'} when done` : `From ${rules[action].from}`"
-          :staged="staged(action) !== undefined"
-          :levels="levels ?? mcpLevelsFor(action, files)"
-          :blocked="blocked"
-          @select="(level) => change(action, level)"
-        />
-        <Badge
-          v-else
-          :class="LEVELS[rules[action].level]"
-        >
-          {{ rules[action].level }}
-        </Badge>
-        <span
-          v-if="grantId && rules[action].level === 'ask' && granted.has(`${action}:${grantId}`)"
-          class="text-emerald-600"
-          title="Granted always"
-        >✓</span>
-      </template>
-    </span>
+    <div class="ml-auto flex flex-wrap items-center gap-2">
+      <span
+        v-for="action in MCP_ACTIONS"
+        :key="action"
+        class="flex w-24 items-center gap-1"
+        :title="actions.includes(action) && !edit ? `${action}: ${rules[action].level}, from ${rules[action].from}` : undefined"
+      >
+        <template v-if="actions.includes(action)">
+          <span class="text-muted-foreground">{{ caption ?? action }}</span>
+          <McpLevelSelect
+            v-if="edit"
+            :level="staged(action) ? staged(action)!.level : rules[action].level"
+            :title="staged(action) ? `Changed, written to ${staged(action)!.file === 'local' ? 'the personal override' : 'the declaring file'} when done` : `From ${rules[action].from}`"
+            :staged="staged(action) !== undefined"
+            :levels="levels ?? mcpLevelsFor(action, files)"
+            :blocked="blocked"
+            @select="(level) => change(action, level)"
+          />
+          <Badge
+            v-else
+            :class="LEVELS[rules[action].level]"
+          >
+            {{ rules[action].level }}
+          </Badge>
+          <span
+            v-if="grantId && rules[action].level === 'ask' && granted.has(`${action}:${grantId}`)"
+            class="text-emerald-600"
+            title="Granted always"
+          >✓</span>
+        </template>
+      </span>
+    </div>
   </div>
 </template>

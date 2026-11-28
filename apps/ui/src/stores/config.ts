@@ -1,11 +1,12 @@
 import { ref } from 'vue'
 import router from '@/router'
-import type { AgentDefinition, ClientConfigPayload, IntegrationDefinition, ProjectDefinition, SidebarSettings, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
+import type { AgentDefinition, ClientConfigPayload, IntegrationDefinition, LoadBalancerAddress, ProjectDefinition, SidebarSettings, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
 import { CommandStreamStore } from './command-stream'
 import { CommandStreamOutputStore } from './command-stream-output'
 import type { WsConfigPayload } from '@/types'
 
 const HIDDEN_SIDEBAR: SidebarSettings = { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [] }
+const DEFAULT_LOAD_BALANCER: LoadBalancerAddress = { port: 443, secure: true }
 
 class ConfigStore {
   /** The identifier of the devtool, such as the name of its MCP server, kept while disconnected. */
@@ -20,6 +21,9 @@ class ConfigStore {
   warnings = ref<string[]>([])
 
   loadBalancers = ref<string[]>([])
+
+  /** How the load balancer serving the hosts of the projects is reached. */
+  loadBalancer = ref<LoadBalancerAddress>({ ...DEFAULT_LOAD_BALANCER })
 
   integrations = ref<IntegrationDefinition[]>([])
 
@@ -37,10 +41,15 @@ class ConfigStore {
 
   commandStreamsOutput: Record<string, CommandStreamOutputStore> = {}
 
+  /**
+   * Takes the configuration sent by the server, or forgets it.
+   * @param config The configuration, null to go back to the state before any is received.
+   */
   loadConfig (config: WsConfigPayload | null): void {
     if (!config) {
       this.warnings.value = []
       this.loadBalancers.value = []
+      this.loadBalancer.value = { ...DEFAULT_LOAD_BALANCER }
       this.integrations.value = []
       this.projects.value = null
       this.sidebar.value = { ...HIDDEN_SIDEBAR }
@@ -54,6 +63,7 @@ class ConfigStore {
     this.displayName.value = config.displayName
     this.warnings.value = config.warnings
     this.loadBalancers.value = config.loadBalancers
+    this.loadBalancer.value = config.loadBalancer
     this.integrations.value = config.integrations
     this.projects.value = config.projects
     this.sidebar.value = config.sidebar

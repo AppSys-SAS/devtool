@@ -1,8 +1,11 @@
 import type { RouteLocationRaw } from 'vue-router'
 import type { DirectoryDefinition, DirectoryShortcut, ForgeItemsPayload, IntegrationDefinition, ProjectDefinition } from '@appsys-sas/devtool-shared'
-import { integrationKey } from '@appsys-sas/devtool-shared'
+import { integrationKey, serviceUrl } from '@appsys-sas/devtool-shared'
 import router from '@/router'
-import { commandName, iconFromMeta, runDirectoryCommand, startDefaultCommand } from '@/lib/directory-commands'
+import { commandName, directoryCommandRoute, iconFromMeta, latestCommandStream, startCommandFromButton, startDefaultCommand } from '@/lib/directory-commands'
+import { serviceIcon } from '@/lib/services'
+import type { CommandStreamStore } from '@/stores/command-stream'
+import configStore from '@/stores/config'
 import forgeItemsStore from '@/stores/forge-items'
 
 const GENERIC_INTEGRATION_ICON = 'lucide:app-window'
@@ -18,6 +21,11 @@ export interface SidebarShortcut {
   open: () => void
   /** A number shown with it, such as what waits for the person, absent when there is none. */
   count?: number
+  /** For a command: how to start it, and its latest terminal, absent for any other shortcut. */
+  command?: {
+    start: () => void
+    stream: () => CommandStreamStore | null
+  }
 }
 
 /**
@@ -96,7 +104,21 @@ export function directoryShortcuts (projectSlug: string, directory: DirectoryDef
     }
     if (shortcut.type === 'command') {
       const command = directory.extras[shortcut.slug]
-      return command ? [{ key, name: commandName(command), icon: iconFromMeta(command.meta), route: null, open: () => runDirectoryCommand(projectSlug, directory.slug, command) }] : []
+      if (!command) {
+        return []
+      }
+      const route = directoryCommandRoute(projectSlug, directory.slug, command.slug)
+      return [{
+        key,
+        name: commandName(command),
+        icon: iconFromMeta(command.meta),
+        route,
+        open: () => void router.push(route),
+        command: {
+          start: () => startCommandFromButton(projectSlug, directory, command),
+          stream: () => latestCommandStream(projectSlug, directory.slug, command.slug)
+        }
+      }]
     }
     if (shortcut.type === 'files') {
       const files = directory.files[shortcut.slug]
@@ -104,8 +126,9 @@ export function directoryShortcuts (projectSlug: string, directory: DirectoryDef
       const icon = files?.type === 'agentSkills' ? 'lucide:sparkles' : 'lucide:folder-open'
       return files ? [{ key, name: files.name, icon, route, open: () => void router.push(route) }] : []
     }
-    const host = directory.loadBalancer[shortcut.slug]?.hosts[shortcut.index]
-    return host ? [{ key, name: host, icon: 'lucide:globe', route: null, open: () => openTab(`https://${host}`) }] : []
+    const rule = directory.loadBalancer[shortcut.slug]
+    const host = rule?.hosts[shortcut.index]
+    return rule && host ? [{ key, name: host, icon: serviceIcon(rule), route: null, open: () => openTab(serviceUrl(host, configStore.loadBalancer.value)) }] : []
   })
 }
 

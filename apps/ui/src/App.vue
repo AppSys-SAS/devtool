@@ -9,6 +9,7 @@ import EmbedFrames from '@/components/EmbedFrames.vue'
 import McpRequestDialog from '@/components/mcp/McpRequestDialog.vue'
 import McpToasts from '@/components/mcp/McpToasts.vue'
 import SecretPromptDialog from '@/components/SecretPromptDialog.vue'
+import { useClippedTitles } from '@/composables/useClippedTitles'
 import commandRunsStore from '@/stores/command-runs'
 import configStore from '@/stores/config'
 import layoutStore from '@/stores/layout'
@@ -24,6 +25,7 @@ useTitle(
   })
 )
 useFavicon(computed(() => `/app-icon?loaded=${configStore.loadedAt.value}`))
+useClippedTitles()
 
 onMounted(() => {
   if (!wsStore.connected.value && !wsStore.loading.value) {
