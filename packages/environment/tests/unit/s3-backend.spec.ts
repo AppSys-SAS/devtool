@@ -372,6 +372,7 @@ describe('s3 backend', () => {
     { spelling: '.', stored: '' },
     { spelling: './', stored: '' },
     { spelling: '/', stored: '' },
+    { spelling: 'environment/../', stored: '' },
     { spelling: './environment', stored: 'environment/' },
     { spelling: 'environment//', stored: 'environment/' },
     { spelling: '/environment/./deep/', stored: 'environment/deep/' }
