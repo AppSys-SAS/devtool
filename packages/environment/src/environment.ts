@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { S3Client } from '@aws-sdk/client-s3'
 import { mergeTransferGroups, OPEN_ACCESS, type TransferAccess, type TransferDirection, TransferGate, readTransferGroups } from './access.js'
 import { ArchiveWriter, readArchive, type RecordHeader } from './archive.js'
-import { BACKEND_IDLE_MS, DEVELOPER_ANSWER_MS, PossiblyStoredError, type BackendContext, type BackendOptions, encrypted, EncryptionSecret, type EncryptionSettings, type EnvironmentBackend, readBackends, readEncryption, type RemoteFile, type TransferOptions, type TransferProgress } from './backends/index.js'
+import { BACKEND_IDLE_MS, DEVELOPER_ANSWER_MS, pathInside, PossiblyStoredError, type BackendContext, type BackendOptions, encrypted, EncryptionSecret, type EncryptionSettings, type EnvironmentBackend, readBackends, readEncryption, type RemoteFile, type TransferOptions, type TransferProgress } from './backends/index.js'
 import { plainLengthOf } from './backends/encryption.js'
 import { checkTar, createS3Client, objectsOfArchive, objectsOfTar, restoreBucket, type S3Options, snapshotBucket, snapshotBucketTar } from './buckets.js'
 import { defaultEnvironmentFolder, localPathOf, scratchPath, TEMPORARY_NAME, TEMPORARY_SUFFIX, temporaryPathOf, withFileLock, writeLocalFile } from './directory.js'
@@ -457,8 +457,8 @@ export function parseTargets (options: EnvironmentOptions, targets: string[]): E
  * @returns The canonical path.
  */
 export function canonicalBackendPath (filePath: string, written = filePath): string {
-  const canonical = path.posix.normalize(filePath).replace(/^(?:\.?\/)+/, '')
-  if (canonical === '' || canonical === '.' || canonical === '..' || canonical.startsWith('../')) {
+  const canonical = pathInside(filePath)
+  if (canonical === null || canonical === '') {
     throw new Error(`${written} is not a path inside the backend`)
   }
   return canonical
