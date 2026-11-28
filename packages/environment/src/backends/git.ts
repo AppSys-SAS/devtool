@@ -456,11 +456,13 @@ class GitBackend implements EnvironmentBackend {
     signal?.throwIfAborted()
     const file = output === undefined ? null : await fs.open(output, 'wx', 0o600)
     try {
+      signal?.throwIfAborted()
       const stdout = await new Promise<Buffer>((resolve, reject) => {
         const child = spawn('git', ['-C', folder, ...EXACT_PATHS, ...TRANSPORT_LIMITS, ...NO_HOOKS, ...args], { env, stdio: ['pipe', file?.fd ?? 'pipe', 'pipe'] })
         const chunks: Buffer[] = []
         const errors: Buffer[] = []
         let written = 0
+        let complained = 0
         let grace: NodeJS.Timeout | undefined
         /**
          * Stops reading the output of git, which the programs git started may still hold once it exited.
@@ -489,6 +491,11 @@ class GitBackend implements EnvironmentBackend {
           }
         })
         child.stderr?.on('data', (chunk: Buffer) => {
+          complained += chunk.length
+          if (complained > MAX_OUTPUT_BYTES) {
+            stop()
+            return
+          }
           errors.push(chunk)
           onStderr?.(chunk.toString())
         })
@@ -502,10 +509,11 @@ class GitBackend implements EnvironmentBackend {
         child.once('close', (code: number | null) => {
           clearTimeout(grace)
           signal?.removeEventListener('abort', stop)
-          if (code === 0 && written <= MAX_OUTPUT_BYTES) {
+          const overflow = Math.max(written, complained) > MAX_OUTPUT_BYTES
+          if (code === 0 && !overflow) {
             resolve(Buffer.concat(chunks))
           } else {
-            reject(Object.assign(new Error(written > MAX_OUTPUT_BYTES ? `git wrote more than ${MAX_OUTPUT_BYTES} bytes` : `git exited with ${code ?? 'a signal'}`), { stderr: Buffer.concat(errors).toString() }))
+            reject(Object.assign(new Error(overflow ? `git wrote more than ${MAX_OUTPUT_BYTES} bytes` : `git exited with ${code ?? 'a signal'}`), { stderr: overflow ? '' : Buffer.concat(errors).toString() }))
           }
         })
         signal?.addEventListener('abort', stop, { once: true })

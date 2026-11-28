@@ -642,7 +642,7 @@ describe('canonicalBackendPath', () => {
   })
 
   it('refuses a path outside the backend or naming its root', () => {
-    for (const spelling of ['', '.', './', '/', '..', '../shop/orders.gz', 'shop/../../orders.gz', '/../shop/orders.gz', '/shop/../../orders.gz', './../orders.gz']) {
+    for (const spelling of ['', '.', './', '/', 'shop/../', '/shop/..', '..', '../shop/orders.gz', 'shop/../../orders.gz', '/../shop/orders.gz', '/shop/../../orders.gz', './../orders.gz']) {
       expect(() => canonicalBackendPath(spelling)).toThrow('is not a path inside the backend')
     }
   })
