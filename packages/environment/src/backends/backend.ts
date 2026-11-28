@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { type Readable, Transform, type TransformCallback } from 'node:stream'
 import type { AuthOptions } from '@appsys-sas/devtool-auth'
 import type { TransferAccess } from '../access.js'
@@ -249,4 +250,17 @@ export function lineReader (onLine: (line: string) => void): (text: string) => v
  */
 export function readText (value: unknown): string | null {
   return typeof value === 'string' && value.trim() !== '' ? value : null
+}
+
+/**
+ * Gives the canonical form of a path inside a backend: normalized, without leading `./` nor `/`.
+ * @param filePath The path, possibly with `./`, a leading `/`, repeated or `..` segments.
+ * @returns The canonical path, empty for the root of the backend, null when the path leaves it.
+ */
+export function pathInside (filePath: string): string | null {
+  const canonical = path.posix.normalize(filePath).replace(/^(?:\.?\/)+/, '')
+  if (canonical === '..' || canonical.startsWith('../')) {
+    return null
+  }
+  return canonical === '.' ? '' : canonical
 }

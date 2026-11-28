@@ -2,13 +2,13 @@ import { createReadStream } from 'node:fs'
 import fs from 'node:fs/promises'
 import { PassThrough, pipeline, type Readable } from 'node:stream'
 import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client, S3ServiceException } from '@aws-sdk/client-s3'
-import { BACKEND_IDLE_MS, type BackendContext, type BackendProblem, type BackendSettings, type BackendType, byteCounter, type EnvironmentBackend, knownSize, PossiblyStoredError, readText, type RemoteFile, type TransferOptions } from './backend.js'
+import { BACKEND_IDLE_MS, type BackendContext, type BackendProblem, type BackendSettings, type BackendType, byteCounter, type EnvironmentBackend, knownSize, pathInside, PossiblyStoredError, readText, type RemoteFile, type TransferOptions } from './backend.js'
 
 /** Settings of an S3 bucket storing the files, under a prefix. */
 export interface S3Settings extends BackendSettings {
   type: 's3'
   bucket: string
-  /** Prefix of the keys, empty or ending with `/`. */
+  /** Prefix of the keys, canonical: empty for the root of the bucket, else ending with `/`. */
   prefix: string
   /** Address of an S3 compatible service, null for AWS. */
   endpoint: string | null
@@ -210,10 +210,13 @@ export const s3: BackendType<S3Settings> = {
     if (section.pathStyle !== undefined && typeof section.pathStyle !== 'boolean') {
       problems.push({ setting: `${setting}.pathStyle`, message: 'must be true or false' })
     }
-    if (bucket === null) {
+    const prefix = pathInside(readText(section.prefix) ?? '')
+    if (prefix === null) {
+      problems.push({ setting: `${setting}.prefix`, message: 'must be a folder inside the bucket' })
+    }
+    if (bucket === null || prefix === null) {
       return { options: null, problems }
     }
-    const prefix = readText(section.prefix)?.replace(/^\/+/, '') ?? ''
     return {
       options: {
         ...shared,

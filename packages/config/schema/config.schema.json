@@ -642,7 +642,7 @@
           "properties": {
             "type": { "const": "s3", "description": "An S3 bucket, on AWS or any S3 compatible service." },
             "bucket": { "type": "string" },
-            "prefix": { "type": "string", "description": "Prefix of the keys of the files." },
+            "prefix": { "type": "string", "description": "Folder of the files in the bucket; its root when omitted, `.` or `/`." },
             "endpoint": { "type": "string", "description": "Address of an S3 compatible service; AWS when omitted." },
             "region": { "type": "string", "default": "us-east-1" },
             "accessKeyId": { "type": "string", "description": "Value blocks are read; the default AWS credentials when omitted." },
@@ -675,7 +675,7 @@
             "type": { "const": "git", "description": "A git repository, each push a commit, read and written with the git of the machine." },
             "url": { "type": "string", "description": "Address of the repository, as git clone takes it." },
             "branch": { "type": "string", "default": "main" },
-            "path": { "type": "string", "description": "Folder of the files in the repository; its root when omitted." }
+            "path": { "type": "string", "description": "Folder of the files in the repository; its root when omitted, `.` or `/`." }
           }
         },
         {

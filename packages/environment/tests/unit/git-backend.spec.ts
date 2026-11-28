@@ -324,6 +324,87 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     expect(remoteLog()).toHaveLength(3)
   })
 
+  it('versions each file by the last commit of the branch changing it, whatever the history and the settings of git', async () => {
+    const key = path.join(folder, 'signing-key')
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key])
+    await fs.writeFile(process.env.GIT_CONFIG_GLOBAL!, `[user]\n\tname = dev\n\temail = dev@example.dev\n\tsigningkey = ${key}\n[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[log]\n\tshowSignature = true\n\tshowRoot = false\n[i18n]\n\tlogOutputEncoding = UTF-16\n`)
+    const backend = backendOf('team')
+    await backend.upload('@@devtool-commit@@odd', await localFile('a', 'odd'), 'application/yaml')
+    await backend.upload('plain.yml', await localFile('b', 'plain'), 'application/yaml')
+    await backend.upload('kept.yml', await localFile('c', 'kept'), 'application/yaml')
+
+    const clone = path.join(folder, 'clone')
+    const inClone = (args: string[], env: Record<string, string> = {}): string => execFileSync('git', ['-c', 'i18n.logOutputEncoding=UTF-8', '-C', clone, ...args], { encoding: 'utf8', env: { ...process.env, ...env } }).trim()
+    execFileSync('git', ['clone', '-q', remote, clone])
+    inClone(['checkout', '-q', '-b', 'side'])
+    await fs.writeFile(path.join(clone, 'side.yml'), 'side')
+    await fs.writeFile(path.join(clone, 'kept.yml'), 'changed on the side, left out by the merge')
+    inClone(['add', 'side.yml', 'kept.yml'])
+    inClone(['commit', '-q', '-m', 'side'], { GIT_COMMITTER_DATE: '2090-01-01T00:00:00Z' })
+    inClone(['checkout', '-q', 'main'])
+    inClone(['merge', '-q', '--no-ff', '--no-commit', 'side'])
+    await fs.writeFile(path.join(clone, 'plain.yml'), 'changed by the merge')
+    inClone(['checkout', 'HEAD', '--', 'kept.yml'])
+    inClone(['add', 'plain.yml'])
+    inClone(['commit', '-q', '-m', 'merge side'])
+    inClone(['push', '-q', 'origin', 'main'])
+    const lastChange = (file: string): string => inClone(['log', '--no-show-signature', '--format=%H', '-1', 'HEAD~1', '--', file])
+    const merge = inClone(['rev-parse', 'HEAD'])
+
+    const files = (await backend.list())!
+    expect(Object.fromEntries(files.map(file => [file.path, file.version]))).toEqual({ '@@devtool-commit@@odd': lastChange('@@devtool-commit@@odd'), 'kept.yml': lastChange('kept.yml'), 'plain.yml': merge, 'side.yml': merge })
+    expect(files.every(file => file.updatedAt.getTime() > 0 && file.updatedAt.getFullYear() < 2090)).toBe(true)
+  })
+
+  it('takes paths for themselves whatever the pathspec settings of the environment', async () => {
+    const backend = backendOf('team')
+    await backend.upload('a.yml', await localFile('a', 'a'), 'application/yaml')
+    for (const variable of ['GIT_GLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']) {
+      vi.stubEnv(variable, '1')
+      try {
+        await backend.upload('[ad].yml', await localFile('b', variable), 'application/yaml')
+        expect((await backend.list())!.map(file => file.path).sort()).toEqual(['[ad].yml', 'a.yml'])
+        await backend.remove('[ad].yml')
+        expect((await backend.list())!.map(file => file.path)).toEqual(['a.yml'])
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    }
+  })
+
+  it('works on its own working copy whatever repository the environment points git at', async () => {
+    const project = path.join(folder, 'project')
+    const index = path.join(folder, 'foreign-index')
+    execFileSync('git', ['init', '-q', project])
+    const backend = backendOf('team')
+    vi.stubEnv('GIT_DIR', path.join(project, '.git'))
+    vi.stubEnv('GIT_WORK_TREE', project)
+    vi.stubEnv('GIT_INDEX_FILE', index)
+    vi.stubEnv('GIT_NAMESPACE', 'elsewhere')
+    try {
+      await backend.upload('api/config.yml', await localFile('a', 'port: 3000\n'), 'application/yaml')
+      await backend.upload('keep.yml', await localFile('b', 'keep'), 'application/yaml')
+      await backend.remove('keep.yml')
+      expect((await backend.list())!.map(file => file.path)).toEqual(['api/config.yml'])
+      expect(await textOf(await backend.download('api/config.yml'))).toBe('port: 3000\n')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(remoteLog()).toEqual(['devtool: remove keep.yml', 'devtool: push keep.yml', 'devtool: push api/config.yml'])
+    expect(execFileSync('git', ['-C', project, 'remote'], { encoding: 'utf8' })).toBe('')
+    await expect(fs.access(index)).rejects.toThrow()
+  })
+
+  it('names the backend and the command when git cannot run', async () => {
+    const backend = backendOf('team')
+    vi.stubEnv('PATH', path.join(folder, 'no-git-here'))
+    try {
+      await expect(backend.list()).rejects.toThrow(/^git init -q failed for team: /)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('removes a file, a missing one counting as removed', async () => {
     const backend = backendOf('team')
     await backend.upload('team files/db dump.gz', await localFile('a', 'dump'), 'application/gzip')
@@ -341,6 +422,55 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     expect((await backend.list())!.map(file => file.path)).toEqual(['api/config.yml'])
     expect(execFileSync('git', ['--git-dir', remote, 'ls-tree', '-r', '--name-only', 'main'], { encoding: 'utf8' }).trim()).toBe('environment/api/config.yml')
     expect(await backendOf('other').list().then(files => files!.map(file => file.path))).toEqual(['environment/api/config.yml'])
+  })
+
+  it.each([
+    { spelling: undefined, folder: '' },
+    { spelling: '.', folder: '' },
+    { spelling: './', folder: '' },
+    { spelling: '/', folder: '' },
+    { spelling: 'sub/', folder: 'sub/' },
+    { spelling: './sub', folder: 'sub/' },
+    { spelling: 'sub//deep/./', folder: 'sub/deep/' }
+  ])('lists, reads, pushes and removes its files with the folder written $spelling', async ({ spelling, folder: stored }) => {
+    const backend = backendOf('team', spelling === undefined ? {} : { path: spelling })
+    await backend.upload('api/config.yml', await localFile('a', 'port: 3000\n'), 'application/yaml')
+    await backend.upload('keep.yml', await localFile('b', 'keep'), 'application/yaml')
+    expect(execFileSync('git', ['--git-dir', remote, 'ls-tree', '-r', '--name-only', 'main'], { encoding: 'utf8' }).trim().split('\n')).toEqual([`${stored}api/config.yml`, `${stored}keep.yml`])
+    expect((await backend.list())!.map(file => file.path)).toEqual(['api/config.yml', 'keep.yml'])
+    expect(await textOf(await backendOf('other', spelling === undefined ? {} : { path: spelling }).download('api/config.yml'))).toBe('port: 3000\n')
+
+    await backend.remove('api/config.yml')
+    expect((await backend.list())!.map(file => file.path)).toEqual(['keep.yml'])
+  })
+
+  it('lists the files of a folder whatever the Unicode form of its name, each with the commit that last changed it', async () => {
+    const backend = backendOf('team', { path: 'café'.normalize('NFD') })
+    await backend.upload('api/config.yml', await localFile('a', 'x'), 'application/yaml')
+    await backend.upload('k"ey.yml', await localFile('b', 'y'), 'application/yaml')
+    await backend.upload('back\\slash.yml', await localFile('c', 'z'), 'application/yaml')
+    const files = (await backend.list())!
+    expect(files.map(file => file.path).sort()).toEqual(['api/config.yml', 'back\\slash.yml', 'k"ey.yml'])
+    expect(new Set(files.map(file => file.version)).size).toBe(3)
+    expect(files.every(file => /^[0-9a-f]{40}$/.test(file.version) && file.updatedAt.getTime() > 0)).toBe(true)
+  })
+
+  it('refuses a folder leaving the repository', () => {
+    for (const spelling of ['..', '../outside', 'sub/../../outside']) {
+      expect(git.readOptions({ url: remote, path: spelling }, { type: 'git', slug: 'team', default: true, encryption: null, groups: { pull: null, push: null } }, 'environment.backends.team')).toEqual({ options: null, problems: [{ setting: 'environment.backends.team.path', message: 'must be a folder inside the repository' }] })
+    }
+  })
+
+  it('takes the characters of a path for themselves, never for a pattern of other files', async () => {
+    const backend = backendOf('team')
+    for (const name of ['a.yml', 'd.yml', 'xa.yml', '[ad].yml', 'x*.yml']) {
+      await backend.upload(name, await localFile('a', name), 'application/yaml')
+    }
+    await backend.upload('[ad].yml', await localFile('b', 'changed'), 'application/yaml')
+    await backend.remove('x*.yml')
+    await backend.remove('[ad].yml')
+    expect((await backend.list())!.map(file => file.path).sort()).toEqual(['a.yml', 'd.yml', 'xa.yml'])
+    expect(remoteLog().slice(0, 3)).toEqual(['devtool: remove [ad].yml', 'devtool: remove x*.yml', 'devtool: push [ad].yml'])
   })
 
   it('syncs again once an upload was cancelled with its file staged, though the remote changed that file', async () => {
