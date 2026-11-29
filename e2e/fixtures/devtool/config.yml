@@ -18,6 +18,12 @@ projects:
     default: { action: command:hello }
     commands:
       hello: { name: Hello, args: [ sh, -c, 'echo hello-e2e' ] }
+      watch: { name: Watch, args: [ sh, -c, 'echo watch-e2e; sleep 60' ] }
+      split:
+        name: Split value
+        args: [ sh, -c, 'printf "user a"; sleep 0.005; printf "da, adam\n"; printf "bye a"' ]
+        env: { NAME: "{{ $(printf ada) }}" }
+    lines: [ command:watch, files:docs ]
     files:
       docs: { name: Docs, path: docs }
   ghost:

@@ -14,12 +14,16 @@ class WsStore {
 
   loading = ref(false)
 
+  /** Whether the whole state of the server has been received since the connection opened. */
+  ready = ref(false)
+
   error = ref<string | null>(null)
 
   private socket: WebSocket | null = null
 
   /**
-   * Opens the connection to the server, leaving the handshake timeout to the browser.
+   * Opens the connection to the server, leaving the handshake timeout to the browser; once closed, the
+   * interface shows the reason the server gave, if any.
    */
   connect (): void {
     if (this.socket) {
@@ -27,6 +31,7 @@ class WsStore {
     }
 
     this.loading.value = true
+    this.ready.value = false
     this.error.value = null
     this.connected.value = false
     configStore.loadConfig(null)
@@ -84,6 +89,9 @@ class WsStore {
           case 'streamRedirect':
             configStore.streamRedirect(payload.data as never)
             break
+          case 'ready':
+            this.ready.value = true
+            break
           case 'streamOutput':
             configStore.streamOutput(payload.data as never)
             break
@@ -107,9 +115,9 @@ class WsStore {
       }
     }
 
-    this.socket.onclose = () => {
+    this.socket.onclose = event => {
       if (!this.error.value) {
-        this.error.value = 'The connection has been lost.'
+        this.error.value = event.reason || 'The connection has been lost.'
       }
       this.disconnect(true)
     }
@@ -361,11 +369,16 @@ class WsStore {
     this.send('fileRename', { space, from, to })
   }
 
+  /**
+   * Closes the connection to the server and forgets the state it sent.
+   * @param alreadyClosed Whether the connection is already closed.
+   */
   disconnect (alreadyClosed = false): void {
     if (!alreadyClosed && this.socket) {
       this.socket.close()
     }
     this.loading.value = false
+    this.ready.value = false
     this.connected.value = false
     this.socket = null
     configStore.reset()

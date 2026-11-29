@@ -299,9 +299,9 @@ watch(
 )
 
 watch(
-  () => [wsStore.connected.value, wsStore.loading.value, stream.value] as const,
-  ([connected, loading, currentStream]) => {
-    if (!connected || loading || currentStream) {
+  () => [wsStore.ready.value, stream.value] as const,
+  ([ready, currentStream]) => {
+    if (!ready || currentStream) {
       return
     }
 

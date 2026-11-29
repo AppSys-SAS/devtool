@@ -17,6 +17,8 @@ export interface AdtDefinition {
   ports: {
     server: number
     loadBalancer: number
+    /** The port browsers reach the load balancer on, such as the port of a proxy forwarding to it; null for the port of the load balancer. */
+    public: number | null
   }
   notifications: boolean
   /** Who reaches the interface of the devtool. */
@@ -439,6 +441,8 @@ export interface DirectoryLoadBalancerRule {
   pathNot: string | null
   preserveHost: boolean
   access: HostAccess
+  /** Display settings, such as its icon. */
+  meta?: unknown
 }
 
 /** A command of a directory: one the configuration declares, or an executable of a folder of scripts. */
@@ -450,7 +454,7 @@ export interface DirectoryExtra {
   detached: boolean
   /** Whether the command runs in the background, its questions answered in a dialog. */
   prompt: boolean
-  /** Where its page asks for its inputs. */
+  /** Where its inputs are asked. */
   form: CommandForm
   /** Whether the server skips it or answers its questions on its own, as the configuration declares. */
   automated: boolean
@@ -496,8 +500,11 @@ export interface CommandChoice {
   value: string
 }
 
-/** Where the page of a directory asks for the inputs of a command: in a dialog, in its row unfolded on click, or in its row unfolded from the start. */
-export type CommandForm = 'dialog' | 'inline' | 'inlineExpanded'
+/**
+ * Where the inputs of a command are asked when it starts: in a dialog, in its row of the page of its
+ * directory unfolded on click or from the start, or on its own page.
+ */
+export type CommandForm = 'dialog' | 'inline' | 'inlineExpanded' | 'page'
 
 /** An argument of a command: a fixed value, or an input typed when it starts. */
 export type CommandArg = string | CommandInput
@@ -511,7 +518,7 @@ export interface ScriptSettings {
   prompt: boolean | null
   /** Its arguments after its path, null for one free text input. */
   args: CommandArg[] | null
-  /** Where its page asks for its inputs, null to follow its folder. */
+  /** Where its inputs are asked, null to follow its folder. */
   form: CommandForm | null
   /** What agents may do with the script. */
   mcp: McpRules
@@ -524,7 +531,7 @@ export interface DirectoryScripts {
   path: string
   /** Whether its scripts run in the background, their questions answered in a dialog. */
   prompt: boolean
-  /** Where the page of its scripts asks for their inputs. */
+  /** Where the inputs of its scripts are asked. */
   form: CommandForm
   /** Glob patterns of the file names offered, null for every executable. */
   only: string[] | null
@@ -642,6 +649,13 @@ export interface RuntimeConfig {
   warnings: string[]
 }
 
+/** How the load balancer of the devtool is reached. */
+export interface LoadBalancerAddress {
+  port: number
+  /** Whether it serves HTTPS, which it does once a certificate is declared, plain HTTP otherwise. */
+  secure: boolean
+}
+
 export interface ClientConfigPayload {
   version: string
   /** The identifier of the devtool, such as the name of its MCP server. */
@@ -650,6 +664,8 @@ export interface ClientConfigPayload {
   displayName: string
   warnings: string[]
   loadBalancers: string[]
+  /** How the load balancer serving the hosts of the projects is reached. */
+  loadBalancer: LoadBalancerAddress
   integrations: IntegrationDefinition[]
   projects: Record<string, ProjectDefinition>
   sidebar: SidebarSettings
@@ -955,6 +971,8 @@ export interface WsPayloadMap {
     initial: boolean
   }
   mcpMessage: McpMessagePayload
+  /** Sent once a new interface has received the whole state of the server. */
+  ready: null
 }
 
 /** How a call of an agent was decided. */

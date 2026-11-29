@@ -44,7 +44,8 @@ On macOS, the server runs again under an application named after `adt.displayNam
 ## devtool proxy
 
 Forwards a privileged port, such as 443, to the load balancer, so your services answer on
-`https://web.example.dev` without a port.
+`https://web.example.dev` without a port. Set that port as [`adt.ports.public`](/configuration/devtool)
+for the interface to open your services on it.
 
 ```bash
 sudo devtool proxy

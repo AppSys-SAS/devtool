@@ -252,8 +252,8 @@ export class DevtoolServer implements McpServerHost {
 
   /**
    * Sends a new interface the configuration, the CDN sign-in state, the development environment, the
-   * certificates, the pull requests and issues, the command streams and the agents; the pull requests
-   * and issues are read from the first interface on.
+   * certificates, the pull requests and issues, the command streams and the agents, then tells it the
+   * state is complete; the pull requests and issues are read from the first interface on.
    * @param ws The connection of the interface.
    */
   async onNewConnection (ws: WebSocket): Promise<void> {
@@ -271,6 +271,7 @@ export class DevtoolServer implements McpServerHost {
       await stream.sendOutput(null, ws)
     }
     await this.mcp.sendTo(ws)
+    await this.http.sendToWsConnections('ready', null, ws)
   }
 
   /**

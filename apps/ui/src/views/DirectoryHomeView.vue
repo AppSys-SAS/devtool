@@ -33,7 +33,7 @@ const streamSlug = computed(() => configStore.getDirectoryStreamPrimary(props.pr
   />
   <div
     v-else
-    class="flex h-full items-center justify-center p-6"
+    class="flex h-full items-center-safe justify-center overflow-y-auto p-6"
   >
     <Card class="w-full max-w-xl">
       <CardHeader>

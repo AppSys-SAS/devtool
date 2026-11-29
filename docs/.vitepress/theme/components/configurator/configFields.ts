@@ -145,7 +145,8 @@ export const SERVICE_FIELDS: FieldDefinition[] = [
   { path: ['host'], label: 'Host', placeholder: 'web.example.dev' },
   { path: ['target'], label: 'Target', placeholder: '5173, host:port or URL' },
   { path: ['tls'], label: 'Forward as HTTPS', type: 'checkbox' },
-  { path: ['access'], label: 'Access', type: 'select', options: ['local', 'network'], defaultValue: 'local' }
+  { path: ['access'], label: 'Access', type: 'select', options: ['local', 'network'], defaultValue: 'local' },
+  { path: ['meta', 'icon'], label: 'Icon', placeholder: 'lucide:globe' }
 ]
 
 export const FILES_FIELDS: FieldDefinition[] = [

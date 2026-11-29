@@ -47,52 +47,54 @@ const status = computed(() => {
 
 <template>
   <div class="border-b">
-    <div class="flex items-center gap-3 px-4 py-2">
-      <span class="min-w-0 flex-1 truncate font-mono text-sm">{{ location }}</span>
-      <span
-        :class="cn('shrink-0 text-xs', dirty ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground')"
-      >{{ status }}</span>
-      <Button
-        v-if="previewable"
-        :variant="preview ? 'secondary' : 'outline'"
-        size="sm"
-        @click="preview = !preview"
-      >
-        <EyeOff
-          v-if="preview"
-          class="size-4"
-        />
-        <Eye
-          v-else
-          class="size-4"
-        />
-        Preview
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        :disabled="!dirty || saving"
-        @click="emit('revert')"
-      >
-        <Undo2 class="size-4" />
-        Revert
-      </Button>
-      <Button
-        size="sm"
-        :disabled="!dirty || saving"
-        @click="emit('save')"
-      >
-        <Loader2
-          v-if="saving"
-          class="size-4 animate-spin"
-        />
-        <Save
-          v-else
-          class="size-4"
-        />
-        Save
-      </Button>
-      <SidebarToggle side="right" />
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2">
+      <span class="min-w-0 flex-1 basis-48 truncate font-mono text-sm">{{ location }}</span>
+      <div class="ml-auto flex flex-wrap items-center justify-end gap-3">
+        <span
+          :class="cn('shrink-0 text-xs', dirty ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground')"
+        >{{ status }}</span>
+        <Button
+          v-if="previewable"
+          :variant="preview ? 'secondary' : 'outline'"
+          size="sm"
+          @click="preview = !preview"
+        >
+          <EyeOff
+            v-if="preview"
+            class="size-4"
+          />
+          <Eye
+            v-else
+            class="size-4"
+          />
+          Preview
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          :disabled="!dirty || saving"
+          @click="emit('revert')"
+        >
+          <Undo2 class="size-4" />
+          Revert
+        </Button>
+        <Button
+          size="sm"
+          :disabled="!dirty || saving"
+          @click="emit('save')"
+        >
+          <Loader2
+            v-if="saving"
+            class="size-4 animate-spin"
+          />
+          <Save
+            v-else
+            class="size-4"
+          />
+          Save
+        </Button>
+        <SidebarToggle side="right" />
+      </div>
     </div>
     <div
       v-if="file.error"
