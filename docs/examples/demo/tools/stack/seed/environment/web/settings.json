@@ -1,0 +1,6 @@
+{
+  "title": "Devtool demo",
+  "apiBase": "/api",
+  "theme": "light",
+  "window": { "width": 1280, "height": 800 }
+}

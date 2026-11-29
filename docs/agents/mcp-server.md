@@ -76,6 +76,16 @@ Open it with the robot icon next to the bookmark icon of the sidebar. It shows:
 - the grants, removed one by one or all;
 - the effective level of every action, with the setting it comes from, and an Edit mode to change them.
 
+<demo-screenshot name="agents-connection" alt="The Connection tab of the Agents page, with the setup of an agent" />
+
+<demo-screenshot name="agents-request" alt="A request of an agent waiting for your answer on the Agents page" />
+
+<demo-screenshot name="agents-history" alt="The history of the calls of the agents" />
+
+<demo-screenshot name="agents-grants" alt="The grants given to agents for their session or always" />
+
+<demo-screenshot name="agents-permissions" alt="The effective permission of every action, in the edit mode" />
+
 The history (last 1000 calls), the grants and the clients accepted always are kept in `adt.cacheDir`, in
 `mcp-history.jsonl`, `mcp-grants.json` and `mcp-clients.json`.
 

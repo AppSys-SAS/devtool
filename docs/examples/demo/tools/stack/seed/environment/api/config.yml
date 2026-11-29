@@ -1,0 +1,8 @@
+# Configuration of the demo API, shared through the cdn backend.
+server:
+  port: 17801
+  greeting: Hello from the shared configuration
+database:
+  url: postgres://demo@localhost:17432/shop
+stats:
+  lastStart: "2026-01-01T08:00:00Z"

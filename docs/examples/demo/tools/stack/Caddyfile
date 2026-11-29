@@ -1,0 +1,9 @@
+{
+	local_certs
+	skip_install_trust
+}
+
+secure.localhost {
+	tls internal
+	respond "Served by Caddy with its own certificate, through a passthrough rule of the devtool."
+}

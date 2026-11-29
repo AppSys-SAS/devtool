@@ -142,6 +142,12 @@ examples.
 Every value read is **masked** in the output of the command, so a token printed by mistake never shows
 in the terminal.
 
+::::
+
+<demo-screenshot name="terminal" alt="A terminal printing values read from the sign-in, masked" />
+
+:::: v-pre
+
 ::: warning What never reads value blocks
 - Scripts of a [scripts folder](/configuration/commands#scripts).
 - `detached` commands.

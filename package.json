@@ -22,7 +22,8 @@
     "docs:preview": "pnpm --filter @appsys-sas/devtool-docs docs:preview",
     "lint": "NODE_OPTIONS=--max-old-space-size=4096 eslint .",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "screenshots": "playwright test -c e2e/screenshots/playwright.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -77,6 +77,8 @@ Clicking **End-to-end tests** asks for a project (Admin filled in), offers a `--
 text field. Picking Shared files and ticking the box runs
 `yarn test:e2e shared-files --headed --retries 1`.
 
+<demo-screenshot name="command-dialog" alt="The dialog of a command asking for its inputs: buttons, a dropdown, a checkbox and a text" />
+
 A choice is either a plain value, or `{ label, value }` when the text you want to show differs from the
 value passed to the command.
 
@@ -96,6 +98,9 @@ value passed to the command.
   `form: page`, in a dialog otherwise; stop, restart and close buttons show on hover.
 - The play button and the row of a project still start its main command; on the page of the main
   command, **Run** starts it as the main command.
+
+  <demo-screenshot name="command-page" alt="A command with form: page, its input asked on its own page" />
+
 - Every field starts with its `default` value.
 - When a command starts **on its own** (as the `default` of its project, or with its section), it runs
   with the default values and asks nothing. It still asks when a required choice has no default.
@@ -192,6 +197,8 @@ call it.
 # Usage: deploy.sh <env>
 #   env  staging or production
 ```
+
+<demo-screenshot name="scripts" alt="The Scripts card of a project, each script described by its header" />
 
 ### What scripts do differently
 

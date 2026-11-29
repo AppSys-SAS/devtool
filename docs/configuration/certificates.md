@@ -30,6 +30,8 @@ loadBalancers:
 The Server page lists the certificates with their expiry date. From `warn` days before the expiry (30 by
 default) it shows a warning.
 
+<demo-screenshot name="certificates" alt="The Certificates card of the Server page, one certificate renewed on its own, the other by its button" />
+
 ## Renew with ACME
 
 Add `acme` to let the devtool renew the certificate. It runs `lego` with a DNS challenge, so it works on

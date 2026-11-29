@@ -61,6 +61,15 @@ in one local web interface.
   lets Claude Code, Codex, Cursor and others run commands, read terminals and edit files, each action
   allowed, asked or denied by your configuration.
 
+![A project in the devtool: its main command in a terminal, its services and commands next to it](docs/public/screenshots/project-dark.png)
+
+![The Environment page during a pull, comparing the local copies with those of their backends](docs/public/screenshots/environment-dark.png)
+
+![A request of a coding agent waiting for an answer on the Agents page](docs/public/screenshots/agents-request-dark.png)
+
+These screenshots come from the [complete demo](https://appsys-sas.github.io/devtool/examples/demo), a
+workspace using every feature, which runs on your machine with `npm install && npm start`.
+
 ## Install
 
 You need Node.js 24 or later, on macOS or Linux.

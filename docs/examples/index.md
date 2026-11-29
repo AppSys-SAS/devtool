@@ -6,6 +6,10 @@ description: Working examples to download and run next to the devtool.
 
 Working code to download, run as is or start from.
 
+## Everything at once
+
+- [Complete demo](/examples/demo): a workspace using every setting of the devtool, its environment on five kinds of backends, running entirely in its own folder.
+
 ## Environment
 
 - [Run a CDN server](/examples/cdn-server): a small server of the devtool files API, for a `cdn` backend.
