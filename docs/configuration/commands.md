@@ -82,10 +82,20 @@ value passed to the command.
 
 ### When the inputs are asked
 
-- From the project page, a command asks in a **dialog** by default. With `form: inline`, its row unfolds
-  with the fields and its description instead, when you click it. With `form: inlineExpanded`, the row
-  is unfolded from the start, and a click folds it.
-- From the sidebar, the devtool always asks in a dialog.
+- A click on a command never runs it. On the project page, a click on its row opens the **page of the
+  command**: its description, its usage and its fields with a **Run** button, then its terminal once
+  started; closing the terminal shows the previous one, or the fields once none is left. Terminals an
+  agent started, and commands running in the background with `prompt`, stay listed on their own. With
+  `form: inline`, the click unfolds the fields in the row instead, and with `form: inlineExpanded` the
+  row is unfolded from the start. In the sidebar, a command shown as a row or an icon always opens its
+  page.
+- A command runs from its **start button**, at the right of its row. On the project page, it starts a
+  new run each time, its inputs asked in its row with `inline` or `inlineExpanded` (the default of
+  scripts), in a **dialog** otherwise. In the sidebar, a row holds one terminal: its start button starts
+  the command again in it, or starts it and shows its page, its inputs asked on that page with
+  `form: page`, in a dialog otherwise; stop, restart and close buttons show on hover.
+- The play button and the row of a project still start its main command; on the page of the main
+  command, **Run** starts it as the main command.
 - Every field starts with its `default` value.
 - When a command starts **on its own** (as the `default` of its project, or with its section), it runs
   with the default values and asks nothing. It still asks when a required choice has no default.
@@ -205,7 +215,7 @@ call it.
 | `detached` | boolean | `false` | Start outside of any terminal, without output. |
 | `prompt` | boolean | `false` | Run in the background, its questions in a dialog. |
 | `startWithSection` | boolean | `false` | Start with the section, from its header. |
-| `form` | `dialog`, `inline` or `inlineExpanded` | `dialog` | Where the project page asks for the inputs. |
+| `form` | `dialog`, `inline`, `inlineExpanded` or `page` | `dialog` | Where the inputs are asked when it starts, see [When the inputs are asked](#when-the-inputs-are-asked). |
 | `notifications` | boolean | the project's | Notify when the command ends. |
 | `opAccount`, `unless`, `answers` | | | See [Automation and secrets](/configuration/automation). |
 | `mcp` | level or levels | inherited | What agents may do with it, see [Agent permissions](/configuration/mcp). |
@@ -231,7 +241,7 @@ When `choices` is not empty, the input is a choice even if it also says `flag` o
 | --- | --- | --- | --- |
 | `path` | string | required | Folder of executables, relative to the project. |
 | `prompt` | boolean | `false` | Run its scripts in the background, questions in a dialog. |
-| `form` | `dialog`, `inline` or `inlineExpanded` | `inline` | Where the project page asks for the inputs. |
+| `form` | `dialog`, `inline`, `inlineExpanded` or `page` | `inline` | Where the inputs of its scripts are asked when they start, see [When the inputs are asked](#when-the-inputs-are-asked). |
 | `only` | list of globs | all files | File names to keep. |
 | `scripts.<file>` | map | | `prompt`, `args`, `form` and `mcp` of one file. |
 | `mcp` | level or levels | inherited | What agents may do with its scripts. |
@@ -240,7 +250,7 @@ When `choices` is not empty, the input is a choice even if it also says `flag` o
 
 - `args: must be an array of strings, numbers or inputs`: the command is dropped.
 - `is replaced by default: { action: command:<slug> }`: a command is named `default`.
-- `form: must be dialog, inline or inlineExpanded`.
+- `form: must be dialog, inline, inlineExpanded or page`.
 - `killSignal: must match SIG* format (example: SIGTERM, SIGKILL)`.
 - `must be a string, a number, or an input with choices, flag: true or text: true`: an item of `args`.
 - `display: must be buttons or dropdown`, `must be a value or { label, value }` (a choice).

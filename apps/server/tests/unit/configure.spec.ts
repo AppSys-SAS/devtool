@@ -162,7 +162,7 @@ describe('defaults', () => {
       icon: null,
       host: null,
       shell: null,
-      ports: { server: 6730, loadBalancer: 6731 },
+      ports: { server: 6730, loadBalancer: 6731, public: null },
       notifications: true,
       access: 'local',
       sidebar: { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [] },
@@ -224,7 +224,7 @@ describe('adt', () => {
         host: 'devtool.example.dev',
         uiPath: '/opt/ui',
         cacheDir: '/opt/cache',
-        ports: { server: 7000, loadBalancer: 7001 },
+        ports: { server: 7000, loadBalancer: 7001, public: 443 },
         notifications: false,
         access: 'network',
         shell: '  /bin/zsh  '
@@ -235,7 +235,7 @@ describe('adt', () => {
       host: 'devtool.example.dev',
       uiPath: '/opt/ui',
       cacheDir: '/opt/cache',
-      ports: { server: 7000, loadBalancer: 7001 },
+      ports: { server: 7000, loadBalancer: 7001, public: 443 },
       notifications: false,
       access: 'network',
       shell: '/bin/zsh'
@@ -244,8 +244,14 @@ describe('adt', () => {
 
   it('keeps the default ports when the declared ones are not positive integers', async () => {
     const { adt, warnings } = await load({ adt: { ports: { server: 0, loadBalancer: 'x' } } })
-    expect(adt.ports).toEqual({ server: 6730, loadBalancer: 6731 })
+    expect(adt.ports).toEqual({ server: 6730, loadBalancer: 6731, public: null })
     expect(warnings).toEqual([])
+  })
+
+  it.each([0, 65536, 1.5, '443'])('warns about a public port %j that is not a port', async value => {
+    const { adt, warnings } = await load({ adt: { ports: { public: value } } })
+    expect(adt.ports.public).toBeNull()
+    expect(warnings).toEqual(['adt.ports.public: must be a port between 1 and 65535.'])
   })
 
   it('warns about an invalid access and uses local', async () => {
@@ -594,6 +600,15 @@ describe('loadBalancers', () => {
     expect(client.mcp.certificatesByName).toEqual({
       'example.dev': { rules: configure.loadBalancers['.example.dev'].mcp, target: { path: ['loadBalancers', 'example.dev', 'mcp'], declaredIn: null } }
     })
+  })
+
+  it('tells the interfaces how the load balancer is reached', async () => {
+    const secure = await load({ adt: { ports: { loadBalancer: 8443 } }, loadBalancers: { 'example.dev': { crt: 'a.crt', key: 'a.key' } } })
+    expect(secure.getForClient('1.0.0').loadBalancer).toEqual({ port: 8443, secure: true })
+    const plain = await load({ adt: { ports: { loadBalancer: 8080 } } })
+    expect(plain.getForClient('1.0.0').loadBalancer).toEqual({ port: 8080, secure: false })
+    const proxied = await load({ adt: { ports: { loadBalancer: 6731, public: 443 } }, loadBalancers: { 'example.dev': { crt: 'a.crt', key: 'a.key' } } })
+    expect(proxied.getForClient('1.0.0').loadBalancer).toEqual({ port: 443, secure: true })
   })
 })
 
@@ -1283,13 +1298,13 @@ describe('commands', () => {
     expect(configure.warnings).toEqual([
       `${API}.commands.default: is replaced by default: { action: command:<slug> }.`,
       `${API}.extras[broken].args: must be an array of strings, numbers or inputs.`,
-      `${API}.extras[form].form: must be dialog, inline or inlineExpanded.`
+      `${API}.extras[form].form: must be dialog, inline, inlineExpanded or page.`
     ])
   })
 
-  it('reads a form unfolded from the start', async () => {
-    const configure = await loadApi({ extras: { form: { name: 'Form', args: ['x'], form: 'inlineExpanded' } } })
-    expect(apiOf(configure).extras.form.form).toBe('inlineExpanded')
+  it.each(['inlineExpanded', 'page'])('reads the form %s', async form => {
+    const configure = await loadApi({ extras: { form: { name: 'Form', args: ['x'], form } } })
+    expect(apiOf(configure).extras.form.form).toBe(form)
     expect(configure.warnings).toEqual([])
   })
 
@@ -1416,7 +1431,7 @@ describe('services', () => {
   }
 
   it('reads a service with all its settings', async () => {
-    const configure = await loadService({ host: 'web.example.dev', target: 5173, tls: true, path: '/app', prefix: '/p', pathNot: '/api', preserveHost: true, access: 'network' })
+    const configure = await loadService({ host: 'web.example.dev', target: 5173, tls: true, path: '/app', prefix: '/p', pathNot: '/api', preserveHost: true, access: 'network', meta: { icon: 'lucide:server' } })
     expect(configure.warnings).toEqual([])
     expect(apiOf(configure).loadBalancer.web).toEqual({
       slug: 'web',
@@ -1427,7 +1442,8 @@ describe('services', () => {
       prefix: '/p',
       pathNot: '/api',
       preserveHost: true,
-      access: 'network'
+      access: 'network',
+      meta: { icon: 'lucide:server' }
     })
   })
 
@@ -1621,9 +1637,9 @@ describe('scripts', () => {
     expect(hasWarning(configure, /^projects\[main\]\.directories\[api\]\.scripts\[1\]: ENOENT/)).toBe(true)
     expect(configure.warnings.slice(2)).toEqual([
       `${API}.scripts[2].scripts[deploy.sh].args: must be an array of strings, numbers or inputs.`,
-      `${API}.scripts[2].scripts[deploy.sh].form: must be dialog, inline or inlineExpanded.`,
+      `${API}.scripts[2].scripts[deploy.sh].form: must be dialog, inline, inlineExpanded or page.`,
       `${API}.scripts[2].only: must be an array of glob patterns.`,
-      `${API}.scripts[2].form: must be dialog, inline or inlineExpanded.`
+      `${API}.scripts[2].form: must be dialog, inline, inlineExpanded or page.`
     ])
   })
 

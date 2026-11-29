@@ -118,8 +118,11 @@ const configured = computed(() => state.value?.clients.filter(client => client.s
           class="flex items-center gap-3 rounded-md border border-dashed px-3 py-2"
         >
           <span class="min-w-0 flex-1 truncate font-mono text-sm">{{ client.name }}</span>
-          <Badge :variant="client.source === 'deny' ? 'destructive' : 'secondary'">
-            {{ client.source === "deny" ? "refused" : "accepted" }} by adt.mcp.clients.{{ client.source }}
+          <Badge
+            :variant="client.source === 'deny' ? 'destructive' : 'secondary'"
+            :title="`adt.mcp.clients.${client.source}`"
+          >
+            {{ client.source === "deny" ? "refused" : "accepted" }} by the configuration
           </Badge>
         </div>
       </div>

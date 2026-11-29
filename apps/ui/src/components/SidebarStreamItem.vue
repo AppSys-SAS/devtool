@@ -58,7 +58,7 @@ const isRunning = computed(() => props.stream.status === 'RUNNING')
     >
       agent
     </Badge>
-    <div class="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+    <div class="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
       <Button
         v-if="!isRunning"
         size="icon"

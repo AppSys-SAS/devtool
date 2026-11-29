@@ -28,15 +28,27 @@ function createModel (path: string, value: string): monaco.editor.ITextModel {
   return monaco.editor.createModel(value, undefined, monaco.Uri.file(path))
 }
 
+/**
+ * Tells how the lines of a model wrap: Markdown prose at the edge of the editor, code never.
+ * @param model The model.
+ * @returns The word wrap of the model.
+ */
+function wordWrapOf (model: monaco.editor.ITextModel): 'on' | 'off' {
+  return model.getLanguageId() === 'markdown' ? 'on' : 'off'
+}
+
 onMounted(() => {
   if (!container.value) {
     return
   }
 
+  const model = createModel(props.path, content.value)
   editor = monaco.editor.create(container.value, {
-    model: createModel(props.path, content.value),
+    model,
     theme: theme.value,
     automaticLayout: true,
+    wordWrap: wordWrapOf(model),
+    hideCursorInOverviewRuler: true,
     minimap: { enabled: false },
     scrollBeyondLastLine: false,
     tabSize: 2
@@ -50,8 +62,13 @@ onMounted(() => {
 watch(
   () => props.path,
   path => {
-    const previous = editor?.getModel()
-    editor?.setModel(createModel(path, content.value))
+    if (!editor) {
+      return
+    }
+    const previous = editor.getModel()
+    const model = createModel(path, content.value)
+    editor.setModel(model)
+    editor.updateOptions({ wordWrap: wordWrapOf(model) })
     previous?.dispose()
   }
 )

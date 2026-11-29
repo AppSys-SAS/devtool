@@ -9,6 +9,13 @@ test.describe('sidebar', () => {
     await expect(page.getByRole('link', { name: 'Ghost' })).toHaveCount(0)
   })
 
+  test('keeps the row of a shortcut selected on the pages under it', async ({ page }) => {
+    await page.goto('/p/demo/d/app/files/docs?path=README.md')
+    const row = page.getByRole('complementary').first().getByRole('button', { name: 'Docs', exact: true }).locator('..')
+
+    await expect(row).toHaveClass(/(^|\s)bg-accent(\s|$)/)
+  })
+
   test('opens a project with its main command', async ({ page }) => {
     await page.goto('/')
     await page.getByRole('link', { name: 'App', exact: true }).click()

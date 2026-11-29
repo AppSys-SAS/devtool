@@ -139,12 +139,13 @@ const sidebarData = computed(() => {
           meta: directory.meta
         }
 
+        const lineStreams = new Set(directoryItem.lines.map(line => line.command?.stream()?.slug))
         for (const stream of allStreams.value) {
           if (stream.projectSlug === projectSlug && stream.directorySlug === directorySlug) {
             usedStreamSlugs.add(stream.slug)
             if (stream.primary) {
               directoryItem.stream = stream
-            } else {
+            } else if (!lineStreams.has(stream.slug)) {
               directoryItem.streams.push(stream)
             }
           }
@@ -204,7 +205,7 @@ const projects = computed(() => {
   for (const project of allProjects.value) {
     const directories = project.directories.filter(directory => {
       const slug = `${project.slug}/${directory.slug}`
-      return Boolean(directory.stream) || directory.streams.length > 0 || bookmarks.has(slug)
+      return Boolean(directory.stream) || directory.streams.length > 0 || directory.lines.some(line => line.command?.stream()) || bookmarks.has(slug)
     })
     const content = project.content.filter(item => item.line !== undefined || directories.includes(item.directory))
 
@@ -290,8 +291,9 @@ function readDefaultAction (projectSlug: string, directory: DirectoryDefinition)
 }
 
 /**
- * Runs the default action of a directory on a click on its row, when it is triggered from the row,
- * the row then not opening the directory; a main command already running opens the directory as usual.
+ * Runs the default action of a directory on a click on its row, when it is triggered from the row: a main
+ * command starts while the row opens the directory, showing its terminal; any other action takes the place
+ * of opening the directory. A main command already running only opens the directory.
  * @param event The click, its buttons keeping their own action.
  * @param directory The directory.
  */
@@ -300,7 +302,9 @@ function runDefaultActionFromRow (event: MouseEvent, directory: SidebarDirectory
   if (!action || action.trigger === 'icon' || (event.target as Element).closest('button') || (action.command && directory.stream?.status === 'RUNNING')) {
     return
   }
-  event.preventDefault()
+  if (!action.command) {
+    event.preventDefault()
+  }
   action.shortcut.open()
 }
 

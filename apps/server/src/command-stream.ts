@@ -31,6 +31,7 @@ export interface CommandStreamEvents {
 const MAX_OUTPUT = 2048
 const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]'])
 const STOP_TIMEOUT_MS = 10_000
+const SCRUB_IDLE_MS = 50
 const ANSI_RESET = '\u001b[0m'
 const ANSI_INFO_PREFIX = '\u001b[38;5;195m\u001b[48;5;27m'
 
@@ -577,8 +578,9 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Starts the process in a terminal and follows its output and exit. The value blocks of the
-   * configuration are read in its own arguments only, never in the values typed for its inputs.
+   * Starts the process in a terminal and follows its output and exit, the values read hidden from its output
+   * even when split across chunks. The value blocks of the configuration are read in its own arguments only,
+   * never in the values typed for its inputs.
    * @param options What to start.
    * @param options.withUpdate Whether the new state is sent to the interfaces once started.
    * @param options.args The arguments of the command, ignored for a command of the configuration.
@@ -696,17 +698,40 @@ export class DevtoolCommandStream {
     const portWatcher = new PortConflictWatcher(this.expectedPorts())
     this.portWatcher = portWatcher
     const proc = this.proc
+    const scrubber = secrets.scrubber()
+    let idle: NodeJS.Timeout | null = null
+    const showKept = (): void => {
+      if (idle) {
+        clearTimeout(idle)
+        idle = null
+      }
+      const kept = scrubber.flush()
+      if (kept) {
+        void this.addOutput('stdout', kept)
+      }
+    }
     proc.onData(data => {
       const answer = answers.feed(data)
       if (answer !== null) {
         void this.typeAnswer(proc, secrets, answer)
       }
-      void this.addOutput('stdout', secrets.scrub(data))
+      if (idle) {
+        clearTimeout(idle)
+        idle = null
+      }
+      const shown = scrubber.feed(data)
+      if (shown) {
+        void this.addOutput('stdout', shown)
+      }
+      if (scrubber.pending) {
+        idle = setTimeout(showKept, SCRUB_IDLE_MS)
+      }
       void this.watchPorts(portWatcher, data)
     })
 
     this.exited = new Promise<void>(resolve => {
       proc.onExit(({ exitCode }) => {
+        showKept()
         secrets.close()
         const killed = this.stoppedDate !== null
         this.exitCode = exitCode

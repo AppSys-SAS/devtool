@@ -83,6 +83,12 @@ const router = createRouter({
               props: true
             },
             {
+              name: 'directory-command',
+              path: 'c/:commandSlug',
+              component: () => import('@/views/DirectoryCommandView.vue'),
+              props: true
+            },
+            {
               name: 'directory-files',
               path: 'files/:fileSpace',
               component: () => import('@/views/DirectoryFilesView.vue'),

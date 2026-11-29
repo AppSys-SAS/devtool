@@ -61,6 +61,16 @@ adt:
 
 `devtool server -g <port>` and `-l <port>` override them for one run.
 
+The interface opens your services on the port of the load balancer. When browsers reach it on another
+port, such as `443` through [`devtool proxy`](/reference/cli), set it as `adt.ports.public`: the links
+then become `https://web.example.dev` instead of `https://web.example.dev:6731`.
+
+```yaml [config.local.yml]
+adt:
+  ports:
+    public: 443
+```
+
 To open the interface on a host name through the load balancer, for instance from a phone on your
 network, give it `host`, and `access: network` to let other machines in:
 
@@ -155,6 +165,7 @@ drag the items, then save.
 | `access` | `local` or `network` | `local` | Who may open the interface through `host`. |
 | `ports.server` | port | `6730` | Port of the interface and the MCP server, on `127.0.0.1`. |
 | `ports.loadBalancer` | port | `6731` | Port of the load balancer, on every interface. |
+| `ports.public` | port | `ports.loadBalancer` | Port browsers reach the load balancer on; the interface opens services on it. |
 | `shell` | path | `$SHELL` | Default shell of the commands. |
 | `notifications` | boolean | `true` | Notify when a command ends. |
 | `sidebar` | map | | See below. |

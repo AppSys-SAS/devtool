@@ -46,6 +46,7 @@ The schema is also published with the npm package, as `@appsys-sas/devtool/dist/
 | `adt.access` | `local`, `network` | `local` | [Network and DNS](/configuration/network) |
 | `adt.ports.server` | integer | `6730` | [The devtool](/configuration/devtool) |
 | `adt.ports.loadBalancer` | integer | `6731` | [The devtool](/configuration/devtool) |
+| `adt.ports.public` | integer | `adt.ports.loadBalancer` | [The devtool](/configuration/devtool) |
 | `adt.shell` | string | `$SHELL` | [The devtool](/configuration/devtool) |
 | `adt.notifications` | boolean | `true` | [The devtool](/configuration/devtool) |
 | `adt.sidebar.environment` | boolean | `false` | [The devtool](/configuration/devtool) |
@@ -115,7 +116,7 @@ The schema is also published with the npm package, as `@appsys-sas/devtool/dist/
 | `commands.<slug>.detached` | boolean | `false` | [Commands and scripts](/configuration/commands) |
 | `commands.<slug>.prompt` | boolean | `false` | [Commands and scripts](/configuration/commands) |
 | `commands.<slug>.startWithSection` | boolean | `false` | [Commands and scripts](/configuration/commands) |
-| `commands.<slug>.form` | `dialog`, `inline`, `inlineExpanded` | `dialog` | [Commands and scripts](/configuration/commands) |
+| `commands.<slug>.form` | `dialog`, `inline`, `inlineExpanded`, `page` | `dialog` | [Commands and scripts](/configuration/commands) |
 | `commands.<slug>.notifications` | boolean | project | [Commands and scripts](/configuration/commands) |
 | `commands.<slug>.opAccount`, `.unless`, `.answers` | | | [Automation](/configuration/automation) |
 | `commands.<slug>.mcp` | rules | `adt.mcp.commands` | [Agent permissions](/configuration/mcp) |
@@ -128,6 +129,7 @@ The schema is also published with the npm package, as `@appsys-sas/devtool/dist/
 | `services.<slug>.tls`, `.preserveHost` | boolean | `false` | [Services](/configuration/services) |
 | `services.<slug>.path`, `.pathNot`, `.prefix` | string | none | [Services](/configuration/services) |
 | `services.<slug>.access` | `local`, `network` | `local` | [Services](/configuration/services) |
+| `services.<slug>.meta.icon` | Iconify name | `lucide:globe` | [Services](/configuration/services) |
 | `files.<slug>.name` | string | the slug | [Files](/configuration/files) |
 | `files.<slug>.path` | string | required | [Files](/configuration/files) |
 | `files.<slug>.type` | `files`, `agentSkills` | `files` | [Files](/configuration/files) |

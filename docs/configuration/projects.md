@@ -73,8 +73,9 @@ projects:
 `trigger` says how you run it from the sidebar:
 
 - `icon` (default): from a button shown when you hover the row;
-- `row`: with a click on the row, which then no longer opens the project page (a main command already
-  running still opens it);
+- `row`: with a click on the row; a main command starts and the row opens the project page, showing its
+  terminal, while any other action takes the place of opening the page (a main command already running
+  only opens it);
 - `row-icon`: both.
 
 `default` also accepts the other shortcuts below. A folder of secrets opened by a click on its row:
@@ -96,10 +97,10 @@ rows under it, in the order of the list. Each item is a shortcut, `<type>:<slug>
 
 | Shortcut | Does | Default icon |
 |---|---|---|
-| `command:<slug>` | Runs the command | Play |
+| `command:<slug>` | Opens the [page of the command](/configuration/commands#when-the-inputs-are-asked) or the script: its terminal, or its fields and **Run**; as a row, it shows the state of its terminal, with start, stop, restart and close buttons on hover | Its `meta.icon`, else a terminal |
 | `files:<slug>` | Opens the folder of files | Open folder |
 | `integration:<slug>` | Opens the integration | A generic integration icon |
-| `service:<slug>[:<index>]` | Opens the host at that index of the service (`0` by default) in a new tab | Globe |
+| `service:<slug>[:<index>]` | Opens the host at that index of the service (`0` by default) in a new tab | Globe, or its `meta.icon` |
 
 ```yaml [config.yml]
 projects:

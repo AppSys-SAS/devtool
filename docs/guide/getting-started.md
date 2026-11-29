@@ -112,7 +112,8 @@ If a setting is wrong, the devtool keeps going and lists a warning on the Server
 `web.example.dev` must point to your machine and reach the load balancer. Two pieces do that:
 
 - the [local DNS](/configuration/network#the-local-dns) answers your names with your address;
-- the load balancer listens on port `6731`, and `devtool proxy` forwards the HTTPS port `443` to it.
+- the load balancer listens on port `6731`, and `devtool proxy` forwards the HTTPS port `443` to it;
+  with `adt.ports.public: 443`, the interface opens your services on that port.
 
 Read [Services](/configuration/services) and [Network and DNS](/configuration/network) to set them up,
 and [Certificates](/configuration/certificates) to serve HTTPS.

@@ -210,7 +210,8 @@
           "additionalProperties": false,
           "properties": {
             "server": { "type": "integer", "minimum": 1, "default": 6730, "description": "Port of the server and the interface, on 127.0.0.1." },
-            "loadBalancer": { "type": "integer", "minimum": 1, "default": 6731, "description": "Port of the load balancer, on every interface." }
+            "loadBalancer": { "type": "integer", "minimum": 1, "default": 6731, "description": "Port of the load balancer, on every interface." },
+            "public": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Port browsers reach the load balancer on, such as 443 with devtool proxy; the interface opens services on it. Default: the port of the load balancer." }
           }
         },
         "shell": { "type": "string", "description": "Default shell of the commands. Default: $SHELL." },
@@ -503,8 +504,8 @@
     },
     "commandForm": {
       "type": "string",
-      "enum": ["dialog", "inline", "inlineExpanded"],
-      "description": "Where the inputs are asked on the project page: in a dialog, in the row unfolded on click, or in the row unfolded from the start."
+      "enum": ["dialog", "inline", "inlineExpanded", "page"],
+      "description": "Where the inputs are asked when the command starts: in a dialog, in its row of the project page (unfolded on click, or from the start), or on the page of the command."
     },
     "scriptFolder": {
       "anyOf": [
@@ -547,7 +548,8 @@
         "pathNot": { "type": "string", "description": "Requests whose path starts with it are left out." },
         "prefix": { "type": "string", "description": "Removed from the path before forwarding." },
         "preserveHost": { "type": "boolean", "description": "Keep the original Host header." },
-        "access": { "$ref": "#/$defs/access" }
+        "access": { "$ref": "#/$defs/access" },
+        "meta": { "$ref": "#/$defs/meta" }
       }
     },
     "files": {
