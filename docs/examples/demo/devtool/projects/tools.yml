@@ -1,0 +1,68 @@
+# The tools of the demo: its containers, the agent skills and handbook of the team, and a missing section.
+
+sections:
+  tools:
+    name: Tools
+    description: The containers of the demo, the agent skills and the handbook of the team.
+    sort: name
+    meta: { icon: lucide:wrench }
+  playground:
+    name: Playground
+    description: Not created yet, its header offers to create it.
+    path: data/playground
+    restore: { name: Create, args: [ mkdir, -p, "%{ADT:PATH}/scratch" ] }
+
+projects:
+  stack:
+    section: tools
+    name: Containers
+    description: Databases, storages, identity provider and ACME authority of the demo.
+    default: { action: command:up }
+    meta: { icon: simple-icons:docker }
+    mcp: { run: ask }
+    commands:
+      up: { name: Start, args: [ sh, setup.sh ] }
+      down: { name: Stop, args: [ docker, compose, -p, devtool-example, -f, docker-compose.yml, stop ] }
+      logs: { name: Logs, args: [ docker, compose, -p, devtool-example, -f, docker-compose.yml, logs, -f, --tail, "50" ] }
+      ps: { name: Status, args: [ docker, compose, -p, devtool-example, -f, docker-compose.yml, ps ] }
+    services:
+      s3-console: { host: s3.localhost, target: 17901 }
+      issuer: { host: issuer.localhost, target: "https://localhost:17780" }
+    icons: [ service:s3-console ]
+    lines: [ command:logs ]
+
+  skills:
+    section: tools
+    name: Agent skills
+    description: The skills of the team, two of them served to the agents over MCP.
+    path: skills
+    default: { action: integration:guide, trigger: icon, icon: own }
+    files:
+      skills: { name: Skills, path: ., type: agentSkills, mcpSkills: [ greet-api, release-* ] }
+    integrations:
+      guide: { name: Skills guide, icon: lucide:book-open, url: "https://agentskills.io", embed: false }
+    lines: [ files:skills ]
+
+  handbook:
+    section: tools
+    name: Handbook
+    default: { action: files:docs, trigger: row }
+    files:
+      docs: { name: Documents, path: . }
+
+  served:
+    section: tools
+    name: Served skills
+    path: skills
+    files:
+      all: { name: Every skill, path: ., type: agentSkills, mcpSkills: true }
+
+  scratch:
+    section: playground
+    name: Scratch
+
+  notes:
+    name: Notes
+    description: A project without a section, shown under Uncategorized.
+    files:
+      notes: { name: Notes, path: . }

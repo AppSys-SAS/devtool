@@ -88,6 +88,8 @@ The Configs page lets you write a `.local.yml` next to a YAML file of the enviro
 for `api/config.yml`). It stays on your machine, so you can change a value without touching the shared copy.
 :::
 
+<demo-screenshot name="configs" alt="The Configs page, a personal .local.yml override open" />
+
 ### Ignored keys
 
 Some tools write values of their own into a shared file: the last time a connection was used, a window
@@ -365,6 +367,10 @@ size of the file and the percentage when it is known; for an encrypted file, the
 | `scripts` | on pull, the size of `%{ADT:FILE}` while the command writes it, against the size the `list` command gave; on push, the `progress: <bytes>` lines of the command, see [Scripts](/configuration/environment/scripts#progress) |
 
 When the size of a file is not known, the page shows the bytes received and the speed with a moving bar.
+
+<demo-screenshot name="environment" alt="The Environment page during a pull of a file of unknown size, with a conflict" />
+
+<demo-screenshot name="environment-tables" alt="A database of the Environment page, some of its tables chosen" />
 
 A pull can be cancelled while its file moves, a push until it ends, its dump included, item by item
 or whole. A pulled archive goes to a temporary file next to the local copy, so a cancelled item keeps

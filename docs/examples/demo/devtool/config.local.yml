@@ -1,0 +1,13 @@
+# Personal part of the configuration, loaded last: where the repositories are, and the settings of this
+# machine only. Never shared.
+
+workspace: ..
+sectionPath: tools
+
+# Caddy keeps its own certificate: the load balancer forwards its TLS connections untouched.
+passthrough:
+  - { hosts: [ secure.localhost ], target: "127.0.0.1:17443", access: local }
+
+dns:
+  records:
+    personal: { names: [ me.demo.test ], address: 127.0.0.1 }

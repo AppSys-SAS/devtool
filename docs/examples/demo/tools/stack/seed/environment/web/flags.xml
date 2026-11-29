@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Feature flags of the demo front, shared through the git backend. -->
+<settings>
+  <server port="17802"/>
+  <feature name="dark-mode">true</feature>
+  <feature name="beta-banner">false</feature>
+</settings>

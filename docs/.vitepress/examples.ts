@@ -1,11 +1,11 @@
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { zipSync, type Zippable } from 'fflate'
-
-const SKIPPED = new Set(['node_modules', 'data', '.DS_Store'])
+import { isRuntimeFile } from './example-runtime-files.js'
 
 /**
- * Packs a folder into a zip archive, its files under a folder of the same name and their permissions kept.
+ * Packs a folder into a zip archive, its files under a folder of the same name and their permissions kept,
+ * leaving out what running an example creates.
  * @param folder The folder.
  * @returns The bytes of the archive.
  */
@@ -15,7 +15,7 @@ export async function zipFolder (folder: string): Promise<Uint8Array> {
   for (const entry of await readdir(folder, { recursive: true, withFileTypes: true })) {
     const file = path.join(entry.parentPath, entry.name)
     const relative = path.relative(folder, file)
-    if (!entry.isFile() || relative.split(path.sep).some(segment => SKIPPED.has(segment))) {
+    if (!entry.isFile() || isRuntimeFile(relative)) {
       continue
     }
     const { mode } = await stat(file)

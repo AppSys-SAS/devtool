@@ -1,0 +1,198 @@
+# The applications of the demo: a hello world API and the front calling it, both behind the load balancer.
+# Shell variables are written ${NAME:-}: the devtool replaces $NAME and ${NAME} when it loads the file.
+
+sections:
+  apps:
+    name: Apps
+    description: A hello world API and the front calling it, behind the load balancer of the devtool.
+    path: apps
+    notifications: true
+    mcp: { control: ask }
+    integrations:
+      guide: { name: Guide of the demo, icon: lucide:book-open, url: "https://appsys-sas.github.io/devtool/examples/demo", embed: false }
+      pulls:
+        name: Pull requests
+        type: pullRequests
+        url: https://github.com/vuejs/core
+        token: "{{ $(gh auth token) }}"
+        agentReview: true
+      issues:
+        name: Issues
+        type: issues
+        provider: github
+        url: https://github.com/AppSys-SAS/devtool
+        token: "{{ $(gh auth token) }}"
+        refresh: 0
+        badge: false
+        agentAnalyze: true
+        agentFix: true
+        agentPrompts:
+          analyze: "Analyze %{ADT:ISSUE_URL} (%{ADT:ISSUE_TITLE}) and list the files involved."
+          fix: "Fix %{ADT:ISSUE_URL} on a branch named issue-%{ADT:ISSUE_NUMBER}."
+        mcp: { read: allow }
+    icons: [ integration:issues, integration:guide ]
+    lines: [ integration:pulls ]
+    sort: manual
+    order: [ web, integration:pulls, api ]
+    meta: { icon: lucide:rocket }
+
+projects:
+  api:
+    section: apps
+    name: API
+    description: A hello world API in Node.js, without dependencies.
+    env:
+      - { NODE_ENV: development }
+      - { LOG_LEVEL: debug }
+    shell: /bin/sh
+    killSignal: SIGTERM
+    notifications: true
+    mcp: { input: deny }
+    default: { action: command:dev, trigger: row-icon, icon: lucide:play }
+    meta: { icon: lucide:server }
+    commands:
+      dev:
+        name: API
+        args: [ node, server.js ]
+        env:
+          PORT: "17801"
+          GREETING: "{{ file://../../data/environment/api/config.yml#/server/greeting }}"
+        killSignal: SIGINT
+        startWithSection: true
+        notifications: false
+        mcp: { run: allow, control: allow }
+        meta: { icon: logos:nodejs-icon }
+      second:
+        name: API, second instance
+        args: [ node, server.js ]
+        env: { PORT: "17803", GREETING: Hello from the second instance }
+        startWithSection: true
+      test:
+        name: Tests
+        form: dialog
+        args:
+          - sh
+          - -c
+          - 'echo "Running the $0 tests: $*"'
+          - { name: suite, choices: [ unit, { label: End to end, value: e2e } ], default: unit }
+          - { name: reporter, choices: [ spec, dot, tap ], display: dropdown, optional: true }
+          - { name: --watch, flag: true, default: false }
+          - { name: extra arguments, text: true, default: --concurrency 1 }
+      greet:
+        name: Greet
+        form: inline
+        args: [ sh, -c, 'echo "Hello $0!"', { name: name, text: true, default: world } ]
+      notes:
+        name: Release notes
+        form: page
+        args: [ sh, -c, 'echo "Writing the notes of version $0"', { name: version, text: true, default: 1.0.0 } ]
+      whoami:
+        name: Who am I
+        args: [ sh, -c, 'echo "Signed in as ${DEV_NAME:-} (${DEV_USER:-}, ${DEV_EMAIL:-}), groups ${DEV_GROUPS:-}, token: ${DEV_TOKEN:-}"' ]
+        env:
+          DEV_USER: "{{ auth://username }}"
+          DEV_NAME: "{{ auth://name }}"
+          DEV_EMAIL: "{{ auth://email }}"
+          DEV_GROUPS: "{{ auth://groups }}"
+          DEV_TOKEN: "{{ auth://token }}"
+      secrets:
+        name: Read values
+        args: [ sh, -c, 'echo "token ${API_TOKEN:-}, width ${WIDTH:-}, commit ${COMMIT:-}"; echo "${ROUTES:-}"' ]
+        env:
+          API_TOKEN: "{{ file://../../data/environment/api/.env#/API_TOKEN }}"
+          WIDTH: "{{ file://../../data/environment/web/settings.json#/window/width }}"
+          COMMIT: "{{ $(git rev-parse --short HEAD 2>/dev/null || echo none) }}"
+          ROUTES: "{{ file://config/routes.yml }}"
+      vault:
+        name: Read from 1Password
+        opAccount: ${DEMO_1PASSWORD}
+        unless: [ sh, -c, 'test -z "${DEMO_1PASSWORD:-}"' ]
+        args: [ sh, -c, 'echo "1Password gave a value of ${#SECRET} characters"' ]
+        env: { SECRET: "{{ op://Demo/API/token }}" }
+      seed:
+        name: Seed with a password
+        prompt: true
+        args: [ sh, -c, 'printf "Database password: "; read -r password; echo "Seeding with a password of ${#password} characters"' ]
+        answers: [ { match: password, value: "{{ $(printf demo) }}" } ]
+      confirm:
+        name: Reset the shop database
+        prompt: true
+        args: [ sh, -c, 'printf "Reset the shop database? [y/N] "; read -r answer; echo "You answered: ${answer:-}"' ]
+      install:
+        name: Install
+        unless: [ test, -d, node_modules ]
+        args: [ npm, install ]
+      open:
+        name: Open the front
+        detached: true
+        args: [ sh, -c, "open https://app.localhost:17731 || xdg-open https://app.localhost:17731" ]
+      shell:
+        name: Shell
+        shell: /bin/bash
+        args: []
+      restore-config:
+        name: Restore the config folder
+        args: [ mkdir, -p, config ]
+    scripts:
+      - scripts
+      - path: tools
+        only: [ "*.sh" ]
+        form: dialog
+        prompt: false
+        mcp: { run: ask }
+        scripts:
+          deploy.sh:
+            prompt: true
+            form: inlineExpanded
+            args: [ { name: environment, choices: [ staging, production ], default: staging } ]
+            mcp: deny
+    services:
+      api: { hosts: [ api.localhost, api.demo.test ], target: [ 17801, 17803 ], tls: true, access: local }
+      app-api: { host: app.localhost, target: "127.0.0.1:17801", path: /api, prefix: /api }
+    files:
+      config:
+        name: Config
+        path: config
+        commands: [ dev ]
+        restore: restore-config
+        mcp: { read: keys, write: keys }
+    integrations:
+      health: { name: Health, icon: lucide:heart-pulse, url: "https://api.localhost:17731/hello" }
+    icons: [ command:test, service:api, "service:api:1" ]
+    lines: [ files:config, integration:health ]
+
+  web:
+    section: apps
+    name: Front
+    description: A static front calling the API on the same host.
+    path: web
+    env: { PORT: "17802" }
+    default: { action: command:dev }
+    meta: { icon: lucide:monitor }
+    commands:
+      dev: { name: Front, args: [ node, server.js ], startWithSection: true }
+    services:
+      app: { host: app.localhost, target: 17802, pathNot: /api, preserveHost: true, tls: true, meta: { icon: lucide:app-window } }
+      web: { host: web.demo.test, target: "http://127.0.0.1:17802" }
+    files:
+      public: { name: Public files, path: public, showHidden: true }
+    integrations:
+      front: { name: Front, icon: lucide:app-window, url: "https://app.localhost:17731", embed: true }
+      pulls:
+        name: Pull requests
+        type: pullRequests
+        url: https://github.com/vuejs/core
+        token: "{{ $(gh auth token) }}"
+        refresh: 10
+        badge: true
+        agentReview: true
+        agentPrompts: { review: "Review %{ADT:PR_URL} by %{ADT:PR_AUTHOR}, %{ADT:PR_TITLE}, and list the risky changes." }
+    icons: [ integration:front, service:app ]
+    lines: [ integration:pulls, files:public ]
+
+  legacy:
+    section: apps
+    name: Legacy app
+    description: Not cloned yet, its row offers to create it.
+    path: ../data/legacy
+    restore: { name: Create, args: [ mkdir, -p, "%{ADT:PATH}" ] }

@@ -134,6 +134,7 @@ export default defineConfig({
         text: 'Examples',
         items: [
           { text: 'Overview', link: '/examples/' },
+          { text: 'Complete demo', link: '/examples/demo' },
           {
             text: 'Environment',
             items: [

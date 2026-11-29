@@ -1,0 +1,149 @@
+# Everything the demo needs besides the devtool: databases, storages of the environment, an identity
+# provider, an ACME authority and a server keeping its own certificate. Every port listens on this
+# machine only. `npm start` runs it; `npm run stop` stops it.
+name: devtool-example
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: devtool-example-postgres
+    environment:
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: shop
+    ports:
+      - 127.0.0.1:17432:5432
+    healthcheck:
+      test: [ CMD, pg_isready, -U, demo, -d, shop ]
+      interval: 2s
+      retries: 30
+
+  mariadb:
+    image: mariadb:11.4
+    container_name: devtool-example-mariadb
+    environment:
+      MARIADB_ROOT_PASSWORD: demo
+      MARIADB_DATABASE: blog
+      MARIADB_USER: demo
+      MARIADB_PASSWORD: demo
+    ports:
+      - 127.0.0.1:17306:3306
+    healthcheck:
+      test: [ CMD, healthcheck.sh, --connect, --innodb_initialized ]
+      interval: 2s
+      retries: 30
+
+  mongo:
+    image: mongo:8
+    container_name: devtool-example-mongo
+    environment:
+      MONGO_INITDB_DATABASE: catalog
+    ports:
+      - 127.0.0.1:17017:27017
+    healthcheck:
+      test: [ CMD, mongosh, --quiet, --eval, "db.runCommand({ ping: 1 })" ]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8
+    container_name: devtool-example-redis
+    ports:
+      - 127.0.0.1:17379:6379
+    healthcheck:
+      test: [ CMD, redis-cli, ping ]
+      interval: 2s
+      retries: 30
+
+  # S3 compatible storage (a maintained MinIO build): API on 17900, console on 17901.
+  s3:
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    container_name: devtool-example-s3
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: demo-access
+      MINIO_ROOT_PASSWORD: demo-secret
+    ports:
+      - 127.0.0.1:17900:9000
+      - 127.0.0.1:17901:9001
+    healthcheck:
+      test: [ CMD, mc, ready, local ]
+      interval: 2s
+      retries: 30
+
+  sftp:
+    image: docker.io/atmoz/sftp:alpine
+    container_name: devtool-example-sftp
+    command: demo:demo:1001:100:environment,keyed
+    volumes:
+      - sftp:/home/demo
+      - ../../data/keys/sftp.pub:/home/demo/.ssh/keys/sftp.pub:ro
+    ports:
+      - 127.0.0.1:17222:22
+
+  # Identity provider of the demo: a sign-in page accepting any user name, giving the groups of the team.
+  issuer:
+    image: ghcr.io/navikt/mock-oauth2-server:7.0.2
+    container_name: devtool-example-issuer
+    environment:
+      SERVER_PORT: 17780
+      JSON_CONFIG_PATH: /stack/issuer.json
+    volumes:
+      - ../../data/issuer.json:/stack/issuer.json:ro
+      - ../../data/certs/issuer.p12:/certs/issuer.p12:ro
+    ports:
+      - 127.0.0.1:17780:17780
+
+  # The files server of the cdn backend, built from the example of the devtool repository.
+  cdn:
+    build: https://github.com/AppSys-SAS/devtool.git#main:docs/examples/cdn-server
+    image: devtool-example-cdn
+    container_name: devtool-example-cdn
+    environment:
+      PORT: 17710
+      ISSUER: https://localhost:17780/devtool
+      JWKS_URL: https://issuer:17780/devtool/jwks
+      AUDIENCE: http://localhost:17710
+      CLIENT_ID: devtool
+      READ_GROUPS: developers,leads
+      WRITE_GROUPS: leads
+      NODE_EXTRA_CA_CERTS: /certs/ca.crt
+    volumes:
+      - ../../data/certs/ca.crt:/certs/ca.crt:ro
+    ports:
+      - 127.0.0.1:17710:17710
+    depends_on:
+      - issuer
+
+  # ACME authority and its DNS, so certificates are renewed with lego without reaching the internet.
+  pebble:
+    image: ghcr.io/letsencrypt/pebble:2.8.0
+    container_name: devtool-example-pebble
+    command: -config test/config/pebble-config.json -dnsserver challtestsrv:8053
+    environment:
+      PEBBLE_VA_NOSLEEP: 1
+      PEBBLE_WFE_NONCEREJECT: 0
+    ports:
+      - 127.0.0.1:17400:14000
+    depends_on:
+      - challtestsrv
+
+  challtestsrv:
+    image: ghcr.io/letsencrypt/pebble-challtestsrv:2.8.0
+    container_name: devtool-example-challtestsrv
+    command: -defaultIPv6 "" -defaultIPv4 127.0.0.1 -http01 "" -https01 "" -tlsalpn01 ""
+    ports:
+      - 127.0.0.1:17455:8055
+      - 127.0.0.1:17453:8053/udp
+
+  # A server serving HTTPS with a certificate of its own, reached through a passthrough rule.
+  caddy:
+    image: caddy:2
+    container_name: devtool-example-caddy
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - 127.0.0.1:17443:443
+
+volumes:
+  sftp:

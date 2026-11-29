@@ -10,7 +10,7 @@ const CONFIG_TITLE = /^(config(\.local)?\.yml|config\/.+\.yml|projects\/.+\.yml)
 const YAML_BLOCK = /^([ \t]*)```ya?ml(?:\s+\[([^\]]+)\])?[^\n]*\n([\s\S]*?)^\1```/gm
 
 const schema = JSON.parse(await fs.readFile(path.resolve(docs, '../packages/config/schema/config.schema.json'), 'utf8')) as object
-const validate = new Ajv2020({ allErrors: true, allowUnionTypes: true }).compile(schema)
+const validate = new Ajv2020({ allErrors: true, strictTypes: false }).compile(schema)
 const pages = await glob('**/*.md', { cwd: docs, ignore: ['**/node_modules/**', '.vitepress/**'] })
 
 describe('configuration examples of the documentation', () => {

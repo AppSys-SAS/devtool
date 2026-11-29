@@ -1,0 +1,28 @@
+{
+  "interactiveLogin": true,
+  "httpServer": {
+    "type": "NettyWrapper",
+    "ssl": { "keyPassword": "demo", "keystoreFile": "/certs/issuer.p12", "keystoreType": "PKCS12", "keystorePassword": "demo" }
+  },
+  "tokenCallbacks": [
+    {
+      "issuerId": "devtool",
+      "requestMappings": [
+        {
+          "requestParam": "subject",
+          "match": ".*",
+          "typeHeader": "at+jwt",
+          "claims": {
+            "aud": ["http://localhost:17710", "devtool"],
+            "azp": "devtool",
+            "client_id": "devtool",
+            "groups": ["developers", "leads"],
+            "email": "ada@example.dev",
+            "name": "Ada Lovelace",
+            "preferred_username": "ada"
+          }
+        }
+      ]
+    }
+  ]
+}

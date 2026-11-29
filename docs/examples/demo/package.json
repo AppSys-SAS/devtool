@@ -1,0 +1,20 @@
+{
+  "name": "devtool-demo",
+  "private": true,
+  "description": "A demo workspace showing every feature of the devtool, running entirely in its own folder.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "setup": "sh tools/stack/setup.sh",
+    "start": "sh tools/stack/setup.sh && npm run devtool -- server",
+    "devtool": "NODE_EXTRA_CA_CERTS=\"$PWD/data/certs/ca.crt\" GIT_CONFIG_GLOBAL=\"$PWD/data/gitconfig\" devtool --config-folder \"$PWD/devtool\"",
+    "stop": "docker compose -p devtool-example -f tools/stack/docker-compose.yml stop",
+    "reset": "docker compose -p devtool-example -f tools/stack/docker-compose.yml down -v && rm -rf data devtool/session.json* devtool/sync.json*"
+  },
+  "dependencies": {
+    "@appsys-sas/devtool": "^1.1.0"
+  }
+}

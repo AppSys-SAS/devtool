@@ -1,0 +1,5 @@
+# Routes of the demo API, edited from the Config folder of the api project.
+routes:
+  - path: /hello
+    method: GET
+    handler: greeting

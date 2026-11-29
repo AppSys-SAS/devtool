@@ -88,6 +88,10 @@ discussions on the code (file, line, excerpt, replies, resolved ones folded), co
 and changes of labels, assignees, title, state and references. The last 30 events are read when it opens;
 **Load previous events** reads the others, up to 1000.
 
+<demo-screenshot name="pull-requests" alt="The open pull requests of a repository, with their filters" />
+
+<demo-screenshot name="pull-request" alt="A pull request opened in the devtool, with its Review button" />
+
 Markdown is shown with its HTML once sanitized: no scripts, no event handlers, no `javascript:` links.
 Task lists show as read-only checkboxes and links open in a new tab.
 

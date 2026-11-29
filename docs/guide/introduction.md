@@ -65,4 +65,14 @@ your repositories live, extra DNS names, a different port. It is merged last, so
   backends and lets you pull or push them.
 - **The Agents page** shows which coding agents are connected, what they asked and what you allowed.
 
+<demo-screenshot name="server" alt="The Server page: configuration warnings and the order of the sidebar" />
+
+<demo-screenshot name="project" alt="A project: its main command in a terminal, its services and commands next to it" />
+
+<demo-screenshot name="environment" alt="The Environment page, comparing the local copies with those of their backends" />
+
+<demo-screenshot name="agents-permissions" alt="The Agents page, the effective permission of every action in its edit mode" />
+
+These screenshots come from the [complete demo](/examples/demo), which you can run on your machine.
+
 Next: [install the devtool](/guide/getting-started) and write your first configuration.

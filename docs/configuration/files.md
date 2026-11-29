@@ -30,6 +30,8 @@ The page of a folder lists its files and edits them. A Markdown file (`.md`, `.m
 **Preview** button that renders it next to the editor; its YAML front matter is left out of the
 preview. The preview is off until you turn it on.
 
+<demo-screenshot name="markdown" alt="A folder of files, a Markdown file and its preview" />
+
 ## Open the files from the sidebar
 
 Use the [shortcut](/configuration/projects) `files:<slug>`: as an icon of the project row, as a row under
@@ -105,6 +107,8 @@ their description, and points out what does not follow the format:
 You edit a skill as a **form** (name, description, instructions) or as its **source**. Other keys of the
 header are kept as they are. A `SKILL.md` whose header is not a YAML map is not saved. Creating a new
 folder at the root creates a new skill, with its `SKILL.md`.
+
+<demo-screenshot name="skills" alt="The editor of agent skills, a skill shown as a form" />
 
 The `SKILL.md` file is found whatever the case of its name.
 

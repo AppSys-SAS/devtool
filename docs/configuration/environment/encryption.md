@@ -101,6 +101,8 @@ The password is asked when a file needs it: in the terminal for `devtool env`, i
 interface for the server. The dialog waits up to 5 minutes. The password is then kept in memory while
 the devtool runs, once for each file, and asked again after a wrong one.
 
+<demo-screenshot name="environment-password" alt="The dialog asking the password of a file during a push" />
+
 Without a terminal, as in a script or a CI job, the command stops with "the file payments/config.yml
 needs a password: run the command in a terminal, or give the password with a value block".
 

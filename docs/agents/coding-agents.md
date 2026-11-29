@@ -70,6 +70,12 @@ projects:
   blocks (`{{ op://... }}`, `{{ $(...) }}`, `{{ file://... }}`) all work, read when the agent starts. The
   text of a pull request or an issue is never read as value blocks.
 
+::::
+
+<demo-screenshot name="agent-chooser" alt="The choice of the agent reviewing a pull request" />
+
+:::: v-pre
+
 ## Agents by tool
 
 Each line below starts the agent with the prompt. **Interactive** keeps the conversation open, so you can
