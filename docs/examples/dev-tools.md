@@ -70,6 +70,9 @@ projects:
       redis: { host: redis.example.dev, target: 5540, tls: true }
       db: { host: db.example.dev, target: 3333, tls: true }
       s3: { host: s3.example.dev, target: 9001, tls: true }
+adt:
+  sidebar:
+    lines: [ integration:mail, integration:redis, integration:db, integration:s3 ]
 integrations:
   mail: { name: Mailpit, icon: mdi:email, url: "https://mail.example.dev" }
   redis: { name: Redis Insight, icon: simple-icons:redis, url: "https://redis.example.dev" }

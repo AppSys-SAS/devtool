@@ -6,9 +6,17 @@ import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http'
 import type { Socket } from 'node:net'
 import type { HostAccess, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { allows, clientAddressOf } from './access.js'
+import { serviceKey } from './configure.js'
+import type { ServiceHeaders, ServiceHeadersReader } from './service-headers.js'
 
 const httpAgent = new http.Agent({ keepAlive: true })
 const httpsAgent = new https.Agent({ keepAlive: true })
+
+/** The most bytes a client may send on a WebSocket upgrade while the values its service adds are read. */
+const MAX_EARLY_UPGRADE_BYTES = 64 * 1024
+
+/** What a server adding no header nor cookie adds. */
+const NO_HEADERS: ServiceHeaders = { headers: {}, cookies: {} }
 
 /** Headers describing a single connection, never forwarded from one connection to another. */
 const CONNECTION_HEADERS = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'http2-settings', 'host'])
@@ -76,6 +84,24 @@ function writeHead (socket: Socket, response: IncomingMessage): void {
   socket.write(`${lines.join('\r\n')}\r\n\r\n`)
 }
 
+/**
+ * Merges cookies into the `Cookie` header of a request: each cookie of the request is kept, the value of
+ * one named here being replaced, and the cookies it lacks are added after its own.
+ * @param header The `Cookie` header of the request, absent when it sends none.
+ * @param cookies The cookies merged, by name.
+ * @returns The merged header.
+ */
+function mergeCookies (header: string | string[] | undefined, cookies: Record<string, string>): string {
+  const pairs = [header ?? []].flat().flatMap(value => value.split(';')).map(pair => pair.trim()).filter(Boolean)
+  const merged = pairs.map(pair => {
+    const name = pair.split('=', 1)[0].trim()
+    return Object.hasOwn(cookies, name) ? `${name}=${cookies[name]}` : pair
+  })
+  const sent = new Set(pairs.map(pair => pair.split('=', 1)[0].trim()))
+  const added = Object.entries(cookies).filter(([name]) => !sent.has(name)).map(([name, value]) => `${name}=${value}`)
+  return [...merged, ...added].join('; ')
+}
+
 interface ServerCandidate {
   slug: string
   hosts: string[]
@@ -89,6 +115,8 @@ interface ServerCandidate {
   preserveHost: boolean
   access: HostAccess
   roundRobinTargetIndex: number
+  /** Reads the headers and cookies added to every request forwarded, null when none is added. */
+  headersSource: ServiceHeadersReader | null
 }
 
 function readUiProxyTarget (uiPath: string | undefined): { url: string, tls: boolean } | null {
@@ -131,10 +159,12 @@ export class DevtoolProxy {
 
   /**
    * Builds the routes of the configuration: the services of the directories and the interface of the
-   * devtool, each with who may reach it, and the hosts the devtool frames.
+   * devtool, each with who may reach it and what reads the headers and cookies it adds, and the hosts the
+   * devtool frames.
    * @param config The configuration.
+   * @param serviceHeaders Reads the headers and cookies the services add to the requests they forward, by service key.
    */
-  reload (config: RuntimeConfig): void {
+  reload (config: RuntimeConfig, serviceHeaders: Record<string, ServiceHeadersReader> = {}): void {
     const nextServers: ServerCandidate[] = []
     const integrations = [...config.integrations, ...Object.values(config.projects).flatMap(project => Object.values(project.directories).flatMap(directory => directory.integrations))]
     this.framedHosts = new Set(integrations.filter(integration => integration.embed).map(integration => new URL(integration.url).hostname.toLowerCase()))
@@ -149,8 +179,9 @@ export class DevtoolProxy {
             continue
           }
 
+          const slug = serviceKey(projectSlug, directorySlug, serverSlug)
           nextServers.push({
-            slug: `${projectSlug}:${directorySlug}:${serverSlug}`,
+            slug,
             hosts: server.hosts.map(host => host.toLowerCase()),
             targets,
             path: server.path,
@@ -158,7 +189,8 @@ export class DevtoolProxy {
             pathNot: server.pathNot,
             preserveHost: server.preserveHost,
             access: server.access,
-            roundRobinTargetIndex: targets.length - 1
+            roundRobinTargetIndex: targets.length - 1,
+            headersSource: serviceHeaders[slug] ?? null
           })
         }
       }
@@ -176,7 +208,8 @@ export class DevtoolProxy {
         pathNot: null,
         preserveHost: false,
         access: config.adt.access,
-        roundRobinTargetIndex: targets.length - 1
+        roundRobinTargetIndex: targets.length - 1,
+        headersSource: null
       })
     }
 
@@ -199,7 +232,8 @@ export class DevtoolProxy {
 
   /**
    * Proxies an HTTP/1.1 or HTTP/2 request to the server matching its host and path, reusing upstream
-   * connections, answering 403 when the client may not reach that server and 503 when it is down.
+   * connections, once the headers and cookies the server adds are read, answering 403 when the client may
+   * not reach that server and 503 when it is down.
    * @param req Incoming request.
    * @param res Response to write to.
    * @returns True when a server matched, the request being proxied or refused.
@@ -219,35 +253,57 @@ export class DevtoolProxy {
       return true
     }
 
+    let outgoing: http.ClientRequest | null = null
     let completed = false
+    let closed = false
     const frameAncestor = this.framedHosts.has(host) ? this.frameAncestor : null
-    const outgoing = this.openRequest(req, server, this.nextTarget(server), client, false)
-    outgoing.on('response', response => {
-      res.writeHead(response.statusCode ?? 502, responseHeaders(response, frameAncestor))
-      response.on('end', () => (completed = true))
-      response.pipe(res)
-    })
-    outgoing.on('error', error => {
-      logger.warn('Proxy', server.slug, error.message)
-      if (res.headersSent) {
-        res.end()
-        return
-      }
-      res.writeHead(503)
-      res.end('503 Service Unavailable')
-    })
     res.on('close', () => {
+      closed = true
       if (!completed) {
-        outgoing.destroy()
+        outgoing?.destroy()
       }
     })
-    req.pipe(outgoing)
+    this.whenHeadersRead(
+      server,
+      added => {
+        if (closed) {
+          return
+        }
+        const request = this.openRequest(req, server, this.nextTarget(server), client, false, added)
+        outgoing = request
+        request.on('response', response => {
+          res.writeHead(response.statusCode ?? 502, responseHeaders(response, frameAncestor))
+          response.on('end', () => (completed = true))
+          response.pipe(res)
+        })
+        request.on('error', error => this.answerUnavailable(res, server, error))
+        req.pipe(request)
+      },
+      error => this.answerUnavailable(res, server, error)
+    )
     return true
   }
 
   /**
-   * Proxies a WebSocket upgrade to the server matching its host and path, or closes the connection
-   * when the client may not reach that server.
+   * Ends the response to a request a server could not answer: 503 when nothing was sent yet.
+   * @param res The response.
+   * @param server The server.
+   * @param error Why the server could not answer.
+   */
+  private answerUnavailable (res: ProxyResponse, server: ServerCandidate, error: unknown): void {
+    logger.warn('Proxy', server.slug, error instanceof Error ? error.message : String(error))
+    if (res.headersSent) {
+      res.end()
+      return
+    }
+    res.writeHead(503)
+    res.end('503 Service Unavailable')
+  }
+
+  /**
+   * Proxies a WebSocket upgrade to the server matching its host and path once the headers and cookies the
+   * server adds are read, unless the client ended or closed its connection meanwhile; closes the connection
+   * when the client may not reach that server, or sends more than {@link MAX_EARLY_UPGRADE_BYTES} bytes meanwhile.
    * @param req Incoming upgrade request.
    * @param socket Connection of the client.
    * @param head First bytes of the upgraded stream.
@@ -266,38 +322,98 @@ export class DevtoolProxy {
       return true
     }
 
-    const outgoing = this.openRequest(req, server, this.nextTarget(server), client, true)
-    outgoing.on('upgrade', (response, upstream, upstreamHead) => {
-      writeHead(socket, response)
-      socket.write(upstreamHead)
-      upstream.write(head)
-      upstream.on('error', () => socket.destroy())
-      socket.on('error', () => upstream.destroy())
-      upstream.pipe(socket).pipe(upstream)
-    })
-    outgoing.on('response', response => {
-      writeHead(socket, response)
-      response.pipe(socket)
-    })
-    outgoing.on('error', error => {
-      logger.warn('Proxy', server.slug, error.message)
-      socket.destroy()
-    })
-    outgoing.end()
+    const early: Buffer[] = []
+    let earlyBytes = head.length
+    let ended = false
+    const keepEarly = (chunk: Buffer): void => {
+      earlyBytes += chunk.length
+      if (earlyBytes > MAX_EARLY_UPGRADE_BYTES) {
+        socket.destroy()
+        return
+      }
+      early.push(chunk)
+    }
+    const markEnded = (): void => {
+      ended = true
+    }
+    socket.on('error', () => socket.destroy())
+    socket.on('data', keepEarly)
+    socket.once('end', markEnded)
+    this.whenHeadersRead(
+      server,
+      added => {
+        socket.off('data', keepEarly)
+        socket.off('end', markEnded)
+        socket.pause()
+        if (ended || socket.destroyed) {
+          socket.destroy()
+          return
+        }
+        if (early.length) {
+          socket.unshift(Buffer.concat(early))
+        }
+        const outgoing = this.openRequest(req, server, this.nextTarget(server), client, true, added)
+        outgoing.on('upgrade', (response, upstream, upstreamHead) => {
+          writeHead(socket, response)
+          socket.write(upstreamHead)
+          upstream.write(head)
+          upstream.on('error', () => socket.destroy())
+          socket.on('error', () => upstream.destroy())
+          upstream.pipe(socket).pipe(upstream)
+        })
+        outgoing.on('response', response => {
+          writeHead(socket, response)
+          response.pipe(socket)
+        })
+        outgoing.on('error', error => {
+          logger.warn('Proxy', server.slug, error.message)
+          socket.destroy()
+        })
+        outgoing.end()
+      },
+      error => {
+        logger.warn('Proxy', server.slug, error instanceof Error ? error.message : String(error))
+        socket.destroy()
+      }
+    )
     return true
   }
 
   /**
+   * Forwards a request once the headers and cookies its server adds are read: at once for a server adding
+   * none, else once they are read.
+   * @param server The server.
+   * @param forward Forwards the request with what the server adds.
+   * @param fail Answers the request when reading what the server adds or forwarding the request fails.
+   */
+  private whenHeadersRead (server: ServerCandidate, forward: (added: ServiceHeaders) => void, fail: (error: unknown) => void): void {
+    const run = (added: ServiceHeaders): void => {
+      try {
+        forward(added)
+      } catch (error) {
+        fail(error)
+      }
+    }
+    if (server.headersSource) {
+      server.headersSource.read().then(run, fail)
+    } else {
+      run(NO_HEADERS)
+    }
+  }
+
+  /**
    * Opens the request to a target of a server, with the headers of the incoming request but those
-   * describing its connection, its host or the target's, and the forwarded headers.
+   * describing its connection, its host or the target's, the forwarded headers, then the headers the
+   * server adds and its cookies merged with those of the request.
    * @param req Incoming request.
    * @param server The server.
    * @param target The target of the server.
    * @param client The address of the client, never taken from a header.
    * @param upgrade Whether the request asks for a WebSocket upgrade.
+   * @param added The headers and cookies the server adds.
    * @returns The request, its body still to send.
    */
-  private openRequest (req: ProxyRequest, server: ServerCandidate, target: { url: string, tls: boolean }, client: string | undefined, upgrade: boolean): http.ClientRequest {
+  private openRequest (req: ProxyRequest, server: ServerCandidate, target: { url: string, tls: boolean }, client: string | undefined, upgrade: boolean, added: ServiceHeaders): http.ClientRequest {
     const url = new URL(target.url)
     const headers: OutgoingHttpHeaders = {}
     for (const [name, value] of Object.entries(req.headers)) {
@@ -315,6 +431,10 @@ export class DevtoolProxy {
       headers['x-forwarded-for'] = client
     } else {
       delete headers['x-forwarded-for']
+    }
+    Object.assign(headers, added.headers)
+    if (Object.keys(added.cookies).length) {
+      headers.cookie = mergeCookies(req.headers.cookie, added.cookies)
     }
     if (upgrade) {
       headers.connection = 'Upgrade'

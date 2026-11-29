@@ -147,7 +147,14 @@ projects:
             args: [ { name: environment, choices: [ staging, production ], default: staging } ]
             mcp: deny
     services:
-      api: { hosts: [ api.localhost, api.demo.test ], target: [ 17801, 17803 ], tls: true, access: local }
+      api:
+        hosts: [ api.localhost, api.demo.test ]
+        target: [ 17801, 17803 ]
+        tls: true
+        access: local
+        headers: { X-Demo-Client: devtool, X-Demo-Token: "{{ $(printf demo-token) }}" }
+        cookies: { demo_session: "{{ $(printf demo-session) }}", theme: dark }
+        opAccount: example.dev
       app-api: { host: app.localhost, target: "127.0.0.1:17801", path: /api, prefix: /api }
     files:
       config:

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { authReaderOf } from '@appsys-sas/devtool-auth'
 import { loadMergedConfig, type RawConfig, resolveDefaultConfigPaths, resolveSectionPaths } from '@appsys-sas/devtool-config'
-import { logger, type RuntimeConfig } from '@appsys-sas/devtool-shared'
+import { logger } from '@appsys-sas/devtool-shared'
 import pkg from '../package.json' with { type: 'json' }
 import { prepareRenewal } from './certificates.js'
 import { CommandSecrets } from './command-automation.js'
@@ -189,7 +189,7 @@ function resolveConfigPaths (configPaths: string[] | undefined): string[] {
  */
 function createConfigProvider ({ serverPort, loadBalancerPort, dnsPort, ssl, uiPath }: ServerBootstrapOptions, configPaths: string[]): ConfigProvider {
   return async () => {
-    const { config, loadedPaths, sources, localPath } = await loadMergedConfig(configPaths)
+    const { config, loadedPaths, includedPaths, sources, localPath } = await loadMergedConfig(configPaths)
     return {
       raw: createRuntimeConfig(config, {
         serverPort,
@@ -199,21 +199,23 @@ function createConfigProvider ({ serverPort, loadBalancerPort, dnsPort, ssl, uiP
         uiPath: uiPath ?? null
       }),
       loadedPaths,
+      files: { paths: configPaths, included: includedPaths },
       origin: { sources, localPath, sharedPath: loadedPaths.find(loadedPath => loadedPath !== localPath) ?? null }
     }
   }
 }
 
 /**
- * Loads the configuration and validates it into the runtime configuration.
+ * Loads the configuration of a load balancer running on its own: the runtime configuration and the
+ * headers and cookies of the services, those holding value blocks left out.
  * @param configProvider Loads the configuration.
- * @returns The runtime configuration.
+ * @returns What the load balancer runs with.
  */
-async function loadRuntimeConfig (configProvider: ConfigProvider): Promise<RuntimeConfig> {
+async function loadLoadBalancerContext (configProvider: ConfigProvider): Promise<LoadBalancerContext> {
   const { raw, origin } = await configProvider()
   const configure = new DevtoolConfigure(raw, origin)
   await configure.reconfigure()
-  return configure.runtimeConfig
+  return { config: configure.runtimeConfig, serviceHeaders: configure.serviceHeaderSources(null, () => undefined) }
 }
 
 /**
@@ -318,7 +320,7 @@ export async function renewCertificates (names: string[], configPaths: string[] 
 export async function runLoadBalancer (options: ServerBootstrapOptions = {}): Promise<DevtoolLB> {
   const configPaths = resolveConfigPaths(options.configPaths)
   const configProvider = createConfigProvider(options, configPaths)
-  const context: LoadBalancerContext = { config: await loadRuntimeConfig(configProvider) }
+  const context = await loadLoadBalancerContext(configProvider)
   const lb = await DevtoolLB.create(context)
   await lb.listen()
 
@@ -327,8 +329,8 @@ export async function runLoadBalancer (options: ServerBootstrapOptions = {}): Pr
     .filter(file => !file.trimStart().startsWith('-----BEGIN '))
   watchConfigFiles([...configPaths, ...certificateFiles], () => {
     void (async () => {
-      context.config = await loadRuntimeConfig(configProvider)
-      if (await lb.reload(context.config)) {
+      Object.assign(context, await loadLoadBalancerContext(configProvider))
+      if (await lb.reload(context.config, context.serviceHeaders)) {
         await lb.recreate()
       }
       logger.info('LoadBalancer', 'Config', 'Reloaded')

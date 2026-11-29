@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { type FSWatcher, watch } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { ConfigFileState } from '@appsys-sas/devtool-config'
 import { SKILLS_FOLDER } from '@appsys-sas/devtool-skills'
 import type { FilePayload, FileTreePayload, McpMessagePayload, PortOwner, RuntimeConfig, SidebarOrderChange } from '@appsys-sas/devtool-shared'
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
@@ -11,11 +12,13 @@ import { DevtoolCertificates } from './certificates.js'
 import { type CommandStreamHooks, DevtoolCommandStream } from './command-stream.js'
 import { acceptsMcpLevel, writeMcpLevel, writeSetting } from './config-edit.js'
 import { agentAutomationKey, DevtoolConfigure } from './configure.js'
+import type { ServiceHeadersReader } from './service-headers.js'
 import { DevtoolEnvironment } from './environment.js'
-import { DevtoolFileSpaces, type FileSpace, isDevtoolConfig } from './file-spaces.js'
+import { applyAgentChange, changeUnlessConfigChanges, sameConfigFiles, UndoError } from './config-guard.js'
+import { DevtoolFileSpaces, type FileSpace } from './file-spaces.js'
 import { DevtoolHttp } from './http.js'
 import { DevtoolLB } from './lb.js'
-import { DevtoolMcp, type McpLevelChange, type McpServerHost, type McpUiMessage } from '@appsys-sas/devtool-mcp'
+import { DevtoolMcp, type McpFileChange, type McpLevelChange, type McpServerHost, type McpUiMessage } from '@appsys-sas/devtool-mcp'
 import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
 import { SecretPrompts } from './secret-prompts.js'
@@ -53,6 +56,9 @@ export class DevtoolServer implements McpServerHost {
 
   public config: RuntimeConfig
 
+  /** Reads the headers and cookies the services add to the requests they forward, by service key. */
+  public serviceHeaders: Record<string, ServiceHeadersReader> = {}
+
   public http: DevtoolHttp
 
   private lb: DevtoolLB | null
@@ -75,6 +81,9 @@ export class DevtoolServer implements McpServerHost {
 
   private _scriptWatchers: FSWatcher[] = []
 
+  /** The last change of files of a person or an agent, the next one waiting for it. */
+  private _fileChanges: Promise<void> = Promise.resolve()
+
   private _scriptChangeTimer: ReturnType<typeof setTimeout> | null = null
 
   /**
@@ -90,10 +99,15 @@ export class DevtoolServer implements McpServerHost {
     this.lb = null
     this.commandStreams = []
     this.secretPrompts = new SecretPrompts(async (type, data) => this.http.sendToWsConnections(type, data))
-    this.environment = new DevtoolEnvironment(payload => this.http.sendToWsConnections('environment', payload), async label => this.secretPrompts.ask(label))
+    this.environment = new DevtoolEnvironment(
+      payload => this.http.sendToWsConnections('environment', payload),
+      async label => this.secretPrompts.ask(label),
+      async place => this.serializeFileChange(place)
+    )
     this.authSession = new DevtoolAuthSession(async payload => {
       await this.http.sendToWsConnections('authSession', payload)
       if (!payload.pendingLoginUrl) {
+        Object.values(this.serviceHeaders).forEach(source => source.forget())
         this.refreshEnvironment()
       }
     })
@@ -158,9 +172,9 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Writes the levels of MCP settings changed from an interface, one after the other, to the personal
-   * override or to the file declaring each, then reloads the configuration once; each failure is shown
-   * in the interfaces.
+   * Writes the levels of MCP settings changed from an interface, one after the other and each in turn with
+   * the other changes of files, to the personal override or to the file declaring each, then reloads the
+   * configuration once; each failure is shown in the interfaces.
    * @param changes The settings, their actions, their new levels and the files written.
    */
   async setMcpLevels (changes: McpLevelChange[]): Promise<void> {
@@ -177,7 +191,7 @@ export class DevtoolServer implements McpServerHost {
         if (!file) {
           throw new Error(change.file === 'local' ? 'no personal override is loaded' : 'no configuration file declares it')
         }
-        await writeMcpLevel(file, target.path, change.action, change.level)
+        await this.serializeFileChange(async () => writeMcpLevel(file, target.path, change.action, change.level))
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         await this.notifyUser({ id: randomUUID(), client: 'devtool', message: `Permission not changed: ${message}`, level: 'error', date: Date.now() })
@@ -187,9 +201,9 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Writes how the sections, or the content of some sections, are ordered, changed from an interface,
-   * to the personal override or to the file declaring each, then reloads the configuration once; each
-   * failure is shown in the interfaces.
+   * Writes how the sections, or the content of some sections, are ordered, changed from an interface, in
+   * turn with the other changes of files, to the personal override or to the file declaring each, then
+   * reloads the configuration once; each failure is shown in the interfaces.
    * @param changes The lists ordered, their modes and orders, and the files written.
    */
   private async setSidebarOrder (changes: SidebarOrderChange[]): Promise<void> {
@@ -206,8 +220,10 @@ export class DevtoolServer implements McpServerHost {
         if (!file) {
           throw new Error(change.file === 'local' ? 'no personal override is loaded' : 'no configuration file declares it')
         }
-        await writeSetting(file, [...base, 'sort'], change.sort)
-        await writeSetting(file, [...base, 'order'], change.order)
+        await this.serializeFileChange(async () => {
+          await writeSetting(file, [...base, 'sort'], change.sort)
+          await writeSetting(file, [...base, 'order'], change.order)
+        })
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         await this.notifyUser({ id: randomUUID(), client: 'devtool', message: `Order not changed: ${message}`, level: 'error', date: Date.now() })
@@ -458,8 +474,9 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Writes a file, sends its new state to the interface that asked, then, once written, the files of
-   * its space to every interface before running what the space does after a write.
+   * Writes a file, sends its new state to the interface that asked, then, once written, reloads the
+   * configuration when the files it is read from changed, and sends the files of its space to every
+   * interface before running what the space does after a write.
    * @param spaceId The identifier of the space.
    * @param filePath The path of the file.
    * @param content Its new content.
@@ -468,11 +485,30 @@ export class DevtoolServer implements McpServerHost {
    */
   private async writeFile (spaceId: string, filePath: string, content: string, baseUpdatedAt: string | null, ws: WebSocket): Promise<void> {
     const space = this.fileSpaces.get(spaceId)
-    const file = space ? await space.write(filePath, content, baseUpdatedAt) : unknownSpaceFile(spaceId, filePath)
+    const file = await this.serializeFileChange(async () => {
+      const before = await this.fileSpaces.configSnapshot()
+      const written = space ? await space.write(filePath, content, baseUpdatedAt) : unknownSpaceFile(spaceId, filePath)
+      if (written.saved) {
+        await this.reloadWhenConfigChanged(before)
+      }
+      return written
+    })
     await this.http.sendToWsConnections('file', file, ws)
     if (file.saved) {
       await this.afterFileWrite(spaceId, filePath)
     }
+  }
+
+  /**
+   * Runs a change of files of a person or an agent once the changes asked before it ended, so that no two of
+   * them, nor the checks of the configuration around them, overlap.
+   * @param change The change.
+   * @returns What the change gives.
+   */
+  private async serializeFileChange<T> (change: () => Promise<T>): Promise<T> {
+    const run = this._fileChanges.then(change)
+    this._fileChanges = run.then(() => undefined, () => undefined)
+    return run
   }
 
   /**
@@ -487,7 +523,18 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Changes the files and folders of a space, then sends its files to every interface.
+   * Reloads the configuration when the files it is read from changed.
+   * @param before The files the configuration was read from before a change.
+   */
+  private async reloadWhenConfigChanged (before: ConfigFileState[]): Promise<void> {
+    if (!sameConfigFiles(before, await this.fileSpaces.configSnapshot())) {
+      await this.reconfigure()
+    }
+  }
+
+  /**
+   * Changes the files and folders of a space for a person, sends its files to every interface, then
+   * reloads the configuration when the files it is read from changed.
    * @param spaceId The identifier of the space.
    * @param change Changes the files of the space.
    * @returns Why the change was refused, null once done.
@@ -498,13 +545,48 @@ export class DevtoolServer implements McpServerHost {
       return `${spaceId} is not a file space`
     }
 
-    try {
-      await change(space)
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error)
+    const error = await this.serializeFileChange(async () => {
+      const before = await this.fileSpaces.configSnapshot()
+      try {
+        await change(space)
+      } catch (failure) {
+        return failure instanceof Error ? failure.message : String(failure)
+      }
+      await this.reloadWhenConfigChanged(before)
+      return null
+    })
+    if (!error) {
+      await this.sendFileTree(spaceId)
     }
-    await this.sendFileTree(spaceId)
-    return null
+    return error
+  }
+
+  /**
+   * Makes a change of files of an agent in a space as agents see it, undone and refused when it changes
+   * the files the configuration of the devtool is read from; a change that cannot be fully undone is shown
+   * as a warning of the configuration, naming the paths left.
+   * @param spaceId The identifier of the space.
+   * @param change The change.
+   * @returns The file written for a write, or the refusal once the change is undone.
+   * @throws {Error} When the space is unknown, the change fails, or it cannot be undone.
+   */
+  async changeAsAgent (spaceId: string, change: McpFileChange): Promise<{ refused: false, file: FilePayload | null } | { refused: true, reason: 'config' | 'unreadable' }> {
+    const space = this.fileSpaces.getForAgents(spaceId)
+    if (!space) {
+      throw new Error(`${spaceId} is not a file space`)
+    }
+    try {
+      const outcome = await this.serializeFileChange(async () => changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => applyAgentChange(space, change)))
+      return outcome.refused ? outcome : { refused: false, file: outcome.result }
+    } catch (error) {
+      if (error instanceof UndoError) {
+        logger.error('Files', spaceId, error.message)
+        if (this.configWrapper.addNewWarning('files', `a change of an agent could not be undone: ${error.problems.join('; ')}`)) {
+          this.republishConfig()
+        }
+      }
+      throw error
+    }
   }
 
   /**
@@ -537,18 +619,6 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Reloads the configuration when a written configuration file belongs to the devtool one, then
-   * describes the environment again.
-   * @param filePath The path of the file in the configuration files space.
-   */
-  private async afterConfigWrite (filePath: string): Promise<void> {
-    if (isDevtoolConfig(filePath)) {
-      await this.reconfigure()
-    }
-    this.refreshEnvironment()
-  }
-
-  /**
    * Finds what the server does on its own around a command of the configuration.
    * @param projectSlug The project of the command.
    * @param directorySlug Its directory.
@@ -574,11 +644,20 @@ export class DevtoolServer implements McpServerHost {
    */
   async reconfigure (): Promise<void> {
     await this.loadConfig()
-    if (this.lb && (await this.lb.reload(this.config))) {
+    if (this.lb && (await this.lb.reload(this.config, this.serviceHeaders))) {
       await this.lb.recreate()
     }
     await this.http.sendToWsConnections('config', this.configWrapper.getForClient(this.version))
     await this.authSession.publish()
+  }
+
+  /**
+   * Sends the configuration to every interface again, such as once a warning is added to it.
+   */
+  private republishConfig (): void {
+    this.publish('config', this.configWrapper.getForClient(this.version)).catch((error: unknown) => {
+      logger.warn('Server', 'Config', `Not sent: ${error instanceof Error ? error.message : String(error)}`)
+    })
   }
 
   /**
@@ -675,8 +754,9 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Loads the configuration and hands it to the CDN session, the environment, the certificates, the
-   * pull requests and issues, the file spaces and the MCP server, then watches its folders of scripts.
+   * Loads the configuration and hands it to the CDN session, the readers of the headers and cookies of the
+   * services, the environment, the certificates, the pull requests and issues, the file spaces and the MCP
+   * server, then watches its folders of scripts.
    */
   private async loadConfig (): Promise<void> {
     const nextConfig = await this.configProvider()
@@ -684,10 +764,11 @@ export class DevtoolServer implements McpServerHost {
     await this.configWrapper.reconfigure()
     this.config = this.configWrapper.runtimeConfig
     this.authSession.configure(nextConfig.raw.auth)
+    this.serviceHeaders = this.configWrapper.serviceHeaderSources(async value => this.authSession.value(value), () => this.republishConfig())
     this.environment.configure(nextConfig.raw)
     await this.certificates.configure(this.config, this.configWrapper.automations)
     this.forgeItems.configure(this.config, this.configWrapper.automations, this.configWrapper.integrationTokens)
-    this.fileSpaces.configure(nextConfig.raw, this.config.projects, filePath => this.afterConfigWrite(filePath))
+    this.fileSpaces.configure(nextConfig.raw, nextConfig.files, this.config.projects, () => Promise.resolve(this.refreshEnvironment()))
     await this.mcp.configure()
     this.watchScriptFolders()
 

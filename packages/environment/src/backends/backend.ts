@@ -134,6 +134,13 @@ export interface BackendContext {
   configFolder: string
   /** The identity provider signing the developers in, null when the configuration declares none. */
   auth: AuthOptions | null
+  /**
+   * Places a local copy once it is ready, such as in turn with the other changes of local files; the copy is
+   * downloaded or prepared before, outside of it. Absent, the copy is placed at once.
+   * @param place Moves or writes the copy to where it belongs.
+   * @returns What `place` returns.
+   */
+  placeLocal?: <T>(place: () => Promise<T>) => Promise<T>
 }
 
 /** One kind of backend: how its settings read and how it connects. */

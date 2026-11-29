@@ -5,7 +5,7 @@ import { CommandStreamStore } from './command-stream'
 import { CommandStreamOutputStore } from './command-stream-output'
 import type { WsConfigPayload } from '@/types'
 
-const HIDDEN_SIDEBAR: SidebarSettings = { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [] }
+const HIDDEN_SIDEBAR: SidebarSettings = { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [], icons: [], lines: [] }
 const DEFAULT_LOAD_BALANCER: LoadBalancerAddress = { port: 443, secure: true }
 
 class ConfigStore {

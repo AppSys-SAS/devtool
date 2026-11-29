@@ -54,6 +54,7 @@ The schema is also published with the npm package, as `@appsys-sas/devtool/dist/
 | `adt.sidebar.login` | boolean | `false` | [The devtool](/configuration/devtool) |
 | `adt.sidebar.sort` | `config`, `name`, `manual` | `config` | [The devtool](/configuration/devtool) |
 | `adt.sidebar.order` | list of section slugs | none | [The devtool](/configuration/devtool) |
+| `adt.sidebar.icons`, `adt.sidebar.lines` | list of `integration:<slug>` | none | [The devtool](/configuration/devtool#the-sidebar) |
 | `adt.agents.<slug>.name` | string | required | [Coding agents](/agents/coding-agents#declare-an-agent) |
 | `adt.agents.<slug>.icon` | Iconify name | `lucide:bot` | [Coding agents](/agents/coding-agents#declare-an-agent) |
 | `adt.agents.<slug>.args` | list | none | [Coding agents](/agents/coding-agents#agents-by-tool) |
@@ -128,6 +129,8 @@ The schema is also published with the npm package, as `@appsys-sas/devtool/dist/
 | `services.<slug>.target` | port, `host:port`, URL or list | required | [Services](/configuration/services) |
 | `services.<slug>.tls`, `.preserveHost` | boolean | `false` | [Services](/configuration/services) |
 | `services.<slug>.path`, `.pathNot`, `.prefix` | string | none | [Services](/configuration/services) |
+| `services.<slug>.headers`, `.cookies` | map of texts | none | [Services](/configuration/services#add-headers-and-cookies-headers-cookies) |
+| `services.<slug>.opAccount` | string | none | [Services](/configuration/services#add-headers-and-cookies-headers-cookies) |
 | `services.<slug>.access` | `local`, `network` | `local` | [Services](/configuration/services) |
 | `services.<slug>.meta.icon` | Iconify name | `lucide:globe` | [Services](/configuration/services) |
 | `files.<slug>.name` | string | the slug | [Files](/configuration/files) |

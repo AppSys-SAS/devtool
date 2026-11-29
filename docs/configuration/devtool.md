@@ -127,7 +127,7 @@ Besides their own `env`, commands get:
 
 ## The sidebar
 
-`adt.sidebar` shows optional links, all hidden by default, and orders the sections:
+`adt.sidebar` shows optional links and root integrations, all hidden by default, and orders the sections:
 
 ```yaml [config.yml]
 adt:
@@ -137,10 +137,15 @@ adt:
     login: true
     sort: manual
     order: [ acme, tools ]
+    icons: [ integration:status ]
+    lines: [ integration:mail, integration:db ]
 ```
 
 - `environment` and `configs` add links to the Environment and Configs pages. The pages stay reachable
   by their address either way.
+- `icons` and `lines` show [root integrations](/configuration/integrations#where-you-declare-them):
+  `icons` next to the Environment and Configs links, `lines` as rows under them, in the order given. A
+  root integration listed in neither stays out of the sidebar; the Server page lists them all.
 - `login` shows whether you are signed in with the [identity provider](/configuration/auth).
 - `sort` orders the sections: `config` (the order of your files), `name`, or `manual`. With `manual`,
   the slugs of `order` come first, then the others in the order of your files.
@@ -181,6 +186,8 @@ drag the items, then save.
 | `login` | boolean | `false` | Sign-in state. |
 | `sort` | `config`, `name` or `manual` | `config` | Order of the sections, and default order of their content. |
 | `order` | list of section slugs | `[]` | With `manual`, the sections shown first. |
+| `icons` | list of `integration:<slug>` | `[]` | Root integrations shown as icons next to the links. |
+| `lines` | list of `integration:<slug>` | `[]` | Root integrations shown as rows under the links. |
 
 ### Warnings
 
@@ -192,5 +199,8 @@ drag the items, then save.
 - `adt.sidebar.<key>: is not a boolean`
 - `adt.sidebar.sort: must be config, name, manual`
 - `adt.sidebar.order: must be a list`, or `<slug> names nothing here`
+- `adt.sidebar.icons: must be a list of <type>:<slug>` (same for `lines`)
+- `adt.sidebar.icons[<index>]: <entry> names no integration of the configuration`, or `must be <type>:<slug>`
+  (same for `lines`)
 
 An invalid port or `notifications` value is ignored without a warning: the default is used.

@@ -3,6 +3,7 @@ export type {
   McpCertificates,
   McpCommandStart,
   McpEnvironment,
+  McpFileChange,
   McpFileSpace,
   McpFileSpaces,
   McpHost,

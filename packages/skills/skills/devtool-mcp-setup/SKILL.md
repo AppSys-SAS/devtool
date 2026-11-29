@@ -152,7 +152,9 @@ environment:
     - { path: api/db.gz, engine: postgres, container: postgres, mcp: { run: deny } }
 ```
 
-Agents never write the configuration of the devtool itself (`devtool/config.yml` and its `.local.yml`).
+Agents never change the files the configuration of the devtool is read from (`devtool/config.yml`, its
+`.local.yml` and the files they include), whatever space of files they go through: a change that would
+alter them, such as a file an include would then read, is undone and refused.
 
 ## When a call is refused
 

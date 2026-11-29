@@ -5,6 +5,14 @@ adt:
   ports:
     server: 16730
     loadBalancer: 16731
+  sidebar:
+    icons: [ integration:status ]
+    lines: [ integration:wiki ]
+
+integrations:
+  status: { name: Status board, icon: lucide:activity, url: https://status.example.dev }
+  wiki: { name: Team wiki, url: https://wiki.example.dev, embed: false }
+  billing: { name: Billing console, url: https://billing.example.dev }
 
 sections:
   demo:

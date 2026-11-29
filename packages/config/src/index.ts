@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -205,14 +206,36 @@ function parseYamlDocument (content: string, filename: string): unknown {
 }
 
 /**
+ * Parses a configuration file: its single YAML document, its environment variables expanded, and the files its
+ * includes match, resolved from its folder, each include in turn and its files in name order.
+ * @param resolvedFilePath The absolute path of the file.
+ * @param content Its content.
+ * @returns Its settings without `include`, and the absolute paths of the files its includes match, in merge order.
+ * @throws {YAMLException} When the content is invalid or holds several documents.
+ */
+async function parseConfigFile (resolvedFilePath: string, content: string): Promise<{ config: RawConfig, includedFiles: string[] }> {
+  const loaded = parseYamlDocument(content, resolvedFilePath)
+  const { include, ...config } = expandEnvVarsDeep(typeof loaded === 'object' && loaded ? loaded : {}) as RawConfig
+  const cwd = path.dirname(resolvedFilePath)
+  const includeItems = Array.isArray(include) ? include.filter((item): item is string => typeof item === 'string') : []
+  const includedFiles: string[] = []
+  for (const includeItem of includeItems) {
+    const files = (await glob(expandEnvVars(includeItem), { cwd, absolute: true })).sort((a, b) => a.localeCompare(b))
+    includedFiles.push(...files.map(file => path.resolve(file)))
+  }
+  return { config, includedFiles }
+}
+
+/**
  * Loads a YAML config file, expands environment variables, merges its includes recursively, and normalizes relative paths.
  * @param filePath Path of the YAML config file to load.
  * @param seen Set of already loaded absolute file paths used to prevent include cycles.
  * @param baseDirectory Directory relative paths are resolved from; includes are resolved from the file directory.
  * @param sources Receives the file declaring each setting, the file before its includes; `include` is not a setting.
+ * @param included Receives the absolute path of each file read through an include, in the order they are read.
  * @returns The merged raw configuration object.
  */
-async function loadConfigFileInternal (filePath: string, seen: Set<string>, baseDirectory: string, sources: ConfigSources): Promise<RawConfig> {
+async function loadConfigFileInternal (filePath: string, seen: Set<string>, baseDirectory: string, sources: ConfigSources, included: string[]): Promise<RawConfig> {
   const resolvedFilePath = path.resolve(filePath)
   if (seen.has(resolvedFilePath)) {
     return {}
@@ -220,20 +243,14 @@ async function loadConfigFileInternal (filePath: string, seen: Set<string>, base
 
   seen.add(resolvedFilePath)
 
-  const fileContent = await fs.readFile(resolvedFilePath, { encoding: 'utf-8' })
-  const loaded = parseYamlDocument(fileContent, resolvedFilePath)
-  const { include, ...config } = expandEnvVarsDeep(typeof loaded === 'object' && loaded ? loaded : {}) as RawConfig
-  const cwd = path.dirname(resolvedFilePath)
-  const includes = Array.isArray(include) ? include.filter((item): item is string => typeof item === 'string') : []
+  const { config, includedFiles } = await parseConfigFile(resolvedFilePath, await fs.readFile(resolvedFilePath, { encoding: 'utf-8' }))
   recordSources(config, resolvedFilePath, sources)
 
-  for (const includeItem of includes) {
-    const includeGlob = expandEnvVars(includeItem)
-    const files = (await glob(includeGlob, { cwd, absolute: true })).sort((a, b) => a.localeCompare(b))
-
-    for (const includePath of files) {
-      mergeConfig(config, await loadConfigFileInternal(includePath, seen, baseDirectory, sources))
+  for (const includePath of includedFiles) {
+    if (!seen.has(includePath)) {
+      included.push(includePath)
     }
+    mergeConfig(config, await loadConfigFileInternal(includePath, seen, baseDirectory, sources, included))
   }
 
   resolveFolderPaths(config, baseDirectory)
@@ -246,10 +263,72 @@ async function loadConfigFileInternal (filePath: string, seen: Set<string>, base
  * @param filePath Path of the YAML config file to load.
  * @param baseDirectory Directory relative paths are resolved from, the file directory by default.
  * @param sources Receives the file declaring each setting.
+ * @param included Receives the absolute path of each file read through an include, in the order they are read, each once.
  * @returns The merged raw configuration object.
  */
-export async function loadConfigFile (filePath: string, baseDirectory = path.dirname(path.resolve(filePath)), sources: ConfigSources = {}): Promise<RawConfig> {
-  return loadConfigFileInternal(filePath, new Set<string>(), baseDirectory, sources)
+export async function loadConfigFile (filePath: string, baseDirectory = path.dirname(path.resolve(filePath)), sources: ConfigSources = {}, included: string[] = []): Promise<RawConfig> {
+  return loadConfigFileInternal(filePath, new Set<string>(), baseDirectory, sources, included)
+}
+
+/** A file the configuration is read from, as it stands. */
+export interface ConfigFileState {
+  /** Its absolute path, as the configuration reaches it. */
+  path: string
+  /** Its path once the symbolic links are followed, null when they lead nowhere. */
+  realPath: string | null
+  /** The SHA-256 of its content, null when it cannot be read. */
+  hash: string | null
+  /**
+   * Why it cannot be read, such as `ENOENT` for a missing file or `EISDIR` for a folder, or `EPARSE` when it is read
+   * but does not parse, null when it is read and parses.
+   */
+  error: string | null
+}
+
+/**
+ * Records a configuration file and, when it parses, the files its includes read, recursively, in the order and with
+ * the cycles of {@link loadConfigFileInternal}; a file that cannot be read is recorded with the code of its error, and
+ * one that does not parse with `EPARSE`.
+ * @param filePath The absolute path of the file.
+ * @param seen The files already recorded from the same configuration file.
+ * @param states Receives each file.
+ */
+async function snapshotConfigFile (filePath: string, seen: Set<string>, states: ConfigFileState[]): Promise<void> {
+  const resolvedFilePath = path.resolve(filePath)
+  if (seen.has(resolvedFilePath)) {
+    return
+  }
+  seen.add(resolvedFilePath)
+
+  const realPath = await fs.realpath(resolvedFilePath).catch(() => null)
+  const content = await fs.readFile(resolvedFilePath, { encoding: 'utf-8' }).then(
+    read => ({ read, error: null }),
+    (error: NodeJS.ErrnoException) => ({ read: null, error: error.code ?? 'unreadable' })
+  )
+  if (content.read === null) {
+    states.push({ path: resolvedFilePath, realPath, hash: null, error: content.error })
+    return
+  }
+  const parsed = await parseConfigFile(resolvedFilePath, content.read).catch(() => null)
+  states.push({ path: resolvedFilePath, realPath, hash: createHash('sha256').update(content.read).digest('hex'), error: parsed ? null : 'EPARSE' })
+  for (const includePath of parsed?.includedFiles ?? []) {
+    await snapshotConfigFile(includePath, seen, states)
+  }
+}
+
+/**
+ * Lists every file the configuration would be read from now: each configuration file, missing or not, then the files
+ * its includes read, recursively, with the include resolution of the loader; a file that does not parse is recorded
+ * without its includes, and one that cannot be read with the code of its error, so the list never fails.
+ * @param configPaths Paths of the configuration files.
+ * @returns The files in the order they are merged, with their real path and the hash of their content.
+ */
+export async function snapshotConfigFiles (configPaths: string[]): Promise<ConfigFileState[]> {
+  const states: ConfigFileState[] = []
+  for (const configPath of configPaths) {
+    await snapshotConfigFile(path.resolve(resolveHomePath(configPath)), new Set<string>(), states)
+  }
+  return states
 }
 
 /** The environment variable naming the configuration folder. */
@@ -366,11 +445,12 @@ export function resolveDefaultConfigPaths (folder = resolveConfigFolder()): stri
  * directory of the first file, the configuration folder, but those of the sections, `sectionPath` for the sections
  * declaring none, resolved from the `workspace` of the merged configuration and left relative without one.
  * @param configPaths Paths of the configuration files; missing files are skipped.
- * @returns The merged configuration, the files loaded, the files declaring each setting, and the personal override
- * among the paths (`*.local.yml`, loaded last), null when none is given.
+ * @returns The merged configuration, the files loaded, the files each of them reads through its includes, the files
+ * declaring each setting, and the personal override among the paths (`*.local.yml`, loaded last), null when none is given.
  */
-export async function loadMergedConfig (configPaths = resolveDefaultConfigPaths()): Promise<{ config: RawConfig, loadedPaths: string[], sources: ConfigSources, localPath: string | null }> {
+export async function loadMergedConfig (configPaths = resolveDefaultConfigPaths()): Promise<{ config: RawConfig, loadedPaths: string[], includedPaths: Record<string, string[]>, sources: ConfigSources, localPath: string | null }> {
   const loadedPaths: string[] = []
+  const includedPaths: Record<string, string[]> = {}
   const sources: ConfigSources = {}
   const result: RawConfig = {}
   const baseDirectory = configPaths.length ? path.dirname(path.resolve(resolveHomePath(configPaths[0]))) : process.cwd()
@@ -381,14 +461,17 @@ export async function loadMergedConfig (configPaths = resolveDefaultConfigPaths(
       continue
     }
 
-    mergeConfig(result, await loadConfigFile(absolutePath, baseDirectory, sources))
+    const included: string[] = []
+    mergeConfig(result, await loadConfigFile(absolutePath, baseDirectory, sources, included))
     loadedPaths.push(absolutePath)
+    includedPaths[absolutePath] = included
   }
   resolveSectionPaths(result, typeof result.workspace === 'string' ? result.workspace : null)
 
   return {
     config: result,
     loadedPaths,
+    includedPaths,
     sources,
     localPath: absolutePaths.filter(configPath => configPath.endsWith('.local.yml')).at(-1) ?? null
   }

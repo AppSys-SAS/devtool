@@ -1,8 +1,8 @@
 import { configFormatOf } from '@appsys-sas/devtool-environment'
-import { type DirectoryFilesType, environmentRules, type McpDetail, type McpRules } from '@appsys-sas/devtool-shared'
+import { type DirectoryFilesType, environmentRules, type FilePayload, type McpDetail, type McpRules } from '@appsys-sas/devtool-shared'
 import { z } from 'zod'
 import { McpRefusal } from './approvals.js'
-import type { McpFileSpace, McpHost } from './host.js'
+import type { McpFileChange, McpFileSpace, McpHost } from './host.js'
 import { defineTool, McpToolError, type McpCall, type McpTool } from './tool.js'
 
 /** A space of files agents may see, with its rules. */
@@ -52,7 +52,7 @@ function fileSpaces (host: McpHost): AgentFileSpace[] {
     )
   ]
   return declared.flatMap(({ readable, ...item }) => {
-    const space = host.fileSpaces.get(item.id)
+    const space = host.fileSpaces.getForAgents(item.id)
     return space && readable ? [{ ...item, space }] : []
   })
 }
@@ -106,16 +106,51 @@ function keysOf (filePath: string, content: string): unknown {
 }
 
 /**
- * Refuses any change of the configuration of the devtool, which holds the rules of agents.
+ * Builds the refusal of a change of the configuration of the devtool, which holds the rules of agents.
+ * @returns The refusal.
+ */
+function devtoolConfigRefusal (): McpRefusal {
+  return new McpRefusal('config', 'Refused: agents never change the configuration of the devtool', 'devtool')
+}
+
+/**
+ * Refuses early a change aiming at a file the configuration of the devtool is read from, before asking anyone.
  * @param host The server.
  * @param space The space.
  * @param paths The paths changed.
- * @throws {McpRefusal} When one of them is the configuration of the devtool.
+ * @throws {McpRefusal} When one of them is a file of the configuration of the devtool.
  */
-function refuseDevtoolConfig (host: McpHost, space: AgentFileSpace, ...paths: (string | undefined)[]): void {
-  if (paths.some(filePath => filePath && host.fileSpaces.holdsDevtoolConfig(space.id, filePath))) {
-    throw new McpRefusal('config', 'Refused: agents never change the configuration of the devtool', 'devtool')
+async function refuseDevtoolConfig (host: McpHost, space: AgentFileSpace, ...paths: (string | undefined)[]): Promise<void> {
+  const held = await Promise.all(paths.map(async filePath => (filePath ? host.fileSpaces.holdsDevtoolConfig(space.id, filePath) : false)))
+  if (held.includes(true)) {
+    throw devtoolConfigRefusal()
   }
+}
+
+/**
+ * Makes a change of files of an agent, refused once undone when it changes the configuration of the devtool, and
+ * refused at once while the configuration cannot be read.
+ * @param host The server.
+ * @param space The space.
+ * @param change The change.
+ * @returns The file written for a write, null for another change.
+ * @throws {McpRefusal} When it changes the configuration of the devtool, or the configuration cannot be read.
+ * @throws {McpToolError} When it fails or cannot be undone.
+ */
+async function changeAsAgent (host: McpHost, space: AgentFileSpace, change: McpFileChange): Promise<FilePayload | null> {
+  let outcome: Awaited<ReturnType<McpHost['changeAsAgent']>>
+  try {
+    outcome = await host.changeAsAgent(space.id, change)
+  } catch (error) {
+    throw new McpToolError(error instanceof Error ? error.message : String(error))
+  }
+  if (outcome.refused && outcome.reason === 'unreadable') {
+    throw new McpRefusal('config', 'Refused: the configuration of the devtool cannot be read, fix it first', 'devtool')
+  }
+  if (outcome.refused) {
+    throw devtoolConfigRefusal()
+  }
+  return outcome.file
 }
 
 /**
@@ -168,7 +203,8 @@ async function readText (space: AgentFileSpace, filePath: string): Promise<{ con
 }
 
 /**
- * Writes a text file of a space, then lets the server publish and handle the change.
+ * Writes a text file of a space, unless it changes the configuration of the devtool, then lets the server publish
+ * and handle the change.
  * @param host The server.
  * @param space The space.
  * @param filePath The path of the file.
@@ -176,11 +212,12 @@ async function readText (space: AgentFileSpace, filePath: string): Promise<{ con
  * @param baseUpdatedAt The last change of the file it was edited from.
  * @returns Its new last change.
  * @throws {McpToolError} When it changed since or could not be written.
+ * @throws {McpRefusal} When it changes the configuration of the devtool.
  */
 async function writeText (host: McpHost, space: AgentFileSpace, filePath: string, content: string, baseUpdatedAt: string | null): Promise<string | null> {
-  const file = await space.space.write(filePath, content, baseUpdatedAt)
-  if (!file.saved) {
-    throw new McpToolError(file.error ?? `${filePath} was not written`)
+  const file = await changeAsAgent(host, space, { action: 'write', path: filePath, content, baseUpdatedAt })
+  if (!file?.saved) {
+    throw new McpToolError(file?.error ?? `${filePath} was not written`)
   }
   await host.afterFileWrite(space.id, filePath)
   return file.updatedAt
@@ -258,7 +295,7 @@ export function fileTools (host: McpHost): McpTool[] {
       privateInput: ['content'],
       run: async ({ space, path: filePath, content, baseUpdatedAt }, call) => {
         const target = findSpace(host, space)
-        refuseDevtoolConfig(host, target, filePath)
+        await refuseDevtoolConfig(host, target, filePath)
         const current = await readText(target, filePath)
         await authorizeWrite(call, target, filePath, `Write ${filePath}`, { diff: { path: filePath, before: current.content, after: content } })
         return { path: filePath, updatedAt: await writeText(host, target, filePath, content, baseUpdatedAt === undefined ? current.updatedAt : baseUpdatedAt) }
@@ -284,7 +321,7 @@ export function fileTools (host: McpHost): McpTool[] {
       privateInput: ['changes'],
       run: async ({ space, path: filePath, changes }, call) => {
         const target = findSpace(host, space)
-        refuseDevtoolConfig(host, target, filePath)
+        await refuseDevtoolConfig(host, target, filePath)
         const format = configFormatOf(filePath)
         if (!format) {
           throw new McpToolError(`${filePath} is not a file changed key by key (YAML, JSON, TOML, XML or .env)`)
@@ -315,19 +352,15 @@ export function fileTools (host: McpHost): McpTool[] {
       },
       run: async ({ space, action, path: filePath, to, kind }, call) => {
         const target = findSpace(host, space)
-        refuseDevtoolConfig(host, target, filePath, to)
+        await refuseDevtoolConfig(host, target, filePath, to)
         if (action === 'rename' && !to) {
           throw new McpToolError('Give the new path in `to`')
         }
         await authorizeWrite(call, target, filePath, `${action[0].toUpperCase()}${action.slice(1)} ${filePath}${to ? ` to ${to}` : ''}`, {
           details: [{ label: 'Action', value: action === 'create' ? `create ${kind ?? 'file'}` : action }, ...(to ? [{ label: 'New path', value: to }] : [])]
         })
-        const error = await host.changeFiles(target.id, files =>
-          action === 'create' ? files.create(filePath, kind ?? 'file') : action === 'remove' ? files.remove(filePath) : files.rename(filePath, to!)
-        )
-        if (error) {
-          throw new McpToolError(error)
-        }
+        await changeAsAgent(host, target, action === 'create' ? { action, path: filePath, kind: kind ?? 'file' } : action === 'remove' ? { action, path: filePath } : { action, path: filePath, to: to! })
+        await host.afterFileWrite(target.id, filePath)
         return { space: target.id, action, path: filePath, to: to ?? null }
       }
     })

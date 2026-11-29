@@ -122,7 +122,17 @@ adt:
   without asking: serving them is already your choice.
 - A push to a backend of the environment and the pull of the shared configuration are always confirmed
   by you.
-- Agents never write the devtool configuration.
+- Agents never change the files the devtool configuration is read from, whatever folder of files they go
+  through: a write, creation, rename or removal that would change them, such as a file an `include` would
+  then read, is undone and refused. What someone else changed meanwhile is never overwritten: a change
+  that cannot be fully undone shows as a warning on the Server page, naming the paths to check. Agents
+  never see the included files in Configs.
+- While a file of the devtool configuration cannot be read or does not parse (a missing `config.local.yml`
+  aside), every change of files by agents is refused with `the configuration of the devtool cannot be
+  read, fix it first`: the files its includes would read once fixed are unknown.
+- The changes of files of agents and people, the settings written from the interface and the copies the
+  environment pulls are made one at a time. A crash of the server between a change of an agent and its
+  check leaves the change in place, with possibly a hidden `.devtool-undo-*` item next to a removed one.
 - A `deny` of the configuration beats any grant you gave from a dialog.
 
 ## Grants and the Agents page

@@ -115,7 +115,7 @@ export interface McpEnvironmentItem {
   target: McpTarget
 }
 
-/** The optional parts of the sidebar, each hidden unless enabled. */
+/** The optional parts of the sidebar, each hidden unless enabled or listed. */
 export interface SidebarSettings {
   /** The link to the Environment page. */
   environment: boolean
@@ -129,6 +129,10 @@ export interface SidebarSettings {
   order: string[]
   /** The sections in the order shown, by slug. */
   sections: string[]
+  /** The integrations of the configuration shown as icons next to the links of the sidebar. */
+  icons: DirectoryShortcut[]
+  /** The integrations of the configuration shown as rows under the links of the sidebar. */
+  lines: DirectoryShortcut[]
 }
 
 /** How a list of the sidebar is ordered: as the configuration declares it, by name, or by hand. */

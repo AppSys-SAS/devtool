@@ -8,6 +8,7 @@ import type { IncomingMessage } from 'node:http'
 import type { Socket } from 'node:net'
 import type { RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { allows, forgetRelayedClient, matchesHost, rememberRelayedClient } from './access.js'
+import type { ServiceHeadersReader } from './service-headers.js'
 import { DevtoolDns } from './dns.js'
 import { DevtoolProxy, type ProxyRequest, type ProxyResponse, requestHost } from './proxy.js'
 import { readServerName } from './sni.js'
@@ -60,7 +61,7 @@ export class DevtoolLB {
    */
   static async create (serverContext: LoadBalancerContext): Promise<DevtoolLB> {
     const instance = new DevtoolLB(serverContext)
-    await instance.reload(serverContext.config)
+    await instance.reload(serverContext.config, serverContext.serviceHeaders)
     await instance.createServer()
     return instance
   }
@@ -68,14 +69,15 @@ export class DevtoolLB {
   /**
    * Takes a new configuration: routes, certificates and, once listening, the local DNS.
    * @param config The configuration.
+   * @param serviceHeaders Reads the headers and cookies the services add to the requests they forward, by service key.
    * @returns True when the listening server must be recreated, its port or its security having changed.
    */
-  async reload (config: RuntimeConfig): Promise<boolean> {
+  async reload (config: RuntimeConfig, serviceHeaders: Record<string, ServiceHeadersReader>): Promise<boolean> {
     const nextSecure = Object.keys(config.loadBalancers).length > 0
     const currentPort = this.getListeningPort()
     const shouldRecreate = this.server !== null && (this.isSecure !== nextSecure || currentPort !== config.adt.ports.loadBalancer)
 
-    this.proxy.reload(config)
+    this.proxy.reload(config, serviceHeaders)
     if (this.server?.listening) {
       await this.dns.apply(config.dns)
     }

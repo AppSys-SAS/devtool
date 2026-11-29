@@ -91,18 +91,30 @@ export interface McpFileSpace {
   rename(from: string, to: string): Promise<void>
 }
 
+/** A change of the files of a space an agent asks for. */
+export type McpFileChange
+  = { action: 'write', path: string, content: string, baseUpdatedAt: string | null }
+    | { action: 'create', path: string, kind: FileEntryPayload['kind'] }
+    | { action: 'rename', path: string, to: string }
+    | { action: 'remove', path: string }
+
 /** The spaces of files of the devtool. */
 export interface McpFileSpaces {
   /** The identifier of the space of the configuration files of the environment. */
   readonly configsSpace: string
-  get(id: string): McpFileSpace | null
   /**
-   * Tells whether a file of a space is the configuration of the devtool itself.
+   * Finds a space as agents see it, the files the configuration of the devtool includes left out.
+   * @param id The identifier of the space.
+   * @returns The space, null when there is none.
+   */
+  getForAgents(id: string): McpFileSpace | null
+  /**
+   * Tells whether a file of a space is one the configuration of the devtool is read from now, whatever the space.
    * @param spaceId The identifier of the space.
    * @param filePath The path of the file in the space.
-   * @returns True for the shared or personal configuration of the devtool.
+   * @returns True for a file the configuration of the devtool reads.
    */
-  holdsDevtoolConfig(spaceId: string, filePath: string): boolean
+  holdsDevtoolConfig(spaceId: string, filePath: string): Promise<boolean>
 }
 
 /** The environment of the devtool synchronized with its backends. */
@@ -135,7 +147,15 @@ export interface McpHost {
   readonly forgeItems: McpForgeItems
   newCommandStream(data: McpCommandStart, hooks?: { onExit?: (exitCode: number) => void }): Promise<McpTerminal>
   newCommandDetached(data: McpCommandStart): Promise<void>
-  changeFiles(spaceId: string, change: (space: McpFileSpace) => Promise<void>): Promise<string | null>
+  /**
+   * Makes a change of files of an agent, undone and refused when it changes the files the configuration of the
+   * devtool is read from.
+   * @param spaceId The identifier of the space.
+   * @param change The change.
+   * @returns The file written for a write, or the refusal: undone for changing the configuration (`config`), or not
+   * made while the configuration cannot be read (`unreadable`).
+   */
+  changeAsAgent(spaceId: string, change: McpFileChange): Promise<{ refused: false, file: FilePayload | null } | { refused: true, reason: 'config' | 'unreadable' }>
   afterFileWrite(spaceId: string, filePath: string): Promise<void>
   reconfigure(): Promise<void>
   notifyUser(message: McpMessagePayload): Promise<void>

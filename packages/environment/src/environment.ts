@@ -8,7 +8,7 @@ import { ArchiveWriter, readArchive, type RecordHeader } from './archive.js'
 import { BACKEND_IDLE_MS, DEVELOPER_ANSWER_MS, pathInside, PossiblyStoredError, type BackendContext, type BackendOptions, encrypted, EncryptionSecret, type EncryptionSettings, type EnvironmentBackend, readBackends, readEncryption, type RemoteFile, type TransferOptions, type TransferProgress } from './backends/index.js'
 import { plainLengthOf } from './backends/encryption.js'
 import { checkTar, createS3Client, objectsOfArchive, objectsOfTar, restoreBucket, type S3Options, snapshotBucket, snapshotBucketTar } from './buckets.js'
-import { defaultEnvironmentFolder, localPathOf, scratchPath, TEMPORARY_NAME, TEMPORARY_SUFFIX, temporaryPathOf, withFileLock, writeLocalFile } from './directory.js'
+import { defaultEnvironmentFolder, localPathOf, removeEmptyFolders, scratchPath, TEMPORARY_NAME, TEMPORARY_SUFFIX, temporaryPathOf, withFileLock, writeLocalFile } from './directory.js'
 import { databaseEngine, type DatabaseEngineName, isDatabaseEngineName } from './engines.js'
 import { listRedisGroups, redisDatabaseName, redisRecordGroup, restoreRedis, snapshotRedis } from './redis.js'
 import { readSyncJournal, type SyncRecord, writeSyncRecord } from './sync-journal.js'
@@ -1052,8 +1052,27 @@ export class Environment {
       if (selection.keys || await this.mergesWhole(item, listingError === undefined ? files : null, signal)) {
         return this.pullKeys(item, selection.keys ?? null, pulled, transfer, listingError)
       }
-      if (!(await this.download(item, localPath, transfer))) {
-        return { done: false, detail: `absent from ${item.backend}` }
+      const downloadedPath = temporaryPathOf(localPath, 'pull')
+      let created: string | undefined
+      let placed = false
+      try {
+        const downloaded = await this.download(item, downloadedPath, transfer)
+        if (!downloaded) {
+          return { done: false, detail: `absent from ${item.backend}` }
+        }
+        created = downloaded.created
+        await this.placeLocal(async () => {
+          if (signal?.aborted) {
+            throw new TransferCancelledError(item.path)
+          }
+          await fs.rename(downloadedPath, localPath)
+          placed = true
+        })
+      } finally {
+        await fs.rm(downloadedPath, { force: true })
+        if (!placed && created !== undefined) {
+          await removeEmptyFolders(path.dirname(localPath), created)
+        }
       }
       return this.completed({ done: true, detail: localPath }, async () => this.recordPulled(item, pulled, listingError))
     }
@@ -1068,12 +1087,22 @@ export class Environment {
       }
       const result = await this.restoreArchive(item, pulledPath, tables)
       return await this.completed(result, async () => {
-        await fs.rename(pulledPath, localPath)
+        await this.placeLocal(async () => fs.rename(pulledPath, localPath))
         await this.recordPulled(item, pulled, listingError)
       })
     } finally {
       await fs.rm(pulledPath, { force: true })
     }
+  }
+
+  /**
+   * Places a local copy once it is ready, through {@link BackendContext.placeLocal} when given.
+   *
+   * @param place - Moves or writes the copy to where it belongs.
+   * @returns What `place` returns.
+   */
+  private async placeLocal<T> (place: () => Promise<T>): Promise<T> {
+    return this._context.placeLocal ? this._context.placeLocal(place) : place()
   }
 
   /**
@@ -1291,7 +1320,7 @@ export class Environment {
       })
       await this.upload(item, pushedPath, onProgress, signal)
       return await this.completed({ done: true, detail }, async () => {
-        await fs.rename(pushedPath, localPath)
+        await this.placeLocal(async () => fs.rename(pushedPath, localPath))
         await this.recordSync(item)
       })
     } finally {
@@ -1388,7 +1417,7 @@ export class Environment {
     const differences = diffConfig(format, local, remote, ignored)
     const choices = keys ?? differences.map(difference => ({ path: difference.path, side: 'remote' as const }))
     const merged = mergeConfig(format, local, 'local', differences, choices, ignored)
-    await writeLocalFile(localPathOf(this._options.folder, item.path), merged, options.signal).catch((error: unknown) => {
+    await this.placeLocal(async () => writeLocalFile(localPathOf(this._options.folder, item.path), merged, options.signal)).catch((error: unknown) => {
       throw options.signal?.aborted ? new TransferCancelledError(item.path, { cause: error }) : error
     })
 
@@ -1597,16 +1626,17 @@ export class Environment {
    * {@link ProgressRelay}), and abandons the download, the local file left as it was and a
    * {@link TransferCancelledError} raised. The download stops when the backend sends nothing for a
    * minute.
-   * @returns False when the backend has no such file.
+   * @returns Null when the backend has no such file, else the highest folder created for the local file, undefined
+   * when its folder existed.
    */
-  private async download (item: EnvironmentItem, localPath = localPathOf(this._options.folder, item.path), { onProgress, signal, listedSize }: PullTransfer = {}): Promise<boolean> {
+  private async download (item: EnvironmentItem, localPath = localPathOf(this._options.folder, item.path), { onProgress, signal, listedSize }: PullTransfer = {}): Promise<{ created: string | undefined } | null> {
     await this.assertAllowed(item, 'pull')
     const backend = this.backendFor(item)
     return watched(backend, item.path, signal, async watch => {
       const progress = new ProgressRelay(onProgress, listedSize, watch)
       const content = await settledUnlessCancelled(item.path, backend.download(item.path, { onProgress: progress.report, signal: watch.signal }), watch.signal, opened => opened?.destroy())
       if (!content) {
-        return false
+        return null
       }
       /**
        * Closes the content, ending its download wherever it stands.
@@ -1615,16 +1645,17 @@ export class Environment {
         content.destroy()
       }
       watch.signal.addEventListener('abort', stop, { once: true })
+      let created: string | undefined
       try {
         if (watch.signal.aborted) {
           stop()
         }
-        await writeLocalFile(localPath, content, watch.signal)
+        created = await writeLocalFile(localPath, content, watch.signal)
       } finally {
         watch.signal.removeEventListener('abort', stop)
       }
       progress.end((await fs.stat(localPath)).size)
-      return true
+      return { created }
     }, { prepare: true, abandon: false })
   }
 

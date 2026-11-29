@@ -160,8 +160,9 @@ async function takeLock (lockPath: string): Promise<string | null> {
  * @param localPath - The file.
  * @param content - Its content, as text, bytes or a stream.
  * @param signal - Abandons the writing, between two pieces of the content, leaving the file as it was.
+ * @returns The highest folder created for the file, undefined when its folder existed.
  */
-export async function writeLocalFile (localPath: string, content: Parameters<typeof fs.writeFile>[1], signal?: AbortSignal): Promise<void> {
+export async function writeLocalFile (localPath: string, content: Parameters<typeof fs.writeFile>[1], signal?: AbortSignal): Promise<string | undefined> {
   const partialPath = temporaryPathOf(localPath, 'part')
   let created: string | undefined
   try {
@@ -169,6 +170,7 @@ export async function writeLocalFile (localPath: string, content: Parameters<typ
     await fs.writeFile(partialPath, content, { mode: 0o600, signal })
     signal?.throwIfAborted()
     await fs.rename(partialPath, localPath)
+    return created
   } catch (error) {
     if (content instanceof Readable) {
       content.destroy()
@@ -187,7 +189,7 @@ export async function writeLocalFile (localPath: string, content: Parameters<typ
  * @param folder - The deepest folder.
  * @param top - The highest folder removed.
  */
-async function removeEmptyFolders (folder: string, top: string): Promise<void> {
+export async function removeEmptyFolders (folder: string, top: string): Promise<void> {
   let current = folder
   while (await fs.rmdir(current).then(() => true, () => false) && current !== top) {
     current = path.dirname(current)

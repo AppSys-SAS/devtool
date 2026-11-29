@@ -26,7 +26,7 @@ const emit = defineEmits<{
   revert: []
 }>()
 
-const location = computed(() => `${props.root.replace(/^\/(Users|home)\/[^/]+/, '~')}/${props.file.path}`)
+const location = computed(() => (/^(~\/|\/)/.test(props.file.path) ? props.file.path : `${props.root.replace(/^\/(Users|home)\/[^/]+/, '~')}/${props.file.path}`))
 
 const status = computed(() => {
   if (props.dirty) {
