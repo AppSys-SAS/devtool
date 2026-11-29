@@ -1,39 +1,70 @@
 import { describe, expect, it } from 'vitest'
-import { ansiSequences, stripAnsi, unfinishedAnsiStart, visibleText } from '../../src/ansi.js'
+import { insideControlSequence, scanTerminal, stripAnsi, TERMINAL_GROUND } from '../../src/ansi.js'
 
-describe('ansiSequences', () => {
-  it('lists the complete escape sequences of a text, leaving its other characters out', () => {
-    expect(ansiSequences('a\x1b[1mb\x1b]0;t\x07c\x1b[')).toEqual(['\x1b[1m', '\x1b]0;t\x07'])
-  })
-})
+/**
+ * Spells the role of each character of an output: s shown, i ignored, c escape sequence, p string payload, m cursor move.
+ * @param text The output.
+ * @param state The state of the terminal before it.
+ * @returns One letter per character.
+ */
+function rolesOf (text: string, state = TERMINAL_GROUND): string {
+  return [...scanTerminal(text, state).roles].map(role => 'sicpm'[role]).join('')
+}
 
-describe('visibleText', () => {
-  it('gives the visible characters and their place in the output', () => {
-    expect(visibleText('a\x1b[1mb\x1b]0;t\x07c')).toEqual({ text: 'abc', offsets: [0, 5, 12] })
-  })
-})
-
-describe('unfinishedAnsiStart', () => {
+describe('scanTerminal', () => {
   it.each([
-    ['an unfinished color', 'ok \x1b[1;3', 3],
-    ['a lone escape', 'ok \x1b', 3],
-    ['an unfinished window title', 'ok \x1b]0;title', 3]
-  ])('finds %s at the end', (_label, text, start) => {
-    expect(unfinishedAnsiStart(text)).toBe(start)
+    ['printed text and controls', 'a\tb\n', 'ssss'],
+    ['a color', 'a\x1b[1mb', 'sccccs'],
+    ['a window title ended by a bell', 'a\x1b]0;t\x07b', 'sccpppcs'],
+    ['a window title ended by a string terminator', 'a\x1b]0;t\x1b\\b', 'sccpppccs'],
+    ['a window title ended by the escape of a color', 'a\x1b]0;t\x1b[1mb', 'sccpppccccs'],
+    ['a window title cancelled', 'a\x1b]0;\x18b', 'sccppcs'],
+    ['an 8-bit color', 'a\x9b1mb', 'scccs'],
+    ['an 8-bit window title', 'a\x9d0;t\x9cb', 'scpppcs'],
+    ['a delete character', 'a\x7fb', 'sis'],
+    ['controls leaving the screen as it is', 'a\x00b\x07c\x18d', 'sisisis'],
+    ['a line feed run inside an escape sequence', 'a\x1b\nb', 'scsc'],
+    ['cursor moves', 'a\x1b[1Cb\x1b[2;3Hc\x1bMd', 'scccmscccccmscms'],
+    ['cursor restores and a scroll region', 'a\x1b8b\x1b[uc\x1b[rd', 'scmsccmsccms'],
+    ['sequences ending on a cursor letter without moving it', 'a\x1b[?1Cb\x1b[1 Cc', 'scccccscccccs'],
+    ['a next line control ending an escape sequence', 'a\x1b\x85b', 'scms'],
+    ['a device control string', 'a\x1bP1$r0m\x1b\\b', 'scccccppccs'],
+    ['a character a terminal drops after an escape', 'a\x1b\u{1F600}b', 'scccs']
+  ])('reads %s the way a terminal does', (_label, text, roles) => {
+    expect(rolesOf(text)).toBe(roles)
+  })
+
+  it('goes on from the state a previous output ended in', () => {
+    const { states } = scanTerminal('a\x1b]0;tit')
+    expect(rolesOf('le\x07b', states[states.length - 1])).toBe('ppcs')
+  })
+
+  it('tells where the escape sequence of each character starts', () => {
+    expect([...scanTerminal('a\x1b[1mb\x1b]0;t\x1b\\').starts]).toEqual([0, 1, 1, 1, 1, 5, 6, 6, 6, 6, 6, 11, 11])
   })
 
   it.each([
-    ['a finished color', 'ok \x1b[1m'],
-    ['a finished window title', 'ok \x1b]0;title\x1b\\'],
-    ['no escape sequence', 'ok']
-  ])('gives the length of an output ending with %s', (_label, text) => {
-    expect(unfinishedAnsiStart(text)).toBe(text.length)
+    ['an unfinished color', 'ok \x1b[1;3', true],
+    ['a lone escape', 'ok \x1b', true],
+    ['an unfinished window title', 'ok \x1b]0;title', false],
+    ['a finished color', 'ok \x1b[1m', false]
+  ])('tells whether an output ending with %s ends inside an escape sequence', (_label, text, inside) => {
+    expect(insideControlSequence(scanTerminal(text).states[text.length])).toBe(inside)
   })
 })
 
 describe('stripAnsi', () => {
   it('removes color sequences', () => {
     expect(stripAnsi('\x1b[31merror\x1b[0m')).toBe('error')
+  })
+
+  it.each([
+    ['a window title ended by the escape of a color', 'x \x1b]0;t\x1b[1mada!', 'x ada!'],
+    ['a cancelled window title', 'x \x1b]0;\x18ada', 'x ada'],
+    ['an 8-bit color', 'x a\x9b1mda!', 'x ada!'],
+    ['a delete character', 'a\x7fb', 'ab']
+  ])('keeps what a terminal shows around %s', (_label, text, plain) => {
+    expect(stripAnsi(text)).toBe(plain)
   })
 
   it('removes sequences with several parameters', () => {

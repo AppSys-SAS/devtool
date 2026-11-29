@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { parseEnv } from 'node:util'
 import { AUTH_VALUES, type AuthValue } from '@appsys-sas/devtool-auth'
-import { ansiSequences, stripAnsi, unfinishedAnsiStart, type VisibleText, visibleText } from '@appsys-sas/devtool-shared'
+import { insideControlSequence, insideString, scanTerminal, staysIn, stripAnsi, TERMINAL_GROUND, TerminalRole, type TerminalScan } from '@appsys-sas/devtool-shared'
 import { parse as parseYaml } from 'yaml'
 import { OpTerminal } from './op-terminal.js'
 
@@ -18,18 +18,67 @@ const MAX_OUTPUT_LENGTH = 8192
 const MIN_SUBSTRING_LENGTH = 4
 const MAX_HELD_ESCAPES = 256
 const SCRUBBED = '••••'
+const SCRUBBED_ASCII = '****'
+const STRING_TERMINATOR = '\u001b\\'
+const WORD_CHARACTER = /^[\p{L}\p{M}\p{N}_]/u
+const WORD_START = /^[\p{L}\p{N}_]/u
+
+/** Where an output starts: the state of the terminal, and whether what it showed last is a word character. */
+export interface ScrubContext {
+  state: number
+  afterWord: boolean
+}
 
 /** A part of an output hidden by a mask, from its start to its end, both indexes in the output. */
 interface MaskedPart {
   start: number
   end: number
+  /** Whether the escape sequences inside the part are kept after its mask. */
+  keepsSequences: boolean
+  /** Whether the mask takes the place of the part inside the sequence or string it lies in. */
+  inPlace: boolean
+  /** Where the earliest value the part hides starts, before the part when an escape sequence kept whole holds its start. */
+  origin: number
+  /** The hidden parts it holds, hidden again inside the escape sequences it keeps. */
+  inner: MaskedPart[]
 }
 
-/** How an output splits: what can be shown now, its values hidden, and the end kept for what follows. */
+/** How hiding a range goes. */
+interface HideOptions {
+  /** Whether the escape sequences inside the range are kept after its mask. */
+  keepsSequences: boolean
+  /** Whether the range widens to the parts it partly crosses. */
+  widening: boolean
+  /** Whether the mask takes the place of the range inside the sequence or string it lies in. */
+  inPlace?: boolean
+  /** Where the value the range hides starts, the start of the range by default. */
+  origin?: number
+}
+
+/** Where a value found in an output gets hidden. */
+interface ValueRange {
+  start: number
+  end: number
+  /** Whether the mask takes the place of the value inside the sequence or string it lies in. */
+  inPlace: boolean
+  /** Where the escape sequence the value runs into starts when that sequence is not finished yet, -1 otherwise. */
+  unfinishedFrom: number
+}
+
+/** The characters of an output a terminal shows, with the index of each one in the output. */
+interface ShownText {
+  text: string
+  offsets: number[]
+}
+
+/** How an output splits: what can be shown now, its values hidden, the end kept for what follows, and where it starts. */
 export interface OutputSplit {
   shown: string
   kept: string
+  next: ScrubContext
 }
+
+const GROUND_CONTEXT: ScrubContext = { state: TERMINAL_GROUND, afterWord: false }
 
 /** An answer the server types when the output of a command asks its question. */
 export interface CommandAnswer {
@@ -128,21 +177,225 @@ function valueStartAtEnd (text: string, value: string, whole: boolean, boundary:
 }
 
 /**
- * Builds an output with some of its parts hidden by a mask, the complete terminal escape sequences inside a
- * hidden part kept after its mask and the rest of the part dropped.
+ * Tells whether a character of an output is a word character, a surrogate pair read whole.
  * @param text The output.
- * @param parts The parts hidden, disjoint.
- * @param end Where the output built stops, parts ending after it being left out.
- * @returns The output up to its end, its parts hidden.
+ * @param index The index of the character, the second half of a pair standing for the whole pair.
+ * @returns Whether it is a letter, a mark, a digit or an underscore.
  */
-function applyMasks (text: string, parts: MaskedPart[], end = text.length): string {
-  let output = ''
-  let cursor = 0
-  for (const part of parts.filter(item => item.end <= end).sort((left, right) => left.start - right.start)) {
-    output += text.slice(cursor, part.start) + SCRUBBED + ansiSequences(text.slice(part.start, part.end)).join('')
-    cursor = part.end
+function isWordCharacter (text: string, index: number): boolean {
+  const code = text.charCodeAt(index)
+  return WORD_CHARACTER.test(code >= 0xdc00 && code <= 0xdfff && index > 0 ? text.slice(index - 1, index + 1) : text[index])
+}
+
+/**
+ * Gives the characters of an output a terminal shows, a cursor move standing as a space between words.
+ * @param text The output.
+ * @param scan The way the terminal reads it.
+ * @returns The characters shown and their indexes.
+ */
+function shownText (text: string, scan: TerminalScan): ShownText {
+  const offsets: number[] = []
+  let shown = ''
+  for (let index = 0; index < text.length; index++) {
+    const role = scan.roles[index]
+    if (role === TerminalRole.shown || role === TerminalRole.move) {
+      offsets.push(index)
+      shown += role === TerminalRole.move ? ' ' : text[index]
+    }
   }
-  return output + text.slice(cursor, end)
+  return { text: shown, offsets }
+}
+
+/**
+ * The parts of an output hidden by masks, kept disjoint.
+ */
+class MaskedParts {
+  private readonly _owners: Int32Array
+
+  private readonly _ends: Int32Array
+
+  private readonly _parts: (MaskedPart | null)[] = []
+
+  /**
+   * Starts with no part hidden.
+   * @param _text The output.
+   * @param _scan The way the terminal reads it.
+   */
+  constructor (private readonly _text: string, private readonly _scan: TerminalScan) {
+    this._owners = new Int32Array(_text.length).fill(-1)
+    this._ends = new Int32Array(_text.length)
+    for (let index = _text.length - 1; index >= 0; index--) {
+      const sameSequence = index + 1 < _text.length && this.inSequence(index + 1) && _scan.starts[index + 1] === _scan.starts[index]
+      this._ends[index] = this.inSequence(index) && sameSequence ? this._ends[index + 1] : index + 1
+    }
+  }
+
+  /**
+   * Finds where a value found in the output gets hidden: within the payload of one string, such as a window
+   * title, a mask takes its place; elsewhere the range widens to the whole escape sequences it cuts through,
+   * on both sides, unless one of them started before the output or is not finished yet. The sequences the
+   * value then starts or ends in are left whole, the value being dropped from the one sequence it lies in, if any.
+   * @param start The start of the value.
+   * @param end The end of the value.
+   * @returns The range to hide, empty when nothing outside those sequences is left, and where the unfinished
+   * escape sequence the value runs into starts.
+   */
+  locate (start: number, end: number): ValueRange {
+    const { roles, starts, states } = this._scan
+    const length = this._text.length
+    if (roles.subarray(start, end).every(role => role === TerminalRole.payload)) {
+      return { start, end, inPlace: true, unfinishedFrom: -1 }
+    }
+    const from = this.inSequence(start) ? starts[start] : start
+    const to = this.inSequence(end - 1) ? this._ends[end - 1] : end
+    const unfinished = to === length && states[length] !== TERMINAL_GROUND
+    if (from >= 0 && !unfinished) {
+      return { start: from, end: to, inPlace: false, unfinishedFrom: -1 }
+    }
+    const inside = this.inSequence(start) && (this._ends[start] > end || (this._ends[start] === length && states[length] !== TERMINAL_GROUND))
+    const kept = inside ? start : (this.inSequence(start) ? this._ends[start] : start)
+    const last = !inside && this.inSequence(end - 1) && starts[end - 1] > kept ? starts[end - 1] : end
+    return { start: kept, end: Math.max(kept, last), inPlace: inside, unfinishedFrom: unfinished ? from : -1 }
+  }
+
+  /**
+   * Hides a range unless a part already covers it whole. A range crossing other parts takes in the parts lying
+   * inside it, and, when asked, widens to the parts it only partly crosses; otherwise it is left as it is.
+   * @param start The start of the range.
+   * @param end The end of the range.
+   * @param options How the range gets hidden.
+   * @returns Whether the range is hidden.
+   */
+  hide (start: number, end: number, options: HideOptions): boolean {
+    const first = this._parts[this._owners[start]]
+    if (end <= start || (first && this._owners[end - 1] === this._owners[start] && first.start <= start && end <= first.end)) {
+      return false
+    }
+    const owners = [...new Set(this._owners.subarray(start, end).filter(owner => owner >= 0))]
+    const crossed = owners.map(owner => this._parts[owner]!)
+    if (crossed.some(part => part.start <= start && end <= part.end) || (!options.widening && crossed.some(part => part.start < start || end < part.end))) {
+      return false
+    }
+    const from = Math.min(start, ...crossed.map(part => part.start))
+    const to = Math.max(end, ...crossed.map(part => part.end))
+    for (const owner of owners) {
+      this._parts[owner] = null
+    }
+    const origin = Math.min(options.origin ?? start, ...crossed.map(part => part.origin))
+    this._owners.fill(this._parts.length, from, to)
+    this._parts.push({ start: from, end: to, keepsSequences: options.keepsSequences, inPlace: (options.inPlace ?? false) && crossed.length === 0, origin, inner: crossed })
+    return true
+  }
+
+  /**
+   * Finds the part a cut at a place of the output would split: the part the place falls strictly inside, or the
+   * part starting there when the value it hides starts before it.
+   * @param index The place, between two characters.
+   * @returns The part, null when a cut there splits none.
+   */
+  crossing (index: number): MaskedPart | null {
+    const part = index < this._owners.length ? this._parts[this._owners[index]] : undefined
+    return part && (part.start < index || part.origin < part.start) ? part : null
+  }
+
+  /**
+   * Tells whether the output shown up to a place ends with a word character, as written before any mask.
+   * @param end The place.
+   * @param before Whether the output shown before this one ends with a word character.
+   * @returns Whether the last character the terminal shows before the place is a word character, a cursor move
+   * being none.
+   */
+  afterWordAt (end: number, before: boolean): boolean {
+    for (let index = end - 1; index >= 0; index--) {
+      const role = this._scan.roles[index]
+      if (role === TerminalRole.move) {
+        return false
+      }
+      if (role === TerminalRole.shown) {
+        return isWordCharacter(this._text, index)
+      }
+    }
+    return before
+  }
+
+  /**
+   * Builds the output up to a place with its parts hidden, the escape sequences a part keeps following its mask.
+   * @param end Where the output built stops, never inside a part.
+   * @returns The output up to the place, its parts hidden.
+   */
+  render (end: number): string {
+    let output = ''
+    let cursor = 0
+    const parts = this._parts.filter((part): part is MaskedPart => part !== null && part.end <= end)
+    for (const part of parts.sort((left, right) => left.start - right.start)) {
+      output += this._text.slice(cursor, part.start) + this.maskOf(part, true) + (part.keepsSequences ? this.sequencesOf(part) : '')
+      cursor = part.end
+    }
+    return output + this._text.slice(cursor, end)
+  }
+
+  /**
+   * Tells whether a character of the output belongs to an escape sequence or a string.
+   * @param index The index of the character.
+   * @returns Whether the terminal reads it outside its ground state.
+   */
+  private inSequence (index: number): boolean {
+    return this._scan.states[index] !== TERMINAL_GROUND || this._scan.states[index + 1] !== TERMINAL_GROUND
+  }
+
+  /**
+   * Gives what takes the place of a part: in its place, inside a string a mask the terminal reads without leaving
+   * that string and inside an escape sequence nothing; elsewhere a string terminator when the part drops the one
+   * of a string, then a mask when the terminal shows any of it, or a space when it only drops a cursor move.
+   * @param part The part.
+   * @param shown Whether the characters the part hides from the screen get a mask of their own.
+   * @returns The text standing for the part.
+   */
+  private maskOf (part: MaskedPart, shown: boolean): string {
+    const state = this._scan.states[part.start]
+    if (part.inPlace) {
+      if (!insideString(state)) {
+        return ''
+      }
+      return staysIn(state, SCRUBBED) ? SCRUBBED : SCRUBBED_ASCII
+    }
+    const covered = this._scan.roles.subarray(part.start, part.end)
+    const showsAny = covered.includes(TerminalRole.shown)
+    const stand = shown && showsAny ? SCRUBBED : (!showsAny && covered.includes(TerminalRole.move) ? ' ' : '')
+    return (insideString(state) ? STRING_TERMINATOR : '') + stand
+  }
+
+  /**
+   * Gives the escape sequences inside a part, the parts it holds still hidden in them.
+   * @param part The part.
+   * @returns The escape sequences, in order.
+   */
+  private sequencesOf (part: MaskedPart): string {
+    let output = ''
+    let cursor = part.start
+    for (const inner of [...part.inner].sort((left, right) => left.start - right.start)) {
+      output += this.sequencesBetween(cursor, inner.start) + this.maskOf(inner, false) + (inner.keepsSequences ? this.sequencesOf(inner) : '')
+      cursor = inner.end
+    }
+    return output + this.sequencesBetween(cursor, part.end)
+  }
+
+  /**
+   * Gives the characters of a range a terminal reads as escape sequences or their payload.
+   * @param start The start of the range.
+   * @param end The end of the range.
+   * @returns The characters, in order.
+   */
+  private sequencesBetween (start: number, end: number): string {
+    let output = ''
+    for (let index = start; index < end; index++) {
+      const role = this._scan.roles[index]
+      if (role === TerminalRole.control || role === TerminalRole.payload || role === TerminalRole.move) {
+        output += this._text[index]
+      }
+    }
+    return output
+  }
 }
 
 /**
@@ -203,8 +456,7 @@ export class CommandSecrets {
    * @returns The output, each value replaced by a mask.
    */
   scrub (text: string): string {
-    const visible = visibleText(text)
-    return applyMasks(text, this.maskedParts(text, visible))
+    return this.split(text, GROUND_CONTEXT, false).shown
   }
 
   /**
@@ -216,100 +468,134 @@ export class CommandSecrets {
   }
 
   /**
-   * Splits an output into what can be shown now, its values hidden, and its end kept for what follows: an end
-   * that could still become a value of at least four characters, that could still become a shorter value or
-   * is one whose next visible character is not known yet, or an unfinished escape sequence. The part shown
-   * never ends inside a hidden part. Once the end kept would outgrow the longest value and an escape sequence,
-   * shorter values are no longer waited for: an end that could still become one is hidden instead.
+   * Splits an output into what can be shown now, its values hidden, and, when asked, its end kept for what
+   * follows: an unfinished escape sequence, an end that could still become a value of at least four characters,
+   * in the output or in what the terminal shows of it, and an end of what the terminal shows that could still
+   * become a shorter value or is one whose next character is not known yet. The part shown never ends inside a
+   * hidden part nor, short ones aside, inside an escape sequence. Once the end kept would outgrow the longest
+   * value and an escape sequence, what is shown is no longer waited for: an end that could still become a value
+   * is hidden instead.
    * @param text The output not shown yet.
-   * @returns The output to show now and the end kept.
+   * @param context Where the output starts.
+   * @param holding Whether an end that could still become a value is kept rather than shown with what is known.
+   * @returns The output to show now, the end kept and where that end starts.
    */
-  split (text: string): OutputSplit {
-    const visible = visibleText(text)
-    const parts = this.maskedParts(text, visible)
-    const limit = Math.max(0, ...[...this._values.values()].map(value => value.length)) + MAX_HELD_ESCAPES
-    const kept = this.keptFrom(text, visible)
-    let cut = Math.min(kept.anyValue, kept.shortValue)
+  split (text: string, context: ScrubContext, holding: boolean): OutputSplit {
+    const scan = scanTerminal(text, context.state)
+    const shown = shownText(text, scan)
+    const parts = new MaskedParts(text, scan)
+    const limit = Math.max(0, ...this.hiddenValues().map(value => value.length)) + MAX_HELD_ESCAPES
+    const held = this.hideValues(text, scan, shown, parts, context.afterWord, holding ? limit : null)
+    const cut = holding ? this.cutOf(text, scan, shown, parts, context.afterWord, held, limit) : text.length
+    return {
+      shown: parts.render(cut),
+      kept: text.slice(cut),
+      next: { state: scan.states[cut], afterWord: parts.afterWordAt(cut, context.afterWord) }
+    }
+  }
+
+  /**
+   * Lists the values to hide, from the longest to the shortest, a value spanning several lines also as a
+   * terminal writes it, each line ending with a carriage return.
+   * @returns The values, each once.
+   */
+  private hiddenValues (): string[] {
+    const values = [...this._values.values()].flatMap(value => (/(?<!\r)\n/.test(value) ? [value, value.replace(/\r?\n/g, '\r\n')] : [value]))
+    return [...new Set(values)].sort((left, right) => right.length - left.length)
+  }
+
+  /**
+   * Hides the values in an output, each from left to right: the values of at least four characters, longest
+   * first, in the output, then in what the terminal shows of it across escape sequences, taking in the parts
+   * lying inside them; then each shorter value holding a letter or a digit as a whole word of what the terminal
+   * shows, taking in the parts its span crosses. A span starting or ending on a cursor move is left out.
+   * @param text The output.
+   * @param scan The way the terminal reads it.
+   * @param shown What the terminal shows of it.
+   * @param parts The hidden parts, completed.
+   * @param afterWord Whether the output follows a word character already shown.
+   * @param limit How far back the end kept may start, null when nothing is kept.
+   * @returns Where a value running into an unfinished escape sequence makes the end kept start, the length of the
+   * output when none does.
+   */
+  private hideValues (text: string, scan: TerminalScan, shown: ShownText, parts: MaskedParts, afterWord: boolean, limit: number | null): number {
+    const values = this.hiddenValues()
+    const long = values.filter(value => value.length >= MIN_SUBSTRING_LENGTH)
+    const onMove = (from: number, to: number): boolean => scan.roles[from] === TerminalRole.move || scan.roles[to - 1] === TerminalRole.move
+    let held = text.length
+    for (const value of long) {
+      for (let start = text.indexOf(value); start >= 0;) {
+        const range = parts.locate(start, start + value.length)
+        const holds = limit !== null && range.unfinishedFrom >= 0 && text.length - range.unfinishedFrom <= limit
+        held = holds ? Math.min(held, range.unfinishedFrom) : held
+        const hidden = !holds && parts.hide(range.start, range.end, { keepsSequences: false, widening: false, inPlace: range.inPlace, origin: start })
+        start = text.indexOf(value, hidden ? start + value.length : start + 1)
+      }
+    }
+    for (const value of long) {
+      for (let index = shown.text.indexOf(value); index >= 0;) {
+        const from = shown.offsets[index]
+        const to = shown.offsets[index + value.length - 1] + 1
+        const hidden = to - from > value.length && !onMove(from, to) && parts.hide(from, to, { keepsSequences: true, widening: false })
+        index = shown.text.indexOf(value, hidden ? index + value.length : index + 1)
+      }
+    }
+    for (const value of values.filter(item => item.length < MIN_SUBSTRING_LENGTH && /[\p{L}\p{N}]/u.test(item))) {
+      for (const match of shown.text.matchAll(wholeWord(value))) {
+        const from = shown.offsets[match.index]
+        const to = shown.offsets[match.index + match[0].length - 1] + 1
+        if ((match.index > 0 || !afterWord || !WORD_START.test(value)) && !onMove(from, to)) {
+          parts.hide(from, to, { keepsSequences: true, widening: true })
+        }
+      }
+    }
+    return held
+  }
+
+  /**
+   * Finds where the output shown now stops, the rest being kept for what follows.
+   * @param text The output.
+   * @param scan The way the terminal reads it.
+   * @param shown What the terminal shows of it.
+   * @param parts The hidden parts, completed with an end hidden once the end kept would outgrow its limit.
+   * @param afterWord Whether the output follows a word character already shown.
+   * @param held Where a value running into an unfinished escape sequence makes the end kept start.
+   * @param limit How far back the end kept may start.
+   * @returns The index the output shown stops at.
+   */
+  private cutOf (text: string, scan: TerminalScan, shown: ShownText, parts: MaskedParts, afterWord: boolean, held: number, limit: number): number {
+    const values = this.hiddenValues()
+    const sequenceStart = text.length > 0 ? scan.starts[text.length - 1] : -1
+    const unfinished = insideControlSequence(scan.states[text.length]) && sequenceStart >= 0 && text.length - sequenceStart <= MAX_HELD_ESCAPES
+    let anyValue = Math.min(held, unfinished ? sequenceStart : text.length)
+    for (const value of values.filter(item => item.length >= MIN_SUBSTRING_LENGTH)) {
+      anyValue = Math.min(anyValue, valueStartAtEnd(text, value, false))
+    }
+    const count = shown.offsets.filter(offset => offset < anyValue).length
+    const words = shown.text.slice(0, count)
+    const wordStart = (start: number): boolean => (start === 0 ? !afterWord : !isWordCharacter(words, start - 1))
+    let candidate = count
+    for (const value of values) {
+      if (value.length >= MIN_SUBSTRING_LENGTH) {
+        candidate = Math.min(candidate, valueStartAtEnd(words, value, false))
+      } else if (/[\p{L}\p{N}]/u.test(value)) {
+        candidate = Math.min(candidate, valueStartAtEnd(words, value, true, WORD_START.test(value) ? wordStart : undefined))
+      }
+    }
+    let cut = Math.min(anyValue, candidate < count ? shown.offsets[candidate] : text.length)
     if (text.length - cut > limit) {
-      cut = kept.anyValue
-      let end = kept.shortValue
-      for (const offset of visible.offsets) {
-        if (offset >= cut) {
-          break
-        }
-        end = Math.max(end, offset + 1)
-      }
-      const hidden = { start: kept.shortValue, end }
-      if (hidden.start < hidden.end && parts.every(part => part.end <= hidden.start || part.start >= hidden.end)) {
-        parts.push(hidden)
-      }
+      parts.hide(shown.offsets[candidate], shown.offsets[count - 1] + 1, { keepsSequences: true, widening: true })
+      cut = anyValue
     }
-    const crossed = parts.find(part => part.start < cut && cut < part.end)
+    const sequence = cut > 0 && insideControlSequence(scan.states[cut]) ? scan.starts[cut - 1] : -1
+    if (sequence >= 0 && text.length - sequence <= limit) {
+      cut = sequence
+    }
+    const crossed = parts.crossing(cut)
     if (crossed) {
-      cut = crossed.start
+      cut = crossed.origin < crossed.start || text.length - crossed.start > limit ? crossed.end : crossed.start
     }
-    return { shown: applyMasks(text, parts, cut), kept: text.slice(cut) }
-  }
-
-  /**
-   * Lists the parts of an output the values hide, disjoint: the values from the longest to the shortest, each
-   * from left to right, never over a part already hidden.
-   * @param text The output.
-   * @param visible The visible text of the output.
-   * @returns The hidden parts.
-   */
-  private maskedParts (text: string, visible: VisibleText): MaskedPart[] {
-    const parts: MaskedPart[] = []
-    const taken = new Uint8Array(text.length)
-    const isFree = (start: number, end: number): boolean => taken.subarray(start, end).every(item => item === 0)
-    const take = (start: number, end: number): void => {
-      taken.fill(1, start, end)
-      parts.push({ start, end })
-    }
-    for (const value of [...new Set(this._values.values())].sort((left, right) => right.length - left.length)) {
-      if (value.length >= MIN_SUBSTRING_LENGTH) {
-        for (let start = text.indexOf(value); start >= 0;) {
-          const free = isFree(start, start + value.length)
-          if (free) {
-            take(start, start + value.length)
-          }
-          start = text.indexOf(value, free ? start + value.length : start + 1)
-        }
-      } else if (/[\p{L}\p{N}]/u.test(value)) {
-        const words = visible.offsets.map((offset, index) => (taken[offset] ? '•' : visible.text[index])).join('')
-        for (const match of words.matchAll(wholeWord(value))) {
-          const start = visible.offsets[match.index]
-          const end = visible.offsets[match.index + match[0].length - 1] + 1
-          if (isFree(start, end)) {
-            take(start, end)
-          }
-        }
-      }
-    }
-    return parts
-  }
-
-  /**
-   * Finds where the end of an output that could still become a value starts.
-   * @param text The output.
-   * @param visible The visible text of the output.
-   * @returns Where an unfinished escape sequence or an end that could still become a value of at least four
-   * characters starts, and where an end that could still become a shorter value, or is one, starts; the length
-   * of the output when there is none.
-   */
-  private keptFrom (text: string, visible: VisibleText): { anyValue: number, shortValue: number } {
-    const wordStart = (start: number): boolean => start === 0 || !/[\p{L}\p{M}\p{N}_]/u.test(visible.text[start - 1])
-    let anyValue = unfinishedAnsiStart(text)
-    let shortValue = text.length
-    for (const value of new Set(this._values.values())) {
-      if (value.length >= MIN_SUBSTRING_LENGTH) {
-        anyValue = Math.min(anyValue, valueStartAtEnd(text, value, false))
-      } else if (/[\p{L}\p{N}]/u.test(value)) {
-        const start = valueStartAtEnd(visible.text, value, true, /^[\p{L}\p{N}_]/u.test(value) ? wordStart : undefined)
-        shortValue = Math.min(shortValue, start < visible.offsets.length ? visible.offsets[start] : text.length)
-      }
-    }
-    return { anyValue, shortValue }
+    return cut
   }
 
   /**
@@ -376,6 +662,8 @@ export class CommandSecrets {
 export class OutputScrubber {
   private _pending = ''
 
+  private _context = GROUND_CONTEXT
+
   /**
    * Starts with nothing kept.
    * @param _secrets The values to hide.
@@ -396,9 +684,7 @@ export class OutputScrubber {
    * @returns The output that can be shown now, its values hidden.
    */
   feed (chunk: string): string {
-    const { shown, kept } = this._secrets.split(this._pending + chunk)
-    this._pending = kept
-    return shown
+    return this.take(this._pending + chunk, true)
   }
 
   /**
@@ -406,9 +692,20 @@ export class OutputScrubber {
    * @returns The output kept, its values hidden.
    */
   flush (): string {
-    const kept = this._pending
-    this._pending = ''
-    return this._secrets.scrub(kept)
+    return this.take(this._pending, false)
+  }
+
+  /**
+   * Shows the output not shown yet, keeping its end for what follows when asked, and remembers where that end starts.
+   * @param text The output not shown yet.
+   * @param holding Whether an end that could still become a value is kept.
+   * @returns The output that can be shown now, its values hidden.
+   */
+  private take (text: string, holding: boolean): string {
+    const { shown, kept, next } = this._secrets.split(text, this._context, holding)
+    this._pending = kept
+    this._context = next
+    return shown
   }
 }
 
