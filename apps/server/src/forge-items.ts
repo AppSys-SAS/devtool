@@ -3,7 +3,7 @@ import { promisify } from 'node:util'
 import type { ForgeItemsPayload, ForgeTimelinePayload, ForgeKind, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { integrationKey, logger } from '@appsys-sas/devtool-shared'
 import { findForge, ForgeError, type GitForge, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
-import { type AuthReader, type CommandAutomation, CommandSecrets } from './command-automation.js'
+import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
 import { integrationAutomationKey } from './configure.js'
 
 const execFileAsync = promisify(execFile)
@@ -211,6 +211,7 @@ export class DevtoolForgeItems {
    * Reads the value blocks of the token of an integration, in the folder of its owner.
    * @param source What reading its items needs.
    * @returns The token, null when the integration declares none.
+   * @throws {Error} When a value block cannot be read, its cause quoting neither the command, its output nor the file read.
    */
   private async readToken (source: ForgeSource): Promise<string | null> {
     if (source.token === null) {
@@ -224,6 +225,9 @@ export class DevtoolForgeItems {
     })
     try {
       return await secrets.resolve(source.token)
+    } catch (error) {
+      // eslint-disable-next-line preserve-caught-error -- the error read may quote the command and its output
+      throw new Error(`the token cannot be read: ${valueReadFailure(error)}`)
     } finally {
       secrets.close()
     }

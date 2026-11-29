@@ -73,11 +73,59 @@ projects:
 `preserveHost: true` forwards the original `Host` header (`app.example.dev`) instead of the host of the
 target. Some frameworks need it to build absolute URLs.
 
+## Add headers and cookies: `headers`, `cookies`
+
+A service can add headers and cookies to every request it forwards, WebSocket upgrades included. Use it to
+open a console already signed in with an API key, or to give a local app the cookie of a test account.
+
+```yaml [config.yml]
+projects:
+  portainer:
+    services:
+      portainer:
+        host: portainer.example.dev
+        target: 9000
+        headers: { X-API-Key: "{{ file://~/.config/portainer/api-key }}" }
+        cookies: { locale: en }
+```
+
+- `headers` sets each header on the request, over the one the browser sent and over the `X-Forwarded-*`
+  headers of the load balancer. Names are matched without case.
+- `cookies` is merged into the `Cookie` header: the cookies of the browser are kept, a name given here
+  only replaces the value of that name, and the others are added after them.
+- Values may hold [value blocks](/configuration/automation#value-blocks-read-secrets-at-the-last-moment),
+  read from the folder of the project with `opAccount` for `op://`. The first request reaching the
+  service reads them, the requests arriving meanwhile waiting for that same read, and the next requests
+  reuse the values until the configuration is applied again or you sign in or out. Applying the
+  configuration never waits for them. They stay on the server and never reach the interface nor the
+  agents.
+- A value holding an `auth://` block is read again on every request, so an expired token or a sign-out is
+  seen at once. Every block of such a value is read again too: mixing `auth://` with `op://` or `$(…)` in
+  one value runs them on every request; give them values of their own.
+- A value that cannot be read, or that holds a line break (or, for a cookie, a `;`, a comma or a space)
+  once read, is left out with a warning; the other headers and cookies of the service are still sent. A
+  value that cannot be read is read again by the first request 30 seconds later, the requests in between
+  going without it, so a failing `op://` or command does not run on every request.
+- The load balancer started without the devtool server (the `dev:lb` script of the devtool repository)
+  reads no value block: it sends the values written as they are and leaves out those holding a block.
+- The browser itself receives nothing: these headers and cookies only travel from the load balancer to
+  the target.
+
+Some headers cannot be set, as the load balancer writes them: `Host`, `Connection`, `Keep-Alive`,
+`Proxy-*`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` and `Content-Length`. `Cookie` is written with
+`cookies`.
+
 ## Who may connect: `access`
 
 A service answers this machine only (`access: local`, the default). With `access: network`, other
 devices of your network reach it too, such as a phone testing your site. See
 [Network and DNS](/configuration/network).
+
+::: warning `headers` and `cookies` with `access: network`
+The headers and cookies of a service are sent for every client reaching it. With `access: network`,
+anyone on your network uses the identity they carry, such as the API key of a console: keep such a
+service `local`.
+:::
 
 ## Open a service from the sidebar
 
@@ -133,6 +181,9 @@ instead.
 | `pathNot` | string | | Leave out paths starting with it. |
 | `prefix` | string | | Removed from the path before forwarding. |
 | `preserveHost` | boolean | `false` | Forward the original `Host` header. |
+| `headers` | map of texts | | Headers set on every request forwarded, value blocks read by the server. |
+| `cookies` | map of texts | | Cookies merged into the `Cookie` header of every request forwarded. |
+| `opAccount` | string | | 1Password account of the `op://` blocks of `headers` and `cookies`. |
 | `access` | `local` or `network` | `local` | Who may connect. |
 | `meta.icon` | Iconify name | `lucide:globe` | Icon of the service in the interface; a bare name gets the `lucide:` prefix. |
 
@@ -145,3 +196,27 @@ A target URL in `https://` is reached in HTTPS and implies `tls`.
 - `tls: is not a boolean`, `preserveHost: is not a boolean`: the service is dropped.
 - `access: must be local or network, local is used`.
 - `is replaced by target: ...`: a legacy `ports`, `urls` or `url` key.
+
+These leave out one header or cookie, the service being kept. None of them quotes the value.
+
+:::: v-pre
+
+- `headers: must be a map of header names to texts`, `cookies: must be a map of cookie names to texts`.
+- `headers.<name>: is not a valid header name`, `cookies.<name>: is not a valid cookie name`.
+- `headers.<name>: cannot be set, the load balancer writes it`.
+- `headers.Cookie: must be given with cookies: { <name>: <value> }`.
+- `<name>: must be a text`.
+- `<name>: holds a character a header cannot carry, such as a line break` (same for a cookie).
+- `cookies.<name>: holds a ;, a comma or a space, which a cookie cannot carry`.
+- `<name>: holds an unknown value block, expected {{ op://… }}, {{ file://… }}, {{ $(…) }} or {{ auth://… }}`.
+- `<name>: is left out, once read it holds ...`: the value read breaks one of the rules above.
+- `<name>: cannot be read, the header is left out` (or `the cookie`): the server log tells why, such as the exit
+  code of a command, without its output.
+- `<name>: is left out, the load balancer running on its own reads no value block`.
+- `headers.<name>: names the same header as <other name>, it is left out`: header names are matched without
+  case, the first one is kept.
+
+::::
+
+- `opAccount: is not a string`: every header and cookie of the service is left out, so that no `op://` block is
+  read from another account than the one meant.

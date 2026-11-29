@@ -9,6 +9,9 @@ console, or the open pull requests and issues of a repository. Use them so you n
 check a mail, review a pull request or hand an issue to a coding agent.
 
 ```yaml [config.yml]
+adt:
+  sidebar:
+    lines: [ integration:mail ]
 integrations:
   mail: { name: Mailpit, icon: mdi:email, url: "https://mail.example.dev" }
 projects:
@@ -18,7 +21,8 @@ projects:
     lines: [ integration:pulls ]
 ```
 
-This adds a Mailpit page under Environment in the sidebar, and a Pull requests row under the `web` project.
+This adds a Mailpit page to the Server page and a row under Environment in the sidebar, and a Pull requests
+row under the `web` project.
 
 ## Where you declare them
 
@@ -26,9 +30,13 @@ An integration lives in one of three places, and that decides where it shows:
 
 | Declared in | Shown in |
 |---|---|
-| `integrations` (root) | rows under Environment and Configs in the sidebar |
+| `integrations` (root) | the Server page, and the top of the sidebar with `adt.sidebar.icons` and `lines` |
 | `sections.<slug>.integrations` | the page of the section, and its header with `icons` and `lines` |
 | `projects.<slug>.integrations` | the side panel of the project, and its row with `icons` and `lines` |
+
+A root integration shows in the sidebar only when [`adt.sidebar`](/configuration/devtool#the-sidebar) lists
+it: `icons` puts it next to the Environment and Configs links, `lines` as a row under them. The Server page
+lists every root integration, listed or not.
 
 Pull requests and issues need a folder to work in, so they are refused at the root: declare them on a
 section or a project.

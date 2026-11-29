@@ -8,8 +8,9 @@ import { readBackends } from '@appsys-sas/devtool-environment'
 import { type LegoOptionValue, legoRunArgs } from '@appsys-sas/devtool-certs'
 import { configSourceKey, resolveAppIdentity, resolveCacheFolder } from '@appsys-sas/devtool-config'
 import { FORGES, findForge, originUrl, repositoryOf } from '@appsys-sas/devtool-git'
-import { type CommandAnswer, type CommandAutomation, findInvalidValueBlocks } from './command-automation.js'
+import { type AuthReader, type CommandAnswer, type CommandAutomation, findInvalidValueBlocks } from './command-automation.js'
 import { listScripts } from './scripts.js'
+import { type DeclaredServiceHeaders, type ServiceHeaderEntry, type ServiceHeaderKind, serviceHeaderNameProblem, ServiceHeadersSource, serviceHeaderTextProblem } from './service-headers.js'
 import type { ConfigOrigin } from './types.js'
 import { isObject, toCommandArgsArray, toRecord, toStringArray, toStringRecord } from './utils.js'
 
@@ -43,6 +44,18 @@ export function integrationAutomationKey (key: string): string {
 export function agentAutomationKey (slug: string): string {
   return `agents/${slug}`
 }
+
+/**
+ * Names a service of the load balancer among the services of the configuration.
+ * @param section The section of its project.
+ * @param project The project declaring it.
+ * @param service The slug of the service.
+ * @returns The key of the service.
+ */
+export function serviceKey (section: string, project: string, service: string): string {
+  return `${section}:${project}:${service}`
+}
+
 const HOST_PATTERN_REGEXP = /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*$/
 const DNS_SERVER_REGEXP = /^(?:\[([0-9a-f:.]+)\]|([a-z0-9-]+(?:\.[a-z0-9-]+)*))(?::(\d{1,5}))?$/i
 const DEFAULT_INTEGRATION_ICON = 'lucide:app-window'
@@ -72,7 +85,7 @@ function defaultAdt (): AdtDefinition {
     },
     notifications: true,
     access: 'local',
-    sidebar: { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [] },
+    sidebar: { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [], icons: [], lines: [] },
     mcp: defaultMcpSettings(true),
     agents: []
   }
@@ -114,7 +127,7 @@ const ENVIRONMENT_LISTS = { files: 'file', databases: 'database', buckets: 'buck
 const MCP_CATEGORIES: readonly McpCategory[] = ['commands', 'scripts', 'files', 'terminals', 'certificates', 'devtool', 'integrations']
 const FILES_TYPES: readonly DirectoryFilesType[] = ['files', 'agentSkills']
 
-/** What shortcuts may name: the integrations of a project, and the commands, files and services of a directory. */
+/** What shortcuts may name: the integrations of the configuration or of a project, and the commands, files and services of a directory. */
 type ShortcutOwner = Pick<DirectoryDefinition, 'integrations'> & Partial<Pick<DirectoryDefinition, 'extras' | 'files' | 'loadBalancer'>>
 
 /** The section or the project of a section declaring integrations, and its folder. */
@@ -158,6 +171,9 @@ export class DevtoolConfigure {
   /** The tokens of the integrations, value blocks not read yet, by `<section>[/<project>]/<slug>`, never sent to the interfaces. */
   public integrationTokens: Record<string, string>
 
+  /** The headers and cookies of the services, value blocks not read yet, by {@link serviceKey}, never sent to the interfaces. */
+  private serviceHeaders: Record<string, DeclaredServiceHeaders>
+
   /** The identity provider signing the developers in, null when the configuration declares none. */
   public auth: AuthOptions | null
 
@@ -180,6 +196,7 @@ export class DevtoolConfigure {
     this.dns = null
     this.integrations = []
     this.integrationTokens = {}
+    this.serviceHeaders = {}
     this.auth = null
     this.agentPrompts = {}
     this.projects = {}
@@ -309,6 +326,7 @@ export class DevtoolConfigure {
     this.dns = null
     this.integrations = []
     this.integrationTokens = {}
+    this.serviceHeaders = {}
     this.agentPrompts = {}
     this.projects = {}
     this.automations = {}
@@ -346,6 +364,9 @@ export class DevtoolConfigure {
     this.passthrough = this.readPassthrough('passthrough', this.initialConfig.passthrough)
     this.dns = this.readDns('dns', this.initialConfig.dns)
     this.integrations = this.readIntegrations('integrations', this.initialConfig.integrations, null)
+    const sidebar = toRecord(toRecord(this.initialConfig.adt).sidebar)
+    this.adt.sidebar.icons = this.readShortcuts('adt.sidebar.icons', { integrations: this.integrations }, sidebar.icons, 'the configuration')
+    this.adt.sidebar.lines = this.readShortcuts('adt.sidebar.lines', { integrations: this.integrations }, sidebar.lines, 'the configuration')
 
     try {
       await this.reconfigureProjects()
@@ -751,8 +772,8 @@ export class DevtoolConfigure {
     }
 
     projectDefinition.integrations = this.readIntegrations(`${slug}.integrations`, project.integrations, { path: projectPath, section: projectSlug, project: null, layers })
-    projectDefinition.icons = this.readShortcuts(`${slug}.icons`, projectDefinition, project.icons)
-    projectDefinition.lines = this.readShortcuts(`${slug}.lines`, projectDefinition, project.lines)
+    projectDefinition.icons = this.readShortcuts(`${slug}.icons`, projectDefinition, project.icons, 'the section')
+    projectDefinition.lines = this.readShortcuts(`${slug}.lines`, projectDefinition, project.lines, 'the section')
     projectDefinition.content = this.sortItems(
       `${slug}.order`,
       [
@@ -946,6 +967,10 @@ export class DevtoolConfigure {
         access: this.readAccess(`${setting}.access`, lb.access),
         meta: lb.meta
       }
+      const headers = this.readServiceHeaders(setting, lb, directoryPath)
+      if (headers) {
+        this.serviceHeaders[serviceKey(projectDefinition.slug, directorySlug, lbSlug)] = headers
+      }
     }
 
     const extras = toRecord(directory.extras)
@@ -1011,8 +1036,8 @@ export class DevtoolConfigure {
     directoryDefinition.files = this.readFiles(`${slug}.files`, directoryDefinition, directory.files, this.layeredRules(this.adt.mcp.files, layers))
     directoryDefinition.integrations = this.readIntegrations(`${slug}.integrations`, directory.integrations, { path: directoryPath, section: projectDefinition.slug, project: directorySlug, layers })
     directoryDefinition.defaultAction = this.readDefaultAction(`${slug}.default`, directoryDefinition, directory.default)
-    directoryDefinition.icons = this.readShortcuts(`${slug}.icons`, directoryDefinition, directory.icons)
-    directoryDefinition.lines = this.readShortcuts(`${slug}.lines`, directoryDefinition, directory.lines)
+    directoryDefinition.icons = this.readShortcuts(`${slug}.icons`, directoryDefinition, directory.icons, 'the directory')
+    directoryDefinition.lines = this.readShortcuts(`${slug}.lines`, directoryDefinition, directory.lines, 'the directory')
 
     projectDefinition.directories[directorySlug] = directoryDefinition
   }
@@ -1386,11 +1411,12 @@ export class DevtoolConfigure {
    * Reads a list of shortcuts, each `integration:<slug>`, `command:<slug>`, `files:<slug>` or
    * `service:<slug>[:<host index>]`, keeping those naming something of their owner.
    * @param slug Names the setting in warnings.
-   * @param owner The directory, or the project offering its integrations only, all already read.
+   * @param owner The directory, or the configuration or project offering its integrations only, all already read.
    * @param value The raw setting.
+   * @param ownerName Names the owner in warnings, such as `the section`.
    * @returns The valid shortcuts, in order.
    */
-  private readShortcuts (slug: string, owner: ShortcutOwner, value: unknown): DirectoryShortcut[] {
+  private readShortcuts (slug: string, owner: ShortcutOwner, value: unknown, ownerName: string): DirectoryShortcut[] {
     if (value === undefined) {
       return []
     }
@@ -1398,18 +1424,19 @@ export class DevtoolConfigure {
       this.addWarning(slug, 'must be a list of <type>:<slug>')
       return []
     }
-    return value.flatMap((entry, index) => this.readShortcut(`${slug}[${index}]`, owner, entry) ?? [])
+    return value.flatMap((entry, index) => this.readShortcut(`${slug}[${index}]`, owner, entry, ownerName) ?? [])
   }
 
   /**
    * Reads one shortcut, `integration:<slug>`, `command:<slug>`, `files:<slug>` or
    * `service:<slug>[:<host index>]`.
    * @param slug Names the setting in warnings.
-   * @param owner The directory, or the project offering its integrations only, all already read.
+   * @param owner The directory, or the configuration or project offering its integrations only, all already read.
    * @param value The raw shortcut.
+   * @param ownerName Names the owner in warnings, such as `the section`.
    * @returns The shortcut, null when it names nothing of its owner.
    */
-  private readShortcut (slug: string, owner: ShortcutOwner, value: unknown): DirectoryShortcut | null {
+  private readShortcut (slug: string, owner: ShortcutOwner, value: unknown, ownerName: string): DirectoryShortcut | null {
     if (typeof value !== 'string') {
       this.addWarning(slug, 'must be <type>:<slug>')
       return null
@@ -1423,7 +1450,7 @@ export class DevtoolConfigure {
         || (type === 'files' && owner.files !== undefined && target in owner.files)
         || (type === 'service' && Number.isInteger(shortcut.index) && owner.loadBalancer?.[target]?.hosts[shortcut.index] !== undefined)
     if (!exists) {
-      this.addWarning(slug, owner.extras === undefined ? `${value} names no integration of the section` : `${value} names no integration, command, files or service host of the directory`)
+      this.addWarning(slug, `${value} names no ${owner.extras === undefined ? 'integration' : 'integration, command, files or service host'} of ${ownerName}`)
       return null
     }
     return shortcut
@@ -1650,7 +1677,7 @@ export class DevtoolConfigure {
     }
 
     const setting = toRecord(value)
-    const shortcut = this.readShortcut(`${slug}.action`, directory, setting.action)
+    const shortcut = this.readShortcut(`${slug}.action`, directory, setting.action, 'the directory')
     if (setting.trigger !== undefined && setting.trigger !== 'icon' && setting.trigger !== 'row' && setting.trigger !== 'row-icon') {
       this.addWarning(`${slug}.trigger`, 'must be icon, row or row-icon')
       return null
@@ -1690,6 +1717,71 @@ export class DevtoolConfigure {
       targets.push(url.toString())
     }
     return targets
+  }
+
+  /**
+   * Reads what a service adds to the requests it forwards: `headers` and `cookies`, maps of texts whose
+   * value blocks are read when a request needs them, from the 1Password account `opAccount`.
+   * @param setting Names the service in warnings.
+   * @param service The raw service.
+   * @param folder The folder of its project, where the value blocks are read.
+   * @returns The headers and cookies, null when the service adds none.
+   */
+  private readServiceHeaders (setting: string, service: Record<string, unknown>, folder: string): DeclaredServiceHeaders | null {
+    const headers = this.readServiceHeaderEntries(`${setting}.headers`, service.headers, 'header')
+    const cookies = this.readServiceHeaderEntries(`${setting}.cookies`, service.cookies, 'cookie')
+    if (service.opAccount !== undefined && !this.checkString(`${setting}.opAccount`, service.opAccount)) {
+      return null
+    }
+    return headers.length || cookies.length ? { folder, opAccount: (service.opAccount as string | undefined) ?? null, headers, cookies } : null
+  }
+
+  /**
+   * Reads the headers or the cookies of a service, leaving out each entry whose name or text is invalid
+   * with a warning that never quotes its text, and a header naming the same header as an earlier one in
+   * another case.
+   * @param slug Names the setting in warnings.
+   * @param value The raw setting.
+   * @param kind Whether it holds headers or cookies.
+   * @returns The valid entries, in order.
+   */
+  private readServiceHeaderEntries (slug: string, value: unknown, kind: ServiceHeaderKind): ServiceHeaderEntry[] {
+    if (value === undefined) {
+      return []
+    }
+    if (!isObject(value)) {
+      this.addWarning(slug, `must be a map of ${kind} names to texts`)
+      return []
+    }
+    const entries: ServiceHeaderEntry[] = []
+    for (const [name, text] of Object.entries(value)) {
+      const setting = `${slug}.${name}`
+      const entryName = kind === 'header' ? name.toLowerCase() : name
+      const earlier = entries.find(entry => entry.name === entryName)
+      const problem = serviceHeaderNameProblem(name, kind) ?? serviceHeaderTextProblem(text, kind) ?? (earlier ? `names the same header as ${earlier.setting.slice(slug.length + 1)}, it is left out` : null)
+      if (problem) {
+        this.addWarning(setting, problem)
+        continue
+      }
+      entries.push({ setting, name: entryName, text: text as string })
+    }
+    return entries
+  }
+
+  /**
+   * Gives what reads the headers and cookies of each service when a request needs them, nothing being read now.
+   * Without a reader of the signed-in developer, the values holding value blocks are left out at once with a warning.
+   * @param readAuth Reads the values of the signed-in developer, null to leave out the values holding value blocks.
+   * @param warned Called once a read adds a warning to the configuration.
+   * @returns The reader of each service adding headers or cookies, by {@link serviceKey}.
+   */
+  serviceHeaderSources (readAuth: AuthReader | null, warned: () => void): Record<string, ServiceHeadersSource> {
+    const warn = (setting: string, message: string): void => {
+      if (this.addNewWarning(setting, message)) {
+        warned()
+      }
+    }
+    return Object.fromEntries(Object.entries(this.serviceHeaders).map(([key, declared]) => [key, new ServiceHeadersSource(declared, readAuth, warn)]))
   }
 
   /**
@@ -1889,5 +1981,19 @@ export class DevtoolConfigure {
     logger.warn('Config', slug, message)
     this.warnings.push(`${slug}: ${message}.`)
     return false
+  }
+
+  /**
+   * Adds a warning unless the configuration already holds it, such as one found while the configuration runs.
+   * @param slug Names the setting, or what the warning is about.
+   * @param message What is wrong with it, quoting no value.
+   * @returns True when the warning is added.
+   */
+  addNewWarning (slug: string, message: string): boolean {
+    if (this.warnings.includes(`${slug}: ${message}.`)) {
+      return false
+    }
+    this.addWarning(slug, message)
+    return true
   }
 }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,7 +12,8 @@ import {
   resolveAppIdentity,
   resolveCacheFolder,
   resolveConfigFolder,
-  resolveDefaultConfigPaths
+  resolveDefaultConfigPaths,
+  snapshotConfigFiles
 } from '../../src/index.js'
 import type { ConfigSources, RawConfig } from '../../src/index.js'
 
@@ -695,6 +697,7 @@ describe('loadMergedConfig', () => {
     expect(await loadMergedConfig([shared, local])).toEqual({
       config: { value: 'shared' },
       loadedPaths: [shared, local],
+      includedPaths: { [shared]: [], [local]: [] },
       sources: { [configSourceKey(['value'])]: [shared] },
       localPath: local
     })
@@ -722,13 +725,89 @@ describe('loadMergedConfig', () => {
     expect(await loadMergedConfig([path.join(folder, 'config.yml')])).toEqual({
       config: {},
       loadedPaths: [],
+      includedPaths: {},
       sources: {},
       localPath: null
     })
   })
 
   it('gives an empty configuration for no paths', async () => {
-    expect(await loadMergedConfig([])).toEqual({ config: {}, loadedPaths: [], sources: {}, localPath: null })
+    expect(await loadMergedConfig([])).toEqual({ config: {}, loadedPaths: [], includedPaths: {}, sources: {}, localPath: null })
+  })
+
+  it('gives the files each configuration file reads through its includes, in the order they are read, each once', async () => {
+    const other = await makeTemporaryFolder()
+    const leaf = await writeFile(folder, 'projects/deep/leaf.yml', 'leaf: true\n')
+    const apps = await writeFile(folder, 'projects/apps.yml', 'include: [deep/leaf.yml, ../config.yml]\napps: true\n')
+    const tools = await writeFile(folder, 'projects/tools.yml', 'include: [apps.yml]\ntools: true\n')
+    const personal = await writeFile(other, 'personal.yml', 'personal: true\n')
+    const shared = await writeFile(folder, 'config.yml', 'include: [projects/*.yml]\n')
+    const local = await writeFile(folder, 'config.local.yml', `include: [${personal}, projects/tools.yml, missing/*.yml]\n`)
+
+    const { config, includedPaths } = await loadMergedConfig([shared, local])
+
+    expect(config).toEqual({ leaf: true, apps: true, tools: true, personal: true })
+    expect(includedPaths).toEqual({ [shared]: [apps, leaf, tools], [local]: [personal, tools, apps, leaf, shared] })
+  })
+
+  it('reads the same files as snapshotConfigFiles', async () => {
+    await writeFile(folder, 'parts/a/config.yml', 'include: [../../deep/**/*.yml]\na: true\n')
+    await writeFile(folder, 'deep/one/two.yml', 'two: true\n')
+    const shared = await writeFile(folder, 'config.yml', 'include: [parts/*/config.yml]\n')
+
+    const { loadedPaths, includedPaths } = await loadMergedConfig([shared])
+    expect((await snapshotConfigFiles([shared])).map(state => state.path)).toEqual([...loadedPaths, ...includedPaths[shared]])
+  })
+
+  /**
+   * Gives the SHA-256 of a text.
+   * @param content - The text.
+   * @returns Its hash.
+   */
+  function hashOf (content: string): string {
+    return createHash('sha256').update(content).digest('hex')
+  }
+
+  it('lists the files the loader reads, in its order, with their real paths and hashes, a missing one included', async () => {
+    const other = await makeTemporaryFolder()
+    const leaf = await writeFile(other, 'parts/b/x.yml', 'leaf: true\n')
+    await fs.symlink(path.join(other, 'parts/b'), path.join(folder, 'linked'))
+    const apps = await writeFile(folder, 'projects/apps.yml', 'include: [../linked/*.yml, ../config.yml]\n')
+    const shared = await writeFile(folder, 'config.yml', 'include: [projects/*.yml, missing/*.yml]\n')
+    const local = path.join(folder, 'config.local.yml')
+
+    expect(await snapshotConfigFiles([shared, local])).toEqual([
+      { path: shared, realPath: shared, hash: hashOf('include: [projects/*.yml, missing/*.yml]\n'), error: null },
+      { path: apps, realPath: apps, hash: hashOf('include: [../linked/*.yml, ../config.yml]\n'), error: null },
+      { path: path.join(folder, 'linked/x.yml'), realPath: leaf, hash: hashOf('leaf: true\n'), error: null },
+      { path: local, realPath: null, hash: null, error: 'ENOENT' }
+    ])
+  })
+
+  it('records a file that does not parse as such, without the files it would include', async () => {
+    const shared = await writeFile(folder, 'config.yml', 'include: [part.yml\n')
+    await writeFile(folder, 'part.yml', 'part: true\n')
+
+    expect(await snapshotConfigFiles([shared])).toEqual([{ path: shared, realPath: shared, hash: hashOf('include: [part.yml\n'), error: 'EPARSE' }])
+  })
+
+  it('records a folder, an unreadable file and a loop of links an include reaches, with the code of their error, never failing', async () => {
+    await fs.mkdir(path.join(folder, 'cfg', 'dir.yml'), { recursive: true })
+    const locked = await writeFile(folder, 'cfg/locked.yml', 'locked: true\n')
+    await fs.chmod(locked, 0o000)
+    await fs.symlink(path.join(folder, 'cfg', 'loop.yml'), path.join(folder, 'cfg', 'loop.yml'))
+    const shared = await writeFile(folder, 'config.yml', 'include: [cfg/*.yml]\n')
+
+    try {
+      expect((await snapshotConfigFiles([shared])).map(({ path: filePath, error }) => [path.basename(filePath), error])).toEqual([
+        ['config.yml', null],
+        ['dir.yml', 'EISDIR'],
+        ['locked.yml', 'EACCES'],
+        ['loop.yml', 'ELOOP']
+      ])
+    } finally {
+      await fs.chmod(locked, 0o600)
+    }
   })
 
   it('gives the last personal override among the paths as the local path', async () => {

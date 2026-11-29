@@ -111,8 +111,9 @@ Reads one value of a YAML (`.yml`, `.yaml`), JSON (`.json`) or environment file 
 ### `{{ $(command) }}`: the output of a command
 
 Runs a command in the folder of the command and uses its standard output, trailing newlines removed. A
-command of a project runs it in its own shell, as a login shell; an integration token or a certificate
-renewal runs it with `/bin/sh`. A failure stops the command before it starts.
+command of a project runs it in its own shell, as a login shell; an integration token, a header or a
+cookie of a service, or a certificate renewal runs it with `/bin/sh`. A failure stops the command before
+it starts.
 
 ```yaml [config.yml]
 projects:
@@ -136,6 +137,7 @@ examples.
 | `args` and `env` of a command | when the command starts |
 | `value` of an answer | when its question shows up |
 | `token` of a pull request or issue integration | once per run of the server |
+| `headers` and `cookies` of a [service](/configuration/services#add-headers-and-cookies-headers-cookies) | on the first request reaching the service, again once the configuration changes, you sign in or out, or 30 s after a failed read; a value holding `auth://` on every request |
 | `command`, `lego` options and `env` of a certificate renewal | when the renewal starts |
 | `args` and `env` of an agent | when the agent starts |
 

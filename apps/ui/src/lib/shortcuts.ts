@@ -1,5 +1,5 @@
 import type { RouteLocationRaw } from 'vue-router'
-import type { DirectoryDefinition, DirectoryShortcut, ForgeItemsPayload, IntegrationDefinition, ProjectDefinition } from '@appsys-sas/devtool-shared'
+import type { DirectoryDefinition, DirectoryShortcut, ForgeItemsPayload, IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { integrationKey, serviceUrl } from '@appsys-sas/devtool-shared'
 import router from '@/router'
 import { commandName, directoryCommandRoute, iconFromMeta, latestCommandStream, startCommandFromButton, startDefaultCommand } from '@/lib/directory-commands'
@@ -133,15 +133,16 @@ export function directoryShortcuts (projectSlug: string, directory: DirectoryDef
 }
 
 /**
- * Turns the shortcuts a project declares, its integrations only, into what the sidebar shows.
- * @param project The project.
- * @param shortcuts Its icons or lines.
+ * Turns shortcuts naming integrations only, those of the configuration or of a project, into what the sidebar shows.
+ * @param integrations The integrations they may name.
+ * @param shortcuts The icons or lines.
+ * @param projectSlug The project declaring the integrations, absent for those of the configuration.
  * @returns The shortcuts, in order, without those naming nothing.
  */
-export function projectShortcuts (project: ProjectDefinition, shortcuts: DirectoryShortcut[]): SidebarShortcut[] {
+export function integrationShortcuts (integrations: IntegrationDefinition[], shortcuts: DirectoryShortcut[], projectSlug?: string): SidebarShortcut[] {
   return shortcuts.flatMap(shortcut => {
-    const integration = shortcut.type === 'integration' ? project.integrations.find(item => item.slug === shortcut.slug) : undefined
-    return integration ? [integrationShortcut(integration, project.slug)] : []
+    const integration = shortcut.type === 'integration' ? integrations.find(item => item.slug === shortcut.slug) : undefined
+    return integration ? [integrationShortcut(integration, projectSlug)] : []
   })
 }
 

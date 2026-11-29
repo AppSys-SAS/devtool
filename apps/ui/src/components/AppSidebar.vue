@@ -11,7 +11,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import type { CommandArg, DirectoryDefaultAction, DirectoryDefinition, ProjectRestore } from '@appsys-sas/devtool-shared'
 import ShortcutLine from '@/components/ShortcutLine.vue'
-import { defaultShortcut, directoryShortcuts, integrationShortcut, projectShortcuts, type SidebarShortcut } from '@/lib/shortcuts'
+import { defaultShortcut, directoryShortcuts, integrationShortcuts, type SidebarShortcut } from '@/lib/shortcuts'
 import { iconFromMeta, startSection, stopSection } from '@/lib/directory-commands'
 import bookmarkStore from '@/stores/bookmark'
 import commandRunsStore from '@/stores/command-runs'
@@ -107,6 +107,8 @@ watch(
 
 const allStreams = computed(() => configStore.commandStreams.value)
 const sidebarSettings = computed(() => configStore.sidebar.value)
+const rootIcons = computed(() => integrationShortcuts(configStore.integrations.value, sidebarSettings.value.icons))
+const rootLines = computed(() => integrationShortcuts(configStore.integrations.value, sidebarSettings.value.lines))
 
 const sidebarData = computed(() => {
   const projects: SidebarProject[] = []
@@ -160,8 +162,8 @@ const sidebarData = computed(() => {
         missing: project.missing,
         restore: project.restore,
         directories,
-        icons: projectShortcuts(project, project.icons),
-        content: projectContent(project.content, projectShortcuts(project, project.lines), directories),
+        icons: integrationShortcuts(project.integrations, project.icons, projectSlug),
+        content: projectContent(project.content, integrationShortcuts(project.integrations, project.lines, projectSlug), directories),
         streams: [],
         startable: Object.values(project.directories).some(directory => Object.values(directory.extras).some(command => command.startWithSection)),
         running: allStreams.value.some(stream => stream.projectSlug === projectSlug && stream.status === 'RUNNING'),
@@ -366,7 +368,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
 
         <div class="space-y-1">
           <div
-            v-if="sidebarSettings.environment || sidebarSettings.configs"
+            v-if="sidebarSettings.environment || sidebarSettings.configs || rootIcons.length"
             class="flex items-center gap-1 rounded-md p-1"
           >
             <Button
@@ -393,16 +395,22 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                 Configs
               </RouterLink>
             </Button>
+            <ShortcutLine
+              v-for="shortcut in rootIcons"
+              :key="shortcut.key"
+              :shortcut="shortcut"
+              compact
+            />
           </div>
 
           <div
-            v-if="configStore.integrations.value.length"
+            v-if="rootLines.length"
             class="space-y-1 px-1"
           >
             <ShortcutLine
-              v-for="integration in configStore.integrations.value"
-              :key="integration.slug"
-              :shortcut="integrationShortcut(integration)"
+              v-for="shortcut in rootLines"
+              :key="shortcut.key"
+              :shortcut="shortcut"
             />
           </div>
         </div>

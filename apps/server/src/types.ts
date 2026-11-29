@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { McpUiMessage } from '@appsys-sas/devtool-mcp'
 import type { CommandInputValue, EnvironmentAction, FileEntryPayload, PortConflictAction, RuntimeConfig, SidebarOrderChange } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
+import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
 
 export interface ServerBootstrapOptions {
@@ -18,6 +19,8 @@ export interface ServerBootstrapOptions {
 
 export interface LoadBalancerContext {
   config: RuntimeConfig
+  /** Reads the headers and cookies the services add to the requests they forward, by service key. */
+  serviceHeaders: Record<string, ServiceHeadersReader>
 }
 
 /** Where the settings of a configuration come from. */
@@ -30,7 +33,16 @@ export interface ConfigOrigin {
   sharedPath: string | null
 }
 
-export type ConfigProvider = () => Promise<{ raw: RawConfig, loadedPaths: string[], origin: ConfigOrigin }>
+/** The files the configuration of the devtool is read from. */
+export interface DevtoolConfigFiles {
+  /** The configuration files given, existing or not. */
+  paths: string[]
+  /** The files each configuration file loaded reads through its includes, by absolute path. */
+  included: Record<string, string[]>
+}
+
+/** Loads the configuration: its merged settings, the files loaded, the files it is read from, and where its settings come from. */
+export type ConfigProvider = () => Promise<{ raw: RawConfig, loadedPaths: string[], files: DevtoolConfigFiles, origin: ConfigOrigin }>
 
 export interface CommandStreamCreatePayload {
   projectSlug?: string | null

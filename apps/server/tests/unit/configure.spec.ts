@@ -6,6 +6,7 @@ import { configSourceKey } from '@appsys-sas/devtool-config'
 import { DEFAULT_AGENT_PROMPTS, logger } from '@appsys-sas/devtool-shared'
 import type { DirectoryDefinition, McpRules } from '@appsys-sas/devtool-shared'
 import { agentAutomationKey, certificateAutomationKey, DevtoolConfigure, integrationAutomationKey } from '../../src/configure.js'
+import type { ServiceHeaders } from '../../src/service-headers.js'
 import type { ConfigOrigin } from '../../src/types.js'
 
 const API = 'projects[main].directories[api]'
@@ -165,7 +166,7 @@ describe('defaults', () => {
       ports: { server: 6730, loadBalancer: 6731, public: null },
       notifications: true,
       access: 'local',
-      sidebar: { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [] },
+      sidebar: { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [], icons: [], lines: [] },
       agents: []
     })
     expect(adt.cacheDir).toBe(path.join(os.homedir(), '.cache/appsys/devtool'))
@@ -339,6 +340,39 @@ describe('sidebar sections', () => {
     const { adt, warnings } = await loadSections({ sort: 'manual', order: ['ghost', 'api'] })
     expect(adt.sidebar.sections).toEqual(['api', 'web'])
     expect(warnings).toEqual(['adt.sidebar.order: ghost names nothing here.'])
+  })
+})
+
+describe('sidebar integrations', () => {
+  const integrations = {
+    mail: { name: 'Mail', url: 'https://mail.example.dev' },
+    docs: { name: 'Docs', url: 'https://docs.example.dev' },
+    wiki: { name: 'Wiki', url: 'https://wiki.example.dev' }
+  }
+
+  it('reads the integrations of the configuration shown as icons and as rows, leaving the others out of the sidebar', async () => {
+    const { adt, warnings, integrations: read } = await load({ adt: { sidebar: { icons: ['integration:docs', 'integration:mail'], lines: ['integration:wiki'] } }, integrations })
+    expect(warnings).toEqual([])
+    expect(adt.sidebar.icons).toEqual([{ type: 'integration', slug: 'docs', index: 0 }, { type: 'integration', slug: 'mail', index: 0 }])
+    expect(adt.sidebar.lines).toEqual([{ type: 'integration', slug: 'wiki', index: 0 }])
+    expect(read.map(integration => integration.slug)).toEqual(['mail', 'docs', 'wiki'])
+  })
+
+  it('shows no integration of the configuration in the sidebar when none is listed', async () => {
+    const { adt, integrations: read } = await load({ integrations })
+    expect(adt.sidebar).toMatchObject({ icons: [], lines: [] })
+    expect(read).toHaveLength(3)
+  })
+
+  it('warns about entries naming no integration of the configuration', async () => {
+    const { adt, warnings } = await load({ adt: { sidebar: { icons: ['integration:ghost', 'command:dev', 5], lines: 'integration:mail' } }, integrations })
+    expect(adt.sidebar).toMatchObject({ icons: [], lines: [] })
+    expect(warnings).toEqual([
+      'adt.sidebar.icons[0]: integration:ghost names no integration of the configuration.',
+      'adt.sidebar.icons[1]: command:dev names no integration of the configuration.',
+      'adt.sidebar.icons[2]: must be <type>:<slug>.',
+      'adt.sidebar.lines: must be a list of <type>:<slug>.'
+    ])
   })
 })
 
@@ -1535,6 +1569,205 @@ describe('services', () => {
     const configure = await loadService({ host: 'web.example.dev', target: 5173, access: 'public' })
     expect(apiOf(configure).loadBalancer.web.access).toBe('local')
     expect(configure.warnings).toEqual([`${SERVICE}.access: must be local or network, local is used.`])
+  })
+})
+
+describe('headers and cookies of services', () => {
+  const readAuth = async (): Promise<string> => 'developer@example.dev'
+
+  /**
+   * Reads the service `web` of the directory `api`, adding headers and cookies.
+   * @param settings - Its headers, cookies and opAccount.
+   * @returns The configuration once read.
+   */
+  async function loadService (settings: Record<string, unknown>): Promise<DevtoolConfigure> {
+    return loadApi({ loadBalancer: { web: { host: 'web.example.dev', target: 5173, ...settings } } })
+  }
+
+  /**
+   * Reads the headers and cookies of every service once.
+   * @param configure - The configuration once read.
+   * @returns What each service adds, by service key.
+   */
+  async function readAll (configure: DevtoolConfigure): Promise<Record<string, ServiceHeaders>> {
+    const sources = Object.entries(configure.serviceHeaderSources(readAuth, () => undefined))
+    return Object.fromEntries(await Promise.all(sources.map(async ([key, source]): Promise<[string, ServiceHeaders]> => [key, await source.read()])))
+  }
+
+  it('reads nothing when the configuration is applied, the commands running once the headers are read', async () => {
+    const configure = await loadService({ headers: { 'X-Slow': '{{ $(echo run >> runs.txt; sleep 3; printf slow) }}' } })
+    const started = Date.now()
+    const sources = configure.serviceHeaderSources(readAuth, () => undefined)
+    expect(Date.now() - started).toBeLessThan(500)
+    await expect(fs.stat(path.join(workspace, 'api', 'runs.txt'))).rejects.toThrow()
+
+    expect(await sources['main:api:web'].read()).toEqual({ headers: { 'x-slow': 'slow' }, cookies: {} })
+    expect(await fs.readFile(path.join(workspace, 'api', 'runs.txt'), 'utf-8')).toBe('run\n')
+  }, 10_000)
+
+  it('keeps them on the server, their value blocks read in the folder of the project, never in what the interfaces receive', async () => {
+    await writeFile('api/unique-key.txt', 'file-secret\n')
+    const configure = await loadService({
+      headers: { 'X-Unique-Key': '{{ file://unique-key.txt }}', 'X-Unique-Team': 'web', 'X-Unique-User': '{{ auth://email }}' },
+      cookies: { unique_session: '{{ $(printf shell-secret) }}', unique_theme: 'dark' },
+      opAccount: 'team.example.dev'
+    })
+    expect(configure.warnings).toEqual([])
+    expect(apiOf(configure).loadBalancer.web).not.toHaveProperty('headers')
+    for (const payload of [configure.getForClient('1.0.0'), configure.runtimeConfig]) {
+      expect(JSON.stringify(payload)).not.toMatch(/unique|secret|team\.example/i)
+    }
+
+    expect(await readAll(configure)).toEqual({
+      'main:api:web': {
+        headers: { 'x-unique-key': 'file-secret', 'x-unique-team': 'web', 'x-unique-user': 'developer@example.dev' },
+        cookies: { unique_session: 'shell-secret', unique_theme: 'dark' }
+      }
+    })
+    expect(configure.warnings).toEqual([])
+  })
+
+  it('leaves out each invalid name or text with a warning never quoting the text, keeping the others', async () => {
+    const configure = await loadService({
+      headers: {
+        'Bad Name': 'secret-1',
+        'Host': 'secret-2',
+        'Proxy-Authorization': 'secret-3',
+        'Cookie': 'a=secret-4',
+        'X-Multi': 'line\nsecret-5',
+        'X-Number': 5,
+        'X-Block': '{{ vault:secret-6 }}',
+        'X-Kept': 'kept'
+      },
+      cookies: { 'bad name': 'secret-7', 'semi': 'a;secret-8', 'spaced': 'a {{ $(printf secret-9) }}', 'ok': 'fine' }
+    })
+    expect(configure.warnings).toEqual([
+      `${SERVICE}.headers.Bad Name: is not a valid header name.`,
+      `${SERVICE}.headers.Host: cannot be set, the load balancer writes it.`,
+      `${SERVICE}.headers.Proxy-Authorization: cannot be set, the load balancer writes it.`,
+      `${SERVICE}.headers.Cookie: must be given with cookies: { <name>: <value> }.`,
+      `${SERVICE}.headers.X-Multi: holds a character a header cannot carry, such as a line break.`,
+      `${SERVICE}.headers.X-Number: must be a text.`,
+      `${SERVICE}.headers.X-Block: holds an unknown value block, expected {{ op://… }}, {{ file://… }}, {{ $(…) }} or {{ auth://… }}.`,
+      `${SERVICE}.cookies.bad name: is not a valid cookie name.`,
+      `${SERVICE}.cookies.semi: holds a ;, a comma or a space, which a cookie cannot carry.`,
+      `${SERVICE}.cookies.spaced: holds a ;, a comma or a space, which a cookie cannot carry.`
+    ])
+    expect(await readAll(configure)).toEqual({ 'main:api:web': { headers: { 'x-kept': 'kept' }, cookies: { ok: 'fine' } } })
+  })
+
+  it('warns about headers and cookies that are not maps', async () => {
+    const configure = await loadService({ headers: ['X-Key: value'], cookies: 'session=value' })
+    expect(configure.warnings).toEqual([
+      `${SERVICE}.headers: must be a map of header names to texts.`,
+      `${SERVICE}.cookies: must be a map of cookie names to texts.`
+    ])
+    expect(await readAll(configure)).toEqual({})
+  })
+
+  it('leaves out a value that cannot be read, or that holds a forbidden character once read, warning once without quoting it', async () => {
+    const configure = await loadService({
+      headers: { 'X-Line': '{{ $(printf "a\\nsecret-1") }}', 'X-Fail': '{{ $(echo run >> runs.txt; echo secret-2 >&2; exit 3) }}', 'X-Ok': '{{ $(printf ok) }}' },
+      cookies: { spaced: '{{ $(printf "a secret-3") }}' }
+    })
+    const warned = vi.fn()
+    const source = configure.serviceHeaderSources(readAuth, warned)['main:api:web']
+    expect(configure.warnings).toEqual([])
+    expect(await source.read()).toEqual({ headers: { 'x-ok': 'ok' }, cookies: {} })
+    expect(warned).toHaveBeenCalledTimes(3)
+    expect(await source.read()).toEqual({ headers: { 'x-ok': 'ok' }, cookies: {} })
+    expect(configure.warnings).toEqual([
+      `${SERVICE}.headers.X-Line: is left out, once read it holds a character a header cannot carry, such as a line break.`,
+      `${SERVICE}.headers.X-Fail: cannot be read, the header is left out.`,
+      `${SERVICE}.cookies.spaced: is left out, once read it holds a ;, a comma or a space, which a cookie cannot carry.`
+    ])
+    expect(warned).toHaveBeenCalledTimes(3)
+    expect(vi.mocked(logger.warn).mock.calls.filter(([, setting]) => setting === `${SERVICE}.headers.X-Fail`)).toEqual([
+      ['Config', `${SERVICE}.headers.X-Fail`, 'a command failed with exit code 3'],
+      ['Config', `${SERVICE}.headers.X-Fail`, 'cannot be read, the header is left out']
+    ])
+    expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toMatch(/secret|echo|printf/)
+  })
+
+  it('logs why a value cannot be read without quoting a file, its content, a key or what a reader says', async () => {
+    await writeFile('api/bad.json', '{"api_key": sk-SECRET-1}')
+    await writeFile('api/bad.yml', 'key: [SECRET-2')
+    await writeFile('api/good.json', '{"a": {"b": 1}}')
+    await writeFile('api/notes.txt', 'SECRET-5')
+    const configure = await loadService({
+      headers: {
+        'X-Json': '{{ file://bad.json#/api_key }}',
+        'X-Yaml': '{{ file://bad.yml#/key }}',
+        'X-Key': '{{ file://good.json#/SECRET-3 }}',
+        'X-Map': '{{ file://good.json#/a }}',
+        'X-Format': '{{ file://notes.txt#/a }}',
+        'X-Missing': '{{ file://SECRET-6.json#/a }}',
+        'X-Auth': '{{ auth://token }}'
+      }
+    })
+    const source = configure.serviceHeaderSources(async () => Promise.reject(new Error('token SECRET-4 expired')), () => undefined)['main:api:web']
+
+    expect(await source.read()).toEqual({ headers: {}, cookies: {} })
+    const causes = vi.mocked(logger.warn).mock.calls.filter(([, , message]) => !String(message).startsWith('cannot be read')).map(([, setting, message]) => [String(setting).slice(SERVICE.length + 9), message])
+    expect(causes).toHaveLength(7)
+    expect(Object.fromEntries(causes)).toEqual({
+      'X-Json': 'a file holds invalid JSON',
+      'X-Yaml': 'a file holds invalid YAML',
+      'X-Key': 'a file holds no such key',
+      'X-Map': 'a key of a file holds no text, number or boolean',
+      'X-Format': 'a file has an unknown format',
+      'X-Missing': 'a file is missing',
+      'X-Auth': 'a value of the signed-in developer cannot be read'
+    })
+    expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toMatch(/SECRET/)
+  })
+
+  it('reads a value that could not be read again 30 s later only, the requests in between going without it', async () => {
+    const configure = await loadService({ headers: { 'X-Token': '{{ $(echo run >> runs.txt; cat token.txt) }}', 'X-Team': 'web' } })
+    const source = configure.serviceHeaderSources(readAuth, () => undefined)['main:api:web']
+    const runs = async (): Promise<number> => (await fs.readFile(path.join(workspace, 'api', 'runs.txt'), 'utf-8')).split('\n').filter(Boolean).length
+    const now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+
+    expect(await source.read()).toEqual({ headers: { 'x-team': 'web' }, cookies: {} })
+    await writeFile('api/token.txt', 'token')
+    vi.spyOn(Date, 'now').mockReturnValue(now + 29_000)
+    expect(await source.read()).toEqual({ headers: { 'x-team': 'web' }, cookies: {} })
+    expect(await runs()).toBe(1)
+
+    vi.spyOn(Date, 'now').mockReturnValue(now + 30_000)
+    expect(await source.read()).toEqual({ headers: { 'x-token': 'token', 'x-team': 'web' }, cookies: {} })
+    expect(await source.read()).toEqual({ headers: { 'x-token': 'token', 'x-team': 'web' }, cookies: {} })
+    expect(await runs()).toBe(2)
+  })
+
+  it('reads the values of the signed-in developer on every request, the others once until forgotten', async () => {
+    const configure = await loadService({ headers: { 'X-User': '{{ auth://email }}', 'X-Key': '{{ $(echo run >> runs.txt; printf key) }}' }, cookies: { who: 'u-{{ auth://username }}' } })
+    let signedIn = 'ada'
+    const source = configure.serviceHeaderSources(async value => `${signedIn}-${value}`, () => undefined)['main:api:web']
+    const runs = async (): Promise<number> => (await fs.readFile(path.join(workspace, 'api', 'runs.txt'), 'utf-8')).split('\n').filter(Boolean).length
+
+    expect(await source.read()).toEqual({ headers: { 'x-user': 'ada-email', 'x-key': 'key' }, cookies: { who: 'u-ada-username' } })
+    signedIn = 'grace'
+    expect(await source.read()).toEqual({ headers: { 'x-user': 'grace-email', 'x-key': 'key' }, cookies: { who: 'u-grace-username' } })
+    expect(await runs()).toBe(1)
+
+    source.forget()
+    expect(await source.read()).toMatchObject({ headers: { 'x-key': 'key' } })
+    expect(await runs()).toBe(2)
+  })
+
+  it('leaves out a header naming the same header as an earlier one in another case', async () => {
+    const configure = await loadService({ headers: { 'X-Key': 'first', 'x-key': 'second' }, cookies: { session: 'a', Session: 'b' } })
+    expect(configure.warnings).toEqual([`${SERVICE}.headers.x-key: names the same header as X-Key, it is left out.`])
+    expect(await readAll(configure)).toEqual({ 'main:api:web': { headers: { 'x-key': 'first' }, cookies: { session: 'a', Session: 'b' } } })
+  })
+
+  it('leaves out the values holding value blocks when the load balancer runs on its own, warning when the configuration is applied', async () => {
+    const configure = await loadService({ headers: { 'X-Key': '{{ $(printf secret-1) }}', 'X-Team': 'web' } })
+    const sources = configure.serviceHeaderSources(null, () => undefined)
+    expect(configure.warnings).toEqual([`${SERVICE}.headers.X-Key: is left out, the load balancer running on its own reads no value block.`])
+    expect(await sources['main:api:web'].read()).toEqual({ headers: { 'x-team': 'web' }, cookies: {} })
   })
 })
 

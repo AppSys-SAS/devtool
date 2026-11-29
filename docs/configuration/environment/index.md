@@ -86,6 +86,8 @@ environment:
 ::: tip Personal overrides
 The Configs page lets you write a `.local.yml` next to a YAML file of the environment (`api/config.local.yml`
 for `api/config.yml`). It stays on your machine, so you can change a value without touching the shared copy.
+The files the configuration of the devtool [includes](/configuration/overview#including-other-files) are
+listed too, in their folders: `~` for those of your home folder.
 :::
 
 <demo-screenshot name="configs" alt="The Configs page, a personal .local.yml override open" />
@@ -357,7 +359,7 @@ devtool env push -i                       # choose items and tables
 The Environment page shows the same actions, with the state of each item, its backend and whether it is
 encrypted. **Refresh** lists the copies of the backends again; a backend that fails, or does not answer
 within a minute, is named with the reason above the items, whose local copies stay shown. A checkbox
-on each group, and one next to the number of items selected, selects all its items at once. While a pull or a push runs, each item shows the bytes its backend moved and the speed, with the
+on each group, and one next to the number of items selected, selects all its items at once. While a pull or a push runs, each item shows the bytes its backend moved and its average speed since the transfer started, with the
 size of the file and the percentage when it is known; for an encrypted file, the bytes of its content:
 
 | Backend | Progress |

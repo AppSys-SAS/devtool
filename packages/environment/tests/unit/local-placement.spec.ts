@@ -1,0 +1,85 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { Readable } from 'node:stream'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { BackendContext, EnvironmentBackend } from '../../src/backends/backend.js'
+import { Environment, type EnvironmentItem, TransferCancelledError } from '../../src/environment.js'
+
+const ITEM_PATH = 'devtool/config.yml'
+const item: EnvironmentItem = { kind: 'file', path: ITEM_PATH, backend: 'team', encryption: null, groups: { pull: null, push: null }, ignore: null }
+
+let folder: string
+
+beforeEach(async () => {
+  folder = await fs.mkdtemp(path.join(os.tmpdir(), 'devtool-local-placement-'))
+  await fs.mkdir(path.join(folder, 'env', 'devtool'), { recursive: true })
+  await fs.writeFile(path.join(folder, 'env', ITEM_PATH), 'old: 1\n')
+})
+
+afterEach(async () => {
+  await fs.rm(folder, { recursive: true, force: true })
+})
+
+/**
+ * Builds an environment of the configuration file, its backend holding a new copy, placing local copies through a
+ * given placement.
+ * @param placeLocal - The placement of the local copies.
+ * @param pulled - The item.
+ * @returns The environment.
+ */
+function environmentPlacing (placeLocal: BackendContext['placeLocal'], pulled = item): Environment {
+  const backend: EnvironmentBackend = {
+    list: async () => [{ path: pulled.path, size: 7, updatedAt: new Date('2026-01-01T00:00:00Z'), version: 'v2' }],
+    download: async () => Readable.from([Buffer.from('new: 2\n')]),
+    upload: async () => undefined,
+    remove: async () => undefined,
+    close: async () => undefined
+  }
+  const context: BackendContext = { resolve: async text => text, askSecret: async () => '', cacheDir: folder, configFolder: folder, auth: null, placeLocal }
+  const options = { folder: path.join(folder, 'env'), backends: [], defaultBackend: 'team', items: [pulled], configFiles: [], autoPulls: [], sections: { by: 'folder' as const, names: new Map<string, string>() }, s3: null }
+  return new Environment(new Map([['team', backend]]), options, context)
+}
+
+describe('the placement of a local copy', () => {
+  it('replaces the local copy of a pulled file only inside the placement the context gives, once downloaded', async () => {
+    const seen: string[] = []
+    const environment = environmentPlacing(async place => {
+      seen.push(await fs.readFile(path.join(folder, 'env', ITEM_PATH), 'utf-8'))
+      const placed = await place()
+      seen.push(await fs.readFile(path.join(folder, 'env', ITEM_PATH), 'utf-8'))
+      return placed
+    })
+
+    expect(await environment.pull({ item, tables: null })).toMatchObject({ done: true })
+    expect(seen).toEqual(['old: 1\n', 'new: 2\n'])
+    expect(await fs.readdir(path.join(folder, 'env', 'devtool'))).toEqual(['config.yml'])
+  })
+
+  it.each([
+    ['whole', undefined],
+    ['key by key', []]
+  ])('leaves the local copy of a %s pull cancelled while waiting for its placement, cancelled and without temporary file', async (_label, keys) => {
+    const cancel = new AbortController()
+    const environment = environmentPlacing(async place => {
+      cancel.abort()
+      return place()
+    })
+
+    await expect(environment.pull({ item, tables: null, keys, signal: cancel.signal })).rejects.toBeInstanceOf(TransferCancelledError)
+    expect(await fs.readFile(path.join(folder, 'env', ITEM_PATH), 'utf-8')).toBe('old: 1\n')
+    expect(await fs.readdir(path.join(folder, 'env', 'devtool'))).toEqual(['config.yml'])
+  })
+
+  it('removes the folders the first pull of an item created when it is cancelled while waiting for its placement', async () => {
+    const fresh: EnvironmentItem = { ...item, path: 'fresh/sub/config.yml' }
+    const cancel = new AbortController()
+    const environment = environmentPlacing(async place => {
+      cancel.abort()
+      return place()
+    }, fresh)
+
+    await expect(environment.pull({ item: fresh, tables: null, signal: cancel.signal })).rejects.toBeInstanceOf(TransferCancelledError)
+    expect((await fs.readdir(path.join(folder, 'env'))).filter(name => !name.startsWith('.'))).toEqual(['devtool'])
+  })
+})
