@@ -39,6 +39,14 @@ describe('scanTerminal', () => {
     expect(rolesOf('le\x07b', states[states.length - 1])).toBe('ppcs')
   })
 
+  it.each([
+    ['a cursor move', 'a\x1b[1', 'ms'],
+    ['a sequence with a private prefix', 'a\x1b[?1', 'cs']
+  ])('ends %s started by a previous output the way it would in one piece', (_label, start, roles) => {
+    const { states } = scanTerminal(start)
+    expect(rolesOf('Cb', states[states.length - 1])).toBe(roles)
+  })
+
   it('tells where the escape sequence of each character starts', () => {
     expect([...scanTerminal('a\x1b[1mb\x1b]0;t\x1b\\').starts]).toEqual([0, 1, 1, 1, 1, 5, 6, 6, 6, 6, 6, 11, 11])
   })

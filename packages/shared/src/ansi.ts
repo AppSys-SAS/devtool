@@ -13,6 +13,8 @@ const DCS_IGNORE = 11
 const DCS_INTERMEDIATE = 12
 const DCS_PASSTHROUGH = 13
 const STATE_COUNT = 14
+const PARSER_STATE = 0x0f
+const PLAIN_CSI = 0x10
 const NON_ASCII_PRINTABLE = 0xa0
 const STRING_STATES = new Set([SOS_PM_APC_STRING, OSC_STRING, DCS_PASSTHROUGH])
 const SEQUENCE_INTRODUCERS = new Set([0x1b, 0x90, 0x98, 0x9b, 0x9d, 0x9e, 0x9f])
@@ -115,15 +117,16 @@ export function scanTerminal (text: string, state = TERMINAL_GROUND): TerminalSc
   const roles = new Uint8Array(text.length)
   const states = new Uint8Array(text.length + 1)
   const starts = new Int32Array(text.length)
-  let current = state
+  let current = state & PARSER_STATE
   let start = -1
-  let plain = false
+  let plain = (state & PLAIN_CSI) !== 0
   for (let index = 0; index < text.length; index++) {
     const code = text.charCodeAt(index)
     const following = text.charCodeAt(index + 1)
     const pair = code >= 0xd800 && code <= 0xdbff && following >= 0xdc00 && following <= 0xdfff
     const next = TRANSITIONS[current << 8 | Math.min(code, NON_ASCII_PRINTABLE)]
     const control = code < 0x20 || (code >= 0x7f && code < NON_ASCII_PRINTABLE)
+    const before = current | (plain ? PLAIN_CSI : 0)
     let role: number = TerminalRole.control
     if (EXECUTING_STATES.has(current) && next === current && control && code !== 0x1b) {
       role = CURSOR_CONTROLS.has(code) ? TerminalRole.shown : TerminalRole.ignored
@@ -146,12 +149,12 @@ export function scanTerminal (text: string, state = TERMINAL_GROUND): TerminalSc
     }
     const end = pair ? index + 2 : index + 1
     roles.fill(role, index, end)
-    states.fill(current, index, end)
+    states.fill(before, index, end)
     starts.fill(start, index, end)
     index = end - 1
     current = next
   }
-  states[text.length] = current
+  states[text.length] = current | (plain ? PLAIN_CSI : 0)
   return { roles, states, starts }
 }
 
@@ -161,7 +164,7 @@ export function scanTerminal (text: string, state = TERMINAL_GROUND): TerminalSc
  * @returns Whether a character read in that state belongs to an unfinished escape sequence.
  */
 export function insideControlSequence (state: number): boolean {
-  return state !== GROUND && !STRING_STATES.has(state)
+  return state !== GROUND && !STRING_STATES.has(state & PARSER_STATE)
 }
 
 /**
@@ -170,7 +173,7 @@ export function insideControlSequence (state: number): boolean {
  * @returns Whether a printable character read in that state belongs to a string.
  */
 export function insideString (state: number): boolean {
-  return STRING_STATES.has(state)
+  return STRING_STATES.has(state & PARSER_STATE)
 }
 
 /**
@@ -181,7 +184,8 @@ export function insideString (state: number): boolean {
  * @returns Whether the state is left unchanged.
  */
 export function staysIn (state: number, character: string): boolean {
-  return TRANSITIONS[state << 8 | Math.min(character.charCodeAt(0), NON_ASCII_PRINTABLE)] === state
+  const parser = state & PARSER_STATE
+  return TRANSITIONS[parser << 8 | Math.min(character.charCodeAt(0), NON_ASCII_PRINTABLE)] === parser
 }
 
 /**

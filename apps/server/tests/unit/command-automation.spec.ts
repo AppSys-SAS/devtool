@@ -363,6 +363,16 @@ describe('OutputScrubber', () => {
     expect(secrets.scrub(`ab\u001b[${'1;'.repeat(150)}1234Gcd ok`)).toBe('ab cd ok')
   })
 
+  it.each([
+    ['hides a short value after a long cursor move split across chunks', '', '1C••••'],
+    ['leaves a short value alone after a long sequence with a private prefix split across chunks', '?', '1Cada']
+  ])('%s', async (_label, prefix, end) => {
+    const secrets = secretsOf()
+    await secrets.resolve('{{ auth://username }}')
+    const start = `x\u001b[${prefix}${'1;'.repeat(150)}`
+    expect(shownOf(secrets, [start, '1Cada ok'])).toBe(`${start}${end} ok`)
+  })
+
   it('hides a short value after a cursor move ending the chunk before', async () => {
     const secrets = secretsOf()
     await secrets.resolve('{{ auth://username }}')
