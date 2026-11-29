@@ -1,5 +1,40 @@
 # Changelog
 
+## [1.1.0](https://github.com/AppSys-SAS/devtool/compare/v1.0.3...v1.1.0) (2026-11-29)
+
+
+### Features
+
+* **environment:** cancel a pull while it downloads, item by item or whole ([8021e37](https://github.com/AppSys-SAS/devtool/commit/8021e37b644408ef5b9b60eac6a90e89ea2f3ba5))
+* **environment:** group the Environment page by folder or type, with custom names ([8021e37](https://github.com/AppSys-SAS/devtool/commit/8021e37b644408ef5b9b60eac6a90e89ea2f3ba5))
+* **environment:** restore local data from the local copy, or remove that copy ([8021e37](https://github.com/AppSys-SAS/devtool/commit/8021e37b644408ef5b9b60eac6a90e89ea2f3ba5))
+* **environment:** select every item of a group, or every item at once ([8021e37](https://github.com/AppSys-SAS/devtool/commit/8021e37b644408ef5b9b60eac6a90e89ea2f3ba5))
+* **environment:** show the progress of each transfer on every backend ([8021e37](https://github.com/AppSys-SAS/devtool/commit/8021e37b644408ef5b9b60eac6a90e89ea2f3ba5))
+
+
+### Bug Fixes
+
+* **environment:** bound backend waits and make every transfer cancellable ([d230b61](https://github.com/AppSys-SAS/devtool/commit/d230b61fbfc87c9c921c55b816c55138616e932f))
+* **environment:** bound git error output and read root folders written with a slash ([97109ac](https://github.com/AppSys-SAS/devtool/commit/97109acdd71ac1d30c62134fdbdbea245046d6f5))
+* **environment:** cancel a pull while its backend lists the files ([2f5e401](https://github.com/AppSys-SAS/devtool/commit/2f5e401ad8440cd10d7570329ad64a2541305f7d))
+* **environment:** cancel pushes at any step and tell what may be stored ([171b753](https://github.com/AppSys-SAS/devtool/commit/171b7534427ee4e80de5273d72e4dd10efcdc05e))
+* **environment:** end value commands and cancelled SFTP writes promptly ([138b2f4](https://github.com/AppSys-SAS/devtool/commit/138b2f41ca245e3b15259bbeb42a7d0139843053))
+* **environment:** keep the git backend files in a bare copy of the repository ([c73b743](https://github.com/AppSys-SAS/devtool/commit/c73b743889c0f498ff6c6a0a97f35bd09b866b83))
+* **environment:** keep the header of the run panel in place ([8021e37](https://github.com/AppSys-SAS/devtool/commit/8021e37b644408ef5b9b60eac6a90e89ea2f3ba5))
+* **environment:** read the folder of git and S3 backends in its canonical form ([e8a410b](https://github.com/AppSys-SAS/devtool/commit/e8a410b9436f47016caccf3f6c760ec9a4801b22))
+* **environment:** refuse concurrent git changes and stream git files ([4846fd4](https://github.com/AppSys-SAS/devtool/commit/4846fd4d1f56b7a247df118ddd588b09f290c397))
+* **environment:** refuse stale requests and settle cancels for real ([b230a09](https://github.com/AppSys-SAS/devtool/commit/b230a09fae7cbb654ce7aff6720d50b10538740b))
+* **environment:** release transfers on failure and cancel them while they open ([1a42484](https://github.com/AppSys-SAS/devtool/commit/1a42484a3d74ad3e242aa82f9642e27aad551cf1))
+* **environment:** start no dump once its cancel has come ([3faa1d4](https://github.com/AppSys-SAS/devtool/commit/3faa1d49402cb3254caa7538c32ff565b3b3aa71))
+* **environment:** stop cancelled dumps inside their container ([1df1be9](https://github.com/AppSys-SAS/devtool/commit/1df1be90be0530cc28727f136a255ce7da6535a9))
+* **server:** refuse saving a configuration file while it is transferred ([8fec9c0](https://github.com/AppSys-SAS/devtool/commit/8fec9c0d6692f4b6bdfa2359c6fdcb6dcc6cb78c))
+* **ui:** fix layout defects and make command shortcuts open their page ([#18](https://github.com/AppSys-SAS/devtool/issues/18)) ([03064b4](https://github.com/AppSys-SAS/devtool/commit/03064b4a41b976728be3821ac52999161dfdac61))
+
+
+### Miscellaneous Chores
+
+* release 1.1.0 ([112b0f3](https://github.com/AppSys-SAS/devtool/commit/112b0f3f77cd6ec267b6ba0931d30d38340fbee3))
+
 ## [1.0.3](https://github.com/AppSys-SAS/devtool/compare/v1.0.2...v1.0.3) (2026-11-27)
 
 
