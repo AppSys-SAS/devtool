@@ -126,23 +126,74 @@ export function findInvalidValueBlocks (text: string): string[] {
 }
 
 /**
+ * Gives the text written around the value blocks of a text.
+ * @param text The text.
+ * @returns The text without its value blocks, the whole text when it holds none.
+ */
+export function textAroundValueBlocks (text: string): string {
+  return text.replace(VALUE_BLOCK, '')
+}
+
+/**
+ * Tells whether a text reads a value of the signed-in developer, `{{ auth://… }}`.
+ * @param text The text.
+ * @returns True when one of its value blocks reads one.
+ */
+export function readsSignedInDeveloper (text: string): boolean {
+  return [...text.matchAll(VALUE_BLOCK)].some(([, expression]) => VALUE_SOURCES.auth.test(expression))
+}
+
+/** A value block that cannot be read, with a cause quoting neither the command, its output, nor a file or its content. */
+export class ValueBlockError extends Error {
+  /**
+   * @param message Why, as the terminal of a command shows it.
+   * @param neutralCause Why, quoting neither the command, its output, nor a file or its content.
+   * @param options The error causing it.
+   */
+  constructor (message: string, readonly neutralCause: string, options?: ErrorOptions) {
+    super(message, options)
+  }
+}
+
+/**
+ * Describes why a value block could not be read without quoting the command, its output, a file or its content:
+ * the neutral cause of a {@link ValueBlockError}, the exit code or signal of a failed command, the code of a file
+ * error, else a cause saying nothing more.
+ * @param error The error of the read.
+ * @returns The cause.
+ */
+export function valueReadFailure (error: unknown): string {
+  if (error instanceof ValueBlockError) {
+    return error.neutralCause
+  }
+  const failure = (typeof error === 'object' && error !== null ? error : {}) as { code?: unknown, signal?: unknown, cmd?: unknown }
+  if (typeof failure.cmd === 'string') {
+    return typeof failure.signal === 'string' ? `a command was stopped by ${failure.signal}` : `a command failed with exit code ${String(failure.code)}`
+  }
+  if (typeof failure.code === 'string') {
+    return failure.code === 'ENOENT' ? 'a file is missing' : `a file cannot be read (${failure.code})`
+  }
+  return 'a value block cannot be read'
+}
+
+/**
  * Parses a YAML, JSON or environment file, its format told by its name.
  * @param file The path of the file.
  * @param content Its content.
  * @returns The parsed document.
+ * @throws {ValueBlockError} When the format is unknown or the content does not parse.
  */
 function parseValueFile (file: string, content: string): unknown {
   const name = path.basename(file)
-  if (/\.ya?ml$/i.test(name)) {
-    return parseYaml(content)
+  const format = /\.ya?ml$/i.test(name) ? 'YAML' : /\.json$/i.test(name) ? 'JSON' : /^\.env(\..+)?$|\.env$/i.test(name) ? '.env' : null
+  if (!format) {
+    throw new ValueBlockError(`unknown format of ${file}, expected .yml, .yaml, .json or .env`, 'a file has an unknown format')
   }
-  if (/\.json$/i.test(name)) {
-    return JSON.parse(content)
+  try {
+    return format === 'YAML' ? parseYaml(content) : format === 'JSON' ? JSON.parse(content) : parseEnv(content)
+  } catch (error) {
+    throw new ValueBlockError(error instanceof Error ? error.message : String(error), `a file holds invalid ${format}`, { cause: error })
   }
-  if (/^\.env(\..+)?$|\.env$/i.test(name)) {
-    return parseEnv(content)
-  }
-  throw new Error(`unknown format of ${file}, expected .yml, .yaml, .json or .env`)
 }
 
 /**
@@ -411,12 +462,23 @@ export class CommandSecrets {
 
   private readonly _readers: Record<keyof typeof VALUE_SOURCES, (match: RegExpExecArray) => Promise<string>> = {
     op: async match => {
-      this._terminal ??= OpTerminal.open(this._options.account)
-      return this._terminal.read(match[0])
+      try {
+        this._terminal ??= OpTerminal.open(this._options.account)
+        return await this._terminal.read(match[0])
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        throw new ValueBlockError(message, message.endsWith('timed out') ? 'a 1Password read timed out' : 'a 1Password read failed', { cause: error })
+      }
     },
     file: async match => this.readFile(match[1], match[2] ?? null),
     shell: async match => (await this._options.runShell(match[1])).replace(/[\r\n]+$/, ''),
-    auth: async match => this._options.readAuth(match[1] as AuthValue)
+    auth: async match => {
+      try {
+        return await this._options.readAuth(match[1] as AuthValue)
+      } catch (error) {
+        throw new ValueBlockError(error instanceof Error ? error.message : String(error), 'a value of the signed-in developer cannot be read', { cause: error })
+      }
+    }
   }
 
   /**
@@ -644,12 +706,12 @@ export class CommandSecrets {
     const keys = pointer.split('/').slice(1).map(key => key.replaceAll('~1', '/').replaceAll('~0', '~'))
     for (const [index, key] of keys.entries()) {
       if (value === null || typeof value !== 'object' || !Object.hasOwn(value, key)) {
-        throw new Error(`file://${filePath}#${pointer}: no key /${keys.slice(0, index + 1).join('/')}`)
+        throw new ValueBlockError(`file://${filePath}#${pointer}: no key /${keys.slice(0, index + 1).join('/')}`, 'a file holds no such key')
       }
       value = (value as Record<string, unknown>)[key]
     }
     if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
-      throw new Error(`file://${filePath}#${pointer}: not a text, number or boolean`)
+      throw new ValueBlockError(`file://${filePath}#${pointer}: not a text, number or boolean`, 'a key of a file holds no text, number or boolean')
     }
     return String(value)
   }

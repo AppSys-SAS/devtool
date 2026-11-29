@@ -1,15 +1,20 @@
 import { isUtf8 } from 'node:buffer'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { defaultEnvironmentFolder, readEnvironmentOptions, readYaml, readYamlMap, SHARED_CONFIG_PATH, withItemLock, writeLocalFile } from '@appsys-sas/devtool-environment'
-import type { RawConfig } from '@appsys-sas/devtool-config'
+import { type ConfigFileState, type RawConfig, snapshotConfigFiles } from '@appsys-sas/devtool-config'
 import { AGENT_SKILL_FILE, agentSkillFolderOf, type AgentSkillSummary, type FileEntryPayload, type FilePayload, type FileTreePayload, newAgentSkill, type ProjectDefinition, readAgentSkill } from '@appsys-sas/devtool-shared'
+import type { DevtoolConfigFiles } from './types.js'
 
 /** Identifier of the file space of the configuration files of the development environment. */
 export const CONFIGS_SPACE = 'configs'
 
 const YAML_EXTENSION = /\.ya?ml$/
 const GIT_FOLDER = '.git'
+/** The start of the name of an item moved aside next to where it was, until its removal is kept or undone. */
+const ASIDE_PREFIX = '.devtool-undo-'
 const LOCAL_YAML_EXTENSION = /\.local\.ya?ml$/
 
 /**
@@ -33,14 +38,35 @@ function localOverrideOf (filePath: string): string | null {
 }
 
 /**
+ * Names a file in a folder of files: its path relative to the folder when it lies in it, else its path from the
+ * home folder written `~/…`, else its absolute path.
+ *
+ * @param folder - The absolute path of the folder.
+ * @param file - The absolute path of the file.
+ * @returns The path shown.
+ */
+function shownPathOf (folder: string, file: string): string {
+  for (const [base, prefix] of [[folder, ''], [os.homedir(), '~/']]) {
+    const relative = path.relative(base, file)
+    if (relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+      return `${prefix}${relative.split(path.sep).join('/')}`
+    }
+  }
+  return file
+}
+
+/**
  * Lists the configuration files of the environment the configurations tab shows, sorted, each followed by its
- * personal override unless its `local` is false.
+ * personal override unless its `local` is false, a configuration file the devtool loaded being followed by the
+ * files it reads through its includes.
  *
  * @param section - The raw `environment` section of the configuration.
- * @returns The folder of the environment and the paths of the files in it, the shared devtool configuration alone
- * in the default folder when the section is missing or invalid.
+ * @param includedPaths - The files each configuration file loaded reads through its includes, by absolute path.
+ * @returns The folder of the environment, the paths of the files shown, relative to it for those in it, the shared
+ * devtool configuration alone in the default folder when the section is missing or invalid, and the absolute path of
+ * each included file by the path shown.
  */
-function configFiles (section: unknown): { folder: string, paths: string[] } {
+function configFiles (section: unknown, includedPaths: Record<string, string[]>): { folder: string, paths: string[], included: Map<string, string> } {
   const sharedConfig = { path: SHARED_CONFIG_PATH, display: true, local: true }
   let folder = defaultEnvironmentFolder()
   let files = [sharedConfig]
@@ -52,8 +78,22 @@ function configFiles (section: unknown): { folder: string, paths: string[] } {
     files = [sharedConfig]
   }
 
-  const paths = [...files].sort((left, right) => left.path.localeCompare(right.path)).flatMap(file => [file.path, file.local ? localOverrideOf(file.path) : null])
-  return { folder, paths: [...new Set(paths.filter(filePath => filePath !== null))] }
+  const included = new Map<string, string>()
+  const paths = [...files]
+    .sort((left, right) => left.path.localeCompare(right.path))
+    .flatMap(file => [file.path, file.local ? localOverrideOf(file.path) : null])
+    .filter(filePath => filePath !== null)
+    .flatMap(filePath => [
+      filePath,
+      ...(includedPaths[path.join(folder, filePath)] ?? []).map(includedPath => {
+        const shown = shownPathOf(folder, includedPath)
+        if (!included.has(shown)) {
+          included.set(shown, includedPath)
+        }
+        return shown
+      })
+    ])
+  return { folder, paths: [...new Set(paths)], included }
 }
 
 /**
@@ -77,13 +117,14 @@ export abstract class FileSpace {
   ) {}
 
   /**
-   * Tells whether a file or folder name is out of reach for being hidden.
+   * Tells whether a file or folder name is out of reach for being hidden: `.git`, an item moved aside until a
+   * change is kept or undone, and any other dot name unless the space shows them.
    *
    * @param name - The name.
    * @returns True when it is hidden from the space.
    */
   protected isHidden (name: string): boolean {
-    return name === GIT_FOLDER || (name.startsWith('.') && !this.showHidden)
+    return name === GIT_FOLDER || name.startsWith(ASIDE_PREFIX) || (name.startsWith('.') && !this.showHidden)
   }
 
   /**
@@ -235,6 +276,20 @@ export abstract class FileSpace {
   }
 
   /**
+   * Moves a file or folder aside, to a hidden item of the same folder no listing shows, so that its removal can
+   * be kept by removing the item, or undone by moving it back.
+   *
+   * @param filePath - The path of the file or folder.
+   * @returns The absolute paths of the file or folder and of the item it was moved to.
+   */
+  async moveAside (filePath: string): Promise<{ path: string, aside: string }> {
+    const absolutePath = await this.resolveEditable(filePath)
+    const aside = path.join(path.dirname(absolutePath), `${ASIDE_PREFIX}${randomUUID()}`)
+    await fs.rename(absolutePath, aside)
+    return { path: absolutePath, aside }
+  }
+
+  /**
    * Renames or moves a file or folder inside the space.
    *
    * @param from - Its current path.
@@ -249,6 +304,17 @@ export abstract class FileSpace {
 
     await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
     await fs.rename(source, target)
+  }
+
+  /**
+   * Gives the absolute path of a file or folder of the space.
+   *
+   * @param filePath - The path, relative to the root.
+   * @returns The absolute path.
+   * @throws {Error} When the path is not one of the space.
+   */
+  async absolutePathOf (filePath: string): Promise<string> {
+    return this.resolve(filePath)
   }
 
   /**
@@ -294,7 +360,7 @@ export abstract class FileSpace {
 }
 
 /**
- * A file space made of a fixed list of YAML files whose root is a map.
+ * A file space made of a fixed list of YAML files whose root is a map, some of them possibly located anywhere.
  */
 export class ListedFileSpace extends FileSpace {
   /**
@@ -302,12 +368,15 @@ export class ListedFileSpace extends FileSpace {
    * @param root - Absolute path of its root.
    * @param paths - The paths of its files, which may not exist.
    * @param afterWrite - Runs once a file of the space is written.
+   * @param _located - The absolute path of the files of the list located by the configuration rather than by their
+   * path in the root, by their path in the list.
    */
   constructor (
     id: string,
     root: string,
     private readonly _paths: string[],
-    afterWrite: ((filePath: string) => Promise<void>) | null = null
+    afterWrite: ((filePath: string) => Promise<void>) | null = null,
+    private readonly _located: ReadonlyMap<string, string> = new Map()
   ) {
     super(id, root, false, true, afterWrite)
   }
@@ -345,7 +414,8 @@ export class ListedFileSpace extends FileSpace {
   }
 
   /**
-   * Gives the absolute path of a file of the list.
+   * Gives the absolute path of a file of the list: the file a located one leads to, symbolic links followed, or the
+   * path of the others in the root.
    *
    * @param filePath - The path of the file.
    * @returns The absolute path.
@@ -353,6 +423,10 @@ export class ListedFileSpace extends FileSpace {
   protected async resolve (filePath: string): Promise<string> {
     if (!this._paths.includes(filePath)) {
       throw new Error(`${filePath} is not a file of ${this.id}`)
+    }
+    const located = this._located.get(filePath)
+    if (located !== undefined) {
+      return fs.realpath(located).catch(() => located)
     }
     return super.resolve(filePath)
   }
@@ -474,11 +548,41 @@ export class AgentSkillsFileSpace extends TreeFileSpace {
 }
 
 /**
- * The file spaces of the configuration: the configuration files of the development environment and
- * the folders of files declared by the directories of the projects.
+ * Gives the path a file has once the symbolic links of its existing folders are followed, the file possibly missing.
+ *
+ * @param filePath - The absolute path of the file.
+ * @returns The path, its missing part kept as given.
+ */
+async function realPathOf (filePath: string): Promise<string> {
+  const missing: string[] = []
+  let current = path.resolve(filePath)
+  for (;;) {
+    try {
+      return path.join(await fs.realpath(current), ...missing)
+    } catch {
+      const parent = path.dirname(current)
+      if (parent === current) {
+        return path.resolve(filePath)
+      }
+      missing.unshift(path.basename(current))
+      current = parent
+    }
+  }
+}
+
+/**
+ * The file spaces of the configuration: the configuration files of the development environment, with the
+ * files the configuration of the devtool includes, and the folders of files declared by the directories of
+ * the projects.
  */
 export class DevtoolFileSpaces {
   private _spaces = new Map<string, FileSpace>()
+
+  /** The spaces as agents see them: the configuration files without the files the configuration of the devtool includes. */
+  private _agentSpaces = new Map<string, FileSpace>()
+
+  /** The configuration files of the devtool, existing or not. */
+  private _configPaths: string[] = []
 
   /** The identifier of the space of the configuration files of the environment. */
   readonly configsSpace = CONFIGS_SPACE
@@ -487,21 +591,37 @@ export class DevtoolFileSpaces {
    * Builds the spaces of a configuration.
    *
    * @param config - The raw configuration, for its `environment` section.
+   * @param configFilesRead - The files the configuration of the devtool is read from.
    * @param projects - The projects, for the folders of files of their directories.
-   * @param afterConfigWrite - Runs once a configuration file is written.
+   * @param afterConfigWrite - Runs once a file of the configuration files is written.
    */
-  configure (config: RawConfig, projects: Record<string, ProjectDefinition>, afterConfigWrite: (filePath: string) => Promise<void>): void {
-    const { folder, paths } = configFiles(config.environment)
-    const spaces = new Map<string, FileSpace>([[CONFIGS_SPACE, new ListedFileSpace(CONFIGS_SPACE, folder, paths, afterConfigWrite)]])
+  configure (config: RawConfig, configFilesRead: DevtoolConfigFiles, projects: Record<string, ProjectDefinition>, afterConfigWrite: (filePath: string) => Promise<void>): void {
+    const { folder, paths, included } = configFiles(config.environment, configFilesRead.included)
+    const spaces = new Map<string, FileSpace>([[CONFIGS_SPACE, new ListedFileSpace(CONFIGS_SPACE, folder, paths, afterConfigWrite, included)]])
+    const agentConfigs = configFiles(config.environment, {})
+    const agentSpaces = new Map<string, FileSpace>([[CONFIGS_SPACE, new ListedFileSpace(CONFIGS_SPACE, agentConfigs.folder, agentConfigs.paths, afterConfigWrite)]])
     for (const project of Object.values(projects)) {
       for (const directory of Object.values(project.directories)) {
         for (const files of Object.values(directory.files)) {
           const id = `${project.slug}/${directory.slug}/${files.slug}`
-          spaces.set(id, files.type === 'agentSkills' ? new AgentSkillsFileSpace(id, files.path, files.showHidden) : new TreeFileSpace(id, files.path, files.showHidden))
+          const space = files.type === 'agentSkills' ? new AgentSkillsFileSpace(id, files.path, files.showHidden) : new TreeFileSpace(id, files.path, files.showHidden)
+          spaces.set(id, space)
+          agentSpaces.set(id, space)
         }
       }
     }
     this._spaces = spaces
+    this._agentSpaces = agentSpaces
+    this._configPaths = configFilesRead.paths
+  }
+
+  /**
+   * Lists the files the configuration of the devtool would be read from now.
+   *
+   * @returns The files, with their real paths and the hashes of their contents.
+   */
+  async configSnapshot (): Promise<ConfigFileState[]> {
+    return snapshotConfigFiles(this._configPaths)
   }
 
   /**
@@ -515,23 +635,32 @@ export class DevtoolFileSpaces {
   }
 
   /**
-   * Tells whether a file of a space is the configuration of the devtool itself.
+   * Finds a space as agents see it, the files the configuration of the devtool includes left out.
+   *
+   * @param id - Its identifier.
+   * @returns The space, or null when there is none.
+   */
+  getForAgents (id: string): FileSpace | null {
+    return this._agentSpaces.get(id) ?? null
+  }
+
+  /**
+   * Tells whether a file of a space is one the configuration of the devtool is read from now, whatever the space.
    *
    * @param spaceId - The identifier of the space.
    * @param filePath - The path of the file in the space.
-   * @returns True for the shared or personal configuration of the devtool.
+   * @returns True for the shared or personal configuration of the environment, and for a file the configuration of the
+   * devtool reads, reached by its path or through symbolic links.
    */
-  holdsDevtoolConfig (spaceId: string, filePath: string): boolean {
-    return spaceId === CONFIGS_SPACE && isDevtoolConfig(filePath)
+  async holdsDevtoolConfig (spaceId: string, filePath: string): Promise<boolean> {
+    if (spaceId === CONFIGS_SPACE && (filePath === SHARED_CONFIG_PATH || filePath === localOverrideOf(SHARED_CONFIG_PATH))) {
+      return true
+    }
+    const absolutePath = await this._spaces.get(spaceId)?.absolutePathOf(filePath).catch(() => null)
+    if (!absolutePath) {
+      return false
+    }
+    const realPath = await realPathOf(absolutePath)
+    return (await this.configSnapshot()).some(state => state.path === absolutePath || state.path === realPath || state.realPath === realPath)
   }
-}
-
-/**
- * Tells whether a configuration file belongs to the devtool configuration.
- *
- * @param filePath - The path of the file in the configuration files space.
- * @returns True for the shared or personal devtool configuration.
- */
-export function isDevtoolConfig (filePath: string): boolean {
-  return filePath === SHARED_CONFIG_PATH || filePath === localOverrideOf(SHARED_CONFIG_PATH)
 }

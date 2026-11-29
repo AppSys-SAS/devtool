@@ -47,19 +47,19 @@ devtool.
 |---|---|---|
 | Files, includes, personal file, paths, variables | `devtool/config.yml` includes `projects/*.yml`; `config.local.yml` holds the workspace and the personal settings; the Server page shows no warning | [Files and merging](/configuration/overview) |
 | Name, icon, ports, cache, shell, notifications | the tab title and icon; the cache in `data/cache` | [The devtool](/configuration/devtool) |
-| Sidebar | Environment, Configs and sign-in links, sections in manual order, icons and lines of sections and projects, the Sidebar card of the Server page | [The devtool](/configuration/devtool), [Sections](/configuration/sections) |
+| Sidebar | Environment, Configs and sign-in links, the root integrations as an icon and a row, sections in manual order, icons and lines of sections and projects, the Sidebar card of the Server page | [The devtool](/configuration/devtool), [Sections](/configuration/sections) |
 | Sections | Apps (started and stopped from its header), Tools, Playground (missing, with a button creating it), Uncategorized | [Sections](/configuration/sections) |
 | Projects | the main command of each project, a missing project with a button creating it, environment variables inherited by the commands | [Projects](/configuration/projects) |
 | Commands and their inputs | the API project: choices as buttons and as a list, checkbox, text, inline forms, inputs on the page of the command, a command asking a question in a dialog, a detached command, a shell | [Commands and scripts](/configuration/commands) |
 | Scripts | the Scripts card of the API: `scripts/` and `tools/`, described by their header, filtered by name | [Commands and scripts](/configuration/commands) |
 | Automation and value blocks | `unless`, `answers`, values read from files, from a command and from your sign-in, masked in the terminal; an opt-in command reading 1Password | [Automation](/configuration/automation) |
-| Services | `app.localhost`, `api.localhost` (two instances in turn), `s3.localhost`, `web.demo.test`, on the load balancer | [Services](/configuration/services) |
+| Services | `app.localhost`, `api.localhost` (two instances in turn, with headers and cookies added to its requests), `s3.localhost`, `web.demo.test`, on the load balancer | [Services](/configuration/services) |
 | Certificates | the Certificates card: `localhost` renewed by a script, `demo.test` renewed by lego from the local ACME authority; `npm run devtool -- cert renew` | [Certificates](/configuration/certificates) |
 | Passthrough and DNS | `secure.localhost` keeps its own certificate; `dig @127.0.0.1 -p 17753 web.demo.test` | [Network and DNS](/configuration/network) |
 | Sign-in | the sign-in state of the sidebar, `npm run devtool -- login`, the groups used by the environment | [Sign-in](/configuration/auth) |
 | Folders of files | the Config folder of the API, the public files of the front (hidden ones shown), the handbook with its Markdown preview | [Files](/configuration/files) |
 | Agent skills | the skill editor of the Tools section; skills served over MCP by name and by pattern, every skill by another folder | [Agent skills](/agents/skills) |
-| Integrations | web pages at the root, on the Apps section and on projects; pull requests of `vuejs/core`, issues of the devtool repository | [Integrations](/configuration/integrations) |
+| Integrations | web pages at the root (all on the Server page), on the Apps section and on projects; pull requests of `vuejs/core`, issues of the devtool repository | [Integrations](/configuration/integrations) |
 | Coding agents | Review, analyze and fix buttons, the agent chooser, prompts of their own | [Coding agents](/agents/coding-agents) |
 | Agent permissions | the Agents page: levels by category, section, project, command and item, clients and shell rules, requests, history, grants, edit mode | [Agent permissions](/configuration/mcp), [MCP server](/agents/mcp-server) |
 | Environment | the Environment page grouped by type: files, databases (PostgreSQL, MariaDB, MongoDB, devtool and native formats), buckets and Redis, pulls on a schedule | [Environment](/configuration/environment/) |

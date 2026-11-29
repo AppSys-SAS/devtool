@@ -51,6 +51,13 @@ describe('createBackendContext', () => {
     }
   })
 
+  it('describes a value block it cannot read without quoting the command, its output or the file', async () => {
+    const context = createBackendContext({}, async () => '')
+
+    await expect(context.resolve('{{ $(echo secret-1 >&2; exit 4) }}')).rejects.toThrow(/^a command failed with exit code 4$/)
+    await expect(context.resolve('{{ file://secret-2.txt }}')).rejects.toThrow(/^a file is missing$/)
+  })
+
   it('kills the processes a value block command started once it does not answer in time', async () => {
     const context = createBackendContext({}, async () => '')
     const pidFile = path.join(folder, 'child')

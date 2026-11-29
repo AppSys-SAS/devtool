@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { TriangleAlert } from '@lucide/vue'
 import CertificatesCard from '@/components/CertificatesCard.vue'
+import IntegrationLink from '@/components/IntegrationLink.vue'
 import SidebarOrderCard from '@/components/sidebar-order/SidebarOrderCard.vue'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -12,6 +13,16 @@ const version = window.devtool?.version ?? '0.0.0'
 
 <template>
   <div class="h-full space-y-6 overflow-auto p-6">
+    <div
+      v-if="configStore.integrations.value.length"
+      class="grid gap-2 sm:grid-cols-2 xl:grid-cols-3"
+    >
+      <IntegrationLink
+        v-for="integration in configStore.integrations.value"
+        :key="integration.slug"
+        :integration="integration"
+      />
+    </div>
     <Card class="max-w-3xl">
       <CardHeader>
         <CardTitle>Server <sup>{{ version }}</sup></CardTitle>

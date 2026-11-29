@@ -41,7 +41,7 @@ import type {
   EnvironmentRunPayload,
   EnvironmentTablesPayload
 } from '@appsys-sas/devtool-shared'
-import { CommandSecrets } from './command-automation.js'
+import { CommandSecrets, ValueBlockError, valueReadFailure } from './command-automation.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -53,8 +53,9 @@ const execFileAsync = promisify(execFile)
  * @param command - The shell command.
  * @param cwd - The folder it runs in.
  * @returns What it printed.
+ * @throws {ValueBlockError} When it does not end in time; the error of the command when it fails.
  */
-async function runValueCommand (command: string, cwd: string): Promise<string> {
+export async function runValueCommand (command: string, cwd: string): Promise<string> {
   const run = execFileAsync('/bin/sh', ['-c', command], { cwd })
   const { child } = run
   let late = false
@@ -79,7 +80,8 @@ async function runValueCommand (command: string, cwd: string): Promise<string> {
   try {
     return (await run).stdout
   } catch (error) {
-    throw late ? new Error(`the command of a value block did not end within ${DEVELOPER_ANSWER_MS / 60_000} minutes`, { cause: error }) : error
+    const timeout = `the command of a value block did not end within ${DEVELOPER_ANSWER_MS / 60_000} minutes`
+    throw late ? new ValueBlockError(timeout, timeout, { cause: error }) : error
   } finally {
     clearTimeout(timer)
     clearTimeout(grace)
@@ -88,14 +90,16 @@ async function runValueCommand (command: string, cwd: string): Promise<string> {
 
 /**
  * Builds what the backends of the environment need: value blocks read from the configuration folder,
- * their commands stopped when they do not answer within the time the developer has to answer, the
- * cache folder, the identity provider and a way to ask the developer for a secret.
+ * their commands stopped when they do not answer within the time the developer has to answer, a failed
+ * read described without quoting the command, its output or the file read, the cache folder, the identity
+ * provider and a way to ask the developer for a secret.
  *
  * @param config - The raw configuration.
  * @param askSecret - Asks the developer for a secret.
+ * @param placeLocal - Places a local copy once ready, such as in turn with the other changes of files; at once when absent.
  * @returns The context of the backends.
  */
-export function createBackendContext (config: RawConfig, askSecret: (label: string) => Promise<string>): BackendContext {
+export function createBackendContext (config: RawConfig, askSecret: (label: string) => Promise<string>, placeLocal?: BackendContext['placeLocal']): BackendContext {
   const configFolder = resolveConfigFolder()
   const auth = readAuthOptions(config.auth).options
   const secrets = new CommandSecrets({
@@ -104,7 +108,16 @@ export function createBackendContext (config: RawConfig, askSecret: (label: stri
     runShell: async command => runValueCommand(command, configFolder),
     readAuth: authReaderOf(auth)
   })
-  return { resolve: async text => secrets.resolve(text), askSecret, cacheDir: resolveCacheFolder(config), configFolder, auth }
+  return {
+    resolve: async text => secrets.resolve(text).catch((error: unknown) => {
+      throw new Error(valueReadFailure(error))
+    }),
+    askSecret,
+    cacheDir: resolveCacheFolder(config),
+    configFolder,
+    auth,
+    placeLocal
+  }
 }
 
 /** An item asked for by the interface, whole or restricted to some tables of a database or keys of a configuration file. */
@@ -219,10 +232,12 @@ export class DevtoolEnvironment {
   /**
    * @param _publish - Sends the state to every connected interface.
    * @param _askSecret - Asks the developer for a secret in the interface, such as the password of encrypted files.
+   * @param _placeLocal - Places a local copy once ready, such as in turn with the other changes of files.
    */
   constructor (
     private readonly _publish: (payload: EnvironmentPayload) => Promise<void>,
-    private readonly _askSecret: (label: string) => Promise<string>
+    private readonly _askSecret: (label: string) => Promise<string>,
+    private readonly _placeLocal?: BackendContext['placeLocal']
   ) {}
 
   /**
@@ -255,7 +270,7 @@ export class DevtoolEnvironment {
       this._options = null
       this._error = error instanceof Error ? error.message : String(error)
     }
-    this._context = createBackendContext(config, this._askSecret)
+    this._context = createBackendContext(config, this._askSecret, this._placeLocal)
     this._backends = { backends: createBackends(this._options?.backends ?? [], this._context), users: 0, replaced: false }
 
     for (const job of this._pullJobs) {

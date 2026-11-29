@@ -34,6 +34,7 @@ import { Input } from '@/components/ui/input'
 import { expiryClass, expiryLabel } from '@/lib/expiry'
 import { formatBytes, formatProgress, formatRelativeDate, progressPercent } from '@/lib/format'
 import { differs, remoteChangedSince, SAME_DATE_TOLERANCE_MS } from '@/lib/sync-changes'
+import { TransferSpeeds } from '@/lib/transfer-speed'
 import { cn } from '@/lib/utils'
 import environmentStore from '@/stores/environment'
 import sessionStore from '@/stores/session'
@@ -51,15 +52,10 @@ interface ItemSelection {
   keys: Record<string, Side> | null
 }
 
-interface TransferSpeed {
-  bytesPerSecond: number
-  movedAt: number
-}
-
 /** What an item restricted to some of its parts is restricted to: tables or key groups, or keys. */
 type ChoiceKind = 'tables' | 'keys'
 
-const STALE_SPEED_MS = 2000
+const SPEED_REFRESH_MS = 250
 const ACTION_LABELS: Record<EnvironmentAction, string> = { pull: 'Pull', push: 'Push', restore: 'Restore', remove: 'Removal of local copies' }
 const TONE_CLASSES: Record<SyncStatus['tone'], string> = {
   remote: 'border-sky-500/40 text-sky-600 dark:text-sky-400',
@@ -80,9 +76,8 @@ const confirmOpen = ref(false)
 const pullingConfig = ref(false)
 
 const running = computed(() => state.value?.run?.finished === false)
-const speeds = ref<Record<string, TransferSpeed>>({})
-const samples = new Map<string, { done: number, at: number }>()
-const now = ref(Date.now())
+const speeds = new TransferSpeeds()
+const now = ref(performance.now())
 let clock: ReturnType<typeof setInterval> | undefined
 
 watch(() => state.value?.run?.steps, () => {
@@ -92,8 +87,8 @@ watch(running, isRunning => {
   clearInterval(clock)
   clock = isRunning
     ? setInterval(() => {
-        now.value = Date.now()
-      }, 1000)
+        now.value = performance.now()
+      }, SPEED_REFRESH_MS)
     : undefined
 }, { immediate: true })
 onBeforeUnmount(() => clearInterval(clock))
@@ -198,53 +193,37 @@ function stepKey (runId: string, index: number): string {
 }
 
 /**
- * Measures the speed of each transfer of the run from the progress the server publishes, averaged
- * with the previous measure; a report that moved nothing keeps the last speed and when it moved.
+ * Records the progress the server publishes for each transfer of the run, and forgets the transfers
+ * that no longer report one.
  * @param run The run, null when there is none.
  */
 function measureSpeeds (run: EnvironmentRunPayload | null): void {
-  const at = Date.now()
+  const at = performance.now()
   now.value = at
-  const next: Record<string, TransferSpeed> = {}
-  if (!run) {
-    samples.clear()
-    speeds.value = next
-    return
-  }
-  for (const [index, { progress }] of run.steps.entries()) {
-    const key = stepKey(run.id, index)
-    const previous = samples.get(key)
-    const known = speeds.value[key]
-    if (!progress) {
-      samples.delete(key)
-    } else if (previous && progress.done === previous.done) {
-      if (known) {
-        next[key] = known
-      }
-    } else {
-      if (previous && progress.done > previous.done && at > previous.at) {
-        const measured = ((progress.done - previous.done) * 1000) / (at - previous.at)
-        next[key] = { bytesPerSecond: known ? (known.bytesPerSecond + measured) / 2 : measured, movedAt: at }
-      }
-      samples.set(key, { done: progress.done, at })
+  const measured = new Set<string>()
+  for (const [index, { progress }] of (run?.steps ?? []).entries()) {
+    if (run && progress) {
+      const key = stepKey(run.id, index)
+      speeds.record(key, progress.done, at)
+      measured.add(key)
     }
   }
-  speeds.value = next
+  speeds.keep(measured)
 }
 
 /**
- * Gives the speed to show for a step: none once its transfer is complete or has not moved lately.
+ * Gives the speed to show for a step while it transfers, its average since the transfer started:
+ * none before it has moved bytes and once its transfer is complete.
  * @param runId The run.
  * @param index The step.
  * @param step The step.
  * @returns Its speed in bytes per second, null when none is shown.
  */
 function speedOf (runId: string, index: number, { progress }: EnvironmentStepPayload): number | null {
-  const speed = speeds.value[stepKey(runId, index)]
-  if (!progress || !speed || (progress.total !== null && progress.done >= progress.total) || now.value - speed.movedAt > STALE_SPEED_MS) {
+  if (!progress || (progress.total !== null && progress.done >= progress.total)) {
     return null
   }
-  return speed.bytesPerSecond
+  return speeds.speed(stepKey(runId, index), now.value)
 }
 
 /**
