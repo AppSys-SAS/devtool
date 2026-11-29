@@ -1,0 +1,12 @@
+# Settings of the demo API, shared through the sftp backend.
+[server]
+port = 17801
+workers = 2
+
+[[feature]]
+name = "search"
+enabled = true
+
+[[feature]]
+name = "export"
+enabled = false

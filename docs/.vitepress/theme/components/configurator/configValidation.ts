@@ -7,7 +7,7 @@ export interface ConfigProblem {
   message: string
 }
 
-const validate = new Ajv2020({ allErrors: true, allowUnionTypes: true, verbose: true }).compile(schema)
+const validate = new Ajv2020({ allErrors: true, strictTypes: false, verbose: true }).compile(schema)
 const COMBINATOR_KEYWORDS = new Set(['anyOf', 'oneOf', 'if', 'not'])
 
 /**

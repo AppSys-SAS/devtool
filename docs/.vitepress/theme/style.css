@@ -103,3 +103,13 @@
 .vp-doc td:first-child code {
   white-space: nowrap;
 }
+
+.vp-doc img.screenshot {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+}
+
+.dark .vp-doc img.screenshot.light-only,
+html:not(.dark) .vp-doc img.screenshot.dark-only {
+  display: none;
+}

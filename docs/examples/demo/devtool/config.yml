@@ -1,0 +1,224 @@
+# yaml-language-server: $schema=https://appsys-sas.github.io/devtool/schema/config.json
+#
+# Shared configuration of the demo: the devtool itself, sign-in, certificates, DNS and the
+# environment. The sections and projects are in projects/*.yml; config.local.yml holds the personal part.
+# Shell variables are written ${NAME:-}: the devtool replaces $NAME and ${NAME} when it loads the file.
+
+include: [ projects/*.yml ]
+
+adt:
+  displayName: Devtool Demo
+  name: devtool-demo
+  icon: icon.svg
+  cacheDir: ../data/cache
+  host: devtool.localhost
+  access: local
+  ports:
+    server: 17730
+    loadBalancer: 17731
+    public: 17731
+  shell: /bin/sh
+  notifications: true
+  sidebar:
+    environment: true
+    configs: true
+    login: true
+    sort: manual
+    order: [ apps, tools ]
+
+  # Coding agents started from pull requests and issues.
+  agents:
+    claude: { name: Claude Code, icon: simple-icons:claude, args: [ claude, "%{ADT:PROMPT}" ] }
+    codex:
+      name: Codex
+      icon: simple-icons:openai
+      args: [ codex, "%{ADT:PROMPT}" ]
+      unless: [ sh, -c, "! command -v codex" ]
+    claude-desktop:
+      name: Claude Desktop
+      icon: simple-icons:claude
+      url: "claude://code/new?folder=%{ADT:CWD}&q=%{ADT:PROMPT}"
+    echo:
+      name: Echo (prints the prompt)
+      icon: lucide:bot
+      args: [ sh, -c, 'printf "%s\n\nSigned in as %s\n" "$0" "${DEMO_USER:-}"; printf "Continue? "; read -r answer; echo "answered ${answer:-}"', "%{ADT:PROMPT}" ]
+      env: { DEMO_USER: "{{ auth://email }}" }
+      answers: [ { match: Continue, value: "yes" } ]
+      opAccount: example.dev
+  agentPrompts:
+    pullRequests: { review: "Review %{ADT:PR_URL} (%{ADT:PR_BRANCH} into %{ADT:PR_BASE}) without checking it out." }
+    issues:
+      analyze: "Analyze %{ADT:ISSUE_URL} and list the files involved, changing none."
+      fix: "Fix %{ADT:ISSUE_URL} on a branch named issue-%{ADT:ISSUE_NUMBER}, then run the tests."
+
+  # What agents connected to the MCP server may do.
+  mcp:
+    enabled: true
+    notifications: true
+    timeout: 120
+    ownTerminals: allow
+    skills: true
+    default: { read: allow, run: ask, input: ask, control: ask, write: ask }
+    commands: { run: allow }
+    scripts: ask
+    files: { read: allow, write: ask }
+    terminals: { read: allow, input: ask }
+    certificates: { run: ask }
+    devtool: { read: allow, control: ask }
+    integrations: allow
+    clients: { level: ask, allow: [ claude-code ], deny: [ untrusted-agent ] }
+    shell: { level: ask, allow: [ git status, npm test ], deny: [ "rm *" ] }
+
+# The identity provider of the demo, a test server accepting any user name (see tools/stack/issuer.json).
+auth:
+  type: openid
+  name: Demo issuer
+  issuer: https://localhost:17780/devtool
+  clientId: devtool
+  callbackPort: 17732
+  scopes: [ openid, offline_access, groups, profile, email ]
+
+# Pages shown under Environment and Configs in the sidebar.
+integrations:
+  s3-console: { name: S3 console, icon: lucide:database, url: "https://s3.localhost:17731" }
+  issuer: { name: Issuer, icon: lucide:key-round, url: "https://localhost:17780/devtool/.well-known/openid-configuration", embed: false }
+
+# HTTPS of the load balancer: localhost is renewed by a script, demo.test by lego from the local ACME authority.
+loadBalancers:
+  localhost:
+    crt: ../data/certs/localhost.crt
+    key: ../data/certs/localhost.key
+    warn: 30
+    mcp: { run: ask }
+    acme:
+      trigger: button
+      command: [ sh, ../../tools/stack/certificate.sh, "%{ADT:CRT}", "%{ADT:KEY}" ]
+  demo.test:
+    crt: ../data/certs/demo.test.crt
+    key: ../data/certs/demo.test.key
+    warn: 10
+    acme:
+      trigger: both
+      before: 30
+      opAccount: example.dev
+      unless: [ sh, -c, 'test -n "${DEMO_SKIP_ACME:-}"' ]
+      answers: [ { match: "accept the terms", value: "y" } ]
+      env:
+        LEGO_CA_CERTIFICATES: ${ADT_CONFIG_FOLDER}/../data/certs/pebble-ca.pem
+        EXEC_PATH: ${ADT_CONFIG_FOLDER}/../tools/stack/acme-challenge.sh
+        EXEC_SEQUENCE_INTERVAL: "1"
+      lego:
+        server: https://localhost:17400/dir
+        email: demo@example.dev
+        profile: default
+        domains: [ demo.test, web.demo.test, api.demo.test ]
+        dns: exec
+        dns.resolvers: 127.0.0.1:17453
+        dns.propagation.disable-ans: true
+
+# Names of the demo answered by the devtool, on a port that needs no administrator rights.
+dns:
+  enabled: true
+  port: 17753
+  access: local
+  upstream: 1.1.1.1
+  records:
+    demo: { names: [ demo.test, "*.demo.test" ], address: 127.0.0.1 }
+    lan: { names: [ lan.demo.test ], address: auto }
+
+# The environment: what the team shares, on five kinds of backends.
+environment:
+  folder: ../data/environment
+  sections:
+    by: type
+    names: { file: Configuration files, database: Databases, bucket: Buckets, redis: Redis }
+  mcp: { read: keys, run: ask, write: ask }
+  encryption:
+    - { paths: [ "secrets/**" ], prompt: true }
+    - { paths: [ "catalog/**" ], key: "{{ file://${ADT_CONFIG_FOLDER}/../data/keys/environment.key }}" }
+    - { paths: [ "uploads/s3.gz" ], password: "{{ $(printf demo-uploads-password) }}" }
+  s3: { endpoint: "http://localhost:17900", accessKeyId: demo-access, secretAccessKey: demo-secret, region: us-east-1 }
+  backends:
+    team:
+      type: cdn
+      url: http://localhost:17710
+      default: true
+      groups: { pull: [ developers, leads ], push: [ leads ] }
+    bucket:
+      type: s3
+      bucket: environment
+      prefix: team
+      endpoint: http://localhost:17900
+      region: us-east-1
+      accessKeyId: demo-access
+      secretAccessKey: "{{ $(printf demo-secret) }}"
+      pathStyle: true
+    nas:
+      type: sftp
+      host: localhost
+      port: 17222
+      username: demo
+      password: "{{ $(printf demo) }}"
+      path: environment
+    vault:
+      type: sftp
+      host: 127.0.0.1
+      port: 17222
+      username: demo
+      privateKey: ${ADT_CONFIG_FOLDER}/../data/keys/sftp
+      passphrase: "{{ $(printf demo) }}"
+      path: keyed
+      encryption: { password: "{{ $(printf demo-vault-password) }}" }
+    history:
+      type: git
+      url: ../data/remote/environment.git
+      branch: main
+      path: environment
+    shelf:
+      type: scripts
+      cwd: ../tools/stack
+      list: [ node, shelf.mjs, list ]
+      download: [ node, shelf.mjs, download, "%{ADT:PATH}", "%{ADT:FILE}" ]
+      upload: [ node, shelf.mjs, upload, "%{ADT:PATH}", "%{ADT:FILE}" ]
+      remove: [ node, shelf.mjs, remove, "%{ADT:PATH}" ]
+      env: { ROOT: "${ADT_CONFIG_FOLDER}/../data/remote/shelf" }
+      encryption: { key: "{{ file://${ADT_CONFIG_FOLDER}/../data/keys/environment.key }}" }
+    archive:
+      type: scripts
+      cwd: ../tools/stack
+      list: [ node, shelf.mjs, list ]
+      download: [ node, shelf.mjs, download, "%{ADT:PATH}", "%{ADT:FILE}" ]
+      env: { ROOT: "${ADT_CONFIG_FOLDER}/../data/remote/archive", SIZES: "false", RATE: "4194304" }
+      groups: { push: false }
+  files:
+    - { path: api/config.yml, ignore: [ stats.lastStart ], pull: { startup: true } }
+    - path: api/.env
+      backend: shelf
+      ignore: [ LAST_RUN ]
+      encryption: { password: "{{ $(printf demo-env-password) }}" }
+      mcp: { read: keys, write: deny }
+    - { path: api/app.toml, backend: nas, ignore: [ "**.updatedAt" ] }
+    - { path: web/settings.json, backend: bucket, ignore: [ window.* ], groups: { pull: [ developers ], push: [ leads ] } }
+    - { path: web/flags.xml, backend: history, ignore: [ settings.server.@port ] }
+    - { path: secrets/payments.yml, backend: vault, local: false, encryption: { prompt: true } }
+    - { path: secrets/webhooks.yml, backend: vault }
+    - { path: handbook/welcome.md, display: false }
+    - { path: notes/personal.md, sync: false }
+    - { path: samples/large.bin, backend: archive, display: false, pull: { cron: "0 9 * * 1-5" } }
+  databases:
+    - { path: shop/db.gz, engine: postgres, container: devtool-example-postgres, pull: { cron: "0 8 * * 1-5" } }
+    - { path: shop/db.dump, engine: postgres, container: devtool-example-postgres, database: shop, format: native, backend: bucket, groups: { push: [ leads ] } }
+    - { path: blog/db.gz, engine: mariadb, container: devtool-example-mariadb, backend: nas, mcp: { run: deny } }
+    - { path: blog/db.sql.gz, engine: mariadb, container: devtool-example-mariadb, format: native, backend: history }
+    - { path: catalog/db.gz, engine: mongodb, container: devtool-example-mongo, database: catalog, backend: shelf }
+    - path: orders/db.archive.gz
+      engine: mongodb
+      container: devtool-example-mongo
+      database: orders
+      format: native
+      encryption: { key: "{{ file://${ADT_CONFIG_FOLDER}/../data/keys/environment.key }}" }
+  buckets:
+    - { path: uploads/s3.gz, bucket: uploads, pull: { startup: false } }
+    - { path: uploads/uploads.tar.gz, bucket: uploads, format: native, backend: bucket, encryption: { password: "{{ $(printf demo-bucket-password) }}" }, groups: { pull: [ developers ] }, mcp: { read: allow } }
+  redis:
+    - { path: cache/redis.gz, url: "redis://localhost:17379/0", backend: nas, encryption: { password: "{{ $(printf demo-redis-password) }}" }, pull: { cron: "0 7 * * 1" }, groups: { pull: [ developers ] }, mcp: { run: ask } }
