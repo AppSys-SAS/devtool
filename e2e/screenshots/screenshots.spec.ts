@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -26,11 +28,15 @@ interface Overflow {
 
 const root = path.resolve(import.meta.dirname, '..', '..')
 const folder = process.env.SCREENSHOTS_FOLDER ?? path.join(root, 'docs', 'public', 'screenshots')
-const PRIVATE_TEXTS = [
-  os.homedir(),
-  `${path.dirname(os.homedir())}/`,
-  ...os.userInfo().username.split(/[^\p{L}\p{N}]+/u).filter(part => part.length >= 3)
-].map(text => text.toLowerCase())
+const HOME_TEXTS = [os.homedir(), `${path.dirname(os.homedir())}/`].map(text => text.toLowerCase())
+const DEMO_TEXT = execFileSync('git', ['ls-files', '-z', 'docs/examples/demo'], { cwd: root, encoding: 'utf-8' })
+  .split('\0')
+  .filter(file => file !== '')
+  .map(file => readFileSync(path.join(root, file), 'utf-8'))
+  .join('\n')
+  .toLowerCase()
+const NAME_PARTS = os.userInfo().username.toLowerCase().split(/[^\p{L}\p{N}]+/u)
+  .filter(part => part.length >= 3 && !holdsWord(DEMO_TEXT, part))
 const SCHEMES = ['light', 'dark'] as const
 const staging = path.join(root, 'test-results', 'screenshots', 'images')
 const report = path.join(root, 'test-results', 'screenshots', 'overflows.json')
@@ -66,13 +72,24 @@ async function textsOf (page: Page): Promise<string> {
 }
 
 /**
- * Fails when the page shows the home folder or the name of the user running the capture.
+ * Tells whether a text holds a word, as a whole word.
+ * @param text - The text, in lower case.
+ * @param word - The word, letters and digits only, in lower case.
+ * @returns Whether the text holds the word.
+ */
+function holdsWord (text: string, word: string): boolean {
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}])${word}(?:$|[^\\p{L}\\p{N}])`, 'u').test(text)
+}
+
+/**
+ * Fails when the page shows the home folder or a part of the name of the user running the capture
+ * that the example itself never uses.
  * @param page - The page.
  * @param name - Name of the screenshot, for the message.
  */
 async function assertNothingPersonal (page: Page, name: string): Promise<void> {
   const texts = (await textsOf(page)).toLowerCase()
-  const found = PRIVATE_TEXTS.filter(text => texts.includes(text))
+  const found = [...HOME_TEXTS.filter(text => texts.includes(text)), ...NAME_PARTS.filter(part => holdsWord(texts, part))]
   expect(found, `${name} shows personal data of this machine`).toEqual([])
 }
 
