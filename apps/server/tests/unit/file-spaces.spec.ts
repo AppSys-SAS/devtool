@@ -267,6 +267,32 @@ describe('the files the configuration of the devtool includes', () => {
     expect(sent).toHaveBeenCalledWith('mcpMessage', expect.objectContaining({ message: 'Configuration not applied: port taken' }), null)
   })
 
+  it('makes a change waiting for its turn through the space as it stands then, under the filter a reload gave it', async () => {
+    const tightened = { main: { slug: 'main', directories: { app: { slug: 'app', files: { repo: { slug: 'repo', name: 'Repo', type: 'files', path: repo, showHidden: true, include: ['docs/**'], exclude: [], mcp: allowed } } } } } } as unknown as Record<string, ProjectDefinition>
+    let release!: () => void
+    const gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const reload = (server as unknown as { serializeFileChange: (change: () => Promise<void>) => Promise<void> }).serializeFileChange(async () => {
+      await gate
+      fileSpaces.configure({}, { paths: [shared, local], included: (await loadMergedConfig([shared, local])).includedPaths }, tightened, async () => undefined)
+    })
+
+    const save = saveAsPerson('main/app/repo', 'notes.md', 'saved under the old filter\n')
+    const byPerson = server.changeFiles('main/app/repo', async (space: FileSpace) => space.create('made.md', 'file'))
+    const byAgent = server.changeAsAgent('main/app/repo', { action: 'write', path: 'written.md', content: 'x\n', baseUpdatedAt: null }).then(() => null, (error: unknown) => error)
+    release()
+    await reload
+
+    await save.catch(() => undefined)
+    expect(await byPerson).toMatch(/is outside the include\/exclude of main\/app\/repo/)
+    expect(await byAgent).toEqual(new Error('written.md is outside the include/exclude of main/app/repo'))
+    expect(await fs.readFile(path.join(repo, 'notes.md'), 'utf-8')).toBe('notes\n')
+    for (const name of ['made.md', 'written.md']) {
+      await expect(fs.stat(path.join(repo, name))).rejects.toThrow()
+    }
+  })
+
   it('reads the configuration in turn with the changes of agents, never in the middle of one', async () => {
     const evil = path.join(repo, 'cfg', 'evil.yml')
     const exists = async (): Promise<boolean> => fs.stat(evil).then(() => true, () => false)
