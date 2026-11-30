@@ -4,6 +4,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { BackendContext, EnvironmentBackend } from '../../src/backends/backend.js'
+import { IgnoredKeys } from '../../src/config-merge.js'
 import { Environment, type EnvironmentItem, TransferCancelledError } from '../../src/environment.js'
 
 const ITEM_PATH = 'devtool/config.yml'
@@ -69,6 +70,19 @@ describe('the placement of a local copy', () => {
     await expect(environment.pull({ item, tables: null, keys, signal: cancel.signal })).rejects.toBeInstanceOf(TransferCancelledError)
     expect(await fs.readFile(path.join(folder, 'env', ITEM_PATH), 'utf-8')).toBe('old: 1\n')
     expect(await fs.readdir(path.join(folder, 'env', 'devtool'))).toEqual(['config.yml'])
+  })
+
+  it('merges a file pulled key by key with its local copy as it is once placed, keeping an ignored value written meanwhile', async () => {
+    const ignoring: EnvironmentItem = { ...item, ignore: new IgnoredKeys(['token']) }
+    const localPath = path.join(folder, 'env', ITEM_PATH)
+    await fs.writeFile(localPath, 'old: 1\ntoken: before\n')
+    const environment = environmentPlacing(async place => {
+      await fs.writeFile(localPath, 'old: 1\ntoken: refreshed\n')
+      return place()
+    }, ignoring)
+
+    expect(await environment.pull({ item: ignoring, tables: null })).toMatchObject({ done: true })
+    expect(await fs.readFile(localPath, 'utf-8')).toBe('token: refreshed\nnew: 2\n')
   })
 
   it('removes the folders the first pull of an item created when it is cancelled while waiting for its placement', async () => {

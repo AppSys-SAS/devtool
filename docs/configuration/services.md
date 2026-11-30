@@ -110,6 +110,11 @@ projects:
   reads no value block: it sends the values written as they are and leaves out those holding a block.
 - The browser itself receives nothing: these headers and cookies only travel from the load balancer to
   the target.
+- They never travel unencrypted to another machine: a service whose `target` lists an `http://` URL or a
+  `<host>:<port>` on a host other than `localhost`, an IPv4 loopback address (`127.0.0.0/8`) or `[::1]`
+  sends none of them, with a warning. Any other host is taken as another machine, even one that
+  leads back to this one (`localhost.`, `api.localhost`, `[::ffff:127.0.0.1]`). Reach such a target in
+  `https://`. A port alone, as in `target: 9000`, is on this machine and keeps them.
 
 Some headers cannot be set, as the load balancer writes them: `Host`, `Connection`, `Keep-Alive`,
 `Proxy-*`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` and `Content-Length`. `Cookie` is written with
@@ -220,3 +225,5 @@ These leave out one header or cookie, the service being kept. None of them quote
 
 - `opAccount: is not a string`: every header and cookie of the service is left out, so that no `op://` block is
   read from another account than the one meant.
+- `its headers and cookies are left out: <host> is reached in plain HTTP on another machine, use an https://
+  target`: every header and cookie of the service is left out, the service being kept.
