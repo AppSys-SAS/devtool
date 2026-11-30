@@ -1,3 +1,4 @@
+import { existsSync, readdirSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -20,11 +21,23 @@ afterEach(async () => {
 
 /**
  * Makes the file system answer like a case-insensitive folder whose real path keeps the case asked, as a casefold
- * folder on Linux does, for the paths under the root, whose names are all in lower case: another case reaches the
- * same file, its real path keeps the case asked, and only the listing of a folder gives the stored names.
+ * folder on Linux does, for the paths under the root: a name folding like a stored one under the full case mappings
+ * of Unicode (`STRASSE` for `straße`) reaches it, its real path keeps the case asked, and only the listing of a
+ * folder gives the stored names.
  */
 function foldCase (): void {
-  const fold = (target: string): string => (target.startsWith(`${root}${path.sep}`) ? `${root}${target.slice(root.length).toLowerCase()}` : target)
+  const folded = (name: string): string => name.toUpperCase().toLowerCase()
+  const fold = (target: string): string => {
+    if (!target.startsWith(`${root}${path.sep}`)) {
+      return target
+    }
+    let current = root
+    for (const name of target.slice(root.length + 1).split(path.sep)) {
+      const stored = existsSync(current) ? readdirSync(current).find(entry => folded(entry) === folded(name)) : undefined
+      current = path.join(current, stored ?? name)
+    }
+    return current
+  }
   const lstat = fs.lstat.bind(fs)
   vi.spyOn(fs, 'lstat').mockImplementation((async (target: string) => lstat(fold(target))) as typeof fs.lstat)
   vi.spyOn(fs, 'realpath').mockImplementation((async (target: string) => {
@@ -55,6 +68,13 @@ describe('resolveShownPath', () => {
 
     expect(await resolveShownPath(root, 'apps/web/Z.md', filter)).toEqual({ path: 'apps/web/z.md', refused: null })
     expect(await resolveShownPath(root, 'apps/web/A.md', filter)).toEqual({ path: 'apps/web/a.md', refused: null })
+  })
+
+  it('keeps a name reached through the full case mappings of Unicode', async () => {
+    await fs.writeFile(path.join(root, 'apps', 'web', 'straße.md'), 'street\n')
+    foldCase()
+
+    expect(await resolveShownPath(root, 'apps/web/STRASSE.md', filter)).toEqual({ path: 'apps/web/straße.md', refused: null })
   })
 
   it('refuses a path through a hidden file as hidden, and one through a shown file only for what it is', async () => {
