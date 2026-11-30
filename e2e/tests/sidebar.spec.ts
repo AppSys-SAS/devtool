@@ -1,4 +1,8 @@
+import { readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { expect, test } from '@playwright/test'
+
+const configPath = path.join(process.env.E2E_FOLDER ?? '', 'devtool', 'config.yml')
 
 test.describe('sidebar', () => {
   test('lists the sections and their projects, leaving out the invalid ones', async ({ page }) => {
@@ -19,6 +23,48 @@ test.describe('sidebar', () => {
     await expect(sidebar.getByText('Billing console')).toHaveCount(0)
     for (const name of ['Status board', 'Team wiki', 'Billing console']) {
       await expect(main.getByRole('link', { name: new RegExp(`^${name}`) })).toBeVisible()
+    }
+  })
+
+  for (const { label, width } of [{ label: 'a wide window', width: 1280 }, { label: 'a phone', width: 320 }]) {
+    test(`puts the integration icons under the links, on rows wrapping inside the sidebar, in ${label}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto('/')
+      if (width < 1024) {
+        await page.getByRole('button', { name: 'Show the left sidebar' }).click()
+      }
+      const sidebar = page.getByRole('complementary').first()
+      const names = ['Status board', 'Logs', 'Metrics', 'Traces', 'Alerts', 'Queues', 'Mail', 'Storage', 'Deploys', 'Builds', 'Backups', 'Tickets']
+      await expect(sidebar.getByRole('button', { name: 'Tickets', exact: true })).toBeVisible()
+
+      const bounds = (await sidebar.boundingBox())!
+      const links = (await sidebar.getByRole('link', { name: 'Configs' }).boundingBox())!
+      const icons = await Promise.all(names.map(async name => (await sidebar.getByRole('button', { name, exact: true }).boundingBox())!))
+      for (const icon of icons) {
+        expect(icon.x).toBeGreaterThanOrEqual(bounds.x)
+        expect(icon.x + icon.width).toBeLessThanOrEqual(bounds.x + bounds.width)
+        expect(icon.y).toBeGreaterThanOrEqual(links.y + links.height)
+      }
+      expect(new Set(icons.map(icon => Math.round(icon.y))).size).toBeGreaterThanOrEqual(2)
+    })
+  }
+
+  test('shows the integration icons alone when the links are hidden', async ({ page }) => {
+    const original = await readFile(configPath, 'utf8')
+    await page.goto('/')
+    const sidebar = page.getByRole('complementary').first()
+    try {
+      await writeFile(configPath, original.replace('environment: true\n    configs: true\n', 'environment: false\n    configs: false\n'))
+      await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
+
+      await expect(sidebar.getByRole('link', { name: 'Configs' })).toHaveCount(0)
+      await expect(sidebar.getByRole('link', { name: 'Environment' })).toHaveCount(0)
+      await expect(sidebar.getByRole('button', { name: 'Status board', exact: true })).toBeVisible()
+      await expect(sidebar.getByRole('button', { name: 'Tickets', exact: true })).toBeVisible()
+    } finally {
+      await writeFile(configPath, original)
+      await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
+      await expect(sidebar.getByRole('link', { name: 'Configs' })).toBeVisible()
     }
   })
 

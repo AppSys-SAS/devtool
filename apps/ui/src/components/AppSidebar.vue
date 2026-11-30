@@ -368,7 +368,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
 
         <div class="space-y-1">
           <div
-            v-if="sidebarSettings.environment || sidebarSettings.configs || rootIcons.length"
+            v-if="sidebarSettings.environment || sidebarSettings.configs"
             class="flex items-center gap-1 rounded-md p-1"
           >
             <Button
@@ -395,6 +395,12 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                 Configs
               </RouterLink>
             </Button>
+          </div>
+
+          <div
+            v-if="rootIcons.length"
+            class="flex flex-wrap items-center gap-1 px-3 py-1"
+          >
             <ShortcutLine
               v-for="shortcut in rootIcons"
               :key="shortcut.key"

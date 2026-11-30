@@ -35,7 +35,8 @@ An integration lives in one of three places, and that decides where it shows:
 | `projects.<slug>.integrations` | the side panel of the project, and its row with `icons` and `lines` |
 
 A root integration shows in the sidebar only when [`adt.sidebar`](/configuration/devtool#the-sidebar) lists
-it: `icons` puts it next to the Environment and Configs links, `lines` as a row under them. The Server page
+it: `icons` puts it as an icon on the rows under the Environment and Configs links, `lines` as a row under
+those icons. The Server page
 lists every root integration, listed or not.
 
 Pull requests and issues need a folder to work in, so they are refused at the root: declare them on a
