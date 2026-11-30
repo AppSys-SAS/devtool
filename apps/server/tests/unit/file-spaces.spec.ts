@@ -267,8 +267,10 @@ describe('the files the configuration of the devtool includes', () => {
     expect(sent).toHaveBeenCalledWith('mcpMessage', expect.objectContaining({ message: 'Configuration not applied: port taken' }), null)
   })
 
-  it('makes a change waiting for its turn through the space as it stands then, under the filter a reload gave it', async () => {
+  it('makes a change waiting for its turn under the filter a reload gave its space, an agent change only for the space it was allowed for', async () => {
     const tightened = { main: { slug: 'main', directories: { app: { slug: 'app', files: { repo: { slug: 'repo', name: 'Repo', type: 'files', path: repo, showHidden: true, include: ['docs/**'], exclude: [], mcp: allowed } } } } } } as unknown as Record<string, ProjectDefinition>
+    const opened = await fileSpaces.get('main/app/repo')!.read('notes.md')
+    const allowedSpace = fileSpaces.getForAgents('main/app/repo')!
     let release!: () => void
     const gate = new Promise<void>(resolve => {
       release = resolve
@@ -278,17 +280,18 @@ describe('the files the configuration of the devtool includes', () => {
       fileSpaces.configure({}, { paths: [shared, local], included: (await loadMergedConfig([shared, local])).includedPaths }, tightened, async () => undefined)
     })
 
-    const save = saveAsPerson('main/app/repo', 'notes.md', 'saved under the old filter\n')
+    const save = (server as unknown as { writeFile: (...args: unknown[]) => Promise<void> }).writeFile('main/app/repo', 'notes.md', 'saved under the old filter\n', opened.updatedAt, null).then(() => null, (error: unknown) => error)
     const byPerson = server.changeFiles('main/app/repo', async (space: FileSpace) => space.create('made.md', 'file'))
-    const byAgent = server.changeAsAgent('main/app/repo', { action: 'write', path: 'written.md', content: 'x\n', baseUpdatedAt: null }).then(() => null, (error: unknown) => error)
+    const byAgent = server.changeAsAgent('main/app/repo', { action: 'write', path: 'docs/written.md', content: 'x\n', baseUpdatedAt: null }, allowedSpace).then(() => null, (error: unknown) => error)
     release()
     await reload
 
-    await save.catch(() => undefined)
-    expect(await byPerson).toMatch(/is outside the include\/exclude of main\/app\/repo/)
-    expect(await byAgent).toEqual(new Error('written.md is outside the include/exclude of main/app/repo'))
+    expect(await save).toBeNull()
+    expect(vi.mocked(server.http.sendToWsConnections)).toHaveBeenCalledWith('file', expect.objectContaining({ saved: false, error: 'notes.md is outside the include/exclude of main/app/repo' }), null)
     expect(await fs.readFile(path.join(repo, 'notes.md'), 'utf-8')).toBe('notes\n')
-    for (const name of ['made.md', 'written.md']) {
+    expect(await byPerson).toMatch(/is outside the include\/exclude of main\/app\/repo/)
+    expect(await byAgent).toEqual(new Error('main/app/repo changed with the configuration since this change was allowed, ask for it again'))
+    for (const name of ['made.md', 'docs/written.md']) {
       await expect(fs.stat(path.join(repo, name))).rejects.toThrow()
     }
   })
@@ -309,7 +312,7 @@ describe('the files the configuration of the devtool includes', () => {
       return snapshot()
     })
 
-    expect(await server.changeAsAgent('main/app/repo', { action: 'write', path: 'cfg/evil.yml', content: escalation, baseUpdatedAt: null })).toEqual({ refused: true, reason: 'config' })
+    expect(await server.changeAsAgent('main/app/repo', { action: 'write', path: 'cfg/evil.yml', content: escalation, baseUpdatedAt: null }, fileSpaces.getForAgents('main/app/repo')!)).toEqual({ refused: true, reason: 'config' })
     expect(reloads).toHaveLength(1)
     await Promise.all(reloads)
     expect(await exists()).toBe(false)
@@ -389,7 +392,7 @@ describe('the files the configuration of the devtool includes', () => {
     const opened = await space.read('notes.md')
 
     await Promise.all([
-      server.changeAsAgent('main/app/repo', { action: 'write', path: 'deep/a.ts', content: 'a\n', baseUpdatedAt: null }),
+      server.changeAsAgent('main/app/repo', { action: 'write', path: 'deep/a.ts', content: 'a\n', baseUpdatedAt: null }, fileSpaces.getForAgents('main/app/repo')!),
       (server as unknown as { writeFile: (...args: unknown[]) => Promise<void> }).writeFile('main/app/repo', 'notes.md', 'person\n', opened.updatedAt, null)
     ])
 
@@ -407,7 +410,7 @@ describe('the files the configuration of the devtool includes', () => {
       return snapshot()
     })
 
-    await expect(server.changeAsAgent('main/app/repo', { action: 'write', path: 'cfg/evil.yml', content: escalation, baseUpdatedAt: null })).rejects.toThrow('the change could not be undone')
+    await expect(server.changeAsAgent('main/app/repo', { action: 'write', path: 'cfg/evil.yml', content: escalation, baseUpdatedAt: null }, fileSpaces.getForAgents('main/app/repo')!)).rejects.toThrow('the change could not be undone')
     expect(configure.warnings).toEqual([`files: a change of an agent could not be undone: ${path.join(repo, 'cfg', 'evil.yml')}: changed since, left as it is.`])
     expect(JSON.stringify(configure.warnings)).not.toMatch(/someone-else|default: allow/)
     expect(vi.mocked(server.http.sendToWsConnections)).toHaveBeenCalledWith('config', expect.anything(), null)
@@ -439,7 +442,7 @@ describe('the files the configuration of the devtool includes', () => {
     const setSidebarOrder = (server as unknown as { setSidebarOrder: (changes: unknown[]) => Promise<void> }).setSidebarOrder.bind(server)
 
     const [outcome] = await Promise.all([
-      server.changeAsAgent('main/app/repo', { action: 'write', path: 'notes.md', content: 'agent notes\n', baseUpdatedAt: (await fileSpaces.get('main/app/repo')!.read('notes.md')).updatedAt }),
+      server.changeAsAgent('main/app/repo', { action: 'write', path: 'notes.md', content: 'agent notes\n', baseUpdatedAt: (await fileSpaces.get('main/app/repo')!.read('notes.md')).updatedAt }, fileSpaces.getForAgents('main/app/repo')!),
       new Promise(resolve => {
         setTimeout(resolve, 10)
       }).then(async () => setSidebarOrder([{ section: null, sort: 'name', order: null, file: 'local' }]))

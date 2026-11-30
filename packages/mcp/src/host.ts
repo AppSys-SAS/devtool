@@ -158,10 +158,11 @@ export interface McpHost {
    * devtool is read from.
    * @param spaceId The identifier of the space.
    * @param change The change.
+   * @param allowed The space as it stood when the change was allowed, the change failing once a reload replaced it.
    * @returns The file written for a write, or the refusal: undone for changing the configuration (`config`), or not
    * made while the configuration cannot be read (`unreadable`).
    */
-  changeAsAgent(spaceId: string, change: McpFileChange): Promise<{ refused: false, file: FilePayload | null } | { refused: true, reason: 'config' | 'unreadable' }>
+  changeAsAgent(spaceId: string, change: McpFileChange, allowed: McpFileSpace): Promise<{ refused: false, file: FilePayload | null } | { refused: true, reason: 'config' | 'unreadable' }>
   afterFileWrite(spaceId: string, filePath: string): Promise<void>
   reconfigure(): Promise<void>
   notifyUser(message: McpMessagePayload): Promise<void>

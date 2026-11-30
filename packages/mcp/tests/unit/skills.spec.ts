@@ -49,7 +49,7 @@ afterEach(async () => {
 })
 
 describe('DevtoolMcp.configure', () => {
-  it('serves the skills under the new filter before waiting for anything', async () => {
+  it('serves the files of the skills under the new filter before waiting for anything', async () => {
     const files = { slug: 'skills', path: path.join(root, 'team'), showHidden: false, include: ['review/**'], exclude: [], mcpSkills: ['*'] }
     const host = {
       config: { adt: { mcp: { enabled: true, skills: false }, cacheDir: root, ports: { server: 1 } }, projects: { main: { slug: 'main', directories: { app: { slug: 'app', files: { skills: files } } } } } },
@@ -64,9 +64,13 @@ describe('DevtoolMcp.configure', () => {
     }))
     const skills = (mcp as unknown as { _skills: { _folders: SkillFolder[], configure: (folders: SkillFolder[]) => Promise<void> } })._skills
 
+    const served = joinedSkillFiles(() => skills._folders)
+
     const configured = mcp.configure()
     try {
-      expect(skills._folders.map(folder => [folder.prefix, folder.filter?.filtered])).toEqual([['files/main/app/skills', true]])
+      expect(Buffer.from(await served.read('files/main/app/skills/review/references/checklist.md')).toString()).toBe('- tests\n')
+      await expect(served.read('files/main/app/skills/private-notes/SKILL.md')).rejects.toThrow('is not a file of a served skill')
+      expect((await served.list('files/main/app/skills')).map(entry => entry.name)).toEqual(['review'])
     } finally {
       ready()
       await configured
@@ -133,6 +137,24 @@ describe('joinedSkillFiles', () => {
     for (const file of ['team/review/shown.md', 'team/linked/secret.md', 'team/linked/SKILL.md', 'team/review//secret.md', 'team/review/secret.md/SKILL.md', ...(caseInsensitive ? ['team/review/SECRET.md'] : [])]) {
       await expect(files.read(file)).rejects.toThrow('is not a file of a served skill')
     }
+  })
+
+  it('never serves .git, nor names starting with a dot unless hidden files are shown, from an unfiltered folder', async () => {
+    const team = path.join(root, 'team')
+    await writeSkill(team, 'review', { '.env': 'TOKEN=1\n', '.git/config': '[core]\n', 'notes.md': 'notes\n' })
+    await fs.symlink(path.join(team, 'review'), path.join(team, 'linked'))
+    const hidden = joinedSkillFiles(() => [{ prefix: 'team', folder: team, include: ['review', 'linked'], filter: new FileFilter({ include: null, exclude: [], showHidden: false }) }])
+    const shown = joinedSkillFiles(() => [{ prefix: 'team', folder: team, include: ['review', 'linked'], filter: new FileFilter({ include: null, exclude: [], showHidden: true }) }])
+
+    expect((await hidden.list('team/review')).map(entry => entry.name).sort()).toEqual(['SKILL.md', 'notes.md', 'references'])
+    expect((await hidden.list('team')).map(entry => entry.name).sort()).toEqual(['linked', 'review'])
+    expect(Buffer.from(await hidden.read('team/linked/notes.md')).toString()).toBe('notes\n')
+    for (const file of ['team/review/.env', 'team/review/.git/config', 'team/review/.GIT/config', 'team/linked/.env']) {
+      await expect(hidden.read(file)).rejects.toThrow(`${file} is not a file of a served skill`)
+    }
+    expect((await shown.list('team/review')).map(entry => entry.name).sort()).toEqual(['.env', 'SKILL.md', 'notes.md', 'references'])
+    expect(Buffer.from(await shown.read('team/review/.env')).toString()).toBe('TOKEN=1\n')
+    await expect(shown.read('team/review/.git/config')).rejects.toThrow('is not a file of a served skill')
   })
 
   it('follows the folders it is given at each reload', async () => {

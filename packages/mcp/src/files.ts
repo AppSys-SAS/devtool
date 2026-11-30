@@ -140,7 +140,7 @@ async function refuseDevtoolConfig (host: McpHost, space: AgentFileSpace, ...pat
 async function changeAsAgent (host: McpHost, space: AgentFileSpace, change: McpFileChange): Promise<FilePayload | null> {
   let outcome: Awaited<ReturnType<McpHost['changeAsAgent']>>
   try {
-    outcome = await host.changeAsAgent(space.id, change)
+    outcome = await host.changeAsAgent(space.id, change, space.space)
   } catch (error) {
     throw new McpToolError(error instanceof Error ? error.message : String(error))
   }
