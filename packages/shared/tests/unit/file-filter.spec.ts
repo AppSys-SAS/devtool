@@ -46,6 +46,17 @@ describe('resolveShownPath', () => {
     expect(await resolveShownPath(root, 'apps/WEB/new.txt', filter)).toEqual({ path: 'apps/web/new.txt', refused: null })
   })
 
+  it('keeps the entry asked for among names of one file, another case reaching only its own name', async () => {
+    await fs.writeFile(path.join(root, 'apps', 'web', 'z.md'), 'shared\n')
+    await fs.link(path.join(root, 'apps', 'web', 'z.md'), path.join(root, 'apps', 'web', 'a.md'))
+    foldCase()
+    const readdir = fs.readdir.bind(fs) as (target: string) => Promise<string[]>
+    vi.spyOn(fs, 'readdir').mockImplementation((async (target: string) => (await readdir(target)).sort()) as unknown as typeof fs.readdir)
+
+    expect(await resolveShownPath(root, 'apps/web/Z.md', filter)).toEqual({ path: 'apps/web/z.md', refused: null })
+    expect(await resolveShownPath(root, 'apps/web/A.md', filter)).toEqual({ path: 'apps/web/a.md', refused: null })
+  })
+
   it('refuses a path through a hidden file as hidden, and one through a shown file only for what it is', async () => {
     expect(await resolveShownPath(root, 'apps/web/.secret/x', filter)).toEqual({ path: null, refused: 'hidden' })
     expect(await resolveShownPath(root, 'apps/web/.env/x', filter)).toEqual({ path: 'apps/web/.env/x', refused: null })
