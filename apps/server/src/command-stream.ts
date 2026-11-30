@@ -35,6 +35,16 @@ const SCRUB_IDLE_MS = 50
 const ANSI_RESET = '\u001b[0m'
 const ANSI_INFO_PREFIX = '\u001b[38;5;195m\u001b[48;5;27m'
 
+/**
+ * Wraps a piece of output the devtool writes itself in the colors of its information, line by line, so that no line
+ * break carries its background color onto the line it opens.
+ * @param content The text.
+ * @returns The text in the colors of the information, its line breaks left uncolored.
+ */
+export function infoContent (content: string): string {
+  return content.split(/(\r?\n)/).map(part => (part === '' || /^\r?\n$/.test(part) ? part : `${ANSI_INFO_PREFIX}${part}${ANSI_RESET}`)).join('')
+}
+
 function randomSlug (): string {
   const now = Date.now()
   return `${Math.random().toString(36).slice(2)}${now.toString(36)}`
@@ -499,6 +509,18 @@ export class DevtoolCommandStream {
     if (!wsInstance) {
       this.events.emit('update')
     }
+  }
+
+  /**
+   * Forgets the output kept so far, for every interface and agent: the interfaces are told to clear their terminal,
+   * a reload no longer shows it, and the screen rendered for agents starts again from the output that follows.
+   */
+  async clearOutput (): Promise<void> {
+    this._outputStart += this.output.length
+    this.output = []
+    this._screen?.dispose()
+    this._screen = null
+    await this.sendToWsConnections('streamCleared', { slug: this.slug })
   }
 
   async sendOutput (output: StreamOutputLine | null = null, wsInstance: WebSocket | null = null): Promise<void> {
@@ -1065,7 +1087,7 @@ export class DevtoolCommandStream {
    */
   private async addOutput (type: StreamOutputLine['type'], content: string): Promise<void> {
     if (type === 'info') {
-      content = `${ANSI_INFO_PREFIX}${content}${ANSI_RESET}`
+      content = infoContent(content)
     }
 
     const output: StreamOutputLine = {

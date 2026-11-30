@@ -449,6 +449,11 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'streamClear') {
+      await this.commandStreams.find(item => item.slug === message.data.streamSlug)?.clearOutput()
+      return
+    }
+
     logger.warn('Server', 'WS', `Unknown message type ${type}`)
     ws.send(JSON.stringify({ type: 'error', data: { message: `Unknown WS action type: ${type}` } }))
   }

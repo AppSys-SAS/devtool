@@ -96,6 +96,11 @@ export interface CommandStreamInputPayload {
   data: string
 }
 
+/** A terminal whose output is cleared, for every interface and agent. */
+export interface CommandStreamClearPayload {
+  streamSlug: string
+}
+
 export interface CommandStreamResizePayload {
   streamSlug: string
   cols: number
@@ -217,6 +222,10 @@ export type ConnectionMessage
   | {
     type: 'streamResize'
     data: CommandStreamResizePayload
+  }
+  | {
+    type: 'streamClear'
+    data: CommandStreamClearPayload
   }
   | {
     type: 'portConflict'

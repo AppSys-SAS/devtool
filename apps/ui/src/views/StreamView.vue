@@ -79,6 +79,10 @@ const outputListener = (event: Event): void => {
   writeLine(event.detail as CommandStreamLine)
 }
 
+const clearListener = (): void => {
+  terminal?.clear()
+}
+
 function writeLine (line: CommandStreamLine): void {
   if (!terminal) {
     return
@@ -121,6 +125,7 @@ function syncOutputStore (): void {
 
   if (outputStore) {
     outputStore.removeEventListener('output', outputListener)
+    outputStore.removeEventListener('clear', clearListener)
   }
 
   outputStore = outputStoreRef.value
@@ -136,6 +141,7 @@ function syncOutputStore (): void {
 
   if (outputStore) {
     outputStore.addEventListener('output', outputListener)
+    outputStore.addEventListener('clear', clearListener)
   }
 }
 
@@ -199,9 +205,13 @@ function actionRestart (): void {
   wsStore.updateCommandStream(props.streamSlug, 'restart')
 }
 
+/**
+ * Clears the terminal here at once, and asks the server to forget its output so that no reload nor other
+ * interface shows it again.
+ */
 function actionClear (): void {
   configStore.getCommandStreamsOutput(props.streamSlug)?.clear()
-  terminal?.clear()
+  wsStore.streamClear(props.streamSlug)
 }
 
 function actionClose (): void {
@@ -268,6 +278,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (outputStore) {
     outputStore.removeEventListener('output', outputListener)
+    outputStore.removeEventListener('clear', clearListener)
   }
   resizeObserver?.disconnect()
   window.removeEventListener('resize', fitTerminal)

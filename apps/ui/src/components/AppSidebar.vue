@@ -369,14 +369,14 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
         <div class="space-y-1">
           <div
             v-if="sidebarSettings.environment || sidebarSettings.configs"
-            class="flex items-center gap-1 rounded-md p-1"
+            class="flex items-center justify-around rounded-md p-1"
           >
             <Button
               v-if="sidebarSettings.environment"
               as-child
               size="sm"
               variant="ghost"
-              class="h-8 flex-1 justify-start gap-2"
+              class="h-8 gap-2"
             >
               <RouterLink :to="{ name: 'environment' }">
                 <ArrowDownUp class="size-4" />
@@ -388,7 +388,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
               as-child
               size="sm"
               variant="ghost"
-              class="h-8 flex-1 justify-start gap-2"
+              class="h-8 gap-2"
             >
               <RouterLink :to="{ name: 'configs' }">
                 <FileCog class="size-4" />
@@ -399,7 +399,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
 
           <div
             v-if="rootIcons.length"
-            class="flex flex-wrap items-center gap-1 px-3 py-1"
+            class="grid grid-cols-[repeat(auto-fit,minmax(1.75rem,1fr))] justify-items-center gap-y-1 px-1 py-1"
           >
             <ShortcutLine
               v-for="shortcut in rootIcons"

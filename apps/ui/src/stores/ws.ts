@@ -98,6 +98,9 @@ class WsStore {
           case 'streamRemove':
             configStore.streamRemove(payload.data as never)
             break
+          case 'streamCleared':
+            configStore.getCommandStreamsOutput((payload.data as { slug: string }).slug)?.clear()
+            break
           case 'mcpState':
             mcpStore.load(payload.data as never)
             break
@@ -187,6 +190,14 @@ class WsStore {
 
   streamResize (streamSlug: string, cols: number, rows: number): void {
     this.send('streamResize', { streamSlug, cols, rows })
+  }
+
+  /**
+   * Asks the server to forget the output of a terminal, for every interface and agent.
+   * @param streamSlug The terminal.
+   */
+  streamClear (streamSlug: string): void {
+    this.send('streamClear', { streamSlug })
   }
 
   reconfigure (): void {
