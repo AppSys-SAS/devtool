@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { braceExpand, Minimatch, type MinimatchOptions } from 'minimatch'
+import { braceExpand, GLOBSTAR, Minimatch, type MinimatchOptions } from 'minimatch'
 
 /** The folder of a git repository, never shown. */
 export const GIT_FOLDER = '.git'
@@ -226,8 +226,9 @@ export class FileFilter {
   }
 
   /**
-   * Tells whether a folder can lead to a file an include pattern matches; unless names starting with a dot are
-   * shown, each such name of the folder must be matched by a part of the pattern other than `**`.
+   * Tells whether a folder can lead to a file an include pattern matches: the folder matches the start of the
+   * pattern and the pattern goes on after it, with more names or a `**`; unless names starting with a dot are shown,
+   * each such name of the folder must be matched by a part of the pattern other than `**`.
    *
    * @param pattern - The include pattern.
    * @param names - The names of the path of the folder.
@@ -235,7 +236,8 @@ export class FileFilter {
    */
   private leadsTo (pattern: IncludePattern, names: string[]): boolean {
     return pattern.matcher.set.some((parts, index) =>
-      pattern.matcher.matchOne(names, parts, true)
+      (parts.length > names.length || parts.includes(GLOBSTAR))
+      && pattern.matcher.matchOne(names, parts, true)
       && (this._showHidden || names.every(name => !name.startsWith('.') || (pattern.namingParts[index] ?? []).some(part => part.match(name))))
     )
   }
@@ -266,15 +268,40 @@ interface RealPath {
 }
 
 /**
+ * Gives the name an item of a folder is stored under, which a lookup by another case or Unicode form of the name
+ * may have reached.
+ *
+ * @param folder - The absolute path of the folder.
+ * @param name - The name the item was reached by.
+ * @param found - What the lookup by that name found.
+ * @returns The stored name, null when the folder cannot be listed or holds no such item.
+ */
+async function storedNameOf (folder: string, name: string, found: { ino: number, dev: number }): Promise<string | null> {
+  const names = await fs.readdir(folder).catch(() => null)
+  if (!names) {
+    return null
+  }
+  if (names.includes(name)) {
+    return name
+  }
+  for (const stored of names) {
+    const item = await fs.lstat(path.join(folder, stored)).catch(() => null)
+    if (item?.ino === found.ino && item.dev === found.dev) {
+      return stored
+    }
+  }
+  return null
+}
+
+/**
  * Gives a path of a folder as it lies on the disk, so that another case, Unicode form or spelling of an existing
- * file never escapes what is decided for its real path: the existing part of the path, up to a symbolic link, is
- * resolved by the system and made relative to the real path of the folder; the names that do not exist yet are
- * kept as given.
+ * file never escapes what is decided for its stored names: each existing name of the path, up to a symbolic link,
+ * is replaced by the name its folder stores it under; the names that do not exist yet are kept as given.
  *
  * @param root - The absolute path of the folder.
  * @param relativePath - The path, relative to the folder with `/` separators.
  * @returns The path as it lies on the disk, null when it is empty, absolute, holds an empty, `.` or `..` segment, a
- * backslash or a NUL, or leads outside the folder.
+ * backslash or a NUL, or when the stored name of an existing name cannot be found.
  */
 async function realPathOf (root: string, relativePath: string): Promise<RealPath | null> {
   const names = relativePath.split('/')
@@ -282,29 +309,25 @@ async function realPathOf (root: string, relativePath: string): Promise<RealPath
     return null
   }
 
-  let existing = 0
+  const stored: string[] = []
   let link = false
   let folder = true
   for (const item of names) {
-    const stat = await fs.lstat(path.join(root, ...names.slice(0, existing), item)).catch(() => null)
+    const parent = path.join(root, ...stored)
+    const stat = await fs.lstat(path.join(parent, item)).catch(() => null)
     link = stat?.isSymbolicLink() ?? false
     if (!stat || link) {
       break
     }
+    const name = await storedNameOf(parent, item, stat)
+    if (name === null) {
+      return null
+    }
+    stored.push(name)
     folder = stat.isDirectory()
-    existing += 1
   }
-  if (existing === 0) {
-    return { path: relativePath, link, through: null }
-  }
-
-  const reals = await Promise.all([fs.realpath(root), fs.realpath(path.join(root, ...names.slice(0, existing)))]).catch(() => null)
-  const real = reals && path.relative(reals[0], reals[1])
-  if (!real || real === '..' || real.startsWith(`..${path.sep}`) || path.isAbsolute(real)) {
-    return null
-  }
-  const existingPath = real.split(path.sep).join('/')
-  return { path: [existingPath, ...names.slice(existing)].join('/'), link, through: !folder && !link && existing < names.length ? existingPath : null }
+  const existingPath = stored.join('/')
+  return { path: [...stored, ...names.slice(stored.length)].join('/'), link, through: stored.length > 0 && !folder && !link && stored.length < names.length ? existingPath : null }
 }
 
 /** Why a path of a folder is refused: not a plain relative path of it, hidden by its filter, or through a symbolic link. */
