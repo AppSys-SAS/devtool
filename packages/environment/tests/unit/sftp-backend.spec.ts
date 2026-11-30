@@ -46,6 +46,21 @@ function attributesOf (stats: import('node:fs').Stats): Attributes {
 }
 
 /**
+ * Generates an ed25519 private key protected by a passphrase, generated again until it can be read back, since the
+ * generator of ssh2 sometimes writes a key that neither ssh2 nor ssh-keygen can read.
+ * @param passphrase - The passphrase.
+ * @returns The private key, in the OpenSSH format.
+ */
+function encryptedKey (passphrase: string): string {
+  for (;;) {
+    const { private: key } = utils.generateKeyPairSync('ed25519', { passphrase, cipher: 'aes256-cbc', rounds: 16 })
+    if (!(utils.parseKey(key, passphrase) instanceof Error)) {
+      return key
+    }
+  }
+}
+
+/**
  * Serves a temporary folder over SFTP, the paths of the client being the real paths of this machine.
  * @param channel - The SFTP channel of a session.
  */
@@ -469,7 +484,7 @@ describe('sftp backend', { timeout: 30_000 }, () => {
   })
 
   it('reads a passphrase that does not open its private key again, before reaching the server', async () => {
-    const { private: key } = ssh2.utils.generateKeyPairSync('ed25519', { passphrase: 'right', cipher: 'aes256-cbc', rounds: 16 })
+    const key = encryptedKey('right')
     const keyFile = path.join(local, 'id_ed25519')
     await fs.writeFile(keyFile, key)
     const shared: BackendSettings = { type: 'sftp', slug: 'nas', default: true, encryption: null, groups: { pull: null, push: null } }
@@ -483,7 +498,7 @@ describe('sftp backend', { timeout: 30_000 }, () => {
   })
 
   it('keeps a passphrase that opens its private key when the server refuses the key', async () => {
-    const { private: key } = ssh2.utils.generateKeyPairSync('ed25519', { passphrase: 'right', cipher: 'aes256-cbc', rounds: 16 })
+    const key = encryptedKey('right')
     const keyFile = path.join(local, 'id_ed25519')
     await fs.writeFile(keyFile, key)
     const shared: BackendSettings = { type: 'sftp', slug: 'nas', default: true, encryption: null, groups: { pull: null, push: null } }
