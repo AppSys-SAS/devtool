@@ -19,15 +19,18 @@ afterEach(async () => {
 })
 
 /**
- * Makes the file system answer like a case-insensitive one for the paths under the root, whose names are all in
- * lower case: another case reaches the same file, and its real path gives the case on the disk.
+ * Makes the file system answer like a case-insensitive folder whose real path keeps the case asked, as a casefold
+ * folder on Linux does, for the paths under the root, whose names are all in lower case: another case reaches the
+ * same file, its real path keeps the case asked, and only the listing of a folder gives the stored names.
  */
 function foldCase (): void {
   const fold = (target: string): string => (target.startsWith(`${root}${path.sep}`) ? `${root}${target.slice(root.length).toLowerCase()}` : target)
   const lstat = fs.lstat.bind(fs)
-  const realpath = fs.realpath.bind(fs)
   vi.spyOn(fs, 'lstat').mockImplementation((async (target: string) => lstat(fold(target))) as typeof fs.lstat)
-  vi.spyOn(fs, 'realpath').mockImplementation((async (target: string) => realpath(fold(target))) as typeof fs.realpath)
+  vi.spyOn(fs, 'realpath').mockImplementation((async (target: string) => {
+    await lstat(fold(target))
+    return target
+  }) as typeof fs.realpath)
 }
 
 describe('resolveShownPath', () => {
@@ -56,6 +59,15 @@ describe('resolveShownPath', () => {
 })
 
 describe('FileFilter', () => {
+  it('lets a folder lead to an included file only when the pattern goes on after it', () => {
+    const filter = new FileFilter({ include: ['apps/*/.env', 'docs/**/x.md'], exclude: [], showHidden: false })
+
+    expect(filter.showsFolder('apps/web')).toBe(true)
+    expect(filter.showsFile('apps/web/.env')).toBe(true)
+    expect(filter.showsFolder('apps/web/.env')).toBe(false)
+    expect(filter.showsFolder('docs/a/x.md')).toBe(true)
+  })
+
   it('always hides .git and the items moved aside, whatever the case of their names', () => {
     const filter = new FileFilter({ include: null, exclude: [], showHidden: true })
 
