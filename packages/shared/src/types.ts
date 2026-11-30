@@ -129,7 +129,7 @@ export interface SidebarSettings {
   order: string[]
   /** The sections in the order shown, by slug. */
   sections: string[]
-  /** The integrations of the configuration shown as icons next to the links of the sidebar. */
+  /** The integrations of the configuration shown as icons on rows under the links of the sidebar. */
   icons: DirectoryShortcut[]
   /** The integrations of the configuration shown as rows under the links of the sidebar. */
   lines: DirectoryShortcut[]

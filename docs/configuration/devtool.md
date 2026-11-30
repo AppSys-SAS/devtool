@@ -144,7 +144,8 @@ adt:
 - `environment` and `configs` add links to the Environment and Configs pages. The pages stay reachable
   by their address either way.
 - `icons` and `lines` show [root integrations](/configuration/integrations#where-you-declare-them):
-  `icons` next to the Environment and Configs links, `lines` as rows under them, in the order given. A
+  `icons` on a row of their own under the Environment and Configs links, going on to further rows when
+  they do not fit, then `lines` as rows under them, in the order given. A
   root integration listed in neither stays out of the sidebar; the Server page lists them all.
 - `login` shows whether you are signed in with the [identity provider](/configuration/auth).
 - `sort` orders the sections: `config` (the order of your files), `name`, or `manual`. With `manual`,
@@ -186,7 +187,7 @@ drag the items, then save.
 | `login` | boolean | `false` | Sign-in state. |
 | `sort` | `config`, `name` or `manual` | `config` | Order of the sections, and default order of their content. |
 | `order` | list of section slugs | `[]` | With `manual`, the sections shown first. |
-| `icons` | list of `integration:<slug>` | `[]` | Root integrations shown as icons next to the links. |
+| `icons` | list of `integration:<slug>` | `[]` | Root integrations shown as icons on rows under the links. |
 | `lines` | list of `integration:<slug>` | `[]` | Root integrations shown as rows under the links. |
 
 ### Warnings

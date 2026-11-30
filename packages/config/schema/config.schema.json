@@ -225,7 +225,7 @@
             "login": { "type": "boolean", "default": false, "description": "Show the sign-in state of the identity provider." },
             "sort": { "type": "string", "enum": ["config", "name", "manual"], "default": "config", "description": "Order of the sections, and default order of their content." },
             "order": { "type": "array", "items": { "type": "string" }, "description": "With sort: manual, the section slugs shown first." },
-            "icons": { "type": "array", "items": { "type": "string", "pattern": "^integration:[^:]+$" }, "description": "Root integrations shown as icons next to the Environment and Configs links." },
+            "icons": { "type": "array", "items": { "type": "string", "pattern": "^integration:[^:]+$" }, "description": "Root integrations shown as icons on rows under the Environment and Configs links." },
             "lines": { "type": "array", "items": { "type": "string", "pattern": "^integration:[^:]+$" }, "description": "Root integrations shown as rows under the Environment and Configs links." }
           }
         },
