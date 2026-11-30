@@ -157,6 +157,20 @@ describe('joinedSkillFiles', () => {
     await expect(shown.read('team/review/.git/config')).rejects.toThrow('is not a file of a served skill')
   })
 
+  it('serves through a symbolic link of an unfiltered folder only what its names allow where the link leads', async () => {
+    const team = path.join(root, 'team')
+    await writeSkill(team, 'review', { '.env': 'TOKEN=1\n', 'notes.md': 'notes\n' })
+    await fs.symlink('.env', path.join(team, 'review', 'public.md'))
+    await fs.symlink('notes.md', path.join(team, 'review', 'linked.md'))
+    const hidden = joinedSkillFiles(() => [{ prefix: 'team', folder: team, include: ['review'], filter: new FileFilter({ include: null, exclude: [], showHidden: false }) }])
+    const shown = joinedSkillFiles(() => [{ prefix: 'team', folder: team, include: ['review'], filter: new FileFilter({ include: null, exclude: [], showHidden: true }) }])
+
+    await expect(hidden.read('team/review/public.md')).rejects.toThrow('team/review/public.md is not a file of a served skill')
+    expect(Buffer.from(await hidden.read('team/review/linked.md')).toString()).toBe('notes\n')
+    expect((await hidden.list('team/review')).map(entry => entry.name).sort()).toEqual(['SKILL.md', 'linked.md', 'notes.md', 'references'])
+    expect(Buffer.from(await shown.read('team/review/public.md')).toString()).toBe('TOKEN=1\n')
+  })
+
   it('follows the folders it is given at each reload', async () => {
     let folders: SkillFolder[] = []
     const catalog = await SkillsExtension.load(joinedSkillFiles(() => folders))

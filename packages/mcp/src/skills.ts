@@ -58,22 +58,47 @@ function namesServed (source: SkillFolder, rest: string[], kind: FileKind): bool
 }
 
 /**
- * Lists a folder of an unfiltered folder of skills, symbolic links followed, leaving out the names it does not serve.
+ * Tells whether a path of an unfiltered folder of skills is served, symbolic links followed: its names, and those of
+ * what it leads to, relative to the folder when it lies in it, else the name of what it leads to.
+ * @param source The folder of skills.
+ * @param rest The names of the path in the folder.
+ * @param kind Whether the path is a file or a folder.
+ * @returns True when the path and what it leads to are served, false when it leads nowhere.
+ */
+async function targetServed (source: SkillFolder, rest: string[], kind: FileKind): Promise<boolean> {
+  if (!namesServed(source, rest, kind)) {
+    return false
+  }
+  if (!source.filter || rest.length === 0) {
+    return true
+  }
+  const reals = await Promise.all([fs.realpath(source.folder), fs.realpath(path.join(source.folder, ...rest))]).catch(() => null)
+  if (!reals) {
+    return false
+  }
+  const relative = path.relative(reals[0], reals[1])
+  const inside = relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+  return namesServed(source, inside ? relative.split(path.sep) : [path.basename(reals[1])], kind)
+}
+
+/**
+ * Lists a folder of an unfiltered folder of skills, symbolic links followed, leaving out the paths it does not serve.
  * @param source The folder of skills.
  * @param rest The names of the folder listed in the folder of skills, none for its root.
- * @returns Its children, none when it does not exist or its names are not served.
+ * @returns Its children, none when it does not exist or is not served.
  */
 async function listFolder (source: SkillFolder, rest: string[]): Promise<SkillFileEntry[]> {
-  if (rest.length > 0 && !namesServed(source, rest, 'directory')) {
+  if (!(await targetServed(source, rest, 'directory'))) {
     return []
   }
   const folder = path.join(source.folder, ...rest)
   const dirents = await fs.readdir(folder, { withFileTypes: true }).catch(() => [])
-  const entries = await Promise.all(dirents.map(async (dirent): Promise<SkillFileEntry> => {
+  const entries = await Promise.all(dirents.map(async (dirent): Promise<SkillFileEntry | null> => {
     const stat = dirent.isSymbolicLink() ? await fs.stat(path.join(folder, dirent.name)).catch(() => null) : dirent
-    return { name: dirent.name, kind: stat?.isDirectory() ? 'directory' : stat?.isFile() ? 'file' : 'unsupported' }
+    const entry: SkillFileEntry = { name: dirent.name, kind: stat?.isDirectory() ? 'directory' : stat?.isFile() ? 'file' : 'unsupported' }
+    return (await targetServed(source, [...rest, entry.name], entry.kind === 'directory' ? 'directory' : 'file')) ? entry : null
   }))
-  return entries.filter(entry => namesServed(source, [...rest, entry.name], entry.kind === 'directory' ? 'directory' : 'file'))
+  return entries.filter(entry => entry !== null)
 }
 
 /**
@@ -153,7 +178,7 @@ export function joinedSkillFiles (folders: () => readonly SkillFolder[]): SkillF
     async read (file) {
       const found = locate(file).find(({ source, rest }) => rest.length > 1 && serves(source, rest[0]))
       const filter = found ? filterOf(found.source) : null
-      const shown = found && filter ? await shownPath(found.source, filter, found.rest, 'file') : found && namesServed(found.source, found.rest, 'file') ? found.rest.join('/') : null
+      const shown = found && filter ? await shownPath(found.source, filter, found.rest, 'file') : found && await targetServed(found.source, found.rest, 'file') ? found.rest.join('/') : null
       if (!found || shown === null) {
         throw new Error(`${file} is not a file of a served skill`)
       }
