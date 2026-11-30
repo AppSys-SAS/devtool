@@ -98,8 +98,12 @@ export class CommandStreamOutputStore extends EventTarget {
     return !isCurrentRoute(this.route) && !initial
   }
 
+  /**
+   * Forgets the output kept, the views showing it being told to clear their terminal.
+   */
   clear (): void {
     this.output.splice(0, this.output.length)
+    this.dispatchEvent(new CustomEvent('clear'))
   }
 
   private convertDate (value: number): string {

@@ -46,6 +46,21 @@ test.describe('sidebar', () => {
         expect(icon.y).toBeGreaterThanOrEqual(links.y + links.height)
       }
       expect(new Set(icons.map(icon => Math.round(icon.y))).size).toBeGreaterThanOrEqual(2)
+
+      const row = (await sidebar.getByRole('button', { name: 'Status board', exact: true }).locator('..').boundingBox())!
+      const first = icons.filter(icon => Math.round(icon.y) === Math.round(icons[0].y))
+      const centers = first.map(icon => icon.x + icon.width / 2)
+      const steps = centers.slice(1).map((center, index) => center - centers[index])
+      expect(Math.max(...steps) - Math.min(...steps)).toBeLessThanOrEqual(1)
+      expect(Math.abs((centers[0] - row.x) - (row.x + row.width - centers[centers.length - 1]))).toBeLessThanOrEqual(1)
+
+      const environment = (await sidebar.getByRole('link', { name: 'Environment' }).boundingBox())!
+      const linksRow = (await sidebar.getByRole('link', { name: 'Environment' }).locator('..').boundingBox())!
+      const before = environment.x - (linksRow.x + 4)
+      const between = links.x - (environment.x + environment.width)
+      const after = linksRow.x + linksRow.width - 4 - (links.x + links.width)
+      expect(Math.abs(before - after)).toBeLessThanOrEqual(1)
+      expect(Math.abs(between - 2 * before)).toBeLessThanOrEqual(1)
     })
   }
 
