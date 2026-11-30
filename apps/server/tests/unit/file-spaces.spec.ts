@@ -249,6 +249,22 @@ describe('the files the configuration of the devtool includes', () => {
     expect(loadConfig).toHaveBeenCalledTimes(2)
   })
 
+  it('acknowledges a save whose configuration cannot be read or applied, reporting why without the lines of a file', async () => {
+    const sent = vi.mocked(server.http.sendToWsConnections)
+    loadConfig.mockRejectedValueOnce(new Error('cannot read the include\n 3 | token: secret-value'))
+
+    await saveAsPerson('main/app/repo', 'devtool.yml', 'adt: { notifications: false }\n')
+    expect(sent).toHaveBeenCalledWith('file', expect.objectContaining({ saved: true }), null)
+    expect(sent).toHaveBeenCalledWith('mcpMessage', expect.objectContaining({ level: 'error', message: 'Configuration not read: cannot read the include' }), null)
+    expect(JSON.stringify(sent.mock.calls)).not.toContain('secret-value')
+
+    sent.mockClear()
+    Object.assign(server, { lb: { reload: async () => Promise.reject(new Error('port taken')) } })
+    await saveAsPerson('main/app/repo', 'devtool.yml', 'adt: { notifications: true }\n')
+    expect(sent).toHaveBeenCalledWith('file', expect.objectContaining({ saved: true }), null)
+    expect(sent).toHaveBeenCalledWith('mcpMessage', expect.objectContaining({ message: 'Configuration not applied: port taken' }), null)
+  })
+
   it('reads the configuration in turn with the changes of agents, never in the middle of one', async () => {
     const evil = path.join(repo, 'cfg', 'evil.yml')
     const exists = async (): Promise<boolean> => fs.stat(evil).then(() => true, () => false)

@@ -5,7 +5,7 @@ import type { ConfigFileState } from '@appsys-sas/devtool-config'
 import type { McpFileChange } from '@appsys-sas/devtool-mcp'
 import type { FilePayload } from '@appsys-sas/devtool-shared'
 import { logger } from '@appsys-sas/devtool-shared'
-import type { CreatedFile, FileSpace } from './file-spaces.js'
+import { asidePathOf, type CreatedFile, type FileSpace } from './file-spaces.js'
 
 /**
  * A change of files made, or refused: undone for changing the files the configuration is read from (`config`), or
@@ -116,19 +116,67 @@ async function removeEmptyFolders (folders: string[]): Promise<string[]> {
 }
 
 /**
+ * Puts a file or folder at a path unless something lies there, never replacing it: a file by a hard link then
+ * the removal of its old name, a folder by a rename, which never replaces a folder holding something.
+ * @param from The path of the file or folder.
+ * @param to The path to put it at.
+ * @returns Whether it was put there, false when something lies there or it could not be moved, left where it was.
+ */
+async function placeWithoutReplacing (from: string, to: string): Promise<boolean> {
+  try {
+    if ((await fs.lstat(from)).isDirectory()) {
+      await fs.rename(from, to)
+      return true
+    }
+    await fs.link(from, to)
+  } catch (error) {
+    logger.warn('Files', to, `Not put back: ${(error as NodeJS.ErrnoException).code ?? String(error)}`)
+    return false
+  }
+  await fs.unlink(from).catch((error: NodeJS.ErrnoException) => {
+    logger.warn('Files', from, `Old name not removed: ${error.code ?? String(error)}`)
+  })
+  return true
+}
+
+/** A file or folder moved aside, or why it was left where it was. */
+type TakenAside = { aside: string, problem: null } | { aside: null, problem: string }
+
+/**
+ * Moves a file or folder aside to a hidden path next to it when it still holds what a change made, so that what
+ * anyone writes at its path afterwards is never touched; one holding something else is put back.
+ * @param filePath The path of the file or folder.
+ * @param hash The hash of what the change wrote in the file, null for a folder.
+ * @returns Where it was moved, or why it was left where it was.
+ */
+async function takeAside (filePath: string, hash: string | null): Promise<TakenAside> {
+  const aside = asidePathOf(filePath)
+  try {
+    await fs.rename(filePath, aside)
+  } catch {
+    return { aside: null, problem: `${filePath}: changed since, left as it is` }
+  }
+  if (hash === null || await hashOf(aside) === hash) {
+    return { aside, problem: null }
+  }
+  return { aside: null, problem: (await placeWithoutReplacing(aside, filePath)) ? `${filePath}: changed since, left as it is` : `${filePath}: changed since, kept at ${aside}` }
+}
+
+/**
  * Removes the files a change created, each only when it still holds what the change wrote.
  * @param files The files and the hashes of what the change wrote.
  * @returns The files left as they are, and why.
  */
-async function removeCreatedFiles (files: { path: string, hash: string | null }[]): Promise<string[]> {
+async function removeCreatedFiles (files: { path: string, hash: string }[]): Promise<string[]> {
   const problems: string[] = []
   for (const file of files) {
-    if (await hashOf(file.path) !== file.hash) {
-      problems.push(`${file.path}: changed since, left as it is`)
+    const taken = await takeAside(file.path, file.hash)
+    if (taken.problem !== null) {
+      problems.push(taken.problem)
       continue
     }
-    await fs.unlink(file.path).catch((error: NodeJS.ErrnoException) => {
-      problems.push(`${file.path}: ${error.code ?? 'not removed'}`)
+    await fs.unlink(taken.aside).catch((error: NodeJS.ErrnoException) => {
+      problems.push(`${taken.aside}: ${error.code ?? 'not removed'}`)
     })
   }
   return problems
@@ -149,7 +197,7 @@ async function applyWrite (space: FileSpace, filePath: string, content: string, 
   const previous = await fs.readFile(target).catch(() => null)
   const created = await missingFolders(target)
   const file = await space.write(filePath, content, baseUpdatedAt)
-  const written = file.saved ? digestOf(content) : null
+  const written = digestOf(content)
   return {
     result: file,
     keep: keepNothing,
@@ -157,16 +205,22 @@ async function applyWrite (space: FileSpace, filePath: string, content: string, 
       if (!file.saved) {
         return []
       }
-      if (await hashOf(target) !== written) {
-        return [`${target}: changed since, left as it is`]
+      if (!previous) {
+        return existed ? [`${target}: its previous content could not be read, left as it is`] : [...(await removeCreatedFiles([{ path: target, hash: written }])), ...(await removeEmptyFolders(created))]
       }
-      if (previous) {
-        return fs.writeFile(target, previous).then(() => [], (error: NodeJS.ErrnoException) => [`${target}: ${error.code ?? 'not restored'}`])
+      const taken = await takeAside(target, written)
+      if (taken.problem !== null) {
+        return [taken.problem]
       }
-      if (existed) {
-        return [`${target}: its previous content could not be read, left as it is`]
+      try {
+        await fs.writeFile(taken.aside, previous)
+      } catch (error) {
+        return [`${target}: ${(error as NodeJS.ErrnoException).code ?? 'not restored'}, what was written is kept at ${taken.aside}`]
       }
-      return [...(await removeCreatedFiles([{ path: target, hash: written }])), ...(await removeEmptyFolders(created))]
+      if (await placeWithoutReplacing(taken.aside, target)) {
+        return []
+      }
+      return [`${target}: changed since, left as it is, its previous content kept at ${taken.aside}`]
     }
   }
 }
@@ -222,15 +276,14 @@ async function applyRename (space: FileSpace, from: string, to: string): Promise
       if (await exists(source)) {
         return [`${source}: something new lies there, ${target} left as it is`]
       }
-      if (!(await exists(target)) || (moved !== null && await hashOf(target) !== moved)) {
-        return [`${target}: changed since, left as it is`]
+      const taken = await takeAside(target, moved)
+      if (taken.problem !== null) {
+        return [taken.problem]
       }
-      try {
-        await fs.rename(target, source)
-      } catch (error) {
-        return [`${target}: ${(error as NodeJS.ErrnoException).code ?? 'not moved back'}`]
+      if (await placeWithoutReplacing(taken.aside, source)) {
+        return removeEmptyFolders(created)
       }
-      return removeEmptyFolders(created)
+      return [(await placeWithoutReplacing(taken.aside, target)) ? `${source}: something new lies there, ${target} left as it is` : `${source}: something new lies there, ${target} kept at ${taken.aside}`]
     }
   }
 }
@@ -251,13 +304,7 @@ async function applyRemove (space: FileSpace, filePath: string): Promise<Applied
         logger.warn('Files', aside, `Removed item not deleted: ${error instanceof Error ? error.message : String(error)}`)
       })
     },
-    undo: async () => {
-      if (await exists(target)) {
-        logger.warn('Files', aside, `Removed item kept aside, ${target} being taken again`)
-        return [`${target}: something new lies there, the removed item is kept at ${aside}`]
-      }
-      return fs.rename(aside, target).then(() => [], (error: NodeJS.ErrnoException) => [`${aside}: ${error.code ?? 'not moved back'}`])
-    }
+    undo: async () => (await placeWithoutReplacing(aside, target)) ? [] : [`${target}: something new lies there or it could not be put back, the removed item is kept at ${aside}`]
   }
 }
 

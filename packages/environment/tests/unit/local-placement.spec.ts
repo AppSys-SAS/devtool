@@ -27,12 +27,13 @@ afterEach(async () => {
  * given placement.
  * @param placeLocal - The placement of the local copies.
  * @param pulled - The item.
+ * @param remote - The copy of the backend.
  * @returns The environment.
  */
-function environmentPlacing (placeLocal: BackendContext['placeLocal'], pulled = item): Environment {
+function environmentPlacing (placeLocal: BackendContext['placeLocal'], pulled = item, remote = 'new: 2\n'): Environment {
   const backend: EnvironmentBackend = {
-    list: async () => [{ path: pulled.path, size: 7, updatedAt: new Date('2026-01-01T00:00:00Z'), version: 'v2' }],
-    download: async () => Readable.from([Buffer.from('new: 2\n')]),
+    list: async () => [{ path: pulled.path, size: remote.length, updatedAt: new Date('2026-01-01T00:00:00Z'), version: 'v2' }],
+    download: async () => Readable.from([Buffer.from(remote)]),
     upload: async () => undefined,
     remove: async () => undefined,
     close: async () => undefined
@@ -83,6 +84,18 @@ describe('the placement of a local copy', () => {
 
     expect(await environment.pull({ item: ignoring, tables: null })).toMatchObject({ done: true })
     expect(await fs.readFile(localPath, 'utf-8')).toBe('token: refreshed\nnew: 2\n')
+  })
+
+  it('refuses a pull key by key whose chosen key changed shape while waiting for its placement, leaving the local copy', async () => {
+    const localPath = path.join(folder, 'env', ITEM_PATH)
+    await fs.writeFile(localPath, 'section: 1\n')
+    const environment = environmentPlacing(async place => {
+      await fs.writeFile(localPath, 'section:\n  value: 1\n')
+      return place()
+    }, item, 'section:\n  value: 2\n')
+
+    await expect(environment.pull({ item, tables: null, keys: [{ path: ['section'], side: 'remote' }] })).rejects.toThrow('section changed since the keys were chosen, choose them again')
+    expect(await fs.readFile(localPath, 'utf-8')).toBe('section:\n  value: 1\n')
   })
 
   it('removes the folders the first pull of an item created when it is cancelled while waiting for its placement', async () => {
