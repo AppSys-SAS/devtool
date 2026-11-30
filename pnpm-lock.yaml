@@ -304,6 +304,9 @@ importers:
       mime-types:
         specifier: ^3.0.2
         version: 3.0.2
+      minimatch:
+        specifier: ^10.2.5
+        version: 10.2.5
       oauth4webapi:
         specifier: ^3.8.8
         version: 3.8.8
@@ -723,6 +726,9 @@ importers:
 
   packages/shared:
     dependencies:
+      minimatch:
+        specifier: ^10.2.5
+        version: 10.2.5
       yaml:
         specifier: ^2.9.1
         version: 2.9.1

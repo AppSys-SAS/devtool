@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { SkillsExtension } from '@modelcontextprotocol/server/ext/skills'
+import { FileFilter } from '@appsys-sas/devtool-shared/file-filter'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { joinedSkillFiles, type SkillFolder } from '../../src/skills.js'
 
@@ -67,6 +68,41 @@ describe('joinedSkillFiles', () => {
 
   it('serves nothing from a missing folder', async () => {
     expect(await servedUris([{ prefix: 'gone', folder: path.join(root, 'gone'), include: ['*'] }])).toEqual([])
+  })
+
+  it('serves from a filtered folder only the skills whose SKILL.md it shows, and only the files it shows', async () => {
+    const team = path.join(root, 'team')
+    await writeSkill(team, 'review', { 'references/secret.md': 'token\n', '.notes.md': 'notes\n' })
+    await writeSkill(team, 'deploy-web', { 'notes.md': 'notes\n' })
+    const filter = new FileFilter({ include: ['*/SKILL.md', 'review/references/**'], exclude: ['private-*', '**/secret*'], showHidden: true })
+    const folders = [{ prefix: 'team', folder: team, include: ['*'], filter }]
+    const files = joinedSkillFiles(() => folders)
+
+    expect(await servedUris(folders)).toEqual(['skill://team/deploy-web/SKILL.md', 'skill://team/review/SKILL.md'])
+    expect((await files.list('team')).map(entry => entry.name).sort()).toEqual(['deploy-web', 'review'])
+    expect((await files.list('team/review')).map(entry => entry.name).sort()).toEqual(['SKILL.md', 'references'])
+    expect((await files.list('team/review/references')).map(entry => entry.name)).toEqual(['checklist.md'])
+    expect(Buffer.from(await files.read('team/review/references/checklist.md')).toString()).toBe('- tests\n')
+    for (const file of ['team/review/references/secret.md', 'team/review/.notes.md', 'team/deploy-web/notes.md', 'team/private-notes/SKILL.md']) {
+      await expect(files.read(file)).rejects.toThrow(`${file} is not a file of a served skill`)
+    }
+    expect(await servedUris([{ prefix: 'team', folder: team, include: ['*'], filter: new FileFilter({ include: ['*/references/**'], exclude: [], showHidden: false }) }])).toEqual([])
+  })
+
+  it('never serves through a symbolic link or another spelling what a filtered folder hides', async () => {
+    const team = path.join(root, 'team')
+    await writeSkill(team, 'review', { 'secret.md': 'token\n' })
+    await fs.symlink(path.join(team, 'review', 'secret.md'), path.join(team, 'review', 'shown.md'))
+    await fs.symlink(path.join(team, 'review'), path.join(team, 'linked'))
+    const folders = [{ prefix: 'team', folder: team, include: ['*'], filter: new FileFilter({ include: null, exclude: ['review/secret.md'], showHidden: false }) }]
+    const files = joinedSkillFiles(() => folders)
+    const caseInsensitive = await fs.stat(path.join(team, 'REVIEW')).then(() => true, () => false)
+
+    expect((await files.list('team')).map(entry => entry.name)).not.toContain('linked')
+    expect((await files.list('team/review')).map(entry => entry.name).sort()).toEqual(['SKILL.md', 'references'])
+    for (const file of ['team/review/shown.md', 'team/linked/secret.md', 'team/linked/SKILL.md', 'team/review//secret.md', 'team/review/secret.md/SKILL.md', ...(caseInsensitive ? ['team/review/SECRET.md'] : [])]) {
+      await expect(files.read(file)).rejects.toThrow('is not a file of a served skill')
+    }
   })
 
   it('follows the folders it is given at each reload', async () => {

@@ -1976,7 +1976,9 @@ describe('files', () => {
       mcp: configure.adt.mcp.files,
       mcpTarget: { path: ['projects', 'api', 'files', 'data', 'mcp'], declaredIn: null },
       mcpSkills: null,
-      showHidden: false
+      showHidden: false,
+      include: null,
+      exclude: []
     })
     expect(files.skills).toMatchObject({ name: 'skills', type: 'agentSkills', path: path.join(workspace, 'api', '.claude/skills'), restore: null, commands: [] })
     expect(files.home.path).toBe('/opt/shared')
@@ -2007,6 +2009,67 @@ describe('files', () => {
     expect(configure.warnings).toEqual([
       'projects[main].directories[api].files[plain].mcpSkills: only applies to files of type agentSkills.',
       'projects[main].directories[api].files[empty].mcpSkills: must be true or a list of skill folders, such as [ review, "deploy-*" ].'
+    ])
+  })
+
+  it('reads the include and exclude patterns of a folder of files', async () => {
+    const configure = await loadApi({
+      files: {
+        configs: { path: '.', include: ['services/*/.env', 'services/**/config/settings.local.*', '.acme/templates/**'], exclude: ['**/node_modules'] },
+        skills: { path: 'skills', type: 'agentSkills', include: ['*/SKILL.md'] },
+        trimmed: { path: 'trimmed', exclude: [] }
+      }
+    })
+    expect(configure.warnings).toEqual([])
+    const { files } = apiOf(configure)
+    expect(files.configs).toMatchObject({ include: ['services/*/.env', 'services/**/config/settings.local.*', '.acme/templates/**'], exclude: ['**/node_modules'] })
+    expect(files.skills).toMatchObject({ include: ['*/SKILL.md'], exclude: [] })
+    expect(files.trimmed).toMatchObject({ include: null, exclude: [] })
+  })
+
+  it('leaves out a folder of files whose include or exclude is invalid, never showing more of it', async () => {
+    const configure = await loadApi({
+      files: {
+        text: { path: 'a', include: 'services/*/.env' },
+        nothing: { path: 'b', include: null },
+        mixed: { path: 'c', exclude: ['ok', 3] },
+        blank: { path: 'd', exclude: [''] },
+        none: { path: 'e', include: [] },
+        absolute: { path: 'f', include: ['/etc/*'] },
+        parent: { path: 'g', exclude: ['services/../secrets'] },
+        backslash: { path: 'h', include: ['services\\web'] },
+        negation: { path: 'i', exclude: ['!keep'] },
+        current: { path: 'j', exclude: ['./secrets'] },
+        trailing: { path: 'k', exclude: ['secrets/'] },
+        both: { path: 'l', include: ['/x'], exclude: ['!y'] },
+        braces: { path: 'n', exclude: ['{logs,../secrets}'] },
+        long: { path: 'o', include: ['a'.repeat(70_000)] },
+        many: { path: 'p', include: ['{a,b}'.repeat(11)] },
+        open: { path: 'q', exclude: ['logs/{a'] },
+        kept: { path: 'm', include: ['*.md', '{docs,notes}/**'] }
+      }
+    })
+    const { files } = apiOf(configure)
+    const slug = 'projects[main].directories[api].files'
+    expect(Object.keys(files)).toEqual(['kept'])
+    expect(configure.warnings).toEqual([
+      `${slug}[text].include: must be a list of glob patterns, such as [ "services/*/.env" ], the folder of files is left out.`,
+      `${slug}[nothing].include: must be a list of glob patterns, such as [ "services/*/.env" ], the folder of files is left out.`,
+      `${slug}[mixed].exclude: must be a list of glob patterns, such as [ "services/*/.env" ], the folder of files is left out.`,
+      `${slug}[blank].exclude: must be a list of glob patterns, such as [ "services/*/.env" ], the folder of files is left out.`,
+      `${slug}[none].include: must list at least one glob pattern, the folder of files is left out.`,
+      `${slug}[absolute].include: "/etc/*" is absolute: write it relative to the folder of files, the folder of files is left out.`,
+      `${slug}[parent].exclude: "services/../secrets" goes up with ..: write it relative to the folder of files, the folder of files is left out.`,
+      `${slug}[backslash].include: "services\\\\web" holds a backslash: separate folders with /, the folder of files is left out.`,
+      `${slug}[negation].exclude: "!keep" is a negation, which is not supported: list what to hide in exclude, the folder of files is left out.`,
+      `${slug}[current].exclude: "./secrets" holds an empty or . segment: write it such as services/*/.env, without ./, // nor a trailing /, the folder of files is left out.`,
+      `${slug}[trailing].exclude: "secrets/" holds an empty or . segment: write it such as services/*/.env, without ./, // nor a trailing /, the folder of files is left out.`,
+      `${slug}[both].include: "/x" is absolute: write it relative to the folder of files, the folder of files is left out.`,
+      `${slug}[both].exclude: "!y" is a negation, which is not supported: list what to hide in exclude, the folder of files is left out.`,
+      `${slug}[braces].exclude: "{logs,../secrets}" goes up with ..: write it relative to the folder of files, the folder of files is left out.`,
+      `${slug}[long].include: "${'a'.repeat(80)}..." is not a valid glob: pattern is too long, the folder of files is left out.`,
+      `${slug}[many].include: "${'{a,b}'.repeat(11)}" expands to more than 1000 alternatives or 1000000 characters: split it, the folder of files is left out.`,
+      `${slug}[open].exclude: "logs/{a" holds braces that do not expand to alternatives: write complete sets such as {a,b}, or a shorter glob, the folder of files is left out.`
     ])
   })
 

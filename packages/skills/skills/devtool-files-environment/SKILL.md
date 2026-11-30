@@ -10,6 +10,11 @@ description: Reads and changes the files the devtool exposes (folders of files o
 - `list_files` lists the spaces: `configs` (configurations of the environment) and the folders of files
   of the projects, `<section>/<project>/<slug>`, with their `type` and your `read` and `write` levels.
   `list_files { space }` lists the files of one space.
+- A space may show only some files of its folder (`include` and `exclude` of its configuration): only
+  the files `list_files` gives are reachable. Any other path is refused with
+  `<path> is outside the include/exclude of <space>`, whether the path exists or not, and so is creating or moving
+  a file where it would not be listed, or renaming or removing a folder holding files its include or exclude
+  hide. A path going through a hidden file is refused too.
 - A space of `type: agentSkills` holds one agent skill per folder (`<skill>/SKILL.md`, any case: YAML header with
   `name`, equal to the folder, and `description`, then Markdown instructions); `list_files { space }`
   also gives each skill with its description and what does not follow the format. A `SKILL.md` whose

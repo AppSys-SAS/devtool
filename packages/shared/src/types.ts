@@ -567,6 +567,10 @@ export interface DirectoryFiles {
   mcpSkills: string[] | null
   /** Whether the files and folders whose name starts with a dot are shown, `.git` never being. */
   showHidden: boolean
+  /** Glob patterns of the files shown, relative to the folder, null to show every file. */
+  include: string[] | null
+  /** Glob patterns of the files and folders hidden with everything they hold, relative to the folder. */
+  exclude: string[]
 }
 
 export interface DirectoryDefinition {

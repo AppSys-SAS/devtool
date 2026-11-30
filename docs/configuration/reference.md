@@ -140,6 +140,8 @@ The schema is also published with the npm package, as `@appsys-sas/devtool/dist/
 | `files.<slug>.commands` | list of command slugs | none | [Files](/configuration/files) |
 | `files.<slug>.mcp` | rules | `adt.mcp.files` | [Agent permissions](/configuration/mcp) |
 | `files.<slug>.showHidden` | boolean | `false` | [Files](/configuration/files#reference) |
+| `files.<slug>.include` | list of globs | every file | [Files](/configuration/files#show-only-some-files) |
+| `files.<slug>.exclude` | list of globs | none | [Files](/configuration/files#show-only-some-files) |
 | `files.<slug>.mcpSkills` | `true`, list of globs | `false` | [Agent skills](/agents/skills#serve-them-over-mcp) |
 | `integrations.<slug>` | map | | [Integrations](/configuration/integrations) |
 
