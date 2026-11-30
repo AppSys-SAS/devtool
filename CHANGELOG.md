@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.1.1](https://github.com/AppSys-SAS/devtool/compare/v1.1.0...v1.1.1) (2026-11-30)
+
+
+### Features
+
+* integration icons, service headers and included config files ([ea28445](https://github.com/AppSys-SAS/devtool/commit/ea284459a8168799668a137e4fb6fa12d3894d20))
+
+
+### Bug Fixes
+
+* harden service headers, config reloads and agent undo ([5e83552](https://github.com/AppSys-SAS/devtool/commit/5e83552a51c0bc26126d049134e64459ba8b6656))
+* never overwrite on undo, keep injected responses out of cache ([997e5be](https://github.com/AppSys-SAS/devtool/commit/997e5be6591cbdd31f2c6d70361e629a869daa03))
+* restore undone writes as a new file, never into the moved one ([efb0709](https://github.com/AppSys-SAS/devtool/commit/efb0709f7b1968d3f632cc4a04420c206821b137))
+
+
+### Miscellaneous Chores
+
+* release 1.1.1 ([528b2be](https://github.com/AppSys-SAS/devtool/commit/528b2bed2f0a5128cdef47e2e6b545d9d02ff0f4))
+
 ## [1.1.0](https://github.com/AppSys-SAS/devtool/compare/v1.0.3...v1.1.0) (2026-11-29)
 
 
