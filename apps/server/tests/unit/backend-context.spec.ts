@@ -1,14 +1,17 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import treeKill from 'tree-kill'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBackendContext } from '../../src/environment.js'
 
 vi.mock('@appsys-sas/devtool-environment', async original => ({ ...await original<typeof import('@appsys-sas/devtool-environment')>(), DEVELOPER_ANSWER_MS: 2000, STDIO_GRACE_MS: 100 }))
+vi.mock('tree-kill', async original => ({ default: vi.fn((await original<{ default: typeof treeKill }>()).default) }))
 
 let folder: string
 
 beforeEach(async () => {
+  vi.mocked(treeKill).mockClear()
   folder = await fs.mkdtemp(path.join(os.tmpdir(), 'devtool-backend-context-'))
   vi.stubEnv('ADT_CONFIG_FOLDER', folder)
 })
@@ -23,19 +26,17 @@ describe('createBackendContext', () => {
     const context = createBackendContext({}, async () => '')
     expect(await context.resolve('{{ $(echo token) }}')).toBe('token')
 
-    const started = Date.now()
     await expect(context.resolve('{{ $(sleep 5; echo late) }}')).rejects.toThrow('did not end within')
-    expect(Date.now() - started).toBeLessThan(3000)
+    expect(treeKill).toHaveBeenCalledTimes(1)
   })
 
   it('gives the value of a command once it ended, leaving alone a process it left running with its output open', async () => {
     const context = createBackendContext({}, async () => '')
     const pidFile = path.join(folder, 'detached')
-    const started = Date.now()
 
     try {
       expect(await context.resolve(`{{ $(sleep 30 & echo $! > "${pidFile}"; echo value) }}`)).toBe('value')
-      expect(Date.now() - started).toBeLessThan(1500)
+      expect(treeKill).not.toHaveBeenCalled()
       const pid = Number((await fs.readFile(pidFile, 'utf-8')).trim())
       expect(pid).toBeGreaterThan(0)
       expect(() => process.kill(pid, 0)).not.toThrow()

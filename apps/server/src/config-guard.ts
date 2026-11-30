@@ -5,7 +5,7 @@ import type { ConfigFileState } from '@appsys-sas/devtool-config'
 import type { McpFileChange } from '@appsys-sas/devtool-mcp'
 import type { FilePayload } from '@appsys-sas/devtool-shared'
 import { logger } from '@appsys-sas/devtool-shared'
-import type { FileSpace } from './file-spaces.js'
+import type { CreatedFile, FileSpace } from './file-spaces.js'
 
 /**
  * A change of files made, or refused: undone for changing the files the configuration is read from (`config`), or
@@ -66,12 +66,21 @@ async function exists (filePath: string): Promise<boolean> {
 }
 
 /**
+ * Gives the SHA-256 of a content, a text being taken as the UTF-8 bytes a file written from it holds.
+ * @param content The content.
+ * @returns Its hash.
+ */
+function digestOf (content: Buffer | string): string {
+  return createHash('sha256').update(content).digest('hex')
+}
+
+/**
  * Gives the SHA-256 of a file.
  * @param filePath The path of the file.
  * @returns Its hash, null when it is no readable file.
  */
 async function hashOf (filePath: string): Promise<string | null> {
-  return fs.readFile(filePath).then(content => createHash('sha256').update(content).digest('hex'), () => null)
+  return fs.readFile(filePath).then(digestOf, () => null)
 }
 
 /**
@@ -126,28 +135,8 @@ async function removeCreatedFiles (files: { path: string, hash: string | null }[
 }
 
 /**
- * Lists what a folder holds, folders and files with the hashes of their contents.
- * @param folder The absolute path of the folder.
- * @returns Its folders, itself included, and its files.
- */
-async function contentsOf (folder: string): Promise<{ folders: string[], files: { path: string, hash: string | null }[] }> {
-  const folders = [folder]
-  const files: { path: string, hash: string | null }[] = []
-  for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
-    const entryPath = path.join(folder, entry.name)
-    if (entry.isDirectory()) {
-      const inner = await contentsOf(entryPath)
-      folders.push(...inner.folders)
-      files.push(...inner.files)
-    } else {
-      files.push({ path: entryPath, hash: await hashOf(entryPath) })
-    }
-  }
-  return { folders, files }
-}
-
-/**
- * Writes a file of a space, keeping the content it had, or its absence, to undo the write.
+ * Writes a file of a space, keeping the content it had, or its absence, to undo the write while the file still holds
+ * the content written.
  * @param space The space.
  * @param filePath The path of the file in the space.
  * @param content Its new content.
@@ -160,7 +149,7 @@ async function applyWrite (space: FileSpace, filePath: string, content: string, 
   const previous = await fs.readFile(target).catch(() => null)
   const created = await missingFolders(target)
   const file = await space.write(filePath, content, baseUpdatedAt)
-  const written = file.saved ? await hashOf(target) : null
+  const written = file.saved ? digestOf(content) : null
   return {
     result: file,
     keep: keepNothing,
@@ -183,7 +172,8 @@ async function applyWrite (space: FileSpace, filePath: string, content: string, 
 }
 
 /**
- * Creates a file or a folder in a space, noting what the creation made to undo it.
+ * Creates a file or a folder in a space, noting what the creation made to undo it: the files it wrote, removed while
+ * they hold what it wrote, and the folders it made, removed while empty.
  * @param space The space.
  * @param filePath The path of the file or folder in the space.
  * @param kind Whether a file or a folder is created.
@@ -191,24 +181,24 @@ async function applyWrite (space: FileSpace, filePath: string, content: string, 
  */
 async function applyCreate (space: FileSpace, filePath: string, kind: 'file' | 'directory'): Promise<AppliedChange<null>> {
   const target = await space.absolutePathOf(filePath)
-  const existed = await exists(target)
-  const created = await missingFolders(target)
+  const folders = [...(kind === 'directory' && !(await exists(target)) ? [target] : []), ...(await missingFolders(target))]
+  let written: CreatedFile[]
   try {
-    await space.create(filePath, kind)
+    written = await space.create(filePath, kind)
   } catch (error) {
-    await removeEmptyFolders(created)
+    await removeEmptyFolders(folders)
     throw error
   }
-  const made = existed ? { folders: [], files: [] } : kind === 'directory' ? await contentsOf(target) : { folders: [], files: [{ path: target, hash: await hashOf(target) }] }
+  const files = written.map(file => ({ path: file.path, hash: digestOf(file.content) }))
   return {
     result: null,
     keep: keepNothing,
-    undo: async () => [...(await removeCreatedFiles(made.files)), ...(await removeEmptyFolders([...made.folders, ...created]))]
+    undo: async () => [...(await removeCreatedFiles(files)), ...(await removeEmptyFolders(folders))]
   }
 }
 
 /**
- * Renames a file or a folder of a space, undone by the reverse rename.
+ * Renames a file or a folder of a space, undone by the reverse rename while a file renamed still holds what it held.
  * @param space The space.
  * @param from The path of the file or folder in the space.
  * @param to Its new path.
@@ -218,13 +208,13 @@ async function applyRename (space: FileSpace, from: string, to: string): Promise
   const source = await space.absolutePathOf(from)
   const target = await space.absolutePathOf(to)
   const created = await missingFolders(target)
+  const moved = (await fs.lstat(source).catch(() => null))?.isFile() ? await hashOf(source) : null
   try {
     await space.rename(from, to)
   } catch (error) {
     await removeEmptyFolders(created)
     throw error
   }
-  const moved = (await fs.lstat(target)).isFile() ? await hashOf(target) : null
   return {
     result: null,
     keep: keepNothing,

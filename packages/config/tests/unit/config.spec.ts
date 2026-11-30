@@ -44,6 +44,7 @@ async function writeFile (folder: string, relativePath: string, content: string)
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   vi.unstubAllEnvs()
   await Promise.all(temporaryFolders.splice(0).map(folder => fs.rm(folder, { recursive: true, force: true })))
 })
@@ -791,23 +792,30 @@ describe('loadMergedConfig', () => {
     expect(await snapshotConfigFiles([shared])).toEqual([{ path: shared, realPath: shared, hash: hashOf('include: [part.yml\n'), error: 'EPARSE' }])
   })
 
-  it('records a folder, an unreadable file and a loop of links an include reaches, with the code of their error, never failing', async () => {
+  it('records a folder and a loop of links an include reaches, with the code of their error, never failing', async () => {
     await fs.mkdir(path.join(folder, 'cfg', 'dir.yml'), { recursive: true })
-    const locked = await writeFile(folder, 'cfg/locked.yml', 'locked: true\n')
-    await fs.chmod(locked, 0o000)
     await fs.symlink(path.join(folder, 'cfg', 'loop.yml'), path.join(folder, 'cfg', 'loop.yml'))
     const shared = await writeFile(folder, 'config.yml', 'include: [cfg/*.yml]\n')
 
-    try {
-      expect((await snapshotConfigFiles([shared])).map(({ path: filePath, error }) => [path.basename(filePath), error])).toEqual([
-        ['config.yml', null],
-        ['dir.yml', 'EISDIR'],
-        ['locked.yml', 'EACCES'],
-        ['loop.yml', 'ELOOP']
-      ])
-    } finally {
-      await fs.chmod(locked, 0o600)
-    }
+    expect((await snapshotConfigFiles([shared])).map(({ path: filePath, error }) => [path.basename(filePath), error])).toEqual([
+      ['config.yml', null],
+      ['dir.yml', 'EISDIR'],
+      ['loop.yml', 'ELOOP']
+    ])
+  })
+
+  it('records a file an include reaches that cannot be read, with the code of its error, never failing', async () => {
+    const locked = await writeFile(folder, 'cfg/locked.yml', 'locked: true\n')
+    const shared = await writeFile(folder, 'config.yml', 'include: [cfg/*.yml]\n')
+    const readFile = fs.readFile.bind(fs)
+    vi.spyOn(fs, 'readFile').mockImplementation(async (filePath, options) => filePath === locked
+      ? Promise.reject(Object.assign(new Error(`EACCES: permission denied, open '${locked}'`), { code: 'EACCES' }))
+      : readFile(filePath, options))
+
+    expect((await snapshotConfigFiles([shared])).map(({ path: filePath, error }) => [path.basename(filePath), error])).toEqual([
+      ['config.yml', null],
+      ['locked.yml', 'EACCES']
+    ])
   })
 
   it('gives the last personal override among the paths as the local path', async () => {

@@ -81,8 +81,11 @@ export class DevtoolServer implements McpServerHost {
 
   private _scriptWatchers: FSWatcher[] = []
 
-  /** The last change of files of a person or an agent, the next one waiting for it. */
+  /** The last change of files of a person or an agent, or read of the configuration, the next one waiting for it. */
   private _fileChanges: Promise<void> = Promise.resolve()
+
+  /** The files the configuration was read from when it was read last, null before. */
+  private _readConfigFiles: ConfigFileState[] | null = null
 
   private _scriptChangeTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -474,9 +477,9 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Writes a file, sends its new state to the interface that asked, then, once written, reloads the
-   * configuration when the files it is read from changed, and sends the files of its space to every
-   * interface before running what the space does after a write.
+   * Writes a file and reads the configuration again when the files it is read from changed, applies it,
+   * then sends the new state of the file to the interface that asked and, once written, the files of its
+   * space to every interface before running what the space does after a write.
    * @param spaceId The identifier of the space.
    * @param filePath The path of the file.
    * @param content Its new content.
@@ -485,14 +488,14 @@ export class DevtoolServer implements McpServerHost {
    */
   private async writeFile (spaceId: string, filePath: string, content: string, baseUpdatedAt: string | null, ws: WebSocket): Promise<void> {
     const space = this.fileSpaces.get(spaceId)
-    const file = await this.serializeFileChange(async () => {
+    const { file, reloaded } = await this.serializeFileChange(async () => {
       const before = await this.fileSpaces.configSnapshot()
       const written = space ? await space.write(filePath, content, baseUpdatedAt) : unknownSpaceFile(spaceId, filePath)
-      if (written.saved) {
-        await this.reloadWhenConfigChanged(before)
-      }
-      return written
+      return { file: written, reloaded: written.saved && await this.reloadWhenConfigChanged(before) }
     })
+    if (reloaded) {
+      await this.applyConfig()
+    }
     await this.http.sendToWsConnections('file', file, ws)
     if (file.saved) {
       await this.afterFileWrite(spaceId, filePath)
@@ -500,8 +503,8 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Runs a change of files of a person or an agent once the changes asked before it ended, so that no two of
-   * them, nor the checks of the configuration around them, overlap.
+   * Runs a change of files of a person or an agent, or a read of the configuration, once the ones asked
+   * before it ended, so that no two of them, nor the checks of the configuration around them, overlap.
    * @param change The change.
    * @returns What the change gives.
    */
@@ -523,38 +526,44 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Reloads the configuration when the files it is read from changed.
+   * Reads the configuration again when the files it is read from changed, from a change of files running in
+   * turn, leaving it to be applied once that change ends.
    * @param before The files the configuration was read from before a change.
+   * @returns Whether the configuration was read again.
    */
-  private async reloadWhenConfigChanged (before: ConfigFileState[]): Promise<void> {
-    if (!sameConfigFiles(before, await this.fileSpaces.configSnapshot())) {
-      await this.reconfigure()
+  private async reloadWhenConfigChanged (before: ConfigFileState[]): Promise<boolean> {
+    if (sameConfigFiles(before, await this.fileSpaces.configSnapshot())) {
+      return false
     }
+    await this.loadConfig()
+    return true
   }
 
   /**
-   * Changes the files and folders of a space for a person, sends its files to every interface, then
-   * reloads the configuration when the files it is read from changed.
+   * Changes the files and folders of a space for a person, reads the configuration again when the files it
+   * is read from changed and applies it, then sends the files of the space to every interface.
    * @param spaceId The identifier of the space.
    * @param change Changes the files of the space.
    * @returns Why the change was refused, null once done.
    */
-  async changeFiles (spaceId: string, change: (space: FileSpace) => Promise<void>): Promise<string | null> {
+  async changeFiles (spaceId: string, change: (space: FileSpace) => Promise<unknown>): Promise<string | null> {
     const space = this.fileSpaces.get(spaceId)
     if (!space) {
       return `${spaceId} is not a file space`
     }
 
-    const error = await this.serializeFileChange(async () => {
+    const { error, reloaded } = await this.serializeFileChange(async () => {
       const before = await this.fileSpaces.configSnapshot()
       try {
         await change(space)
       } catch (failure) {
-        return failure instanceof Error ? failure.message : String(failure)
+        return { error: failure instanceof Error ? failure.message : String(failure), reloaded: false }
       }
-      await this.reloadWhenConfigChanged(before)
-      return null
+      return { error: null, reloaded: await this.reloadWhenConfigChanged(before) }
     })
+    if (reloaded) {
+      await this.applyConfig()
+    }
     if (!error) {
       await this.sendFileTree(spaceId)
     }
@@ -563,8 +572,9 @@ export class DevtoolServer implements McpServerHost {
 
   /**
    * Makes a change of files of an agent in a space as agents see it, undone and refused when it changes
-   * the files the configuration of the devtool is read from; a change that cannot be fully undone is shown
-   * as a warning of the configuration, naming the paths left.
+   * the files the configuration of the devtool is read from, the configuration then read again when the
+   * files restored differ from those read last, and applied without the answer waiting for it; a change
+   * that cannot be fully undone is shown as a warning of the configuration, naming the paths left.
    * @param spaceId The identifier of the space.
    * @param change The change.
    * @returns The file written for a write, or the refusal once the change is undone.
@@ -576,7 +586,19 @@ export class DevtoolServer implements McpServerHost {
       throw new Error(`${spaceId} is not a file space`)
     }
     try {
-      const outcome = await this.serializeFileChange(async () => changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => applyAgentChange(space, change)))
+      const { outcome, reloaded } = await this.serializeFileChange(async () => {
+        const changed = await changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => applyAgentChange(space, change))
+        const read = changed.refused && changed.reason === 'config' && await this.reloadWhenConfigChanged(this._readConfigFiles ?? []).catch((error: unknown) => {
+          logger.warn('Server', 'Config', `Not reloaded: ${error instanceof Error ? error.message : String(error)}`)
+          return false
+        })
+        return { outcome: changed, reloaded: read }
+      })
+      if (reloaded) {
+        this.applyConfig().catch((error: unknown) => {
+          logger.warn('Server', 'Config', `Not applied: ${error instanceof Error ? error.message : String(error)}`)
+        })
+      }
       return outcome.refused ? outcome : { refused: false, file: outcome.result }
     } catch (error) {
       if (error instanceof UndoError) {
@@ -639,11 +661,20 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Reloads the configuration, applies it to the load balancer when it runs in this process and sends it
-   * to the interfaces.
+   * Reads the configuration again in turn with the changes of files, so that it is never read in the middle
+   * of one, then applies it.
    */
   async reconfigure (): Promise<void> {
-    await this.loadConfig()
+    await this.serializeFileChange(async () => this.loadConfig())
+    await this.applyConfig()
+  }
+
+  /**
+   * Applies the configuration read last to the load balancer when it runs in this process and sends it to the
+   * interfaces, outside of the turn of the changes of files as the load balancer may wait for its connections
+   * to end.
+   */
+  private async applyConfig (): Promise<void> {
     if (this.lb && (await this.lb.reload(this.config, this.serviceHeaders))) {
       await this.lb.recreate()
     }
@@ -756,19 +787,22 @@ export class DevtoolServer implements McpServerHost {
   /**
    * Loads the configuration and hands it to the CDN session, the readers of the headers and cookies of the
    * services, the environment, the certificates, the pull requests and issues, the file spaces and the MCP
-   * server, then watches its folders of scripts.
+   * server, noting the files it was read from, then watches its folders of scripts.
    */
   private async loadConfig (): Promise<void> {
+    const readFiles = await this.fileSpaces.configSnapshot()
     const nextConfig = await this.configProvider()
-    this.configWrapper = new DevtoolConfigure(nextConfig.raw, nextConfig.origin)
-    await this.configWrapper.reconfigure()
-    this.config = this.configWrapper.runtimeConfig
+    const configWrapper = new DevtoolConfigure(nextConfig.raw, nextConfig.origin)
+    await configWrapper.reconfigure()
+    this.configWrapper = configWrapper
+    this.config = configWrapper.runtimeConfig
     this.authSession.configure(nextConfig.raw.auth)
-    this.serviceHeaders = this.configWrapper.serviceHeaderSources(async value => this.authSession.value(value), () => this.republishConfig())
+    this.serviceHeaders = configWrapper.serviceHeaderSources(async value => this.authSession.value(value), () => this.republishConfig())
     this.environment.configure(nextConfig.raw)
     await this.certificates.configure(this.config, this.configWrapper.automations)
     this.forgeItems.configure(this.config, this.configWrapper.automations, this.configWrapper.integrationTokens)
     this.fileSpaces.configure(nextConfig.raw, nextConfig.files, this.config.projects, () => Promise.resolve(this.refreshEnvironment()))
+    this._readConfigFiles = readFiles
     await this.mcp.configure()
     this.watchScriptFolders()
 

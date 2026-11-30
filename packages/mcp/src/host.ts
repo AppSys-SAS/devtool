@@ -86,7 +86,13 @@ export interface McpFileSpace {
   tree(): Promise<FileTreePayload>
   read(filePath: string): Promise<FilePayload>
   write(filePath: string, content: string, baseUpdatedAt: string | null): Promise<FilePayload>
-  create(filePath: string, kind: FileEntryPayload['kind']): Promise<void>
+  /**
+   * Creates an empty file or a folder.
+   * @param filePath The path of the file or folder in the space.
+   * @param kind Whether a file or a folder is created.
+   * @returns What the space tells of the creation, which agents do not use.
+   */
+  create(filePath: string, kind: FileEntryPayload['kind']): Promise<unknown>
   remove(filePath: string): Promise<void>
   rename(from: string, to: string): Promise<void>
 }

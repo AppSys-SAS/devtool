@@ -124,13 +124,15 @@ export class DevtoolForgeItems {
     this._states.set(key, { ...state, loading: true })
     await this.publish()
     let next: ForgeItemsPayload
+    let used: Promise<string | null> | null = null
     try {
       const { repository, forge } = this.forgeOf(source)
-      const token = await this.token(key, source)
+      used = this.token(key, source)
+      const token = await used
       const common = { key, updatedAt: new Date().toISOString(), loading: false, error: null }
       next = source.kind === 'pullRequests' ? { ...common, kind: 'pullRequests', ...(await forge.pullRequests(repository, token)) } : { ...common, kind: 'issues', ...(await forge.issues(repository, token)) }
     } catch (error) {
-      next = { ...state, loading: false, error: this.failure(key, error) }
+      next = { ...state, loading: false, error: this.failure(key, error, used) }
     }
     if (this._sources.get(key) === source) {
       this._states.set(key, next)
@@ -152,12 +154,14 @@ export class DevtoolForgeItems {
     if (!source) {
       return { ...payload, events: [], before: null, remaining: 0, error: `no integration ${key}` }
     }
+    let used: Promise<string | null> | null = null
     try {
       const { repository, forge } = this.forgeOf(source)
       const page = before === null ? { last: TIMELINE_LAST } : { before }
-      return { ...payload, ...(await forge.timeline(repository, await this.token(key, source), source.kind, number, page)), error: null }
+      used = this.token(key, source)
+      return { ...payload, ...(await forge.timeline(repository, await used, source.kind, number, page)), error: null }
     } catch (error) {
-      return { ...payload, events: [], before, remaining: 0, error: this.failure(key, error) }
+      return { ...payload, events: [], before, remaining: 0, error: this.failure(key, error, used) }
     }
   }
 
@@ -177,13 +181,14 @@ export class DevtoolForgeItems {
   }
 
   /**
-   * Describes a failure of a forge, forgetting the token it refused.
+   * Describes a failure of a forge, forgetting the token it refused unless a newer read replaced it.
    * @param key The integration.
    * @param error The failure.
+   * @param used The read of the token the request was sent with, null when none was read.
    * @returns Its message.
    */
-  private failure (key: string, error: unknown): string {
-    if (error instanceof ForgeError && error.status === 401) {
+  private failure (key: string, error: unknown, used: Promise<string | null> | null): string {
+    if (error instanceof ForgeError && error.status === 401 && used !== null && this._tokens.get(key) === used) {
       this._tokens.delete(key)
     }
     const message = error instanceof Error ? error.message : String(error)
@@ -192,17 +197,26 @@ export class DevtoolForgeItems {
   }
 
   /**
-   * Gives the token of an integration, its value blocks read on first use.
+   * Gives the token of an integration, its value blocks read on first use, a failed read being forgotten unless a
+   * newer one replaced it; the token of an integration the configuration changed since is read without being kept.
    * @param key The integration.
    * @param source What reading its items needs.
    * @returns The token, null when the integration declares none.
    */
   private token (key: string, source: ForgeSource): Promise<string | null> {
+    if (this._sources.get(key) !== source) {
+      return this.readToken(source)
+    }
     let token = this._tokens.get(key)
     if (!token) {
-      token = this.readToken(source)
-      token.catch(() => this._tokens.delete(key))
-      this._tokens.set(key, token)
+      const read = this.readToken(source)
+      read.catch(() => {
+        if (this._tokens.get(key) === read) {
+          this._tokens.delete(key)
+        }
+      })
+      this._tokens.set(key, read)
+      token = read
     }
     return token
   }

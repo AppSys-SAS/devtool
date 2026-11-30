@@ -1,4 +1,5 @@
 import http from 'node:http'
+import net from 'node:net'
 import { logger } from '@appsys-sas/devtool-shared'
 import { type AuthReader, CommandSecrets, findInvalidValueBlocks, readsSignedInDeveloper, textAroundValueBlocks, valueReadFailure } from './command-automation.js'
 import { runValueCommand } from './environment.js'
@@ -98,6 +99,22 @@ export function serviceHeaderNameProblem (name: string, kind: ServiceHeaderKind)
 }
 
 /**
+ * Tells whether a target is reached unencrypted on another machine, where what a service adds to its
+ * requests could be read on the network: a target in `http://` whose host is neither `localhost` nor a
+ * loopback address (127.0.0.0/8, ::1).
+ * @param target The URL of the target.
+ * @returns Whether the target is reached in plain HTTP on another machine.
+ */
+export function exposesServiceHeaders (target: string): boolean {
+  const url = new URL(target)
+  if (url.protocol === 'https:') {
+    return false
+  }
+  const host = url.hostname
+  return !(host === 'localhost' || host === '[::1]' || (net.isIPv4(host) && host.startsWith('127.')))
+}
+
+/**
  * Tells why a value may not be sent as a header or a cookie, never quoting it.
  * @param value The value.
  * @param kind Whether it is the value of a header or of a cookie.
@@ -167,6 +184,9 @@ export class ServiceHeadersSource implements ServiceHeadersReader {
   /** When each value read on every request last failed, by setting. */
   private readonly _liveFailures = new Map<string, number>()
 
+  /** Counts the times the values were forgotten, telling a read started before the last time. */
+  private _liveGeneration = 0
+
   /**
    * @param _declared The headers and cookies of the service.
    * @param _readAuth Reads the values of the signed-in developer, null to leave out at once the values holding value blocks.
@@ -202,11 +222,13 @@ export class ServiceHeadersSource implements ServiceHeadersReader {
    */
   forget (): void {
     this._stored = null
+    this._liveGeneration += 1
     this._liveFailures.clear()
   }
 
   /**
-   * Gives the values read once: the read running or done, unless it failed for a value long enough ago.
+   * Gives the values read once: the read running or done, unless it failed for a value long enough ago, the values
+   * that failed being then read again and added to those read before.
    * @returns The values.
    */
   private async stableValues (): Promise<ServiceHeaders> {
@@ -214,7 +236,7 @@ export class ServiceHeadersSource implements ServiceHeadersReader {
     if (stored && (stored.failedAt === null || Date.now() - stored.failedAt < SERVICE_HEADERS_RETRY_MS)) {
       return (await stored.read).values
     }
-    const next: StoredRead = { read: this.readEntries(this._stable), failedAt: null }
+    const next: StoredRead = { read: stored ? stored.read.then(async previous => this.readFailedAgain(previous)) : this.readEntries(this._stable), failedAt: null }
     this._stored = next
     const result = await next.read
     if (result.failed.length) {
@@ -224,14 +246,32 @@ export class ServiceHeadersSource implements ServiceHeadersReader {
   }
 
   /**
-   * Reads the values read on every request, leaving out those that failed lately.
+   * Reads again the values read once that could not be read, keeping the values read before.
+   * @param previous The read before.
+   * @returns The values read before with those read now, and the settings of those still unread.
+   */
+  private async readFailedAgain (previous: ServiceHeadersRead): Promise<ServiceHeadersRead> {
+    const failed = new Set(previous.failed)
+    const again = await this.readEntries(entriesWhere(this._stable, entry => failed.has(entry.setting)))
+    return {
+      values: { headers: { ...previous.values.headers, ...again.values.headers }, cookies: { ...previous.values.cookies, ...again.values.cookies } },
+      failed: again.failed
+    }
+  }
+
+  /**
+   * Reads the values read on every request, leaving out those that failed lately; a failure of a read started
+   * before the values were forgotten is not kept.
    * @returns The values.
    */
   private async liveValues (): Promise<ServiceHeaders> {
     const now = Date.now()
+    const generation = this._liveGeneration
     const result = await this.readEntries(entriesWhere(this._live, entry => now - (this._liveFailures.get(entry.setting) ?? -Infinity) >= SERVICE_HEADERS_RETRY_MS))
-    for (const setting of result.failed) {
-      this._liveFailures.set(setting, Date.now())
+    if (generation === this._liveGeneration) {
+      for (const setting of result.failed) {
+        this._liveFailures.set(setting, Date.now())
+      }
     }
     return result.values
   }

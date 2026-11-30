@@ -554,14 +554,14 @@
           "type": "object",
           "propertyNames": { "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$" },
           "additionalProperties": { "type": "string" },
-          "description": "Headers set on every request forwarded, WebSocket upgrades included. Value blocks are read by the devtool server.",
+          "description": "Headers set on every request forwarded, WebSocket upgrades included. Value blocks are read by the devtool server. Left out, with cookies, when a target is reached in plain HTTP on another machine.",
           "examples": [{ "X-API-Key": "{{ file://~/.config/portainer/api-key }}" }]
         },
         "cookies": {
           "type": "object",
           "propertyNames": { "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$" },
           "additionalProperties": { "type": "string" },
-          "description": "Cookies merged into the Cookie header of every request forwarded: the browser's are kept, a name given here replacing only its value. Value blocks are read by the devtool server."
+          "description": "Cookies merged into the Cookie header of every request forwarded: the browser's are kept, a name given here replacing only its value. Value blocks are read by the devtool server. Left out, with headers, when a target is reached in plain HTTP on another machine."
         },
         "opAccount": { "type": "string", "description": "1Password account (ID or sign-in address) used to read the op:// value blocks of headers and cookies." },
         "access": { "$ref": "#/$defs/access" },

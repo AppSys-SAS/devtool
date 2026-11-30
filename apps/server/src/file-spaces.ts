@@ -17,6 +17,14 @@ const GIT_FOLDER = '.git'
 const ASIDE_PREFIX = '.devtool-undo-'
 const LOCAL_YAML_EXTENSION = /\.local\.ya?ml$/
 
+/** A file a creation wrote, with what it wrote in it. */
+export interface CreatedFile {
+  /** Its absolute path. */
+  path: string
+  /** What the creation wrote in it. */
+  content: string
+}
+
 /**
  * Describes an error for the interface.
  *
@@ -58,7 +66,7 @@ function shownPathOf (folder: string, file: string): string {
 /**
  * Lists the configuration files of the environment the configurations tab shows, sorted, each followed by its
  * personal override unless its `local` is false, a configuration file the devtool loaded being followed by the
- * files it reads through its includes.
+ * files it reads through its includes, each shown by its absolute path when its usual path names another file.
  *
  * @param section - The raw `environment` section of the configuration.
  * @param includedPaths - The files each configuration file loaded reads through its includes, by absolute path.
@@ -78,21 +86,23 @@ function configFiles (section: unknown, includedPaths: Record<string, string[]>)
     files = [sharedConfig]
   }
 
-  const included = new Map<string, string>()
-  const paths = [...files]
+  const listed = [...files]
     .sort((left, right) => left.path.localeCompare(right.path))
     .flatMap(file => [file.path, file.local ? localOverrideOf(file.path) : null])
     .filter(filePath => filePath !== null)
-    .flatMap(filePath => [
-      filePath,
-      ...(includedPaths[path.join(folder, filePath)] ?? []).map(includedPath => {
-        const shown = shownPathOf(folder, includedPath)
-        if (!included.has(shown)) {
-          included.set(shown, includedPath)
-        }
-        return shown
-      })
-    ])
+  const named = new Map(listed.map(filePath => [filePath, path.join(folder, filePath)]))
+  const included = new Map<string, string>()
+  const paths = listed.flatMap(filePath => [
+    filePath,
+    ...(includedPaths[path.join(folder, filePath)] ?? []).map(includedPath => {
+      const absolutePath = path.resolve(includedPath)
+      const usual = shownPathOf(folder, absolutePath)
+      const shown = (named.get(usual) ?? absolutePath) === absolutePath ? usual : absolutePath
+      named.set(shown, absolutePath)
+      included.set(shown, absolutePath)
+      return shown
+    })
+  ])
   return { folder, paths: [...new Set(paths)], included }
 }
 
@@ -254,16 +264,18 @@ export abstract class FileSpace {
    *
    * @param filePath - The path of the file or folder.
    * @param kind - Whether a file or a folder is created.
+   * @returns The files the creation wrote.
    */
-  async create (filePath: string, kind: FileEntryPayload['kind']): Promise<void> {
+  async create (filePath: string, kind: FileEntryPayload['kind']): Promise<CreatedFile[]> {
     const absolutePath = await this.resolveEditable(filePath)
     if (kind === 'directory') {
       await fs.mkdir(absolutePath, { recursive: true, mode: 0o700 })
-      return
+      return []
     }
 
     await fs.mkdir(path.dirname(absolutePath), { recursive: true, mode: 0o700 })
     await fs.writeFile(absolutePath, '', { flag: 'wx', mode: 0o600 })
+    return [{ path: absolutePath, content: '' }]
   }
 
   /**
@@ -538,12 +550,16 @@ export class AgentSkillsFileSpace extends TreeFileSpace {
    *
    * @param filePath - The path of the file or folder.
    * @param kind - Whether a file or a folder is created.
+   * @returns The files the creation wrote.
    */
-  override async create (filePath: string, kind: FileEntryPayload['kind']): Promise<void> {
-    await super.create(filePath, kind)
+  override async create (filePath: string, kind: FileEntryPayload['kind']): Promise<CreatedFile[]> {
+    const created = await super.create(filePath, kind)
     if (kind === 'directory' && !filePath.includes('/')) {
-      await fs.writeFile(await this.resolve(`${filePath}/${AGENT_SKILL_FILE}`), newAgentSkill(filePath), { flag: 'wx', mode: 0o600 })
+      const skill = { path: await this.resolve(`${filePath}/${AGENT_SKILL_FILE}`), content: newAgentSkill(filePath) }
+      await fs.writeFile(skill.path, skill.content, { flag: 'wx', mode: 0o600 })
+      return [...created, skill]
     }
+    return created
   }
 }
 

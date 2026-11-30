@@ -163,6 +163,51 @@ describe('headers and cookies of a service', () => {
     expect(headers).toMatchObject({ 'x-api-key': 'upgrade-key', 'cookie': 'lang=fr; session=abc', 'upgrade': 'websocket' })
   })
 
+  it('never sends its headers and cookies unencrypted to another machine, on a request or an upgrade', async () => {
+    const target = await startTarget()
+    const configure = new DevtoolConfigure({ projects: { main: { name: 'Main', path: folder, directories: { app: { name: 'App', path: '.', loadBalancer: { api: { host: 'api.example.dev', target, headers: { 'X-API-Key': 'secret-key' }, cookies: { session: 'secret' } } } } } } } })
+    await configure.reconfigure()
+    const config = configure.runtimeConfig
+    config.projects.main.directories.app.loadBalancer.api.targets = [`http://192.0.2.10:${target}/`]
+    const proxy = new DevtoolProxy()
+    proxy.reload(config, configure.serviceHeaderSources(async () => '', () => undefined))
+    const request = http.request
+    const reached: string[] = []
+    vi.spyOn(http, 'request').mockImplementation(((options: http.RequestOptions) => {
+      if (options.hostname !== '192.0.2.10') {
+        return request(options)
+      }
+      reached.push(options.hostname)
+      return request({ ...options, hostname: '127.0.0.1' })
+    }) as typeof http.request)
+    const front = http.createServer((incoming, response) => {
+      proxy.proxyRequest(incoming, response)
+    })
+    front.on('upgrade', (incoming: http.IncomingMessage, socket: Socket, head: Buffer) => {
+      proxy.proxyUpgrade(incoming, socket, head)
+    })
+    const port = await listen(front)
+
+    expect(await received(port, { cookie: 'lang=fr' })).toMatchObject({ cookie: 'lang=fr' })
+    expect(await receivedOnUpgrade(port, { cookie: 'lang=fr' })).toMatchObject({ cookie: 'lang=fr', upgrade: 'websocket' })
+    expect(reached).toEqual(['192.0.2.10', '192.0.2.10'])
+    const sent = JSON.stringify(await Promise.all([received(port), receivedOnUpgrade(port, {})]))
+    expect(sent).not.toMatch(/secret|x-api-key/)
+  })
+
+  it('reaches a target on the IPv6 loopback address with its headers and cookies', async () => {
+    const target = http.createServer((request, response) => {
+      response.end(JSON.stringify(request.headers))
+    })
+    servers.push(target)
+    await new Promise<void>(resolve => {
+      target.listen(0, '::1', resolve)
+    })
+    const { port } = await startProxy({ host: 'api.example.dev', target: `http://[::1]:${(target.address() as AddressInfo).port}`, headers: { 'X-API-Key': 'local-key' }, cookies: { session: 'abc' } })
+
+    expect(await received(port)).toMatchObject({ 'x-api-key': 'local-key', 'cookie': 'session=abc' })
+  })
+
   it('leaves the requests of a service declaring none untouched', async () => {
     const target = await startTarget()
     const { port } = await startProxy({ host: 'api.example.dev', target })
@@ -172,14 +217,10 @@ describe('headers and cookies of a service', () => {
 
   it('reads nothing when the configuration is applied, the first request waiting for the values it reads', async () => {
     const target = await startTarget()
-    const started = Date.now()
     const { port } = await startProxy({ host: 'api.example.dev', target, headers: { 'X-Slow': '{{ $(echo run >> runs.txt; sleep 1; printf slow) }}' } })
-    expect(Date.now() - started).toBeLessThan(500)
     expect(await runs()).toBe(0)
 
-    const sent = Date.now()
     expect((await received(port))['x-slow']).toBe('slow')
-    expect(Date.now() - sent).toBeGreaterThanOrEqual(900)
     expect(await runs()).toBe(1)
   })
 
@@ -243,13 +284,12 @@ describe('headers and cookies of a service', () => {
       upgrades += 1
       socket.destroy()
     })
-    const { port } = await startProxy({ host: 'api.example.dev', target: await listen(target), headers: { 'X-Slow': '{{ $(sleep 1; printf slow) }}' } })
+    const { port } = await startProxy({ host: 'api.example.dev', target: await listen(target), headers: { 'X-Slow': '{{ $(for i in $(seq 100); do [ -f go ] && break; sleep 0.05; done; echo run >> runs.txt; printf slow) }}' } })
 
     const client = net.connect({ host: '127.0.0.1', port })
     await new Promise<void>(resolve => {
       client.once('connect', () => resolve())
     })
-    const started = Date.now()
     client.write('GET /socket HTTP/1.1\r\nHost: api.example.dev\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n')
     client.write(Buffer.alloc(100 * 1024))
     client.on('error', () => undefined)
@@ -257,9 +297,13 @@ describe('headers and cookies of a service', () => {
       client.on('close', () => resolve())
       client.resume()
     })
-    expect(Date.now() - started).toBeLessThan(900)
+    expect(await runs()).toBe(0)
+    await fs.writeFile(path.join(folder, 'go'), '')
+    await vi.waitFor(async () => {
+      expect(await runs()).toBe(1)
+    }, { timeout: 5000 })
     await new Promise(resolve => {
-      setTimeout(resolve, 1200)
+      setTimeout(resolve, 300)
     })
 
     expect(upgrades).toBe(0)

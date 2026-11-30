@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { ForgeError } from '@appsys-sas/devtool-git'
 import type { ForgeItemsPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { logger } from '@appsys-sas/devtool-shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -31,5 +32,84 @@ describe('the token of an integration', () => {
 
     expect(published.find(state => state.key === 'main/pulls')?.error).toBe('the token cannot be read: a command failed with exit code 2')
     expect(JSON.stringify([published, vi.mocked(logger.warn).mock.calls])).not.toMatch(/secret|echo/)
+  })
+
+  it('keeps the token read for a new configuration when a read started before it fails', async () => {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, refresh: 0 } as IntegrationDefinition
+    const config = { projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '' })
+    const automations = { [integrationAutomationKey('main/pulls')]: { unless: null, opAccount: null, answers: [] } }
+    const token = async (): Promise<string | null> => {
+      const forge = items as unknown as { token: (key: string, source: unknown) => Promise<string | null>, _sources: Map<string, unknown> }
+      return forge.token('main/pulls', forge._sources.get('main/pulls'))
+    }
+    const runs = async (): Promise<number> => (await fs.readFile(path.join(folder, 'runs.txt'), 'utf-8')).split('\n').filter(Boolean).length
+
+    items.configure(config, automations, { 'main/pulls': '{{ $(sleep 0.3; exit 2) }}' })
+    const old = token().then(() => null, (error: unknown) => error)
+    items.configure(config, automations, { 'main/pulls': '{{ $(echo run >> runs.txt; sleep 0.5; printf token) }}' })
+    expect(await token()).toBe('token')
+    expect(await old).toEqual(new Error('the token cannot be read: a command failed with exit code 2'))
+    expect(await token()).toBe('token')
+    expect(await runs()).toBe(1)
+  })
+
+  it('never keeps for a new configuration a token read for the configuration a running refresh started with', async () => {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, refresh: 0 } as IntegrationDefinition
+    const config = { projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
+    const automations = { [integrationAutomationKey('main/pulls')]: { unless: null, opAccount: null, answers: [] } }
+    let refreshing = false
+    const items: DevtoolForgeItems = new DevtoolForgeItems({
+      publish: async () => {
+        if (refreshing) {
+          refreshing = false
+          items.configure(config, automations, { 'main/pulls': 'new-token' })
+        }
+      },
+      readAuth: async () => ''
+    })
+    const forge = items as unknown as { token: (key: string, source: unknown) => Promise<string | null>, _sources: Map<string, unknown> }
+    const sent: (string | null)[] = []
+    items.configure(config, automations, { 'main/pulls': 'old-token' })
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: {
+        pullRequests: async (_repository: unknown, token: string | null) => {
+          sent.push(token)
+          return { items: [], viewer: null }
+        }
+      }
+    })
+
+    refreshing = true
+    await items.refresh('main/pulls')
+
+    expect(sent).toEqual(['old-token'])
+    expect(await forge.token('main/pulls', forge._sources.get('main/pulls'))).toBe('new-token')
+  })
+
+  it('keeps the token read for a new configuration when the forge refuses a token read before it', async () => {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, refresh: 0 } as IntegrationDefinition
+    const config = { projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '' })
+    const automations = { [integrationAutomationKey('main/pulls')]: { unless: null, opAccount: null, answers: [] } }
+    const forge = items as unknown as { token: (key: string, source: unknown) => Promise<string | null>, _sources: Map<string, unknown> }
+    const runs = async (): Promise<number> => (await fs.readFile(path.join(folder, 'runs.txt'), 'utf-8')).split('\n').filter(Boolean).length
+    items.configure(config, automations, { 'main/pulls': 'old-token' })
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: {
+        pullRequests: async () => {
+          items.configure(config, automations, { 'main/pulls': '{{ $(echo run >> runs.txt; printf new-token) }}' })
+          expect(await forge.token('main/pulls', forge._sources.get('main/pulls'))).toBe('new-token')
+          throw new ForgeError(401, 'bad credentials')
+        }
+      }
+    })
+
+    await items.refresh('main/pulls')
+
+    expect(await forge.token('main/pulls', forge._sources.get('main/pulls'))).toBe('new-token')
+    expect(await runs()).toBe(1)
   })
 })

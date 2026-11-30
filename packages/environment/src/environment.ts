@@ -282,6 +282,19 @@ function ignoredKeysOf (item: EnvironmentItem): IgnoredKeys | undefined {
 }
 
 /**
+ * Reads the local copy of a configuration file as text.
+ *
+ * @param localPath - The path of the local copy.
+ * @returns Its text.
+ * @throws {Error} When there is no local copy to read.
+ */
+async function readLocalCopy (localPath: string): Promise<string> {
+  return fs.readFile(localPath, 'utf-8').catch(() => {
+    throw new Error(`no local file ${localPath}`)
+  })
+}
+
+/**
  * Reads the `environment` section of the devtool configuration: its `backends`, its `folder` being the
  * parent of the configuration folder when it names none, its `sections`, each of its `files` a path or
  * `{ path, display, local, sync, pull, backend, ignore, groups }`, its databases, buckets and Redis databases taking a
@@ -1396,7 +1409,8 @@ export class Environment {
 
   /**
    * Writes in the local copy of a configuration file the values of its backend chosen for its
-   * differing keys, the local copy keeping the values of its ignored keys.
+   * differing keys, the local copy keeping the values of its ignored keys; the local copy is read
+   * and merged once its placement starts, so that what was written in it meanwhile is kept.
    *
    * @param item - The file item.
    * @param keys - The value to keep for each differing key, null to take every value of the backend.
@@ -1412,12 +1426,17 @@ export class Environment {
     if (!copies) {
       return { done: false, detail: `absent from ${item.backend}` }
     }
-    const { format, local, remote } = copies
+    const { format, remote } = copies
     const ignored = ignoredKeysOf(item)
-    const differences = diffConfig(format, local, remote, ignored)
-    const choices = keys ?? differences.map(difference => ({ path: difference.path, side: 'remote' as const }))
-    const merged = mergeConfig(format, local, 'local', differences, choices, ignored)
-    await this.placeLocal(async () => writeLocalFile(localPathOf(this._options.folder, item.path), merged, options.signal)).catch((error: unknown) => {
+    const localPath = localPathOf(this._options.folder, item.path)
+    const { differences, choices, merged } = await this.placeLocal(async () => {
+      const local = await readLocalCopy(localPath)
+      const found = diffConfig(format, local, remote, ignored)
+      const chosen = keys ?? found.map(difference => ({ path: difference.path, side: 'remote' as const }))
+      const text = mergeConfig(format, local, 'local', found, chosen, ignored)
+      await writeLocalFile(localPath, text, options.signal)
+      return { differences: found, choices: chosen, merged: text }
+    }).catch((error: unknown) => {
       throw options.signal?.aborted ? new TransferCancelledError(item.path, { cause: error }) : error
     })
 
@@ -1481,10 +1500,7 @@ export class Environment {
         return null
       }
 
-      const local = await fs.readFile(localPath, 'utf-8').catch(() => {
-        throw new Error(`no local file ${localPath}`)
-      })
-      return { format, local, remote: await fs.readFile(remotePath, 'utf-8') }
+      return { format, local: await readLocalCopy(localPath), remote: await fs.readFile(remotePath, 'utf-8') }
     } finally {
       await fs.rm(remotePath, { force: true })
     }

@@ -4,9 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ConfigFileState } from '@appsys-sas/devtool-config'
 import type { McpFileChange } from '@appsys-sas/devtool-mcp'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyAgentChange, changeUnlessConfigChanges, UndoError } from '../../src/config-guard.js'
-import { TreeFileSpace } from '../../src/file-spaces.js'
+import { AgentSkillsFileSpace, TreeFileSpace } from '../../src/file-spaces.js'
 
 let folder: string
 let space: TreeFileSpace
@@ -17,6 +17,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await fs.rm(folder, { recursive: true, force: true })
 })
 
@@ -122,6 +123,62 @@ describe('changeUnlessConfigChanges', () => {
     }), { action: 'write', path: 'new/deep/x.yml', content: 'x: 1\n', baseUpdatedAt: null })).toEqual({ refused: true, reason: 'config' })
 
     expect(await everything()).toEqual(['new/', 'new/mine.txt=mine\n'])
+  })
+
+  it('never undoes a write over what someone wrote right after it', async () => {
+    await fs.writeFile(path.join(folder, 'config.yml'), 'adt: {}\n')
+    const write = space.write.bind(space)
+    vi.spyOn(space, 'write').mockImplementation(async (...args) => {
+      const file = await write(...args)
+      await fs.writeFile(path.join(folder, 'config.yml'), 'adt: { name: mine }\n')
+      return file
+    })
+
+    await expect(guarded(changingSnapshot(), { action: 'write', path: 'config.yml', content: 'adt: { mcp: { default: allow } }\n', baseUpdatedAt: (await space.read('config.yml')).updatedAt })).rejects.toThrow(`${path.join(folder, 'config.yml')}: changed since, left as it is`)
+    expect(await everything()).toEqual(['config.yml=adt: { name: mine }\n'])
+  })
+
+  describe('never removes, when undoing a creation, what someone wrote right after it', () => {
+    beforeEach(() => {
+      const create = space.create.bind(space)
+      vi.spyOn(space, 'create').mockImplementation(async (filePath, kind) => {
+        const created = await create(filePath, kind)
+        await fs.writeFile(path.join(folder, kind === 'file' ? filePath : `${filePath}/mine.yml`), 'mine: true\n')
+        return created
+      })
+    })
+
+    it('in the file created', async () => {
+      await expect(guarded(changingSnapshot(), { action: 'create', path: 'cfg/new.yml', kind: 'file' })).rejects.toThrow(`${path.join(folder, 'cfg', 'new.yml')}: changed since, left as it is`)
+      expect(await everything()).toEqual(['cfg/', 'cfg/new.yml=mine: true\n'])
+    })
+
+    it('in the folder created', async () => {
+      expect(await guarded(changingSnapshot(), { action: 'create', path: 'parts', kind: 'directory' })).toEqual({ refused: true, reason: 'config' })
+      expect(await everything()).toEqual(['parts/', 'parts/mine.yml=mine: true\n'])
+    })
+  })
+
+  it('undoes the creation of a skill, its SKILL.md included, keeping a folder that was there', async () => {
+    const skills = new AgentSkillsFileSpace('skills', folder)
+    await fs.mkdir(path.join(folder, 'kept'))
+
+    for (const skill of ['review', 'kept']) {
+      expect(await changeUnlessConfigChanges(changingSnapshot(), async () => applyAgentChange(skills, { action: 'create', path: skill, kind: 'directory' }))).toEqual({ refused: true, reason: 'config' })
+    }
+    expect(await everything()).toEqual(['kept/'])
+  })
+
+  it('never moves back, when undoing a rename, what someone wrote in its place right after it', async () => {
+    await fs.writeFile(path.join(folder, 'notes.md'), 'notes\n')
+    const rename = space.rename.bind(space)
+    vi.spyOn(space, 'rename').mockImplementation(async (from, to) => {
+      await rename(from, to)
+      await fs.writeFile(path.join(folder, to), 'mine\n')
+    })
+
+    await expect(guarded(changingSnapshot(), { action: 'rename', path: 'notes.md', to: 'moved.md' })).rejects.toThrow(`${path.join(folder, 'moved.md')}: changed since, left as it is`)
+    expect(await everything()).toEqual(['moved.md=mine\n'])
   })
 
   it('leaves a renamed item when something new took its place meanwhile, and reports it', async () => {

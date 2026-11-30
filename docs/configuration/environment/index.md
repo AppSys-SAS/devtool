@@ -87,7 +87,9 @@ environment:
 The Configs page lets you write a `.local.yml` next to a YAML file of the environment (`api/config.local.yml`
 for `api/config.yml`). It stays on your machine, so you can change a value without touching the shared copy.
 The files the configuration of the devtool [includes](/configuration/overview#including-other-files) are
-listed too, in their folders: `~` for those of your home folder.
+listed too, in their folders (`~` for those of your home folder), when the configuration file including
+them is loaded by the devtool and listed on the page: not with `display: false` on it, nor `local: false`
+for its personal override, nor for a configuration given to the devtool another way.
 :::
 
 <demo-screenshot name="configs" alt="The Configs page, a personal .local.yml override open" />
