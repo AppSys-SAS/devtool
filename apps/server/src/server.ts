@@ -477,9 +477,10 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Writes a file and reads the configuration again when the files it is read from changed, applies it, a
-   * failure being reported, then sends the new state of the file to the interface that asked and, once written, the files of its
-   * space to every interface before running what the space does after a write.
+   * Writes a file through its space as it stands once the write runs in turn, and reads the configuration again
+   * when the files it is read from changed, applies it, a failure being reported, then sends the new state of the
+   * file to the interface that asked and, once written, the files of its space to every interface before running
+   * what the space does after a write.
    * @param spaceId The identifier of the space.
    * @param filePath The path of the file.
    * @param content Its new content.
@@ -487,8 +488,8 @@ export class DevtoolServer implements McpServerHost {
    * @param ws The connection of the interface.
    */
   private async writeFile (spaceId: string, filePath: string, content: string, baseUpdatedAt: string | null, ws: WebSocket): Promise<void> {
-    const space = this.fileSpaces.get(spaceId)
     const { file, reloaded } = await this.serializeFileChange(async () => {
+      const space = this.fileSpaces.get(spaceId)
       const before = await this.fileSpaces.configSnapshot()
       const written = space ? await space.write(filePath, content, baseUpdatedAt) : unknownSpaceFile(spaceId, filePath)
       return { file: written, reloaded: written.saved && await this.reloadWhenConfigChanged(before) }
@@ -560,19 +561,19 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Changes the files and folders of a space for a person, reads the configuration again when the files it
-   * is read from changed and applies it, then sends the files of the space to every interface.
+   * Changes the files and folders of a space for a person, through the space as it stands once the change runs
+   * in turn, reads the configuration again when the files it is read from changed and applies it, then sends
+   * the files of the space to every interface.
    * @param spaceId The identifier of the space.
    * @param change Changes the files of the space.
    * @returns Why the change was refused, null once done.
    */
   async changeFiles (spaceId: string, change: (space: FileSpace) => Promise<unknown>): Promise<string | null> {
-    const space = this.fileSpaces.get(spaceId)
-    if (!space) {
-      return `${spaceId} is not a file space`
-    }
-
     const { error, reloaded } = await this.serializeFileChange(async () => {
+      const space = this.fileSpaces.get(spaceId)
+      if (!space) {
+        return { error: `${spaceId} is not a file space`, reloaded: false }
+      }
       const before = await this.fileSpaces.configSnapshot()
       try {
         await change(space)
@@ -591,8 +592,8 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Makes a change of files of an agent in a space as agents see it, undone and refused when it changes
-   * the files the configuration of the devtool is read from, the configuration then read again when the
+   * Makes a change of files of an agent in a space as agents see it once the change runs in turn, undone and
+   * refused when it changes the files the configuration of the devtool is read from, the configuration then read again when the
    * files restored differ from those read last, and applied without the answer waiting for it; a change
    * that cannot be fully undone is shown as a warning of the configuration, naming the paths left.
    * @param spaceId The identifier of the space.
@@ -601,12 +602,12 @@ export class DevtoolServer implements McpServerHost {
    * @throws {Error} When the space is unknown, the change fails, or it cannot be undone.
    */
   async changeAsAgent (spaceId: string, change: McpFileChange): Promise<{ refused: false, file: FilePayload | null } | { refused: true, reason: 'config' | 'unreadable' }> {
-    const space = this.fileSpaces.getForAgents(spaceId)
-    if (!space) {
-      throw new Error(`${spaceId} is not a file space`)
-    }
     try {
       const { outcome, reloaded } = await this.serializeFileChange(async () => {
+        const space = this.fileSpaces.getForAgents(spaceId)
+        if (!space) {
+          throw new Error(`${spaceId} is not a file space`)
+        }
         const changed = await changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => applyAgentChange(space, change))
         const read = changed.refused && changed.reason === 'config' && await this.reloadWhenConfigChanged(this._readConfigFiles ?? [])
         return { outcome: changed, reloaded: read }

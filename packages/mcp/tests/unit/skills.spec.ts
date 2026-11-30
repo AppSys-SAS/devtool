@@ -3,7 +3,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { SkillsExtension } from '@modelcontextprotocol/server/ext/skills'
 import { FileFilter } from '@appsys-sas/devtool-shared/file-filter'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { McpServerHost } from '../../src/host.js'
+import { DevtoolMcp } from '../../src/server.js'
 import { joinedSkillFiles, type SkillFolder } from '../../src/skills.js'
 
 let root: string
@@ -42,7 +44,35 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await fs.rm(root, { recursive: true, force: true })
+})
+
+describe('DevtoolMcp.configure', () => {
+  it('serves the skills under the new filter before waiting for anything', async () => {
+    const files = { slug: 'skills', path: path.join(root, 'team'), showHidden: false, include: ['review/**'], exclude: [], mcpSkills: ['*'] }
+    const host = {
+      config: { adt: { mcp: { enabled: true, skills: false }, cacheDir: root, ports: { server: 1 } }, projects: { main: { slug: 'main', directories: { app: { slug: 'app', files: { skills: files } } } } } },
+      skillsFolder: path.join(root, 'devtool'),
+      publish: async () => undefined,
+      interfaces: () => 0
+    } as unknown as McpServerHost
+    const mcp = new DevtoolMcp(host)
+    let ready!: () => void
+    vi.spyOn(mcp.approvals, 'configure').mockImplementation(async () => new Promise<void>(resolve => {
+      ready = resolve
+    }))
+    const skills = (mcp as unknown as { _skills: { _folders: SkillFolder[], configure: (folders: SkillFolder[]) => Promise<void> } })._skills
+
+    const configured = mcp.configure()
+    try {
+      expect(skills._folders.map(folder => [folder.prefix, folder.filter?.filtered])).toEqual([['files/main/app/skills', true]])
+    } finally {
+      ready()
+      await configured
+      await skills.configure([])
+    }
+  })
 })
 
 describe('joinedSkillFiles', () => {

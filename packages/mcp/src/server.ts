@@ -100,18 +100,19 @@ export class DevtoolMcp {
   }
 
   /**
-   * Applies the configuration: its rules, the skills it serves, every session closed when the server
-   * is disabled.
+   * Applies the configuration: the skills it serves, given their folders and filters before anything is waited
+   * for so that no skill is served under the rules replaced, then its rules, every session closed when the
+   * server is disabled.
    */
   async configure (): Promise<void> {
     const { adt, projects } = this._host.config
-    await this.approvals.configure(adt.mcp, adt.cacheDir)
-    await this._skills.configure([
+    const skills = this._skills.configure([
       ...(adt.mcp.skills ? [{ prefix: 'devtool', folder: this._host.skillsFolder, include: ['*'] }] : []),
       ...Object.values(projects).flatMap(project => Object.values(project.directories).flatMap(directory => Object.values(directory.files).flatMap(files =>
         files.mcpSkills ? [{ prefix: `files/${project.slug}/${directory.slug}/${files.slug}`, folder: files.path, include: files.mcpSkills, filter: new FileFilter(files) }] : []
       )))
     ])
+    await Promise.all([skills, this.approvals.configure(adt.mcp, adt.cacheDir)])
     if (!adt.mcp.enabled) {
       await Promise.all([...this._sessions.values()].map(session => session.transport.close()))
     }
