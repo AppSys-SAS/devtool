@@ -5,6 +5,7 @@ import { isInitializeRequest, McpServer, ResourceTemplate } from '@modelcontextp
 import { z } from 'zod'
 import type { McpDecision, McpDetail } from '@appsys-sas/devtool-shared'
 import { isLoopback, logger } from '@appsys-sas/devtool-shared'
+import { FileFilter } from '@appsys-sas/devtool-shared/file-filter'
 import { DevtoolApprovals, McpRefusal, type McpPermission } from './approvals.js'
 import { environmentTools } from './environment.js'
 import { fileTools } from './files.js'
@@ -108,7 +109,7 @@ export class DevtoolMcp {
     await this._skills.configure([
       ...(adt.mcp.skills ? [{ prefix: 'devtool', folder: this._host.skillsFolder, include: ['*'] }] : []),
       ...Object.values(projects).flatMap(project => Object.values(project.directories).flatMap(directory => Object.values(directory.files).flatMap(files =>
-        files.mcpSkills ? [{ prefix: `files/${project.slug}/${directory.slug}/${files.slug}`, folder: files.path, include: files.mcpSkills }] : []
+        files.mcpSkills ? [{ prefix: `files/${project.slug}/${directory.slug}/${files.slug}`, folder: files.path, include: files.mcpSkills, filter: new FileFilter(files) }] : []
       )))
     ])
     if (!adt.mcp.enabled) {

@@ -24,13 +24,70 @@ projects:
 the devtool still lists it, and `restore` (below) can bring it back.
 
 Files and folders whose name starts with a dot (`.env`, `.github`) are hidden. `showHidden: true` shows
-them, for you and for the agents; `.git` stays hidden in any case.
+them, for you and for the agents; `.git` stays hidden in any case, whatever the case of its name.
 
 The page of a folder lists its files and edits them. A Markdown file (`.md`, `.markdown`) shows a
 **Preview** button that renders it next to the editor; its YAML front matter is left out of the
 preview. The preview is off until you turn it on.
 
 <demo-screenshot name="markdown" alt="A folder of files, a Markdown file and its preview" />
+
+## Show only some files
+
+`include` and `exclude` narrow a folder to some of its files, with globs relative to `path`. Say a project
+gathers the local configuration of a monorepo: its `.env` files, the `config.local.*` files of its apps
+and a skeleton folder, without the sources nor anything else of the repository.
+
+```yaml [config.yml]
+projects:
+  configs:
+    name: Configs
+    path: ~/code/monorepo
+    files:
+      local:
+        name: Local configuration
+        path: .
+        include:
+          - apps/*/.env
+          - apps/*/.env.example
+          - apps/**/config/config.local.*
+          - .pandalab/skeleton/**
+        exclude: [ "**/node_modules" ]
+```
+
+- With `include`, a file shows only when one of its globs matches its path, and a folder only when it
+  can lead to such a file and holds something shown (or nothing at all). Without `include`, every file
+  shows, as before.
+- `exclude` hides what one of its globs matches, a folder with everything it holds, even when `include`
+  matches it. The devtool never reads an excluded folder, nor, with `include`, a folder that cannot lead
+  to an included file: a large `node_modules` costs nothing. Name the folder itself (`**/node_modules`):
+  `**/node_modules/**` hides what it holds but still lists the folder.
+- **Names starting with a dot.** In `include`, wildcards (`*`, `**`, `?`) never match a name starting
+  with a dot unless `showHidden: true`, while a dot name written out matches: `apps/*/.env` and
+  `.pandalab/skeleton/**` reach the `.env` files and the skeleton with `showHidden` off, while the dot
+  files inside the skeleton stay hidden. A dot name written out after two `**` (`a/**/b/**/.env`) may not
+  match: write a narrower glob. With `include`, this rule replaces `showHidden`'s own hiding. `exclude`
+  wildcards match dot names too (`*.key` hides `.ssh.key`). `.git` stays hidden in any case, whatever
+  the case of its name.
+- What the folder does not show is out of reach, for you and for the agents: reading, writing, creating,
+  renaming or removing it is refused with `<path> is outside the include/exclude of <space>`, the same
+  answer whether the path itself exists or not. Creating or moving something where it would not show
+  is refused too. Something hidden still shows through what cannot be done because it lies there: a
+  path going through a hidden file, or a creation over one, is refused or fails.
+- With `include` or `exclude`, a folder holding a file or folder these patterns hide cannot be renamed
+  nor removed from the page, which would move or delete it unseen; nor can a folder be moved where a
+  file it shows would no longer show. What the page hides without them goes with the folder as before:
+  dot files while `showHidden` is off (a `.DS_Store`, with `exclude` only), `.git` and what it holds,
+  the items moved aside until a change is kept, symbolic links and special files (sockets, FIFOs). With
+  `include`, a dot file no glob reaches counts as hidden by the patterns.
+- Globs follow the syntax of the configuration `include` ([minimatch](https://github.com/isaacs/minimatch):
+  `*`, `**`, `?`, `[abc]`, `{a,b}`) and are matched case-sensitively against the names as they are on
+  the disk: another spelling of a path (another case on macOS, another Unicode form, `..`) leads to the
+  same decision as the file itself. A glob naming a folder (`apps/web`) shows no file in it: write
+  `apps/web/**`.
+- A folder of `type: agentSkills` follows the same rules, and so does the catalog of its skills
+  [served over MCP](/agents/skills#serve-them-over-mcp): a skill is served only when its `SKILL.md`
+  shows, with the files of it that show.
 
 ## Open the files from the sidebar
 
@@ -144,12 +201,35 @@ projects:
 | `commands` | list of command slugs | | Commands of the project shown on the page. |
 | `mcp` | level or levels | inherited | What agents may do; `keys` is allowed. |
 | `showHidden` | boolean | `false` | Show the files and folders whose name starts with a dot (`.env`, `.github`...). `.git` is never shown. |
+| `include` | list of globs | every file | [Show only the files](#show-only-some-files) matching one of them, relative to `path`. |
+| `exclude` | list of globs | none | [Hide](#show-only-some-files) the files and folders matching one of them, even when `include` matches. |
 | `mcpSkills` | `true` or list of globs | `false` | `agentSkills` only: [serve its skills over MCP](/agents/skills#serve-them-over-mcp). |
 
 ### Warnings
 
 - `is replaced by default: { action: files:<slug> }`: a folder of files is named `default`.
 - `type: must be files or agentSkills`: the folder is dropped.
+- `include` or `exclude`: the folder is dropped, never shown with more files than asked.
+  - `must be a list of glob patterns, such as [ "apps/*/.env" ]`: not a list, or an item that is not a
+    text or is empty.
+  - `must list at least one glob pattern`: `include: []`.
+  - `"<glob>" is a negation, which is not supported: list what to hide in exclude`: the glob starts with `!`.
+  - `"<glob>" is absolute: write it relative to the folder of files`.
+  - `"<glob>" goes up with ..: write it relative to the folder of files`.
+  - `"<glob>" holds a backslash: separate folders with /`.
+  - `"<glob>" holds an empty or . segment: write it such as apps/*/.env, without ./, // nor a trailing /`:
+    such a glob would never match.
+  - `"<glob>" is not a valid glob: <why>`: the glob is refused by the matcher, such as one longer than
+    64 KiB.
+  - `"<glob>" expands to more than 1000 alternatives or 1000000 characters: split it`: its `{a,b}`
+    braces multiply too much.
+  - `"<glob>" holds braces that do not expand to alternatives: write complete sets such as {a,b}, or a shorter glob`:
+    a `{` or `}` without its set, or a set the expansion gives up on. To reach a name holding braces,
+    write `?` in their place (`file?1?.txt`).
+
+  A glob longer than 80 characters is cut in the warning.
+
+  These checks apply to each alternative of `{a,b}` as well.
 - `showHidden: must be true or false`: hidden files stay hidden.
 - `mcpSkills: only applies to files of type agentSkills`,
   `mcpSkills: must be true or a list of skill folders, such as [ review, "deploy-*" ]`: no skill is served.

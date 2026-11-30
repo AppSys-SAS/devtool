@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { McpHost } from '../../../../packages/mcp/src/host.js'
 import { fileTools } from '../../../../packages/mcp/src/files.js'
 import type { McpCall } from '../../../../packages/mcp/src/tool.js'
-import { DevtoolFileSpaces, type FileSpace, ListedFileSpace, TreeFileSpace } from '../../src/file-spaces.js'
+import { AgentSkillsFileSpace, DevtoolFileSpaces, type FileSpace, ListedFileSpace, TreeFileSpace } from '../../src/file-spaces.js'
 import { DevtoolConfigure } from '../../src/configure.js'
 import { DevtoolServer } from '../../src/server.js'
 
@@ -118,8 +119,9 @@ describe('the files the configuration of the devtool includes', () => {
     await fs.writeFile(path.join(repo, 'staging', 'config.yml'), escalation)
     await fs.symlink(path.join(outside, 'other', 'b'), path.join(repo, 'linkparts', 'b'))
     const files = {
-      repo: { slug: 'repo', name: 'Repo', type: 'files', path: repo, showHidden: true, mcp: allowed },
-      other: { slug: 'other', name: 'Other', type: 'files', path: path.join(outside, 'other'), showHidden: false, mcp: allowed }
+      repo: { slug: 'repo', name: 'Repo', type: 'files', path: repo, showHidden: true, include: null, exclude: [], mcp: allowed },
+      other: { slug: 'other', name: 'Other', type: 'files', path: path.join(outside, 'other'), showHidden: false, include: null, exclude: [], mcp: allowed },
+      filtered: { slug: 'filtered', name: 'Filtered', type: 'files', path: path.join(repo, 'deep'), showHidden: false, include: ['apps/*/.env', 'apps/**/config/*.yml'], exclude: ['**/secret*'], mcp: allowed }
     }
     const projects = { main: { slug: 'main', directories: { app: { slug: 'app', files } } } } as unknown as Record<string, ProjectDefinition>
 
@@ -448,6 +450,40 @@ describe('the files the configuration of the devtool includes', () => {
     }
   })
 
+  it('lets agents list, read and change only what the include and exclude of a space show, its changes still guarded', async () => {
+    const deep = path.join(repo, 'deep')
+    for (const [filePath, content] of [['apps/web/.env', 'WEB=1\n'], ['apps/web/secret.env', 'TOKEN=1\n'], ['apps/web/notes.md', 'notes\n'], ['apps/web/config/app.yml', 'a: 1\n'], ['apps/web/config/secret.yml', 's: 1\n']]) {
+      await fs.mkdir(path.dirname(path.join(deep, filePath)), { recursive: true })
+      await fs.writeFile(path.join(deep, filePath), content)
+    }
+    Object.assign(server, { _readConfigFiles: await fileSpaces.configSnapshot() })
+    const space = 'main/app/filtered'
+    const hidden = (filePath: string): string => `${filePath} is outside the include/exclude of ${space}`
+
+    const listed = await runTool('list_files', { space }) as { entries: { path: string }[] }
+    expect(listed.entries.map(entry => entry.path)).toEqual(['apps', 'apps/web', 'apps/web/.env', 'apps/web/config', 'apps/web/config/app.yml'])
+    expect(await runTool('read_file', { space, path: 'apps/web/.env' })).toMatchObject({ content: 'WEB=1\n' })
+    for (const filePath of ['apps/web/secret.env', 'apps/web/notes.md', 'apps/web/config/secret.yml', 'apps/web/missing.txt']) {
+      await expect(runTool('read_file', { space, path: filePath })).rejects.toThrow(hidden(filePath))
+      await expect(runTool('read_file', { space, path: filePath, mode: 'keys' })).rejects.toThrow(hidden(filePath))
+      await expect(runTool('write_file', { space, path: filePath, content: 'leak\n' })).rejects.toThrow(hidden(filePath))
+      await expect(runTool('update_keys', { space, path: filePath, changes: [{ key: ['leak'], value: true }] })).rejects.toThrow(/is outside the include\/exclude|is not a file changed key by key/)
+    }
+    await expect(runTool('change_files', { space, action: 'create', path: 'apps/web/new.md' })).rejects.toThrow(hidden('apps/web/new.md'))
+    await expect(runTool('change_files', { space, action: 'rename', path: 'apps/web/.env', to: 'apps/web/secret-env' })).rejects.toThrow(hidden('apps/web/secret-env'))
+    await expect(runTool('change_files', { space, action: 'remove', path: 'apps/web/notes.md' })).rejects.toThrow(hidden('apps/web/notes.md'))
+    await expect(runTool('change_files', { space, action: 'remove', path: 'apps/web' })).rejects.toThrow(`apps/web holds files the include/exclude of ${space} hides`)
+    await expect(runTool('write_file', { space, path: 'apps/web/config/evil.yml', content: escalation })).rejects.toThrow(refusal)
+
+    for (const [filePath, content] of [['apps/web/secret.env', 'TOKEN=1\n'], ['apps/web/notes.md', 'notes\n'], ['apps/web/config/secret.yml', 's: 1\n'], ['apps/web/.env', 'WEB=1\n']]) {
+      expect(await fs.readFile(path.join(deep, filePath), 'utf-8')).toBe(content)
+    }
+    for (const missing of ['apps/web/missing.txt', 'apps/web/new.md', 'apps/web/secret-env', 'apps/web/config/evil.yml']) {
+      await expect(fs.lstat(path.join(deep, missing))).rejects.toThrow()
+    }
+    expect(await fileSpaces.holdsDevtoolConfig(space, 'apps/web/config/secret.yml')).toBe(false)
+  })
+
   it('refuses any other path outside the environment folder', async () => {
     const space = fileSpaces.get('configs')!
     expect((await space.read('~/other.yml')).error).toBe('~/other.yml is not a file of configs')
@@ -470,5 +506,265 @@ describe('TreeFileSpace', () => {
     expect((await space.read('.env')).content).toBe('PORT=8080\n')
     expect((await space.read('.git/HEAD')).error).toMatch(/is not a path of test/)
     expect((await space.read('../outside')).error).toMatch(/is not a path of test/)
+  })
+
+  it('keeps .git out of reach whatever the case its name is written in', async () => {
+    const space = new TreeFileSpace('test', root, true)
+
+    const file = await space.read('.GIT/HEAD')
+    expect(file.content).toBeNull()
+    expect(file.error).toBe('.GIT/HEAD is not a path of test')
+    await expect(space.create('.Git/hooks/pre-commit', 'file')).rejects.toThrow('.Git/hooks/pre-commit is not a path of test')
+    await expect(space.create('.DEVTOOL-UNDO-x', 'directory')).rejects.toThrow('.DEVTOOL-UNDO-x is not a path of test')
+    expect(await fs.readdir(path.join(root, '.git'))).toEqual(['HEAD'])
+    expect((await fs.readdir(root)).filter(name => name.toLowerCase() === '.git' || name.toLowerCase().startsWith('.devtool-undo-'))).toEqual(['.git'])
+  })
+})
+
+describe('TreeFileSpace with include and exclude', () => {
+  const include = ['apps/*/.env', 'apps/*/.env.example', 'apps/**/config/config.local.*', '.pandalab/skeleton/**']
+  const exclude = ['**/node_modules', '**/.secret']
+
+  /**
+   * Writes files under the root.
+   * @param files - The content of each file, by path; a path ending with `/` is an empty folder.
+   */
+  async function writeFiles (files: Record<string, string>): Promise<void> {
+    for (const [filePath, content] of Object.entries(files)) {
+      if (filePath.endsWith('/')) {
+        await fs.mkdir(path.join(root, filePath), { recursive: true })
+        continue
+      }
+      await fs.mkdir(path.dirname(path.join(root, filePath)), { recursive: true })
+      await fs.writeFile(path.join(root, filePath), content)
+    }
+  }
+
+  /**
+   * Builds a space of the monorepo at the root showing its environment files only.
+   * @param showHidden - Whether names starting with a dot are shown.
+   * @returns The space.
+   */
+  function monorepo (showHidden = false): TreeFileSpace {
+    return new TreeFileSpace('configs', root, showHidden, { include, exclude })
+  }
+
+  beforeEach(async () => {
+    await writeFiles({
+      'apps/web/.env': 'WEB=1\n',
+      'apps/web/.env.example': 'WEB=\n',
+      'apps/web/.secret': 'token\n',
+      'apps/web/package.json': '{}\n',
+      'apps/web/src/index.ts': 'export {}\n',
+      'apps/web/config/config.local.yml': 'local: true\n',
+      'apps/web/config/config.yml': 'shared: true\n',
+      'apps/api/.env': 'API=1\n',
+      'apps/api/node_modules/pkg/.env': 'PKG=1\n',
+      'apps/api/node_modules/pkg/config/config.local.js': 'module.exports = {}\n',
+      'apps/mobile/config/config.local.json': '{}\n',
+      'apps/docs/': '',
+      'apps/.cache/': '',
+      '.pandalab/skeleton/template.txt': 'template\n',
+      '.pandalab/skeleton/.draft': 'draft\n',
+      '.pandalab/other.txt': 'other\n',
+      'vendor/big/index.js': 'big\n',
+      'node_modules/pkg/index.js': 'pkg\n',
+      'README.md': 'readme\n'
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('lists only the files an include matches and the folders leading to them, a dot name only when written out', async () => {
+    expect(await pathsOf(monorepo())).toEqual([
+      '.pandalab',
+      '.pandalab/skeleton',
+      '.pandalab/skeleton/template.txt',
+      'apps',
+      'apps/api',
+      'apps/api/.env',
+      'apps/docs',
+      'apps/mobile',
+      'apps/mobile/config',
+      'apps/mobile/config/config.local.json',
+      'apps/web',
+      'apps/web/.env',
+      'apps/web/.env.example',
+      'apps/web/config',
+      'apps/web/config/config.local.yml'
+    ])
+  })
+
+  it('lets wildcards match names starting with a dot once showHidden is on', async () => {
+    const paths = await pathsOf(monorepo(true))
+
+    expect(paths).toEqual(expect.arrayContaining(['.pandalab/skeleton/.draft', 'apps/.cache']))
+    expect(paths).not.toContain('apps/web/.secret')
+    expect(paths).not.toContain('.git')
+  })
+
+  it('hides what an exclude matches, and everything in a folder it matches, even when an include names it', async () => {
+    const space = new TreeFileSpace('test', root, false, { include: ['apps/web/.secret', 'apps/web/.env', 'apps/web/config/**'], exclude: ['**/.secret', 'apps/web/config'] })
+
+    expect(await pathsOf(space)).toEqual(['apps', 'apps/web', 'apps/web/.env'])
+    expect((await space.read('apps/web/.secret')).error).toBe('apps/web/.secret is outside the include/exclude of test')
+    expect((await space.read('apps/web/config/config.local.yml')).error).toBe('apps/web/config/config.local.yml is outside the include/exclude of test')
+  })
+
+  it('hides only what an exclude matches without include, names starting with a dot following showHidden', async () => {
+    const space = new TreeFileSpace('test', root, false, { include: null, exclude: ['**/node_modules', 'vendor', '**/*.json'] })
+    const paths = await pathsOf(space)
+
+    expect(paths).toEqual(expect.arrayContaining(['README.md', 'apps/web/src/index.ts', 'apps/docs', 'apps/web/config/config.yml']))
+    expect(paths.filter(entry => /node_modules|vendor|\.json$|(^|\/)\./.test(entry))).toEqual([])
+  })
+
+  it('never looks into a folder it hides or that cannot lead to an included file', async () => {
+    const read: string[] = []
+    const readdir = fs.readdir.bind(fs)
+    vi.spyOn(fs, 'readdir').mockImplementation((async (folder: string, options: never) => {
+      read.push(path.relative(root, folder))
+      return readdir(folder, options)
+    }) as typeof fs.readdir)
+
+    expect((await monorepo().tree()).error).toBeNull()
+    expect(read).toEqual(expect.arrayContaining(['', 'apps', 'apps/web', 'apps/web/src', '.pandalab', '.pandalab/skeleton']))
+    for (const pruned of ['apps/api/node_modules', 'node_modules', 'vendor', '.git', 'apps/.cache']) {
+      expect(read).not.toContain(pruned)
+    }
+  })
+
+  it('refuses to read, write, create, rename or remove what it hides, with the same message whether it exists or not', async () => {
+    const space = monorepo()
+    const refusal = (filePath: string): string => `${filePath} is outside the include/exclude of configs`
+
+    for (const filePath of ['apps/web/.secret', 'apps/web/.missing', 'apps/web/package.json', 'apps/web/src/index.ts', 'apps/api/node_modules/pkg/.env', 'README.md', 'apps/.cache', 'apps/web/package.json/config/config.local.yml']) {
+      expect(await space.read(filePath)).toMatchObject({ content: null, error: refusal(filePath) })
+      expect(await space.write(filePath, 'leak\n', null)).toMatchObject({ saved: false, error: refusal(filePath) })
+    }
+    await expect(space.create('apps/web/new.txt', 'file')).rejects.toThrow(refusal('apps/web/new.txt'))
+    await expect(space.create('vendor/other', 'directory')).rejects.toThrow(refusal('vendor/other'))
+    await expect(space.create('apps/api/node_modules/x', 'directory')).rejects.toThrow(refusal('apps/api/node_modules/x'))
+    await expect(space.create('apps/web/.env.example/x', 'directory')).rejects.toThrow(refusal('apps/web/.env.example/x'))
+    await expect(space.create('apps/web/package.json', 'directory')).rejects.toThrow(refusal('apps/web/package.json'))
+    await expect(space.rename('apps/web/.env', 'apps/web/env.txt')).rejects.toThrow(refusal('apps/web/env.txt'))
+    await expect(space.rename('apps/web/package.json', 'apps/web/.env.local')).rejects.toThrow(refusal('apps/web/package.json'))
+    await expect(space.remove('apps/web/.secret')).rejects.toThrow(refusal('apps/web/.secret'))
+    await expect(space.remove('README.md')).rejects.toThrow(refusal('README.md'))
+    await expect(space.moveAside('apps/web/package.json')).rejects.toThrow(refusal('apps/web/package.json'))
+
+    expect(await fs.readFile(path.join(root, 'apps/web/.secret'), 'utf-8')).toBe('token\n')
+    expect(await fs.readFile(path.join(root, 'apps/web/package.json'), 'utf-8')).toBe('{}\n')
+    expect(await fs.readFile(path.join(root, 'README.md'), 'utf-8')).toBe('readme\n')
+    expect(await fs.readFile(path.join(root, 'apps/web/.env'), 'utf-8')).toBe('WEB=1\n')
+    for (const missing of ['apps/web/.missing', 'apps/web/new.txt', 'vendor/other', 'apps/api/node_modules/x', 'apps/web/env.txt', 'apps/web/.env.local']) {
+      await expect(fs.lstat(path.join(root, missing))).rejects.toThrow()
+    }
+  })
+
+  it('reads, writes, creates, renames and removes what it shows', async () => {
+    const space = monorepo()
+
+    const opened = await space.read('apps/web/.env')
+    expect(opened.content).toBe('WEB=1\n')
+    expect(await space.write('apps/web/.env', 'WEB=2\n', opened.updatedAt)).toMatchObject({ saved: true, error: null })
+    await space.create('apps/admin/.env', 'file')
+    await space.create('apps/admin/config', 'directory')
+    await space.rename('apps/web/.env.example', 'apps/admin/.env.example')
+    await space.remove('apps/docs')
+
+    expect(await pathsOf(space)).toEqual(expect.arrayContaining(['apps/admin/.env', 'apps/admin/.env.example', 'apps/admin/config']))
+    expect(await pathsOf(space)).not.toContain('apps/docs')
+    expect(await fs.readFile(path.join(root, 'apps/web/.env'), 'utf-8')).toBe('WEB=2\n')
+  })
+
+  it('refuses to move or remove a folder holding what it hides, or to move one where what it shows would be hidden', async () => {
+    const space = monorepo()
+
+    await expect(space.remove('apps/web')).rejects.toThrow('apps/web holds files the include/exclude of configs hides')
+    await expect(space.moveAside('apps/api')).rejects.toThrow('apps/api holds files the include/exclude of configs hides')
+    await expect(space.rename('apps/web', 'apps/site')).rejects.toThrow('apps/web holds files the include/exclude of configs hides')
+    await expect(space.rename('apps/mobile/config', 'apps/mobile/settings')).rejects.toThrow('apps/mobile/config cannot move to apps/mobile/settings: config.local.json would be outside the include/exclude of configs')
+    await expect(space.rename('apps/mobile', 'apps/.mobile')).rejects.toThrow('apps/.mobile is outside the include/exclude of configs')
+    expect(await pathsOf(space)).toEqual(expect.arrayContaining(['apps/web/.env', 'apps/api/.env', 'apps/mobile/config/config.local.json']))
+    expect(await fs.readFile(path.join(root, 'apps/web/.secret'), 'utf-8')).toBe('token\n')
+    expect(await fs.readFile(path.join(root, 'apps/api/node_modules/pkg/.env'), 'utf-8')).toBe('PKG=1\n')
+
+    await space.rename('apps/mobile', 'apps/phone')
+    await space.remove('apps/phone')
+    await expect(fs.lstat(path.join(root, 'apps/phone'))).rejects.toThrow()
+  })
+
+  it('counts, before moving or removing a folder, only what its patterns hide, a dot name an include misses included', async () => {
+    await writeFiles({ 'apps/phone/config/config.local.json': '{}\n', 'apps/phone/config/.DS_Store': 'finder\n' })
+    await expect(monorepo().remove('apps/phone')).rejects.toThrow('apps/phone holds files the include/exclude of configs hides')
+
+    await writeFiles({ 'site/page.md': 'page\n', 'site/.DS_Store': 'finder\n', 'site/.git/HEAD': 'ref\n', 'site/.cache/secret.key': 'key\n' })
+    const excludeOnly = new TreeFileSpace('configs', root, false, { include: null, exclude: ['**/*.key'] })
+    await expect(excludeOnly.remove('site')).rejects.toThrow('site holds files the include/exclude of configs hides')
+    await fs.rm(path.join(root, 'site/.cache/secret.key'))
+    await fs.mkdir(path.join(root, 'site/fifo-folder'))
+    await fs.symlink(path.join(root, 'apps/web/.secret'), path.join(root, 'site/link'))
+    execFileSync('mkfifo', [path.join(root, 'site/fifo-folder/pipe')])
+
+    await excludeOnly.rename('site', 'pages')
+    expect((await fs.readdir(path.join(root, 'pages'))).sort()).toEqual(['.DS_Store', '.cache', '.git', 'fifo-folder', 'link', 'page.md'])
+    await excludeOnly.remove('pages')
+    await expect(fs.lstat(path.join(root, 'pages'))).rejects.toThrow()
+    expect(await fs.readFile(path.join(root, 'apps/web/.secret'), 'utf-8')).toBe('token\n')
+  })
+
+  it('decides on the path as it lies on the disk, whatever the case or Unicode form it is written in', async () => {
+    const space = new TreeFileSpace('test', root, true, { include: ['apps/**'], exclude: ['apps/web/.secret', `apps/web/${'café'.normalize('NFC')}.txt`] })
+    await fs.writeFile(path.join(root, 'apps/web', `${'café'.normalize('NFD')}.txt`), 'coffee\n')
+    const caseInsensitive = await fs.stat(path.join(root, 'APP.YML')).then(() => true, () => false)
+
+    expect(await space.read(`apps/web/${'café'.normalize('NFC')}.txt`)).toMatchObject({ content: null, error: `apps/web/${'café'.normalize('NFC')}.txt is outside the include/exclude of test` })
+    expect(await space.read(`apps/web/${'café'.normalize('NFD')}.txt`)).toMatchObject({ content: null, error: `apps/web/${'café'.normalize('NFD')}.txt is outside the include/exclude of test` })
+    for (const spelling of ['apps/web/.SECRET', 'APPS/web/.secret', 'apps/WEB/.Secret']) {
+      const file = await space.read(spelling)
+      expect(file.content).toBeNull()
+      expect(file.error).toBe(caseInsensitive || spelling.startsWith('APPS/') ? `${spelling} is outside the include/exclude of test` : null)
+      await space.write(spelling, 'leak\n', null)
+      await space.remove(spelling).catch(() => undefined)
+    }
+    expect(await fs.readFile(path.join(root, 'apps/web/.secret'), 'utf-8')).toBe('token\n')
+    expect(await pathsOf(space)).not.toContain('apps/web/.secret')
+  })
+
+  it('refuses parent segments and symbolic links, never listing a link', async () => {
+    await fs.symlink(path.join(root, 'apps/web/.secret'), path.join(root, 'apps/web/.env.local'))
+    await fs.symlink(path.join(root, 'apps/web'), path.join(root, 'apps/linked'))
+    const space = monorepo()
+
+    expect((await space.read('apps/api/../web/.secret')).error).toBe('apps/api/../web/.secret is not a path of configs')
+    expect((await space.read('apps/./web/.env')).error).toBe('apps/./web/.env is not a path of configs')
+    expect((await space.read('/apps/web/.env')).error).toBe('/apps/web/.env is not a path of configs')
+    expect((await space.read('apps/web/.env/')).error).toBe('apps/web/.env/ is not a path of configs')
+    for (const filePath of ['apps/web/.env.local', 'apps/linked/.env', 'apps/linked/.secret']) {
+      expect(await space.read(filePath)).toMatchObject({ content: null, error: `${filePath} is outside the include/exclude of configs` })
+    }
+    await expect(space.remove('apps/linked')).rejects.toThrow('apps/linked is outside the include/exclude of configs')
+    expect(await pathsOf(space)).not.toContain('apps/linked')
+    expect(await pathsOf(space)).not.toContain('apps/web/.env.local')
+    expect(await fs.readFile(path.join(root, 'apps/web/.secret'), 'utf-8')).toBe('token\n')
+  })
+
+  it('serves agent skills through the same filter, never creating a skill whose SKILL.md it hides', async () => {
+    await writeFiles({ 'review/SKILL.md': '---\nname: review\ndescription: Reviews.\n---\n', 'review/notes.md': 'notes\n', 'private-x/SKILL.md': '---\nname: private-x\ndescription: Private.\n---\n' })
+    const skills = new AgentSkillsFileSpace('skills', root, false, { include: ['*/SKILL.md'], exclude: ['private-*'] })
+
+    expect((await skills.tree()).agentSkills?.map(skill => skill.folder)).toEqual(['review'])
+    expect((await skills.read('review/notes.md')).error).toBe('review/notes.md is outside the include/exclude of skills')
+    await expect(skills.create('private-new', 'directory')).rejects.toThrow('private-new is outside the include/exclude of skills')
+    await expect(fs.lstat(path.join(root, 'private-new'))).rejects.toThrow()
+    await skills.create('release', 'directory')
+    expect((await skills.read('release/SKILL.md')).content).toContain('name: release')
+
+    const referencesOnly = new AgentSkillsFileSpace('skills', root, false, { include: ['*/references/**'], exclude: [] })
+    await expect(referencesOnly.create('draft', 'directory')).rejects.toThrow('draft/SKILL.md is outside the include/exclude of skills')
+    await expect(fs.lstat(path.join(root, 'draft'))).rejects.toThrow()
   })
 })

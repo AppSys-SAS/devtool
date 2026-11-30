@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import net from 'node:net'
 import type { AgentAction, AgentDefinition, CertificateAcme, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode } from '@appsys-sas/devtool-shared'
 import { AGENT_ACTIONS, DEFAULT_AGENT_PROMPTS, defaultMcpRules, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
+import { filePatternProblem } from '@appsys-sas/devtool-shared/file-filter'
 import { type AuthOptions, readAuthOptions } from '@appsys-sas/devtool-auth'
 import { readBackends } from '@appsys-sas/devtool-environment'
 import { type LegoOptionValue, legoRunArgs } from '@appsys-sas/devtool-certs'
@@ -64,6 +65,8 @@ const DEFAULT_FORGE_ICONS: Record<ForgeKind, string> = { pullRequests: 'lucide:g
 const AGENT_ACTION_SETTINGS: Record<AgentAction, string> = { review: 'agentReview', analyze: 'agentAnalyze', fix: 'agentFix' }
 const FORGE_KINDS: readonly ForgeKind[] = ['pullRequests', 'issues']
 const DEFAULT_AGENT_ICON = 'lucide:bot'
+/** The most characters of a glob a warning quotes. */
+const MAX_SHOWN_PATTERN = 80
 const INTEGRATION_TYPES: readonly IntegrationType[] = ['web', ...FORGE_KINDS]
 /** The optional parts of the sidebar, each shown or hidden. */
 const SIDEBAR_PARTS = ['environment', 'configs', 'login'] as const satisfies readonly (keyof SidebarSettings)[]
@@ -1822,6 +1825,11 @@ export class DevtoolConfigure {
         this.addWarning(`${slug}[${filesSlug}].type`, `must be ${FILES_TYPES.join(' or ')}`)
         continue
       }
+      const include = this.readFilePatterns(`${slug}[${filesSlug}].include`, entry.include, false)
+      const exclude = this.readFilePatterns(`${slug}[${filesSlug}].exclude`, entry.exclude, true)
+      if (include === false || exclude === false) {
+        continue
+      }
 
       files[filesSlug] = {
         slug: filesSlug,
@@ -1833,10 +1841,40 @@ export class DevtoolConfigure {
         mcp: this.readMcpRules(`${slug}[${filesSlug}].mcp`, entry.mcp, inherited, ['projects', directory.slug, 'files', filesSlug]),
         mcpTarget: this.settingTarget(['projects', directory.slug, 'files', filesSlug, 'mcp']),
         mcpSkills: this.readMcpSkills(`${slug}[${filesSlug}].mcpSkills`, entry.mcpSkills, type),
-        showHidden: this.readFlag(`${slug}[${filesSlug}].showHidden`, entry.showHidden, false)
+        showHidden: this.readFlag(`${slug}[${filesSlug}].showHidden`, entry.showHidden, false),
+        include,
+        exclude: exclude ?? []
       }
     }
     return files
+  }
+
+  /**
+   * Reads glob patterns choosing what a folder of files shows, relative to the folder.
+   * @param slug Names the setting in warnings.
+   * @param value The raw setting.
+   * @param allowEmpty Whether an empty list is valid.
+   * @returns The patterns, null when the setting is missing, false when it is invalid.
+   */
+  private readFilePatterns (slug: string, value: unknown, allowEmpty: boolean): string[] | null | false {
+    if (value === undefined) {
+      return null
+    }
+    const patterns = toStringArray(value)
+    if (!patterns || patterns.some(pattern => !pattern)) {
+      return this.addWarning(slug, 'must be a list of glob patterns, such as [ "apps/*/.env" ], the folder of files is left out')
+    }
+    if (!allowEmpty && patterns.length === 0) {
+      return this.addWarning(slug, 'must list at least one glob pattern, the folder of files is left out')
+    }
+    for (const pattern of patterns) {
+      const problem = filePatternProblem(pattern)
+      if (problem) {
+        const shown = pattern.length > MAX_SHOWN_PATTERN ? `${pattern.slice(0, MAX_SHOWN_PATTERN)}...` : pattern
+        return this.addWarning(slug, `${JSON.stringify(shown)} ${problem}, the folder of files is left out`)
+      }
+    }
+    return patterns
   }
 
   /**

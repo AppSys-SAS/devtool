@@ -159,6 +159,36 @@ describe('changeUnlessConfigChanges', () => {
     })
   })
 
+  it('refuses in a filtered space every change of what it hides before changing anything, and still undoes what it lets through', async () => {
+    const filtered = new TreeFileSpace('repo', folder, false, { include: ['apps/*/.env', 'apps/**/config/*.yml'], exclude: ['**/secret*'] })
+    await fs.mkdir(path.join(folder, 'apps', 'web', 'config'), { recursive: true })
+    await fs.writeFile(path.join(folder, 'apps', 'web', '.env'), 'A=1\n')
+    await fs.writeFile(path.join(folder, 'apps', 'web', 'notes.md'), 'notes\n')
+    await fs.writeFile(path.join(folder, 'apps', 'web', 'config', 'app.yml'), 'a: 1\n')
+    await fs.writeFile(path.join(folder, 'apps', 'web', 'config', 'secret.yml'), 's: 1\n')
+    const before = await everything()
+    const snapshot = vi.fn(async () => [])
+
+    for (const change of [
+      { action: 'write', path: 'apps/web/notes.md', content: 'leak\n', baseUpdatedAt: null },
+      { action: 'write', path: 'apps/web/config/secret.yml', content: 'leak: true\n', baseUpdatedAt: null },
+      { action: 'create', path: 'apps/web/new.txt', kind: 'file' },
+      { action: 'create', path: 'apps/web/config/secret-dir', kind: 'directory' },
+      { action: 'rename', path: 'apps/web/.env', to: 'apps/web/env.txt' },
+      { action: 'rename', path: 'apps/web/config/app.yml', to: 'apps/web/config/secret-app.yml' },
+      { action: 'rename', path: 'apps/web/notes.md', to: 'apps/web/config/notes.yml' },
+      { action: 'remove', path: 'apps/web/notes.md' },
+      { action: 'remove', path: 'apps/web/config' }
+    ] satisfies McpFileChange[]) {
+      await expect(changeUnlessConfigChanges(snapshot, async () => applyAgentChange(filtered, change))).rejects.toThrow(/is outside the include\/exclude of repo|holds files the include\/exclude of repo hides/)
+    }
+    expect(await everything()).toEqual(before)
+
+    expect(await changeUnlessConfigChanges(changingSnapshot(), async () => applyAgentChange(filtered, { action: 'write', path: 'apps/api/config/new.yml', content: 'n: 1\n', baseUpdatedAt: null }))).toEqual({ refused: true, reason: 'config' })
+    expect(await changeUnlessConfigChanges(changingSnapshot(), async () => applyAgentChange(filtered, { action: 'rename', path: 'apps/web/config/app.yml', to: 'apps/web/config/main.yml' }))).toEqual({ refused: true, reason: 'config' })
+    expect(await everything()).toEqual(before)
+  })
+
   it('undoes the creation of a skill, its SKILL.md included, keeping a folder that was there', async () => {
     const skills = new AgentSkillsFileSpace('skills', folder)
     await fs.mkdir(path.join(folder, 'kept'))

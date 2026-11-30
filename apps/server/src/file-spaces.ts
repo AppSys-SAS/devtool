@@ -6,15 +6,13 @@ import path from 'node:path'
 import { defaultEnvironmentFolder, readEnvironmentOptions, readYaml, readYamlMap, SHARED_CONFIG_PATH, withItemLock, writeLocalFile } from '@appsys-sas/devtool-environment'
 import { type ConfigFileState, type RawConfig, snapshotConfigFiles } from '@appsys-sas/devtool-config'
 import { AGENT_SKILL_FILE, agentSkillFolderOf, type AgentSkillSummary, type FileEntryPayload, type FilePayload, type FileTreePayload, newAgentSkill, type ProjectDefinition, readAgentSkill } from '@appsys-sas/devtool-shared'
+import { ASIDE_PREFIX, FileFilter, type FileFilterSettings, fileKindAt, resolveShownPath } from '@appsys-sas/devtool-shared/file-filter'
 import type { DevtoolConfigFiles } from './types.js'
 
 /** Identifier of the file space of the configuration files of the development environment. */
 export const CONFIGS_SPACE = 'configs'
 
 const YAML_EXTENSION = /\.ya?ml$/
-const GIT_FOLDER = '.git'
-/** The start of the name of an item moved aside next to where it was, until its removal is kept or undone. */
-const ASIDE_PREFIX = '.devtool-undo-'
 const LOCAL_YAML_EXTENSION = /\.local\.ya?ml$/
 
 /**
@@ -117,34 +115,34 @@ function configFiles (section: unknown, includedPaths: Record<string, string[]>)
 }
 
 /**
- * A folder of files the interface reads and writes, every path relative to its root. Hidden files,
- * parent segments and symbolic links are out of reach; binary files are reported, never sent.
+ * A folder of files the interface reads and writes, every path relative to its root. What its filter hides,
+ * parent segments and symbolic links are out of reach, whatever the spelling of the path; binary files are
+ * reported, never sent.
  */
 export abstract class FileSpace {
   /**
    * @param id - Identifier of the space.
    * @param root - Absolute path of its root.
    * @param editable - Whether files and folders can be created, renamed and removed.
-   * @param showHidden - Whether the files and folders whose name starts with a dot are reachable, `.git` never being.
+   * @param filter - Decides which files and folders are reachable.
    * @param afterWrite - Runs once a file of the space is written.
    */
   constructor (
     readonly id: string,
     readonly root: string,
     readonly editable: boolean,
-    readonly showHidden: boolean,
+    readonly filter: FileFilter,
     readonly afterWrite: ((filePath: string) => Promise<void>) | null = null
   ) {}
 
   /**
-   * Tells whether a file or folder name is out of reach for being hidden: `.git`, an item moved aside until a
-   * change is kept or undone, and any other dot name unless the space shows them.
+   * Builds the refusal of a path the space does not show.
    *
-   * @param name - The name.
-   * @returns True when it is hidden from the space.
+   * @param filePath - The path.
+   * @returns The refusal, the same whether or not something lies at the path.
    */
-  protected isHidden (name: string): boolean {
-    return name === GIT_FOLDER || name.startsWith(ASIDE_PREFIX) || (name.startsWith('.') && !this.showHidden)
+  private hiddenPathError (filePath: string): Error {
+    return new Error(this.filter.filtered ? `${filePath} is outside the include/exclude of ${this.id}` : `${filePath} is not a path of ${this.id}`)
   }
 
   /**
@@ -189,7 +187,7 @@ export abstract class FileSpace {
   async read (filePath: string): Promise<FilePayload> {
     const payload: FilePayload = { space: this.id, path: filePath, content: null, binary: false, updatedAt: null, saved: false, conflict: false, error: null }
     try {
-      const absolutePath = await this.resolve(filePath)
+      const absolutePath = await this.resolve(filePath, 'file')
       const stat = await fs.lstat(absolutePath).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') {
           return null
@@ -261,7 +259,7 @@ export abstract class FileSpace {
 
     try {
       this.validate(filePath, content)
-      await writeLocalFile(await this.resolve(filePath), content)
+      await writeLocalFile(await this.resolve(filePath, 'file'), content)
     } catch (error) {
       return { ...current, error: messageOf(error) }
     }
@@ -277,7 +275,7 @@ export abstract class FileSpace {
    * @returns The files the creation wrote.
    */
   async create (filePath: string, kind: FileEntryPayload['kind']): Promise<CreatedFile[]> {
-    const absolutePath = await this.resolveEditable(filePath)
+    const absolutePath = await this.resolveEditable(filePath, kind)
     if (kind === 'directory') {
       await fs.mkdir(absolutePath, { recursive: true, mode: 0o700 })
       return []
@@ -294,7 +292,7 @@ export abstract class FileSpace {
    * @param filePath - The path of the file or folder.
    */
   async remove (filePath: string): Promise<void> {
-    await fs.rm(await this.resolveEditable(filePath), { recursive: true })
+    await fs.rm(await this.resolveRemovable(filePath), { recursive: true })
   }
 
   /**
@@ -305,7 +303,7 @@ export abstract class FileSpace {
    * @returns The absolute paths of the file or folder and of the item it was moved to.
    */
   async moveAside (filePath: string): Promise<{ path: string, aside: string }> {
-    const absolutePath = await this.resolveEditable(filePath)
+    const absolutePath = await this.resolveRemovable(filePath)
     const aside = asidePathOf(absolutePath)
     await fs.rename(absolutePath, aside)
     return { path: absolutePath, aside }
@@ -319,9 +317,13 @@ export abstract class FileSpace {
    */
   async rename (from: string, to: string): Promise<void> {
     const source = await this.resolveEditable(from)
-    const target = await this.resolveEditable(to)
-    if (await fs.lstat(target).then(() => true, () => false)) {
+    const kind = await fileKindAt(source) ?? 'file'
+    const target = await this.resolveEditable(to, kind)
+    if (await fileKindAt(target)) {
       throw new Error(`${to} already exists`)
+    }
+    if (kind === 'directory') {
+      await this.checkFolderChange(from, source, { to, target })
     }
 
     await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
@@ -332,52 +334,107 @@ export abstract class FileSpace {
    * Gives the absolute path of a file or folder of the space.
    *
    * @param filePath - The path, relative to the root.
+   * @param kind - What the path is meant to be, the file or folder lying there by default.
    * @returns The absolute path.
-   * @throws {Error} When the path is not one of the space.
+   * @throws {Error} When the path is not one the space shows.
    */
-  async absolutePathOf (filePath: string): Promise<string> {
-    return this.resolve(filePath)
+  async absolutePathOf (filePath: string, kind?: FileEntryPayload['kind']): Promise<string> {
+    return this.resolve(filePath, kind)
   }
 
   /**
-   * Gives the absolute path of a path of the space, refusing anything outside of it: absolute paths,
-   * parent, current or hidden segments (unless the space shows them), and symbolic links among the
-   * existing segments.
+   * Gives the absolute path of a path of the space as it lies on the disk, refusing anything the space does not
+   * show: absolute paths, parent, current or empty segments, symbolic links among the existing names, and what the
+   * filter hides, decided on the real path of the existing part, through an existing file included. In a filtered
+   * space, a path through a symbolic link gets the same refusal as a hidden one.
    *
    * @param filePath - The path, relative to the root.
+   * @param kind - What the path is meant to be, by default the file or folder lying there, or a file when nothing
+   * does; something lying there of another kind must be shown too.
    * @returns The absolute path.
    */
-  protected async resolve (filePath: string): Promise<string> {
-    const segments = filePath.split('/')
-    if (!filePath || path.isAbsolute(filePath) || segments.some(segment => !segment || segment === '.' || segment === '..' || this.isHidden(segment) || segment.includes('\\') || segment.includes('\0'))) {
+  protected async resolve (filePath: string, kind?: FileEntryPayload['kind']): Promise<string> {
+    const shown = await resolveShownPath(this.root, filePath, this.filter, kind)
+    if (shown.refused === null) {
+      return path.join(this.root, shown.path)
+    }
+    if (shown.refused === 'invalid') {
       throw new Error(`${filePath} is not a path of ${this.id}`)
     }
-
-    let current = this.root
-    for (const segment of segments) {
-      current = path.join(current, segment)
-      const stat = await fs.lstat(current).catch(() => null)
-      if (!stat) {
-        break
-      }
-      if (stat.isSymbolicLink()) {
-        throw new Error(`${filePath} goes through a symbolic link`)
-      }
+    if (shown.refused === 'link' && !this.filter.filtered) {
+      throw new Error(`${filePath} goes through a symbolic link`)
     }
-    return path.join(this.root, filePath)
+    throw this.hiddenPathError(filePath)
   }
 
   /**
    * Gives the absolute path of a path of the space whose files and folders can be changed.
    *
    * @param filePath - The path, relative to the root.
+   * @param kind - What the path is meant to be, by default the file or folder lying there.
    * @returns The absolute path.
    */
-  private async resolveEditable (filePath: string): Promise<string> {
+  private async resolveEditable (filePath: string, kind?: FileEntryPayload['kind']): Promise<string> {
     if (!this.editable) {
       throw new Error(`files of ${this.id} cannot be created, renamed or removed`)
     }
-    return this.resolve(filePath)
+    return this.resolve(filePath, kind)
+  }
+
+  /**
+   * Gives the absolute path of a file or folder of the space that can be removed with everything it holds.
+   *
+   * @param filePath - The path, relative to the root.
+   * @returns The absolute path.
+   */
+  private async resolveRemovable (filePath: string): Promise<string> {
+    const absolutePath = await this.resolveEditable(filePath)
+    if (await fileKindAt(absolutePath) === 'directory') {
+      await this.checkFolderChange(filePath, absolutePath, null)
+    }
+    return absolutePath
+  }
+
+  /**
+   * Refuses, in a filtered space, to move or remove a folder holding a file or folder its include or exclude hide,
+   * which would go with it unseen, and to move one holding something the space shows that it would no longer show at
+   * its new place. What the space hides without its patterns (names starting with a dot without `showHidden`, `.git`,
+   * symbolic links, special files) goes with the folder as in a space without patterns.
+   *
+   * @param filePath - The path of the folder, as given.
+   * @param folder - Its absolute path.
+   * @param move - Where it moves, as given and as an absolute path, null for a removal.
+   * @param move.to - The new path, as given.
+   * @param move.target - The new absolute path.
+   * @throws {Error} When the change is refused.
+   */
+  private async checkFolderChange (filePath: string, folder: string, move: { to: string, target: string } | null): Promise<void> {
+    if (!this.filter.filtered) {
+      return
+    }
+    const relativeOf = (absolutePath: string): string => path.relative(this.root, absolutePath).split(path.sep).join('/')
+    const source = relativeOf(folder)
+    const destination = move && { to: move.to, path: relativeOf(move.target) }
+    const visit = async (inner: string): Promise<void> => {
+      for (const dirent of await fs.readdir(path.join(folder, inner), { withFileTypes: true })) {
+        const entry = inner ? `${inner}/${dirent.name}` : dirent.name
+        const kind = dirent.isDirectory() ? 'directory' : 'file'
+        if (!dirent.isDirectory() && !dirent.isFile()) {
+          continue
+        }
+        if (this.filter.hidesByPatterns(`${source}/${entry}`, kind)) {
+          throw new Error(`${filePath} holds files the include/exclude of ${this.id} hides`)
+        }
+        const shown = (base: string): boolean => (kind === 'directory' ? this.filter.showsFolder(`${base}/${entry}`) : this.filter.showsFile(`${base}/${entry}`))
+        if (destination && shown(source) && !shown(destination.path)) {
+          throw new Error(`${filePath} cannot move to ${destination.to}: ${entry} would be outside the include/exclude of ${this.id}`)
+        }
+        if (kind === 'directory' && !this.filter.alwaysHides(`${source}/${entry}`)) {
+          await visit(entry)
+        }
+      }
+    }
+    await visit('')
   }
 }
 
@@ -400,7 +457,7 @@ export class ListedFileSpace extends FileSpace {
     afterWrite: ((filePath: string) => Promise<void>) | null = null,
     private readonly _located: ReadonlyMap<string, string> = new Map()
   ) {
-    super(id, root, false, true, afterWrite)
+    super(id, root, false, new FileFilter({ include: null, exclude: [], showHidden: true }), afterWrite)
   }
 
   /**
@@ -440,9 +497,10 @@ export class ListedFileSpace extends FileSpace {
    * path of the others in the root.
    *
    * @param filePath - The path of the file.
+   * @param kind - What the path is meant to be.
    * @returns The absolute path.
    */
-  protected async resolve (filePath: string): Promise<string> {
+  protected async resolve (filePath: string, kind?: FileEntryPayload['kind']): Promise<string> {
     if (!this._paths.includes(filePath)) {
       throw new Error(`${filePath} is not a file of ${this.id}`)
     }
@@ -450,48 +508,49 @@ export class ListedFileSpace extends FileSpace {
     if (located !== undefined) {
       return fs.realpath(located).catch(() => located)
     }
-    return super.resolve(filePath)
+    return super.resolve(filePath, kind)
   }
 }
 
 /**
- * A file space made of everything its root holds, whose files and folders can be changed.
+ * A file space made of everything its root holds that its filter shows, whose files and folders can be changed.
  */
 export class TreeFileSpace extends FileSpace {
   /**
    * @param id - Identifier of the space.
    * @param root - Absolute path of its root.
    * @param showHidden - Whether the files and folders whose name starts with a dot are listed.
+   * @param patterns - The glob patterns of the files shown and of the files and folders hidden.
    */
-  constructor (id: string, root: string, showHidden = false) {
-    super(id, root, true, showHidden)
+  constructor (id: string, root: string, showHidden = false, patterns: Pick<FileFilterSettings, 'include' | 'exclude'> = { include: null, exclude: [] }) {
+    super(id, root, true, new FileFilter({ include: patterns.include, exclude: patterns.exclude, showHidden }))
   }
 
   /**
-   * Lists the files and folders under the root, hidden ones unless shown and symbolic links left out.
+   * Lists the files and folders under the root its filter shows, symbolic links left out, never looking into a folder
+   * it hides. With `include`, a folder is listed only when it holds something listed or nothing at all.
    *
    * @returns The entries, sorted by path.
    */
   protected async entries (): Promise<FileEntryPayload[]> {
-    const entries: FileEntryPayload[] = []
-    const visit = async (folder: string): Promise<void> => {
-      for (const dirent of await fs.readdir(path.join(this.root, folder), { withFileTypes: true })) {
-        if (this.isHidden(dirent.name) || dirent.isSymbolicLink()) {
-          continue
-        }
-
+    const visit = async (folder: string): Promise<{ entries: FileEntryPayload[], empty: boolean }> => {
+      const dirents = await fs.readdir(path.join(this.root, folder), { withFileTypes: true })
+      const entries: FileEntryPayload[] = []
+      for (const dirent of dirents) {
         const entryPath = folder ? `${folder}/${dirent.name}` : dirent.name
-        if (dirent.isDirectory()) {
-          entries.push({ path: entryPath, kind: 'directory' })
-          await visit(entryPath)
-        } else if (dirent.isFile()) {
+        if (dirent.isDirectory() && this.filter.showsFolder(entryPath)) {
+          const inner = await visit(entryPath)
+          if (!this.filter.selective || inner.entries.length > 0 || inner.empty) {
+            entries.push({ path: entryPath, kind: 'directory' }, ...inner.entries)
+          }
+        } else if (dirent.isFile() && this.filter.showsFile(entryPath)) {
           entries.push({ path: entryPath, kind: 'file' })
         }
       }
+      return { entries, empty: dirents.length === 0 }
     }
 
-    await visit('')
-    return entries.sort((a, b) => a.path.localeCompare(b.path))
+    return (await visit('')).entries.sort((a, b) => a.path.localeCompare(b.path))
   }
 
   /**
@@ -563,13 +622,14 @@ export class AgentSkillsFileSpace extends TreeFileSpace {
    * @returns The files the creation wrote.
    */
   override async create (filePath: string, kind: FileEntryPayload['kind']): Promise<CreatedFile[]> {
-    const created = await super.create(filePath, kind)
-    if (kind === 'directory' && !filePath.includes('/')) {
-      const skill = { path: await this.resolve(`${filePath}/${AGENT_SKILL_FILE}`), content: newAgentSkill(filePath) }
-      await fs.writeFile(skill.path, skill.content, { flag: 'wx', mode: 0o600 })
-      return [...created, skill]
+    if (kind !== 'directory' || filePath.includes('/')) {
+      return super.create(filePath, kind)
     }
-    return created
+    await this.resolve(filePath, kind)
+    const skill = { path: await this.resolve(`${filePath}/${AGENT_SKILL_FILE}`, 'file'), content: newAgentSkill(filePath) }
+    const created = await super.create(filePath, kind)
+    await fs.writeFile(skill.path, skill.content, { flag: 'wx', mode: 0o600 })
+    return [...created, skill]
   }
 }
 
@@ -630,7 +690,7 @@ export class DevtoolFileSpaces {
       for (const directory of Object.values(project.directories)) {
         for (const files of Object.values(directory.files)) {
           const id = `${project.slug}/${directory.slug}/${files.slug}`
-          const space = files.type === 'agentSkills' ? new AgentSkillsFileSpace(id, files.path, files.showHidden) : new TreeFileSpace(id, files.path, files.showHidden)
+          const space = files.type === 'agentSkills' ? new AgentSkillsFileSpace(id, files.path, files.showHidden, files) : new TreeFileSpace(id, files.path, files.showHidden, files)
           spaces.set(id, space)
           agentSpaces.set(id, space)
         }
