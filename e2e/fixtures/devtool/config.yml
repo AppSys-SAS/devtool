@@ -8,7 +8,7 @@ adt:
   sidebar:
     environment: true
     configs: true
-    icons: [ integration:status, integration:logs, integration:metrics, integration:traces, integration:alerts, integration:queues, integration:mail, integration:storage, integration:deploys ]
+    icons: [ integration:status, integration:logs, integration:metrics, integration:traces, integration:alerts, integration:queues, integration:mail, integration:storage, integration:deploys, integration:builds, integration:backups, integration:tickets ]
     lines: [ integration:wiki ]
 
 integrations:
@@ -21,6 +21,9 @@ integrations:
   mail: { name: Mail, icon: lucide:mail, url: https://mail.example.dev }
   storage: { name: Storage, icon: lucide:database, url: https://storage.example.dev }
   deploys: { name: Deploys, icon: lucide:rocket, url: https://deploys.example.dev }
+  builds: { name: Builds, icon: lucide:hammer, url: https://builds.example.dev }
+  backups: { name: Backups, icon: lucide:archive, url: https://backups.example.dev }
+  tickets: { name: Tickets, icon: lucide:ticket, url: https://tickets.example.dev }
   wiki: { name: Team wiki, url: https://wiki.example.dev, embed: false }
   billing: { name: Billing console, url: https://billing.example.dev }
 
