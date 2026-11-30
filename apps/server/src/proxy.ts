@@ -18,6 +18,17 @@ const MAX_EARLY_UPGRADE_BYTES = 64 * 1024
 /** What a server adding no header nor cookie adds. */
 const NO_HEADERS: ServiceHeaders = { headers: {}, cookies: {} }
 
+/**
+ * Gives what a server adds to a request sent to one of its targets, nothing for a target reached unencrypted on
+ * another machine.
+ * @param target The URL of the target.
+ * @param added The headers and cookies the server adds.
+ * @returns The headers and cookies sent to the target.
+ */
+function addedFor (target: string, added: ServiceHeaders): ServiceHeaders {
+  return exposesServiceHeaders(target) ? NO_HEADERS : added
+}
+
 /** Headers describing a single connection, never forwarded from one connection to another. */
 const CONNECTION_HEADERS = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'http2-settings', 'host'])
 
@@ -233,7 +244,8 @@ export class DevtoolProxy {
   /**
    * Proxies an HTTP/1.1 or HTTP/2 request to the server matching its host and path, reusing upstream
    * connections, once the headers and cookies the server adds are read, answering 403 when the client may
-   * not reach that server and 503 when it is down.
+   * not reach that server and 503 when it is down; a response to a request carrying what the server adds is
+   * never stored by the browser, as what is added may change without its address changing.
    * @param req Incoming request.
    * @param res Response to write to.
    * @returns True when a server matched, the request being proxied or refused.
@@ -269,10 +281,16 @@ export class DevtoolProxy {
         if (closed) {
           return
         }
-        const request = this.openRequest(req, server, this.nextTarget(server), client, false, added)
+        const target = this.nextTarget(server)
+        const sent = addedFor(target.url, added)
+        const request = this.openRequest(req, server, target, client, false, added)
         outgoing = request
         request.on('response', response => {
-          res.writeHead(response.statusCode ?? 502, responseHeaders(response, frameAncestor))
+          const headers = responseHeaders(response, frameAncestor)
+          if (Object.keys(sent.headers).length || Object.keys(sent.cookies).length) {
+            headers['cache-control'] = 'no-store'
+          }
+          res.writeHead(response.statusCode ?? 502, headers)
           response.on('end', () => (completed = true))
           response.pipe(res)
         })
@@ -432,7 +450,7 @@ export class DevtoolProxy {
     } else {
       delete headers['x-forwarded-for']
     }
-    const sent = exposesServiceHeaders(target.url) ? NO_HEADERS : added
+    const sent = addedFor(target.url, added)
     Object.assign(headers, sent.headers)
     if (Object.keys(sent.cookies).length) {
       headers.cookie = mergeCookies(req.headers.cookie, sent.cookies)

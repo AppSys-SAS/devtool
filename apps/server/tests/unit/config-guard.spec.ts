@@ -190,6 +190,56 @@ describe('changeUnlessConfigChanges', () => {
     expect(await everything()).toEqual(['moved.md=notes\n', 'notes.md=new notes\n'])
   })
 
+  describe('never overwrites what someone saves while a change is checked then undone', () => {
+    /**
+     * Saves a file right after the next call of a file system function, like someone saving it at that moment.
+     * @param method The function.
+     * @param file The relative path of the file saved.
+     * @returns Once the undo is ready to run.
+     */
+    function saveAfterNext (method: 'readFile' | 'lstat', file: string): () => Promise<void> {
+      return async () => {
+        const original = fs[method].bind(fs) as (...args: unknown[]) => Promise<unknown>
+        let saved = false
+        vi.spyOn(fs, method).mockImplementation((async (...args: unknown[]) => {
+          const result = original(...args)
+          await result.catch(() => undefined)
+          if (!saved) {
+            saved = true
+            await fs.writeFile(path.join(folder, file), 'mine\n')
+          }
+          return result
+        }) as never)
+      }
+    }
+
+    it('when a write is undone', async () => {
+      await fs.writeFile(path.join(folder, 'config.yml'), 'adt: {}\n')
+
+      await expect(guarded(changingSnapshot(saveAfterNext('readFile', 'config.yml')), { action: 'write', path: 'config.yml', content: 'adt: { mcp: { default: allow } }\n', baseUpdatedAt: (await space.read('config.yml')).updatedAt })).rejects.toThrow(`${path.join(folder, 'config.yml')}: changed since, left as it is, its previous content kept at`)
+      expect(await everything()).toEqual([expect.stringMatching(/^\.devtool-undo-[^/]+=adt: \{\}\n$/), 'config.yml=mine\n'])
+    })
+
+    it('when the file a write created is removed', async () => {
+      expect(await guarded(changingSnapshot(saveAfterNext('readFile', 'cfg/new.yml')), { action: 'write', path: 'cfg/new.yml', content: 'new: true\n', baseUpdatedAt: null })).toEqual({ refused: true, reason: 'config' })
+      expect(await everything()).toEqual(['cfg/', 'cfg/new.yml=mine\n'])
+    })
+
+    it('when a rename is undone', async () => {
+      await fs.writeFile(path.join(folder, 'notes.md'), 'notes\n')
+
+      await expect(guarded(changingSnapshot(saveAfterNext('lstat', 'notes.md')), { action: 'rename', path: 'notes.md', to: 'moved.md' })).rejects.toThrow(`${path.join(folder, 'notes.md')}: something new lies there, ${path.join(folder, 'moved.md')} left as it is`)
+      expect(await everything()).toEqual(['moved.md=notes\n', 'notes.md=mine\n'])
+    })
+
+    it('when a removal is undone', async () => {
+      await fs.writeFile(path.join(folder, 'notes.md'), 'notes\n')
+
+      await expect(guarded(changingSnapshot(saveAfterNext('lstat', 'notes.md')), { action: 'remove', path: 'notes.md' })).rejects.toThrow(`${path.join(folder, 'notes.md')}: something new lies there or it could not be put back, the removed item is kept at`)
+      expect(await everything()).toEqual([expect.stringMatching(/^\.devtool-undo-[^/]+=notes\n$/), 'notes.md=mine\n'])
+    })
+  })
+
   it('makes no change while a file of the configuration cannot be read or does not parse, a missing one aside', async () => {
     for (const error of ['EPARSE', 'EISDIR', 'EACCES', 'ELOOP']) {
       expect(await guarded(async () => [{ path: 'config.yml', realPath: 'config.yml', hash: null, error }], { action: 'write', path: 'notes.md', content: 'notes\n', baseUpdatedAt: null })).toEqual({ refused: true, reason: 'unreadable' })
