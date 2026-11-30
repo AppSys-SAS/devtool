@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.1.2](https://github.com/AppSys-SAS/devtool/compare/v1.1.1...v1.1.2) (2026-11-30)
+
+
+### Features
+
+* **files:** show only the files matching include and exclude patterns ([cfe2ebe](https://github.com/AppSys-SAS/devtool/commit/cfe2ebe3f846ecab7b44029e504526a4904030c5))
+
+
+### Bug Fixes
+
+* **files:** apply the filter of a reload to waiting changes and skills ([e554241](https://github.com/AppSys-SAS/devtool/commit/e5542418f58f3f5a68dce5a3d448bad222c4bd9c))
+* **files:** bind agent changes to the space allowed, hide dot names of skills ([43a6e7e](https://github.com/AppSys-SAS/devtool/commit/43a6e7e5ca3a8e4d831e28b10f691cc15d18c18b))
+* **files:** check where a skill link leads before serving it ([6b9143a](https://github.com/AppSys-SAS/devtool/commit/6b9143af54c472e0ef5d010056570f5f02c2601f))
+* **files:** fold names with the full Unicode case mappings ([92901ca](https://github.com/AppSys-SAS/devtool/commit/92901ca24817cc285da0efedd0ad5a4148a0ca13))
+* **files:** match stored names and folders leading past the pattern ([3da0536](https://github.com/AppSys-SAS/devtool/commit/3da0536bc34bdd6129363ce76f76c28aee432013))
+* **files:** resolve the entry asked for, never another name of it ([a8a5396](https://github.com/AppSys-SAS/devtool/commit/a8a53969b93a2d52ffb081e95d7ddd984ab757b4))
+* **ui:** put root integration icons on wrapping rows under the links ([#23](https://github.com/AppSys-SAS/devtool/issues/23)) ([8dd1dd4](https://github.com/AppSys-SAS/devtool/commit/8dd1dd4a5427bdd5c02511d42eb1b3a9c22d6560))
+
+
+### Miscellaneous Chores
+
+* release 1.1.2 ([bae7665](https://github.com/AppSys-SAS/devtool/commit/bae766517c92cd0c0bf07a020d55f90ee6e00f17))
+
 ## [1.1.1](https://github.com/AppSys-SAS/devtool/compare/v1.1.0...v1.1.1) (2026-11-30)
 
 
