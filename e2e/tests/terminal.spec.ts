@@ -119,4 +119,24 @@ test.describe('terminal', () => {
     await expect(page.locator('.xterm-rows')).toContainText('watch-e2e')
     await expect(page).toHaveURL(new RegExp(`${terminal}$`))
   })
+
+  test('keeps a terminal cleared once the page is reloaded', async ({ page }) => {
+    const streams = watchStreams(page, 'watch')
+    const row = page.getByRole('complementary').first().getByRole('button', { name: 'Watch', exact: true }).locator('..')
+    await page.goto('/p/demo/d/app')
+    await expect.poll(streams.ready).toBe(true)
+    if (streams.slugs.length === 0) {
+      await row.hover()
+      await row.getByRole('button', { name: 'Start' }).click()
+      await expect.poll(() => streams.slugs.length).toBeGreaterThan(0)
+    }
+    await page.goto(`/p/demo/d/app/s/${streams.slugs.at(-1)}`)
+    await expect(page.locator('.xterm-rows')).toContainText('watch-e2e')
+
+    await page.getByRole('button', { name: 'Clear', exact: true }).click()
+    await expect(page.locator('.xterm-rows')).not.toContainText('watch-e2e')
+    await page.reload()
+    await expect(page.locator('.xterm-rows')).toBeVisible()
+    await expect(page.locator('.xterm-rows')).not.toContainText('watch-e2e')
+  })
 })
