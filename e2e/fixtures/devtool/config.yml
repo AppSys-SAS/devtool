@@ -6,11 +6,21 @@ adt:
     server: 16730
     loadBalancer: 16731
   sidebar:
-    icons: [ integration:status ]
+    environment: true
+    configs: true
+    icons: [ integration:status, integration:logs, integration:metrics, integration:traces, integration:alerts, integration:queues, integration:mail, integration:storage, integration:deploys ]
     lines: [ integration:wiki ]
 
 integrations:
   status: { name: Status board, icon: lucide:activity, url: https://status.example.dev }
+  logs: { name: Logs, icon: lucide:scroll-text, url: https://logs.example.dev }
+  metrics: { name: Metrics, icon: lucide:chart-line, url: https://metrics.example.dev }
+  traces: { name: Traces, icon: lucide:waypoints, url: https://traces.example.dev }
+  alerts: { name: Alerts, icon: lucide:bell, url: https://alerts.example.dev }
+  queues: { name: Queues, icon: lucide:list-ordered, url: https://queues.example.dev }
+  mail: { name: Mail, icon: lucide:mail, url: https://mail.example.dev }
+  storage: { name: Storage, icon: lucide:database, url: https://storage.example.dev }
+  deploys: { name: Deploys, icon: lucide:rocket, url: https://deploys.example.dev }
   wiki: { name: Team wiki, url: https://wiki.example.dev, embed: false }
   billing: { name: Billing console, url: https://billing.example.dev }
 

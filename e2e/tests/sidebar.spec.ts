@@ -22,6 +22,29 @@ test.describe('sidebar', () => {
     }
   })
 
+  for (const { label, width } of [{ label: 'a wide window', width: 1280 }, { label: 'a phone', width: 320 }]) {
+    test(`puts the integration icons under the links, on rows wrapping inside the sidebar, in ${label}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto('/')
+      const sidebar = page.getByRole('complementary').first()
+      const toggle = page.getByRole('button', { name: 'Show the left sidebar' })
+      if (await toggle.isVisible()) {
+        await toggle.click()
+      }
+      const names = ['Status board', 'Logs', 'Metrics', 'Traces', 'Alerts', 'Queues', 'Mail', 'Storage', 'Deploys']
+      await expect(sidebar.getByRole('button', { name: 'Deploys', exact: true })).toBeVisible()
+
+      const bounds = (await sidebar.boundingBox())!
+      const links = (await sidebar.getByRole('link', { name: 'Configs' }).boundingBox())!
+      const icons = await Promise.all(names.map(async name => (await sidebar.getByRole('button', { name, exact: true }).boundingBox())!))
+      for (const icon of icons) {
+        expect(icon.x).toBeGreaterThanOrEqual(bounds.x)
+        expect(icon.x + icon.width).toBeLessThanOrEqual(bounds.x + bounds.width)
+        expect(icon.y).toBeGreaterThanOrEqual(links.y + links.height)
+      }
+    })
+  }
+
   test('keeps the row of a shortcut selected on the pages under it', async ({ page }) => {
     await page.goto('/p/demo/d/app/files/docs?path=README.md')
     const row = page.getByRole('complementary').first().getByRole('button', { name: 'Docs', exact: true }).locator('..')
