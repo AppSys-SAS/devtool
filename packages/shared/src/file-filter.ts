@@ -268,13 +268,24 @@ interface RealPath {
 }
 
 /**
+ * Gives a name with its case and Unicode form left out, as a folder that ignores them compares names.
+ *
+ * @param name - The name.
+ * @returns The name in NFC form and lower case.
+ */
+function foldedName (name: string): string {
+  return name.normalize('NFC').toLowerCase()
+}
+
+/**
  * Gives the name an item of a folder is stored under, which a lookup by another case or Unicode form of the name
- * may have reached.
+ * may have reached: the one entry of the folder whose name differs from it only by case or Unicode form and which
+ * is the item found.
  *
  * @param folder - The absolute path of the folder.
  * @param name - The name the item was reached by.
  * @param found - What the lookup by that name found.
- * @returns The stored name, null when the folder cannot be listed or holds no such item.
+ * @returns The stored name, null when the folder cannot be listed, or holds no such entry or several.
  */
 async function storedNameOf (folder: string, name: string, found: { ino: number, dev: number }): Promise<string | null> {
   const names = await fs.readdir(folder).catch(() => null)
@@ -284,13 +295,14 @@ async function storedNameOf (folder: string, name: string, found: { ino: number,
   if (names.includes(name)) {
     return name
   }
-  for (const stored of names) {
+  const matches: string[] = []
+  for (const stored of names.filter(entry => foldedName(entry) === foldedName(name))) {
     const item = await fs.lstat(path.join(folder, stored)).catch(() => null)
     if (item?.ino === found.ino && item.dev === found.dev) {
-      return stored
+      matches.push(stored)
     }
   }
-  return null
+  return matches.length === 1 ? matches[0] ?? null : null
 }
 
 /**
