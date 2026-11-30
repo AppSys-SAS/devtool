@@ -82,6 +82,8 @@ projects:
 - `adt.mcp.skills` serves the skills shipped with the devtool; it is `true` unless you set it to `false`.
 - `mcpSkills` on a folder of files of `type: agentSkills` serves its skills: `true` for all of them, or a
   list of globs matching the names of their folders.
+- A folder narrowed with [`include` and `exclude`](/configuration/files#show-only-some-files) serves a
+  skill only when its `SKILL.md` shows, and only the files of the skill that show.
 - Skills of the devtool are served under `skill://devtool/<skill>/`, those of a folder under
   `skill://files/<project>/<directory>/<files>/<skill>/`. Agents name a skill by the `name` of its
   `SKILL.md`, such as `/appsys-devtool:review` in Claude Code.

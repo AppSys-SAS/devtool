@@ -4,6 +4,7 @@ import path from 'node:path'
 import type { McpServer } from '@modelcontextprotocol/server'
 import { type SkillCatalog, type SkillFileEntry, type SkillFiles, SkillsExtension } from '@modelcontextprotocol/server/ext/skills'
 import { logger } from '@appsys-sas/devtool-shared'
+import { type FileFilter, type FileKind, resolveShownPath } from '@appsys-sas/devtool-shared/file-filter'
 
 const RELOAD_DELAY_MS = 300
 
@@ -15,6 +16,8 @@ export interface SkillFolder {
   folder: string
   /** Globs of the names of the skill folders served. */
   include: readonly string[]
+  /** What its folder of files shows; when it filters, only what it shows is served, symbolic links never. */
+  filter?: FileFilter
 }
 
 /**
@@ -25,6 +28,15 @@ export interface SkillFolder {
  */
 function serves (source: SkillFolder, name: string): boolean {
   return source.include.some(glob => path.matchesGlob(name, glob))
+}
+
+/**
+ * Gives the filter of a folder of skills when it hides anything.
+ * @param source The folder.
+ * @returns The filter, null when every file of the folder is served.
+ */
+function filterOf (source: SkillFolder): FileFilter | null {
+  return source.filter?.filtered ? source.filter : null
 }
 
 /**
@@ -41,8 +53,43 @@ async function listFolder (folder: string): Promise<SkillFileEntry[]> {
 }
 
 /**
+ * Gives a path of a filtered folder of skills as it lies on the disk, when the filter shows it.
+ * @param source The folder of skills.
+ * @param filter Its filter.
+ * @param rest The names of the path in the folder.
+ * @param kind Whether the path is a file or a folder.
+ * @returns The path relative to the folder, null when it is not a plain relative path, is not shown or goes through
+ * a symbolic link.
+ */
+async function shownPath (source: SkillFolder, filter: FileFilter, rest: string[], kind: FileKind): Promise<string | null> {
+  return (await resolveShownPath(source.folder, rest.join('/'), filter, kind)).path
+}
+
+/**
+ * Lists what a filtered folder of skills shows in one of its folders, symbolic links left out.
+ * @param source The folder of skills.
+ * @param filter Its filter.
+ * @param rest The names of the folder listed in the folder of skills, none for its root.
+ * @returns The files and folders shown, none when the folder is not shown or does not exist.
+ */
+async function listShown (source: SkillFolder, filter: FileFilter, rest: string[]): Promise<SkillFileEntry[]> {
+  const folder = rest.length > 0 ? await shownPath(source, filter, rest, 'directory') : ''
+  if (folder === null) {
+    return []
+  }
+  const dirents = await fs.readdir(path.join(source.folder, folder), { withFileTypes: true }).catch(() => [])
+  return dirents.flatMap((dirent): SkillFileEntry[] => {
+    const entryPath = folder ? `${folder}/${dirent.name}` : dirent.name
+    if (dirent.isDirectory() && filter.showsFolder(entryPath)) {
+      return [{ name: dirent.name, kind: 'directory' }]
+    }
+    return dirent.isFile() && filter.showsFile(entryPath) ? [{ name: dirent.name, kind: 'file' }] : []
+  })
+}
+
+/**
  * Gives the storage of a skills catalog joining folders of skills under their prefixes, each showing
- * only the skill folders it serves.
+ * only the skill folders it serves and, when it filters, only the files and folders its filter shows.
  * @param folders Gives the folders, read again on every access.
  * @returns The storage.
  */
@@ -70,7 +117,8 @@ export function joinedSkillFiles (folders: () => readonly SkillFolder[]): SkillF
         if (rest.length > 0 && !serves(source, rest[0])) {
           continue
         }
-        for (const entry of await listFolder(path.join(source.folder, ...rest))) {
+        const filter = filterOf(source)
+        for (const entry of filter ? await listShown(source, filter, rest) : await listFolder(path.join(source.folder, ...rest))) {
           if (rest.length > 0 || (entry.kind === 'directory' && serves(source, entry.name))) {
             entries.set(entry.name, entry)
           }
@@ -80,10 +128,12 @@ export function joinedSkillFiles (folders: () => readonly SkillFolder[]): SkillF
     },
     async read (file) {
       const found = locate(file).find(({ source, rest }) => rest.length > 1 && serves(source, rest[0]))
-      if (!found) {
+      const filter = found ? filterOf(found.source) : null
+      const shown = found && filter ? await shownPath(found.source, filter, found.rest, 'file') : (found?.rest.join('/') ?? null)
+      if (!found || shown === null) {
         throw new Error(`${file} is not a file of a served skill`)
       }
-      return fs.readFile(path.join(found.source.folder, ...found.rest))
+      return fs.readFile(path.join(found.source.folder, shown))
     }
   }
 }

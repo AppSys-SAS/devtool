@@ -1,0 +1,93 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FileFilter, filePatternProblem, resolveShownPath } from '../../src/file-filter.js'
+
+let root: string
+
+beforeEach(async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'devtool-file-filter-'))
+  await fs.mkdir(path.join(root, 'apps', 'web'), { recursive: true })
+  await fs.writeFile(path.join(root, 'apps', 'web', '.env'), 'WEB=1\n')
+  await fs.writeFile(path.join(root, 'apps', 'web', '.secret'), 'token\n')
+})
+
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await fs.rm(root, { recursive: true, force: true })
+})
+
+/**
+ * Makes the file system answer like a case-insensitive one for the paths under the root, whose names are all in
+ * lower case: another case reaches the same file, and its real path gives the case on the disk.
+ */
+function foldCase (): void {
+  const fold = (target: string): string => (target.startsWith(`${root}${path.sep}`) ? `${root}${target.slice(root.length).toLowerCase()}` : target)
+  const lstat = fs.lstat.bind(fs)
+  const realpath = fs.realpath.bind(fs)
+  vi.spyOn(fs, 'lstat').mockImplementation((async (target: string) => lstat(fold(target))) as typeof fs.lstat)
+  vi.spyOn(fs, 'realpath').mockImplementation((async (target: string) => realpath(fold(target))) as typeof fs.realpath)
+}
+
+describe('resolveShownPath', () => {
+  const filter = new FileFilter({ include: ['apps/**'], exclude: ['apps/web/.secret'], showHidden: true })
+
+  it('decides on the case the disk gives, whatever the case of the path asked', async () => {
+    foldCase()
+
+    expect(await resolveShownPath(root, 'APPS/WEB/.ENV', filter)).toEqual({ path: 'apps/web/.env', refused: null })
+    for (const spelling of ['apps/web/.SECRET', 'APPS/web/.secret', 'apps/Web/.Secret']) {
+      expect(await resolveShownPath(root, spelling, filter)).toEqual({ path: null, refused: 'hidden' })
+    }
+    expect(await resolveShownPath(root, 'apps/WEB/new.txt', filter)).toEqual({ path: 'apps/web/new.txt', refused: null })
+  })
+
+  it('refuses a path through a hidden file as hidden, and one through a shown file only for what it is', async () => {
+    expect(await resolveShownPath(root, 'apps/web/.secret/x', filter)).toEqual({ path: null, refused: 'hidden' })
+    expect(await resolveShownPath(root, 'apps/web/.env/x', filter)).toEqual({ path: 'apps/web/.env/x', refused: null })
+  })
+
+  it('refuses a path that is not a plain relative path of the folder', async () => {
+    for (const filePath of ['', '/apps', 'apps/../apps/web/.env', 'apps/./web', 'apps//web', 'apps/web/', 'apps\\web', 'apps/\0']) {
+      expect(await resolveShownPath(root, filePath, filter)).toEqual({ path: null, refused: 'invalid' })
+    }
+  })
+})
+
+describe('FileFilter', () => {
+  it('always hides .git and the items moved aside, whatever the case of their names', () => {
+    const filter = new FileFilter({ include: null, exclude: [], showHidden: true })
+
+    for (const filePath of ['.git', '.GIT/HEAD', 'a/.Git/config', '.devtool-undo-1', '.DEVTOOL-UNDO-1/x']) {
+      expect([filter.showsFile(filePath), filter.showsFolder(filePath)]).toEqual([false, false])
+    }
+    expect(filter.showsFile('.github/ci.yml')).toBe(true)
+  })
+
+  it('never leads a wildcard into a folder starting with a dot unless a pattern names it', () => {
+    const filter = new FileFilter({ include: ['apps/**/config/config.local.*', '.pandalab/skeleton/**'], exclude: [], showHidden: false })
+
+    expect(['apps/web', 'apps/web/src', '.pandalab', '.pandalab/skeleton'].map(folder => filter.showsFolder(folder))).toEqual([true, true, true, true])
+    expect(['apps/.cache', '.idea', '.pandalab/other'].map(folder => filter.showsFolder(folder))).toEqual([false, false, false])
+  })
+})
+
+describe('filePatternProblem', () => {
+  it('refuses a pattern the matcher cannot take, or whose braces expand without bound', () => {
+    expect(filePatternProblem('a'.repeat(70_000))).toBe('is not a valid glob: pattern is too long')
+    expect(filePatternProblem('{a,b}'.repeat(11))).toBe('expands to more than 1000 alternatives or 1000000 characters: split it')
+    expect(filePatternProblem('{a,b}/{c,d}/**')).toBeNull()
+    expect(filePatternProblem(`${'a'.repeat(65_530)}${'̈́'.repeat(6)}`)).toBe('is not a valid glob: pattern is too long')
+  })
+
+  it('refuses braces the expansion would drop or leave, so that an exclude never loses alternatives', () => {
+    const alternatives = Array.from({ length: 100 }, (_, index) => `s${index}`).join(',')
+    const truncated = `{${alternatives}}/${'**/'.repeat(16_000)}secret`
+
+    expect(filePatternProblem(truncated)).toBe('expands to more than 1000 alternatives or 1000000 characters: split it')
+    for (const pattern of ['logs/{a', 'a}b', '{a}']) {
+      expect(filePatternProblem(pattern)).toBe('holds braces that do not expand to alternatives: write complete sets such as {a,b}, or a shorter glob')
+    }
+  })
+})

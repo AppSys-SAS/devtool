@@ -21,6 +21,11 @@
       "types": "./lib/logger.d.ts",
       "development": "./src/logger.ts",
       "import": "./lib/logger.js"
+    },
+    "./file-filter": {
+      "types": "./lib/file-filter.d.ts",
+      "development": "./src/file-filter.ts",
+      "import": "./lib/file-filter.js"
     }
   },
   "scripts": {
@@ -28,6 +33,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "minimatch": "^10.2.5",
     "yaml": "^2.9.1"
   }
 }

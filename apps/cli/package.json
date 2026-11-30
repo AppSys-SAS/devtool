@@ -58,6 +58,7 @@
     "lodash.clonedeep": "^4.5.0",
     "lodash.mergewith": "^4.6.2",
     "mime-types": "^3.0.2",
+    "minimatch": "^10.2.5",
     "oauth4webapi": "^3.8.8",
     "ssh2": "^1.17.0",
     "ssh2-sftp-client": "^12.1.1",

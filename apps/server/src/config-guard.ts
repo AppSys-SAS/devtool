@@ -202,7 +202,7 @@ async function removeCreatedFiles (files: { path: string, hash: string }[]): Pro
  * @returns The file as it now stands, and how to keep or undo the write.
  */
 async function applyWrite (space: FileSpace, filePath: string, content: string, baseUpdatedAt: string | null): Promise<AppliedChange<FilePayload>> {
-  const target = await space.absolutePathOf(filePath)
+  const target = await space.absolutePathOf(filePath, 'file')
   const existed = await exists(target)
   const mode = (await fs.stat(target).catch(() => null))?.mode ?? 0o600
   const previous = await fs.readFile(target).catch(() => null)
@@ -249,7 +249,7 @@ async function applyWrite (space: FileSpace, filePath: string, content: string, 
  * @returns How to keep or undo the creation.
  */
 async function applyCreate (space: FileSpace, filePath: string, kind: 'file' | 'directory'): Promise<AppliedChange<null>> {
-  const target = await space.absolutePathOf(filePath)
+  const target = await space.absolutePathOf(filePath, kind)
   const folders = [...(kind === 'directory' && !(await exists(target)) ? [target] : []), ...(await missingFolders(target))]
   let written: CreatedFile[]
   try {
@@ -275,9 +275,10 @@ async function applyCreate (space: FileSpace, filePath: string, kind: 'file' | '
  */
 async function applyRename (space: FileSpace, from: string, to: string): Promise<AppliedChange<null>> {
   const source = await space.absolutePathOf(from)
-  const target = await space.absolutePathOf(to)
+  const stat = await fs.lstat(source).catch(() => null)
+  const target = await space.absolutePathOf(to, stat?.isDirectory() ? 'directory' : 'file')
   const created = await missingFolders(target)
-  const moved = (await fs.lstat(source).catch(() => null))?.isFile() ? await hashOf(source) : null
+  const moved = stat?.isFile() ? await hashOf(source) : null
   try {
     await space.rename(from, to)
   } catch (error) {

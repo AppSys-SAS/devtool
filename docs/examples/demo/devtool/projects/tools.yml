@@ -48,7 +48,7 @@ projects:
     name: Handbook
     default: { action: files:docs, trigger: row }
     files:
-      docs: { name: Documents, path: . }
+      docs: { name: Documents, path: ., include: [ "**/*.md" ], exclude: [ drafts ] }
 
   served:
     section: tools

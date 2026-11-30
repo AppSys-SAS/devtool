@@ -577,6 +577,19 @@
         "path": { "type": "string", "description": "Folder, relative to the project. It may not exist yet." },
         "type": { "type": "string", "enum": ["files", "agentSkills"], "default": "files", "description": "agentSkills edits one agent skill per folder." },
         "showHidden": { "type": "boolean", "default": false, "description": "Show the files and folders whose name starts with a dot (.env, .github...); .git is never shown." },
+        "include": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/filePattern" },
+          "minItems": 1,
+          "description": "Show only the files matching one of these globs, relative to the folder; folders show when they lead to such a file. Wildcards match a name starting with a dot only with showHidden; a name written out (apps/*/.env) always matches. Anything else is out of reach, for you and for the agents.",
+          "examples": [["apps/*/.env", "apps/*/.env.example", "apps/**/config/config.local.*", ".pandalab/skeleton/**"]]
+        },
+        "exclude": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/filePattern" },
+          "description": "Hide the files and folders matching one of these globs, relative to the folder, with everything a hidden folder holds, even when include matches them; never read.",
+          "examples": [["**/node_modules", "**/*.key"]]
+        },
         "mcpSkills": {
           "description": "agentSkills: serve its skills over MCP (Skills extension), all of them with true or the skill folders matching globs.",
           "oneOf": [
@@ -590,6 +603,12 @@
         "commands": { "type": "array", "items": { "type": "string" }, "description": "Slugs of commands of the project shown with the files." },
         "mcp": { "$ref": "#/$defs/mcpRules" }
       }
+    },
+    "filePattern": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?![!/])(?![\\s\\S]*\\\\)(?!(?:[\\s\\S]*/)?\\.{1,2}(?:/|$))(?![\\s\\S]*//)(?![\\s\\S]*/$)[\\s\\S]+$",
+      "description": "A glob relative to the folder of files (minimatch syntax: *, **, ?, [abc], {a,b}), matched against the names as they are on the disk. No negation (!), absolute path, backslash, ./, .. nor trailing /; the devtool also checks each alternative of {a,b} and the size of the glob."
     },
     "pull": {
       "type": "object",
