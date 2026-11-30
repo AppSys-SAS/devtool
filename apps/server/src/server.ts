@@ -18,7 +18,7 @@ import { applyAgentChange, changeUnlessConfigChanges, sameConfigFiles, UndoError
 import { DevtoolFileSpaces, type FileSpace } from './file-spaces.js'
 import { DevtoolHttp } from './http.js'
 import { DevtoolLB } from './lb.js'
-import { DevtoolMcp, type McpFileChange, type McpLevelChange, type McpServerHost, type McpUiMessage } from '@appsys-sas/devtool-mcp'
+import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange, type McpServerHost, type McpUiMessage } from '@appsys-sas/devtool-mcp'
 import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
 import { SecretPrompts } from './secret-prompts.js'
@@ -592,21 +592,27 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Makes a change of files of an agent in a space as agents see it once the change runs in turn, undone and
-   * refused when it changes the files the configuration of the devtool is read from, the configuration then read again when the
-   * files restored differ from those read last, and applied without the answer waiting for it; a change
-   * that cannot be fully undone is shown as a warning of the configuration, naming the paths left.
+   * Makes a change of files of an agent in a space as agents see it, once the change runs in turn and only while the
+   * space is still the one the change was allowed for, undone and refused when it changes the files the configuration
+   * of the devtool is read from, the configuration then read again when the files restored differ from those read
+   * last, and applied without the answer waiting for it; a change that cannot be fully undone is shown as a warning
+   * of the configuration, naming the paths left.
    * @param spaceId The identifier of the space.
    * @param change The change.
+   * @param allowed The space as it stood when the change was allowed.
    * @returns The file written for a write, or the refusal once the change is undone.
-   * @throws {Error} When the space is unknown, the change fails, or it cannot be undone.
+   * @throws {Error} When the space is unknown or was replaced by a reload since, the change fails, or it cannot be
+   * undone.
    */
-  async changeAsAgent (spaceId: string, change: McpFileChange): Promise<{ refused: false, file: FilePayload | null } | { refused: true, reason: 'config' | 'unreadable' }> {
+  async changeAsAgent (spaceId: string, change: McpFileChange, allowed: McpFileSpace): Promise<{ refused: false, file: FilePayload | null } | { refused: true, reason: 'config' | 'unreadable' }> {
     try {
       const { outcome, reloaded } = await this.serializeFileChange(async () => {
         const space = this.fileSpaces.getForAgents(spaceId)
         if (!space) {
           throw new Error(`${spaceId} is not a file space`)
+        }
+        if (space !== allowed) {
+          throw new Error(`${spaceId} changed with the configuration since this change was allowed, ask for it again`)
         }
         const changed = await changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => applyAgentChange(space, change))
         const read = changed.refused && changed.reason === 'config' && await this.reloadWhenConfigChanged(this._readConfigFiles ?? [])
