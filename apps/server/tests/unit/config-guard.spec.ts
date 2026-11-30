@@ -232,6 +232,53 @@ describe('changeUnlessConfigChanges', () => {
       expect(await everything()).toEqual(['moved.md=notes\n', 'notes.md=mine\n'])
     })
 
+    describe('through a descriptor opened before the undo, keeping what it wrote and reporting it', () => {
+      let handle: fs.FileHandle | null = null
+
+      afterEach(async () => {
+        await handle?.close()
+        handle = null
+      })
+
+      /**
+       * Opens a file once the change is made, then writes through that descriptor right after the next read of a
+       * file, like a program that kept the file open writing at that moment.
+       * @param file The relative path of the file opened.
+       * @returns Once the undo is ready to run.
+       */
+      function writeThroughOpenDescriptor (file: string): () => Promise<void> {
+        return async () => {
+          const opened = await fs.open(path.join(folder, file), 'r+')
+          handle = opened
+          const readFile = fs.readFile.bind(fs) as (...args: unknown[]) => Promise<unknown>
+          let written = false
+          vi.spyOn(fs, 'readFile').mockImplementation((async (...args: unknown[]) => {
+            const result = await readFile(...args)
+            if (!written) {
+              written = true
+              await opened.truncate(0)
+              await opened.write('mine\n', 0)
+            }
+            return result
+          }) as never)
+        }
+      }
+
+      it('when a write is undone, putting the previous content back with its mode', async () => {
+        await fs.writeFile(path.join(folder, 'config.yml'), 'adt: {}\n')
+        await fs.chmod(path.join(folder, 'config.yml'), 0o640)
+
+        await expect(guarded(changingSnapshot(writeThroughOpenDescriptor('config.yml')), { action: 'write', path: 'config.yml', content: 'adt: { mcp: { default: allow } }\n', baseUpdatedAt: (await space.read('config.yml')).updatedAt })).rejects.toThrow(`${path.join(folder, 'config.yml')}: written to meanwhile, what it holds is kept at`)
+        expect(await everything()).toEqual([expect.stringMatching(/^\.devtool-undo-[^/]+=mine\n$/), 'config.yml=adt: {}\n'])
+        expect((await fs.stat(path.join(folder, 'config.yml'))).mode & 0o777).toBe(0o640)
+      })
+
+      it('when the file a write created is removed', async () => {
+        await expect(guarded(changingSnapshot(writeThroughOpenDescriptor('cfg/new.yml')), { action: 'write', path: 'cfg/new.yml', content: 'new: true\n', baseUpdatedAt: null })).rejects.toThrow(`${path.join(folder, 'cfg', 'new.yml')}: written to meanwhile, what it holds is kept at`)
+        expect(await everything()).toEqual(['cfg/', expect.stringMatching(/^cfg\/\.devtool-undo-[^/]+=mine\n$/)])
+      })
+    })
+
     it('when a removal is undone', async () => {
       await fs.writeFile(path.join(folder, 'notes.md'), 'notes\n')
 

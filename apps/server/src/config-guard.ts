@@ -163,6 +163,21 @@ async function takeAside (filePath: string, hash: string | null): Promise<TakenA
 }
 
 /**
+ * Removes a file moved aside when it still holds what a change wrote, keeping it when someone wrote in it since,
+ * such as through a descriptor opened before it was moved.
+ * @param aside The path it was moved to.
+ * @param hash The hash of what the change wrote.
+ * @param filePath The path it was moved from.
+ * @returns Why it was kept, empty once removed.
+ */
+async function discardUnchanged (aside: string, hash: string, filePath: string): Promise<string[]> {
+  if (await hashOf(aside) !== hash) {
+    return [`${filePath}: written to meanwhile, what it holds is kept at ${aside}`]
+  }
+  return fs.unlink(aside).then(() => [], (error: NodeJS.ErrnoException) => [`${aside}: ${error.code ?? 'not removed'}`])
+}
+
+/**
  * Removes the files a change created, each only when it still holds what the change wrote.
  * @param files The files and the hashes of what the change wrote.
  * @returns The files left as they are, and why.
@@ -171,20 +186,15 @@ async function removeCreatedFiles (files: { path: string, hash: string }[]): Pro
   const problems: string[] = []
   for (const file of files) {
     const taken = await takeAside(file.path, file.hash)
-    if (taken.problem !== null) {
-      problems.push(taken.problem)
-      continue
-    }
-    await fs.unlink(taken.aside).catch((error: NodeJS.ErrnoException) => {
-      problems.push(`${taken.aside}: ${error.code ?? 'not removed'}`)
-    })
+    problems.push(...(taken.problem !== null ? [taken.problem] : await discardUnchanged(taken.aside, file.hash, file.path)))
   }
   return problems
 }
 
 /**
  * Writes a file of a space, keeping the content it had, or its absence, to undo the write while the file still holds
- * the content written.
+ * the content written: the previous content is put back as a new file, the file written being moved aside and then
+ * removed unless written to since.
  * @param space The space.
  * @param filePath The path of the file in the space.
  * @param content Its new content.
@@ -194,6 +204,7 @@ async function removeCreatedFiles (files: { path: string, hash: string }[]): Pro
 async function applyWrite (space: FileSpace, filePath: string, content: string, baseUpdatedAt: string | null): Promise<AppliedChange<FilePayload>> {
   const target = await space.absolutePathOf(filePath)
   const existed = await exists(target)
+  const mode = (await fs.stat(target).catch(() => null))?.mode ?? 0o600
   const previous = await fs.readFile(target).catch(() => null)
   const created = await missingFolders(target)
   const file = await space.write(filePath, content, baseUpdatedAt)
@@ -212,15 +223,19 @@ async function applyWrite (space: FileSpace, filePath: string, content: string, 
       if (taken.problem !== null) {
         return [taken.problem]
       }
+      const restored = asidePathOf(target)
       try {
-        await fs.writeFile(taken.aside, previous)
+        await fs.writeFile(restored, previous, { flag: 'wx', mode: 0o600 })
+        await fs.chmod(restored, mode & 0o7777)
       } catch (error) {
-        return [`${target}: ${(error as NodeJS.ErrnoException).code ?? 'not restored'}, what was written is kept at ${taken.aside}`]
+        const partial = await fs.rm(restored, { force: true }).then(() => '', () => `, a partial copy left at ${restored}`)
+        return [`${target}: ${(error as NodeJS.ErrnoException).code ?? 'not restored'}, what was written is kept at ${taken.aside}${partial}`]
       }
-      if (await placeWithoutReplacing(taken.aside, target)) {
-        return []
-      }
-      return [`${target}: changed since, left as it is, its previous content kept at ${taken.aside}`]
+      const placed = await placeWithoutReplacing(restored, target)
+      return [
+        ...(placed ? [] : [`${target}: changed since, left as it is, its previous content kept at ${restored}`]),
+        ...(await discardUnchanged(taken.aside, written, target))
+      ]
     }
   }
 }
