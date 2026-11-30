@@ -268,13 +268,14 @@ interface RealPath {
 }
 
 /**
- * Gives a name with its case and Unicode form left out, as a folder that ignores them compares names.
+ * Gives a name with its case and Unicode form left out, as a folder that ignores them compares names, the full
+ * case mappings of Unicode applied (`ß` folds as `ss`).
  *
  * @param name - The name.
- * @returns The name in NFC form and lower case.
+ * @returns The name in NFC form, upper-cased then lower-cased.
  */
 function foldedName (name: string): string {
-  return name.normalize('NFC').toLowerCase()
+  return name.normalize('NFC').toUpperCase().toLowerCase()
 }
 
 /**
