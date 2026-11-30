@@ -10,7 +10,7 @@ import { configSourceKey, resolveAppIdentity, resolveCacheFolder } from '@appsys
 import { FORGES, findForge, originUrl, repositoryOf } from '@appsys-sas/devtool-git'
 import { type AuthReader, type CommandAnswer, type CommandAutomation, findInvalidValueBlocks } from './command-automation.js'
 import { listScripts } from './scripts.js'
-import { type DeclaredServiceHeaders, type ServiceHeaderEntry, type ServiceHeaderKind, serviceHeaderNameProblem, ServiceHeadersSource, serviceHeaderTextProblem } from './service-headers.js'
+import { type DeclaredServiceHeaders, exposesServiceHeaders, type ServiceHeaderEntry, type ServiceHeaderKind, serviceHeaderNameProblem, ServiceHeadersSource, serviceHeaderTextProblem } from './service-headers.js'
 import type { ConfigOrigin } from './types.js'
 import { isObject, toCommandArgsArray, toRecord, toStringArray, toStringRecord } from './utils.js'
 
@@ -968,7 +968,10 @@ export class DevtoolConfigure {
         meta: lb.meta
       }
       const headers = this.readServiceHeaders(setting, lb, directoryPath)
-      if (headers) {
+      const exposed = headers ? targets.find(target => exposesServiceHeaders(target)) : undefined
+      if (exposed) {
+        this.addWarning(setting, `its headers and cookies are left out: ${new URL(exposed).host} is reached in plain HTTP on another machine, use an https:// target`)
+      } else if (headers) {
         this.serviceHeaders[serviceKey(projectDefinition.slug, directorySlug, lbSlug)] = headers
       }
     }

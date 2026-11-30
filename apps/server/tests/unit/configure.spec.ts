@@ -1596,9 +1596,7 @@ describe('headers and cookies of services', () => {
 
   it('reads nothing when the configuration is applied, the commands running once the headers are read', async () => {
     const configure = await loadService({ headers: { 'X-Slow': '{{ $(echo run >> runs.txt; sleep 3; printf slow) }}' } })
-    const started = Date.now()
     const sources = configure.serviceHeaderSources(readAuth, () => undefined)
-    expect(Date.now() - started).toBeLessThan(500)
     await expect(fs.stat(path.join(workspace, 'api', 'runs.txt'))).rejects.toThrow()
 
     expect(await sources['main:api:web'].read()).toEqual({ headers: { 'x-slow': 'slow' }, cookies: {} })
@@ -1741,6 +1739,50 @@ describe('headers and cookies of services', () => {
     expect(await runs()).toBe(2)
   })
 
+  it('reads again 30 s later only the values that could not be read, once for concurrent requests, keeping the others', async () => {
+    await writeFile('api/key.txt', 'key')
+    const configure = await loadService({ headers: { 'X-Key': '{{ $(echo key >> runs.txt; cat key.txt) }}', 'X-Optional': '{{ $(echo optional >> runs.txt; cat optional.txt) }}' } })
+    const source = configure.serviceHeaderSources(readAuth, () => undefined)['main:api:web']
+    const runs = async (): Promise<string[]> => (await fs.readFile(path.join(workspace, 'api', 'runs.txt'), 'utf-8')).split('\n').filter(Boolean)
+    const now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+
+    expect(await source.read()).toEqual({ headers: { 'x-key': 'key' }, cookies: {} })
+    await writeFile('api/key.txt', 'changed-key')
+    await writeFile('api/optional.txt', 'optional')
+    vi.spyOn(Date, 'now').mockReturnValue(now + 30_000)
+    const reads = await Promise.all([source.read(), source.read()])
+
+    expect(reads).toEqual([1, 2].map(() => ({ headers: { 'x-key': 'key', 'x-optional': 'optional' }, cookies: {} })))
+    expect(await source.read()).toEqual({ headers: { 'x-key': 'key', 'x-optional': 'optional' }, cookies: {} })
+    expect(await runs()).toEqual(['key', 'optional', 'optional'])
+  })
+
+  it('reads at once a value of the signed-in developer whose read failed after the values were forgotten', async () => {
+    const configure = await loadService({ headers: { 'X-User': '{{ auth://email }}' } })
+    const failures: ((error: Error) => void)[] = []
+    let signedIn = false
+    const source = configure.serviceHeaderSources(async () => {
+      if (signedIn) {
+        return 'ada'
+      }
+      return new Promise<string>((_resolve, reject) => {
+        failures.push(reject)
+      })
+    }, () => undefined)['main:api:web']
+
+    const pending = source.read()
+    await vi.waitFor(() => {
+      expect(failures).toHaveLength(1)
+    })
+    source.forget()
+    signedIn = true
+    failures[0](new Error('signed out'))
+
+    expect(await pending).toEqual({ headers: {}, cookies: {} })
+    expect(await source.read()).toEqual({ headers: { 'x-user': 'ada' }, cookies: {} })
+  })
+
   it('reads the values of the signed-in developer on every request, the others once until forgotten', async () => {
     const configure = await loadService({ headers: { 'X-User': '{{ auth://email }}', 'X-Key': '{{ $(echo run >> runs.txt; printf key) }}' }, cookies: { who: 'u-{{ auth://username }}' } })
     let signedIn = 'ada'
@@ -1761,6 +1803,35 @@ describe('headers and cookies of services', () => {
     const configure = await loadService({ headers: { 'X-Key': 'first', 'x-key': 'second' }, cookies: { session: 'a', Session: 'b' } })
     expect(configure.warnings).toEqual([`${SERVICE}.headers.x-key: names the same header as X-Key, it is left out.`])
     expect(await readAll(configure)).toEqual({ 'main:api:web': { headers: { 'x-key': 'first' }, cookies: { session: 'a', Session: 'b' } } })
+  })
+
+  it('leaves out the headers and cookies of a service reaching another machine in plain HTTP, without quoting them', async () => {
+    const configure = await loadService({ target: ['127.0.0.1:5173', 'http://api.internal.example:8080'], headers: { 'X-Key': 'secret-1' }, cookies: { session: 'secret-2' } })
+    expect(configure.warnings).toEqual([`${SERVICE}: its headers and cookies are left out: api.internal.example:8080 is reached in plain HTTP on another machine, use an https:// target.`])
+    expect(apiOf(configure).loadBalancer.web.targets).toEqual(['http://127.0.0.1:5173/', 'http://api.internal.example:8080/'])
+    expect(await readAll(configure)).toEqual({})
+  })
+
+  it.each([
+    ['a private address', '10.0.0.5:8080', '10.0.0.5:8080'],
+    ['a host name starting like a loopback address', 'http://127.example.dev', '127.example.dev'],
+    ['a host name ending like localhost', 'http://api.localhost:8080', 'api.localhost:8080']
+  ])('leaves out the headers and cookies of a service reaching %s in plain HTTP', async (_label, target, host) => {
+    const configure = await loadService({ target, headers: { 'X-Key': 'secret-1' } })
+    expect(configure.warnings).toEqual([`${SERVICE}: its headers and cookies are left out: ${host} is reached in plain HTTP on another machine, use an https:// target.`])
+    expect(await readAll(configure)).toEqual({})
+  })
+
+  it.each([
+    ['a port', 5173],
+    ['a loopback address', 'http://127.0.0.2:5173'],
+    ['localhost', 'localhost:5173'],
+    ['the IPv6 loopback address', 'http://[::1]:5173'],
+    ['another machine in HTTPS', 'https://api.example.dev']
+  ])('adds the headers and cookies of a service reaching %s', async (_label, target) => {
+    const configure = await loadService({ target, headers: { 'X-Key': 'key' }, cookies: { session: 'abc' } })
+    expect(configure.warnings).toEqual([])
+    expect(await readAll(configure)).toEqual({ 'main:api:web': { headers: { 'x-key': 'key' }, cookies: { session: 'abc' } } })
   })
 
   it('leaves out the values holding value blocks when the load balancer runs on its own, warning when the configuration is applied', async () => {

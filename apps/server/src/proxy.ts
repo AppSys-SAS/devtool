@@ -7,7 +7,7 @@ import type { Socket } from 'node:net'
 import type { HostAccess, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { allows, clientAddressOf } from './access.js'
 import { serviceKey } from './configure.js'
-import type { ServiceHeaders, ServiceHeadersReader } from './service-headers.js'
+import { exposesServiceHeaders, type ServiceHeaders, type ServiceHeadersReader } from './service-headers.js'
 
 const httpAgent = new http.Agent({ keepAlive: true })
 const httpsAgent = new https.Agent({ keepAlive: true })
@@ -404,7 +404,7 @@ export class DevtoolProxy {
   /**
    * Opens the request to a target of a server, with the headers of the incoming request but those
    * describing its connection, its host or the target's, the forwarded headers, then the headers the
-   * server adds and its cookies merged with those of the request.
+   * server adds and its cookies merged with those of the request, never sent unencrypted to another machine.
    * @param req Incoming request.
    * @param server The server.
    * @param target The target of the server.
@@ -432,9 +432,10 @@ export class DevtoolProxy {
     } else {
       delete headers['x-forwarded-for']
     }
-    Object.assign(headers, added.headers)
-    if (Object.keys(added.cookies).length) {
-      headers.cookie = mergeCookies(req.headers.cookie, added.cookies)
+    const sent = exposesServiceHeaders(target.url) ? NO_HEADERS : added
+    Object.assign(headers, sent.headers)
+    if (Object.keys(sent.cookies).length) {
+      headers.cookie = mergeCookies(req.headers.cookie, sent.cookies)
     }
     if (upgrade) {
       headers.connection = 'Upgrade'
@@ -446,7 +447,7 @@ export class DevtoolProxy {
     const secure = url.protocol === 'https:'
     return (secure ? https : http).request({
       protocol: url.protocol,
-      hostname: url.hostname,
+      hostname: url.hostname.replace(/^\[(.*)\]$/, '$1'),
       port: url.port || undefined,
       method: req.method,
       path,

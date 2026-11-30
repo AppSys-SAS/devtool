@@ -4,6 +4,7 @@ import {
   commandInputs,
   defaultCommandInputs,
   expandCommandArgs,
+  logger,
   MCP_ACTIONS,
   missingCommandInputs,
   type CommandInputValue,
@@ -686,7 +687,13 @@ export function terminalTools (host: McpHost): McpTool[] {
         })
         const stream = await host.newCommandStream(
           { projectSlug: section, directorySlug: project ?? null, args: restore.args, name: `${restore.name} ${target.name}`, notifications: true, options: { restore: true, origin: call.client } },
-          { onExit: () => void host.reconfigure() }
+          {
+            onExit: () => {
+              host.reconfigure().catch((error: unknown) => {
+                logger.warn('MCP', 'Config', `Not reloaded: ${error instanceof Error ? error.message : String(error)}`)
+              })
+            }
+          }
         )
         call.describe(target.name, stream.slug)
         return describeTerminal(stream)

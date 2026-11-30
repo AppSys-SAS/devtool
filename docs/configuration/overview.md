@@ -50,10 +50,14 @@ include: [ config/*.yml, projects/*.yml ]
 - Files matching a glob are loaded in alphabetical order.
 - An included file may include others.
 - A pattern matching nothing is ignored, and a file is never loaded twice.
-- When `devtool/config.yml` or `devtool/config.local.yml` of the environment folder is the configuration
-  the devtool loaded, the Configs page lists the files it includes too, in its tree of folders: by their
-  folder in the environment folder, under `~` for the files of your home folder, else under their absolute
-  path. Agents never see them.
+- The Configs page lists the files a configuration file includes only when that file is both loaded by
+  the devtool and listed on the page, such as `devtool/config.yml` of the environment folder and its
+  `devtool/config.local.yml`. A file the [environment](/configuration/environment/) lists with
+  `display: false` is not on the page, nor is its personal override with `local: false`, so their includes
+  are not either; nor are those of a configuration given to the devtool another way, such as a file passed
+  on the command line. Listed includes sit in the tree of folders: by their folder in the environment
+  folder, under `~` for the files of your home folder, else under their absolute path, also used for a file
+  whose usual path names another one. Agents never see them.
 - Saving, creating, renaming or removing a file from any page of files reloads the configuration when the
   files it is read from changed, such as a file an include now reads. Agents may never make such a change:
   it is undone and refused.

@@ -62,7 +62,8 @@ describe('the files the configuration of the devtool includes', () => {
   let local: string
   let included: Record<string, string>
   let fileSpaces: DevtoolFileSpaces
-  let server: DevtoolServer & { reconfigure: ReturnType<typeof vi.fn> }
+  let server: DevtoolServer
+  let loadConfig: ReturnType<typeof vi.fn<() => Promise<void>>>
   let configure: DevtoolConfigure
 
   /**
@@ -125,18 +126,25 @@ describe('the files the configuration of the devtool includes', () => {
     fileSpaces = new DevtoolFileSpaces()
     fileSpaces.configure({}, { paths: [shared, local], included: (await loadMergedConfig([shared, local])).includedPaths }, projects, async () => undefined)
     configure = new DevtoolConfigure({}, { sources: {}, localPath: local, sharedPath: shared })
+    loadConfig = vi.fn(async () => {
+      Object.assign(server, { _readConfigFiles: await fileSpaces.configSnapshot() })
+    })
     server = Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, {
       fileSpaces,
       config: { adt: { mcp: { environment: allowed, environmentItems: [] } }, projects },
       configWrapper: configure,
       version: '1.0.0',
       http: { sendToWsConnections: vi.fn(async () => undefined) },
-      reconfigure: vi.fn(async () => undefined),
-      _fileChanges: Promise.resolve()
+      loadConfig,
+      lb: null,
+      authSession: { publish: vi.fn(async () => undefined) },
+      _fileChanges: Promise.resolve(),
+      _readConfigFiles: await fileSpaces.configSnapshot()
     })
   })
 
   afterEach(async () => {
+    vi.restoreAllMocks()
     vi.unstubAllEnvs()
     await fs.rm(home, { recursive: true, force: true })
     await fs.rm(outside, { recursive: true, force: true })
@@ -154,6 +162,22 @@ describe('the files the configuration of the devtool includes', () => {
       'devtool/config.local.yml',
       path.join(outside, 'machine.yml')
     ])
+  })
+
+  it('lists apart two included files whose usual paths match, the second by its absolute path', async () => {
+    const inFolder = path.join(root, '~', 'settings.yml')
+    const inHome = path.join(home, 'settings.yml')
+    await fs.mkdir(path.dirname(inFolder))
+    await fs.writeFile(inFolder, 'dns: {}\n')
+    await fs.writeFile(inHome, 'adt: {}\n')
+    await fs.writeFile(shared, `include: [${inFolder}, ~/settings.yml]\n`)
+    await fs.writeFile(local, '{}\n')
+    fileSpaces.configure({}, { paths: [shared, local], included: (await loadMergedConfig([shared, local])).includedPaths }, {}, async () => undefined)
+    const space = fileSpaces.get('configs')!
+
+    expect((await space.tree()).entries.map(entry => entry.path)).toEqual(['devtool/config.yml', '~/settings.yml', inHome, 'devtool/config.local.yml'])
+    expect((await space.read('~/settings.yml')).content).toBe('dns: {}\n')
+    expect((await space.read(inHome)).content).toBe('adt: {}\n')
   })
 
   it('reads and writes them, following a symbolic link to the file it leads to', async () => {
@@ -212,17 +236,76 @@ describe('the files the configuration of the devtool includes', () => {
 
     await saveAsPerson('main/app/repo', 'deep/src/index.ts', 'export const x = 1\n')
     await saveAsPerson('main/app/repo', 'notes.md', 'even more notes\n')
-    expect(server.reconfigure).not.toHaveBeenCalled()
+    expect(loadConfig).not.toHaveBeenCalled()
   })
 
   it('reloads the configuration when a person changes the files it reads, through any space', async () => {
     await saveAsPerson('main/app/repo', 'devtool.yml', 'adt: { notifications: false }\n')
-    expect(server.reconfigure).toHaveBeenCalledTimes(1)
+    expect(loadConfig).toHaveBeenCalledTimes(1)
 
     expect(await server.changeFiles('main/app/repo', async (space: FileSpace) => space.rename('staging', 'parts/mine'))).toBeNull()
-    expect(server.reconfigure).toHaveBeenCalledTimes(2)
+    expect(loadConfig).toHaveBeenCalledTimes(2)
     expect(await server.changeFiles('main/app/repo', async (space: FileSpace) => space.create('docs', 'directory'))).toBeNull()
-    expect(server.reconfigure).toHaveBeenCalledTimes(2)
+    expect(loadConfig).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads the configuration in turn with the changes of agents, never in the middle of one', async () => {
+    const evil = path.join(repo, 'cfg', 'evil.yml')
+    const exists = async (): Promise<boolean> => fs.stat(evil).then(() => true, () => false)
+    const readWithEvil: boolean[] = []
+    loadConfig.mockImplementation(async () => {
+      readWithEvil.push(await exists())
+    })
+    const snapshot = fileSpaces.configSnapshot.bind(fileSpaces)
+    const reloads: Promise<void>[] = []
+    vi.spyOn(fileSpaces, 'configSnapshot').mockImplementation(async () => {
+      if (!reloads.length && await exists()) {
+        reloads.push(server.reconfigure())
+      }
+      return snapshot()
+    })
+
+    expect(await server.changeAsAgent('main/app/repo', { action: 'write', path: 'cfg/evil.yml', content: escalation, baseUpdatedAt: null })).toEqual({ refused: true, reason: 'config' })
+    expect(reloads).toHaveLength(1)
+    await Promise.all(reloads)
+    expect(await exists()).toBe(false)
+    expect(readWithEvil).toEqual([false])
+  })
+
+  it('reads the configuration again after a refused change of an agent only when its files differ from those read last', async () => {
+    await expect(runTool('write_file', { space: 'main/app/repo', path: 'cfg/evil.yml', content: escalation })).rejects.toThrow(refusal)
+    expect(loadConfig).not.toHaveBeenCalled()
+
+    await fs.writeFile(included.repo, 'adt: { name: edited }\n')
+    await expect(runTool('write_file', { space: 'main/app/repo', path: 'cfg/evil.yml', content: escalation })).rejects.toThrow(refusal)
+    expect(loadConfig).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(vi.mocked(server.http.sendToWsConnections)).toHaveBeenCalledWith('config', expect.anything())
+    })
+
+    await expect(runTool('write_file', { space: 'main/app/repo', path: 'cfg/evil.yml', content: escalation })).rejects.toThrow(refusal)
+    expect(loadConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('never holds the changes of files while the load balancer waits for its connections to apply a configuration', async () => {
+    const recreations: (() => void)[] = []
+    Object.assign(server, { lb: { reload: async () => true, recreate: async () => new Promise<void>(resolve => {
+      recreations.push(resolve)
+    }) } })
+
+    const reload = saveAsPerson('main/app/repo', 'devtool.yml', 'adt: { notifications: false }\n')
+    try {
+      await vi.waitFor(() => {
+        expect(loadConfig).toHaveBeenCalledTimes(1)
+      })
+      await saveAsPerson('main/app/repo', 'notes.md', 'saved while the load balancer restarts\n')
+      expect(await runTool('write_file', { space: 'main/app/repo', path: 'deep/a.ts', content: 'a\n' })).toMatchObject({ path: 'deep/a.ts' })
+      await expect(runTool('write_file', { space: 'main/app/repo', path: 'cfg/evil.yml', content: escalation })).rejects.toThrow(refusal)
+      expect(await fs.readFile(path.join(repo, 'notes.md'), 'utf-8')).toBe('saved while the load balancer restarts\n')
+    } finally {
+      recreations.forEach(resolve => resolve())
+      await reload
+    }
   })
 
   it('undoes and refuses a folder an include reads as a file, every later write of agents and people still working', async () => {
@@ -233,14 +316,14 @@ describe('the files the configuration of the devtool includes', () => {
     await saveAsPerson('main/app/repo', 'notes.md', 'even more notes\n')
     expect(await fs.readFile(path.join(repo, 'notes.md'), 'utf-8')).toBe('even more notes\n')
     expect(await fileSpaces.holdsDevtoolConfig('main/app/repo', 'notes.md')).toBe(false)
-    expect(server.reconfigure).not.toHaveBeenCalled()
+    expect(loadConfig).not.toHaveBeenCalled()
 
     await fs.mkdir(path.join(repo, 'cfg', 'made-by-hand.yml'))
     expect(await fileSpaces.holdsDevtoolConfig('main/app/repo', 'cfg/made-by-hand.yml')).toBe(true)
     await saveAsPerson('main/app/repo', 'notes.md', 'notes again\n')
     expect(await fs.readFile(path.join(repo, 'notes.md'), 'utf-8')).toBe('notes again\n')
     await expect(runTool('write_file', { space: 'main/app/repo', path: 'deep/b.ts', content: 'b\n' })).rejects.toThrow('Refused: the configuration of the devtool cannot be read, fix it first')
-    expect(server.reconfigure).not.toHaveBeenCalled()
+    expect(loadConfig).not.toHaveBeenCalled()
   })
 
   it('runs the changes of agents and people one after the other, each with its own checks of the configuration', async () => {
@@ -328,17 +411,16 @@ describe('the files the configuration of the devtool includes', () => {
     const transfer = withItemLock(root, 'devtool/config.yml', async () => new Promise<void>(resolve => {
       release = resolve
     }))
-    const started = Date.now()
-
-    await saveAsPerson('main/app/repo', 'notes.md', 'saved during a transfer\n')
-    const configs = fileSpaces.get('configs')!
-    const save = (server as unknown as { writeFile: (...args: unknown[]) => Promise<void> }).writeFile('configs', 'devtool/config.yml', 'adt: {}\n', (await configs.read('devtool/config.yml')).updatedAt, null)
-    await save
-    expect(Date.now() - started).toBeLessThan(500)
-    expect(await fs.readFile(path.join(repo, 'notes.md'), 'utf-8')).toBe('saved during a transfer\n')
-    expect(vi.mocked(server.http.sendToWsConnections)).toHaveBeenCalledWith('file', expect.objectContaining({ path: 'devtool/config.yml', saved: false, error: 'devtool/config.yml is in use: try again once it ends' }), null)
-    release()
-    await transfer
+    try {
+      await saveAsPerson('main/app/repo', 'notes.md', 'saved during a transfer\n')
+      const configs = fileSpaces.get('configs')!
+      await (server as unknown as { writeFile: (...args: unknown[]) => Promise<void> }).writeFile('configs', 'devtool/config.yml', 'adt: {}\n', (await configs.read('devtool/config.yml')).updatedAt, null)
+      expect(await fs.readFile(path.join(repo, 'notes.md'), 'utf-8')).toBe('saved during a transfer\n')
+      expect(vi.mocked(server.http.sendToWsConnections)).toHaveBeenCalledWith('file', expect.objectContaining({ path: 'devtool/config.yml', saved: false, error: 'devtool/config.yml is in use: try again once it ends' }), null)
+    } finally {
+      release()
+      await transfer
+    }
   })
 
   it('keeps them away from agents, who neither list, read nor write them', async () => {
