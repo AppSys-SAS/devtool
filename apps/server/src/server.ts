@@ -477,8 +477,8 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Writes a file and reads the configuration again when the files it is read from changed, applies it,
-   * then sends the new state of the file to the interface that asked and, once written, the files of its
+   * Writes a file and reads the configuration again when the files it is read from changed, applies it, a
+   * failure being reported, then sends the new state of the file to the interface that asked and, once written, the files of its
    * space to every interface before running what the space does after a write.
    * @param spaceId The identifier of the space.
    * @param filePath The path of the file.
@@ -494,7 +494,7 @@ export class DevtoolServer implements McpServerHost {
       return { file: written, reloaded: written.saved && await this.reloadWhenConfigChanged(before) }
     })
     if (reloaded) {
-      await this.applyConfig()
+      await this.applyConfig().catch((error: unknown) => this.reportConfigFailure('applied', error))
     }
     await this.http.sendToWsConnections('file', file, ws)
     if (file.saved) {
@@ -527,7 +527,8 @@ export class DevtoolServer implements McpServerHost {
 
   /**
    * Reads the configuration again when the files it is read from changed, from a change of files running in
-   * turn, leaving it to be applied once that change ends.
+   * turn, leaving it to be applied once that change ends; a configuration that cannot be read is reported and
+   * the one in use kept.
    * @param before The files the configuration was read from before a change.
    * @returns Whether the configuration was read again.
    */
@@ -535,8 +536,27 @@ export class DevtoolServer implements McpServerHost {
     if (sameConfigFiles(before, await this.fileSpaces.configSnapshot())) {
       return false
     }
-    await this.loadConfig()
+    try {
+      await this.loadConfig()
+    } catch (error) {
+      this.reportConfigFailure('read', error)
+      return false
+    }
     return true
+  }
+
+  /**
+   * Shows in the interfaces and the logs why the configuration could not be read or applied, giving only the
+   * first line of the cause, never the lines of a file it may quote.
+   * @param step What could not be done.
+   * @param error Why.
+   */
+  private reportConfigFailure (step: 'read' | 'applied', error: unknown): void {
+    const message = `Configuration not ${step}: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]}`
+    logger.warn('Server', 'Config', message)
+    this.notifyUser({ id: randomUUID(), client: 'devtool', message, level: 'error', date: Date.now() }).catch((failure: unknown) => {
+      logger.warn('Server', 'Config', `Not sent: ${failure instanceof Error ? failure.message : String(failure)}`)
+    })
   }
 
   /**
@@ -562,7 +582,7 @@ export class DevtoolServer implements McpServerHost {
       return { error: null, reloaded: await this.reloadWhenConfigChanged(before) }
     })
     if (reloaded) {
-      await this.applyConfig()
+      await this.applyConfig().catch((error: unknown) => this.reportConfigFailure('applied', error))
     }
     if (!error) {
       await this.sendFileTree(spaceId)
@@ -588,16 +608,11 @@ export class DevtoolServer implements McpServerHost {
     try {
       const { outcome, reloaded } = await this.serializeFileChange(async () => {
         const changed = await changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => applyAgentChange(space, change))
-        const read = changed.refused && changed.reason === 'config' && await this.reloadWhenConfigChanged(this._readConfigFiles ?? []).catch((error: unknown) => {
-          logger.warn('Server', 'Config', `Not reloaded: ${error instanceof Error ? error.message : String(error)}`)
-          return false
-        })
+        const read = changed.refused && changed.reason === 'config' && await this.reloadWhenConfigChanged(this._readConfigFiles ?? [])
         return { outcome: changed, reloaded: read }
       })
       if (reloaded) {
-        this.applyConfig().catch((error: unknown) => {
-          logger.warn('Server', 'Config', `Not applied: ${error instanceof Error ? error.message : String(error)}`)
-        })
+        this.applyConfig().catch((error: unknown) => this.reportConfigFailure('applied', error))
       }
       return outcome.refused ? outcome : { refused: false, file: outcome.result }
     } catch (error) {

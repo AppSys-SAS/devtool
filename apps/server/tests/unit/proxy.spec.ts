@@ -215,6 +215,28 @@ describe('headers and cookies of a service', () => {
     expect(await received(port, { 'cookie': 'lang=fr', 'x-api-key': 'from-browser' })).toMatchObject({ 'cookie': 'lang=fr', 'x-api-key': 'from-browser' })
   })
 
+  it('keeps the browser from storing a response to a request carrying what the service adds, and only that one', async () => {
+    const target = await listen(http.createServer((_request, response) => {
+      response.setHeader('cache-control', 'private, max-age=600')
+      response.end('ok')
+    }))
+    /**
+     * Gives the caching policy of the answer of the load balancer.
+     * @param port - The port of the load balancer.
+     * @returns Its `cache-control` header.
+     */
+    const cacheControlOf = async (port: number): Promise<string | undefined> => new Promise((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port, path: '/', headers: { host: 'api.example.dev' } }, response => {
+        response.resume()
+        resolve(response.headers['cache-control'])
+      }).on('error', reject)
+    })
+
+    expect(await cacheControlOf((await startProxy({ host: 'api.example.dev', target, headers: { 'X-API-Key': 'secret-key' } })).port)).toBe('no-store')
+    expect(await cacheControlOf((await startProxy({ host: 'api.example.dev', target, cookies: { session: 'abc' } })).port)).toBe('no-store')
+    expect(await cacheControlOf((await startProxy({ host: 'api.example.dev', target })).port)).toBe('private, max-age=600')
+  })
+
   it('reads nothing when the configuration is applied, the first request waiting for the values it reads', async () => {
     const target = await startTarget()
     const { port } = await startProxy({ host: 'api.example.dev', target, headers: { 'X-Slow': '{{ $(echo run >> runs.txt; sleep 1; printf slow) }}' } })

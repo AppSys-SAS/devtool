@@ -128,6 +128,17 @@ export class IgnoredKeys {
 const NO_IGNORED_KEYS = new IgnoredKeys([])
 
 /**
+ * Tells whether a key is, or holds, another key.
+ *
+ * @param outer - The keys leading to the key.
+ * @param inner - The keys leading to the other key.
+ * @returns True when the other key is the key or lies inside it.
+ */
+function holds (outer: readonly string[], inner: readonly string[]): boolean {
+  return outer.length <= inner.length && outer.every((key, index) => inner[index] === key)
+}
+
+/**
  * Reads the value at a path of maps.
  *
  * @param root - The root map.
@@ -432,8 +443,15 @@ export function diffConfig (format: ConfigFormat, localText: string, remoteText:
  * @param choices - The value chosen for each key.
  * @param ignored - The keys the copy keeps its values for.
  * @returns The merged text.
+ * @throws {Error} When a choice names a key that differs no more as such but whose keys inside, or the key holding
+ * it, differ, the copies having changed shape since the keys were chosen.
  */
 export function mergeConfig (format: ConfigFormat, baseText: string, baseSide: CopySide, differences: KeyDifference[], choices: KeyChoice[], ignored = NO_IGNORED_KEYS): string {
+  const differing = new Set(differences.map(difference => JSON.stringify(difference.path)))
+  const stale = choices.find(choice => !differing.has(JSON.stringify(choice.path)) && differences.some(difference => holds(difference.path, choice.path) || holds(choice.path, difference.path)))
+  if (stale) {
+    throw new Error(`${stale.path.join('.')} changed since the keys were chosen, choose them again`)
+  }
   const base = format.read(baseText, 'the file')
   const chosen = new Map(choices.map(choice => [JSON.stringify(choice.path), choice.side]))
   const changes = differences

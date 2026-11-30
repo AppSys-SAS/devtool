@@ -577,6 +577,11 @@ describe('mergeConfig', () => {
     expect(merge('app.yml', 'a: 1\nb: 1\n', 'a: 1\nb: 2\n', 'local', [{ path: ['a'], side: 'remote' }, { path: ['zzz'], side: 'remote' }])).toBe('a: 1\nb: 1\n')
   })
 
+  it('refuses a choice for a key whose keys inside, or the key holding it, differ instead, the copies having changed shape', () => {
+    expect(() => merge('app.yml', 'section:\n  value: 1\n', 'section:\n  value: 2\n', 'local', [{ path: ['section'], side: 'remote' }])).toThrow('section changed since the keys were chosen, choose them again')
+    expect(() => merge('app.yml', 'section: 1\n', 'section:\n  value: 2\n', 'remote', [{ path: ['section', 'value'], side: 'local' }])).toThrow('section.value changed since the keys were chosen, choose them again')
+  })
+
   it('matches choices on the whole path', () => {
     const merged = merge('app.yml', '"a.b": 1\na:\n  b: 1\n', '"a.b": 2\na:\n  b: 2\n', 'local', [{ path: ['a', 'b'], side: 'remote' }])
     expect(readMap(merged, 'the file')).toEqual({ 'a.b': 1, 'a': { b: 2 } })

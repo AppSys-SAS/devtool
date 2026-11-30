@@ -17,6 +17,16 @@ const GIT_FOLDER = '.git'
 const ASIDE_PREFIX = '.devtool-undo-'
 const LOCAL_YAML_EXTENSION = /\.local\.ya?ml$/
 
+/**
+ * Gives a new hidden path next to a file or folder, which no listing shows, to move it aside.
+ *
+ * @param absolutePath - The absolute path of the file or folder.
+ * @returns The hidden path.
+ */
+export function asidePathOf (absolutePath: string): string {
+  return path.join(path.dirname(absolutePath), `${ASIDE_PREFIX}${randomUUID()}`)
+}
+
 /** A file a creation wrote, with what it wrote in it. */
 export interface CreatedFile {
   /** Its absolute path. */
@@ -296,7 +306,7 @@ export abstract class FileSpace {
    */
   async moveAside (filePath: string): Promise<{ path: string, aside: string }> {
     const absolutePath = await this.resolveEditable(filePath)
-    const aside = path.join(path.dirname(absolutePath), `${ASIDE_PREFIX}${randomUUID()}`)
+    const aside = asidePathOf(absolutePath)
     await fs.rename(absolutePath, aside)
     return { path: absolutePath, aside }
   }
