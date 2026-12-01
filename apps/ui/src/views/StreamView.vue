@@ -71,6 +71,10 @@ let resizeObserver: ResizeObserver | null = null
 let outputStore: CommandStreamOutputStore | null = null
 let fitFrame: number | null = null
 let replaying = false
+let heldWhileClearing: CommandStreamLine[] | null = null
+
+const CLEAR_NORMAL_SCREEN = '\u001b[H\u001b[2J\u001b[3J'
+const CLEAR_BOTH_SCREENS = `\u001b[?1047l${CLEAR_NORMAL_SCREEN}\u001b7\u001b[?1047h\u001b[H\u001b[2J`
 
 const outputListener = (event: Event): void => {
   if (!(event instanceof CustomEvent) || !terminal) {
@@ -79,12 +83,42 @@ const outputListener = (event: Event): void => {
   writeLine(event.detail as CommandStreamLine)
 }
 
+/**
+ * Erases the terminal once the output written before has been shown: its screen, cursor row and scrollback, and
+ * the normal screen too while a program shows the alternate one, which stays shown, the cursor the program goes back
+ * to on leaving it being moved to the top like a terminal showing only the output after the erase; the output that arrives
+ * meanwhile is held, then written after the erase. An erase is dropped when the output is shown again meanwhile.
+ */
 const clearListener = (): void => {
-  terminal?.write('\u001b[H\u001b[2J\u001b[3J')
+  if (!terminal) {
+    return
+  }
+  const pending = heldWhileClearing !== null
+  heldWhileClearing = []
+  if (pending) {
+    return
+  }
+  terminal.write('', () => {
+    const held = heldWhileClearing
+    heldWhileClearing = null
+    if (!terminal || held === null) {
+      return
+    }
+    terminal.write(terminal.buffer.active.type === 'alternate' ? CLEAR_BOTH_SCREENS : CLEAR_NORMAL_SCREEN)
+    held.forEach(writeLine)
+  })
 }
 
+/**
+ * Writes a piece of output in the terminal, held instead while the terminal is being erased.
+ * @param line The piece of output.
+ */
 function writeLine (line: CommandStreamLine): void {
   if (!terminal) {
+    return
+  }
+  if (heldWhileClearing) {
+    heldWhileClearing.push(line)
     return
   }
   if (line.type === 'stdout' || line.type === 'stderr' || line.type === 'stdin') {
@@ -129,6 +163,7 @@ function syncOutputStore (): void {
   }
 
   outputStore = outputStoreRef.value
+  heldWhileClearing = null
   terminal.clear()
   replaying = true
   for (const line of outputStore?.output ?? []) {

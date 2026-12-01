@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useColorMode } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
-import { ArrowDownUp, Bookmark, Bot, Download, FileCog, FolderTree, FolderX, Monitor, Moon, Play, RefreshCw, RotateCcw, Square, Sun } from '@lucide/vue'
+import { ArrowDownUp, Bookmark, Bot, Download, FileCog, FolderTree, FolderX, Monitor, Moon, Play, RefreshCw, RotateCcw, Square, Sun, Trash2 } from '@lucide/vue'
 import AuthSession from '@/components/AuthSession.vue'
 import SidebarStreamItem from '@/components/SidebarStreamItem.vue'
 import { Button } from '@/components/ui/button'
@@ -12,7 +12,7 @@ import { Separator } from '@/components/ui/separator'
 import type { CommandArg, DirectoryDefaultAction, DirectoryDefinition, ProjectRestore } from '@appsys-sas/devtool-shared'
 import ShortcutLine from '@/components/ShortcutLine.vue'
 import { defaultShortcut, directoryShortcuts, integrationShortcuts, type SidebarShortcut } from '@/lib/shortcuts'
-import { iconFromMeta, startSection, stopSection } from '@/lib/directory-commands'
+import { closeSection, iconFromMeta, startSection, stopSection } from '@/lib/directory-commands'
 import bookmarkStore from '@/stores/bookmark'
 import commandRunsStore from '@/stores/command-runs'
 import configStore from '@/stores/config'
@@ -61,6 +61,8 @@ interface SidebarProject {
   startable: boolean
   /** Whether a command of the section runs. */
   running: boolean
+  /** Whether the section holds a terminal that does not run. */
+  closable: boolean
   meta?: unknown
 }
 
@@ -167,6 +169,7 @@ const sidebarData = computed(() => {
         streams: [],
         startable: Object.values(project.directories).some(directory => Object.values(directory.extras).some(command => command.startWithSection)),
         running: allStreams.value.some(stream => stream.projectSlug === projectSlug && stream.status === 'RUNNING'),
+        closable: allStreams.value.some(stream => stream.projectSlug === projectSlug && stream.status !== 'RUNNING'),
         meta: project.meta
       }
 
@@ -475,7 +478,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
           >
             <FolderTree class="size-3.5" />
             <span class="min-w-0 flex-1 truncate">{{ project.name }}</span>
-            <div class="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+            <div class="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
               <Button
                 v-if="project.startable"
                 size="icon"
@@ -495,6 +498,16 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                 @click.prevent.stop="stopSection(project.slug)"
               >
                 <Square class="size-3" />
+              </Button>
+              <Button
+                v-if="project.closable"
+                size="icon"
+                variant="ghost"
+                class="size-5"
+                title="Close the stopped terminals of the section"
+                @click.prevent.stop="closeSection(project.slug)"
+              >
+                <Trash2 class="size-3" />
               </Button>
             </div>
             <ShortcutLine
@@ -551,11 +564,12 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                 <RouterLink
                   v-else
                   :to="{ name: 'directory', params: { projectSlug: project.slug, directorySlug: directory.slug } }"
-                  class="group relative flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-accent/60"
+                  class="group relative flex items-center gap-2 rounded-md border px-2 py-1.5 text-sm transition-colors hover:bg-accent/60"
                   :class="{
                     'bg-accent/60': directory.stream?.status === 'RUNNING',
-                    'border border-destructive/40': directory.stream?.status === 'ERROR',
-                    'border border-valid/40': directory.stream?.status === 'STOPPED'
+                    'border-destructive/40': directory.stream?.status === 'ERROR',
+                    'border-valid/40': directory.stream?.status === 'STOPPED',
+                    'border-transparent': directory.stream?.status !== 'ERROR' && directory.stream?.status !== 'STOPPED'
                   }"
                   @click.capture="runDefaultActionFromRow($event, directory)"
                 >
@@ -573,7 +587,17 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                     class="size-3.5 shrink-0 text-muted-foreground"
                   />
                   <span class="min-w-0 flex-1 truncate">{{ directory.name }}</span>
-                  <div class="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                  <div class="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                    <Button
+                      v-if="directory.stream && directory.stream.status !== 'RUNNING'"
+                      size="icon"
+                      variant="ghost"
+                      class="size-6"
+                      title="Close"
+                      @click.prevent.stop="streamUpdate(directory.stream.slug, 'close')"
+                    >
+                      <Trash2 class="size-3.5" />
+                    </Button>
                     <Button
                       v-if="directory.defaultAction && directory.defaultAction.trigger !== 'row' && !(directory.defaultAction.command && directory.stream?.status === 'RUNNING')"
                       size="icon"
@@ -622,6 +646,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                     v-for="shortcut in directory.lines"
                     :key="shortcut.key"
                     :shortcut="shortcut"
+                    nested
                   />
                 </div>
 
@@ -632,6 +657,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                     :stream="stream"
                     :label="stream.name"
                     :icon="resolveStreamIcon(directory, stream)"
+                    nested
                     :route="{
                       name: 'directory-stream',
                       params: { projectSlug: project.slug, directorySlug: directory.slug, streamSlug: stream.slug }
