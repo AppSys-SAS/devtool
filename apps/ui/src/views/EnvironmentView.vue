@@ -1193,58 +1193,60 @@ onMounted(() => {
           </Button>
         </div>
       </div>
-      <div class="@container mx-auto min-h-0 w-full max-w-5xl space-y-2 overflow-auto">
-        <div
-          v-for="(step, index) in state.run.steps"
-          :key="index"
-          class="flex flex-wrap items-start gap-x-2 gap-y-1 text-sm"
-        >
-          <span class="mt-0.5 size-4 shrink-0 overflow-hidden">
-            <component
-              :is="stepIcon(step).icon"
-              :class="cn('size-4', stepIcon(step).class)"
-            />
-          </span>
-          <span
-            class="max-w-2/3 min-w-0 shrink-0 truncate font-mono text-xs leading-5 @md:max-w-1/2"
-            :title="step.target"
-          >{{ step.target }}</span>
-          <span
-            v-if="step.progress"
-            class="order-last flex min-w-0 basis-full items-center gap-2 pl-6 text-xs leading-5 text-muted-foreground tabular-nums @md:order-none @md:ml-auto @md:basis-auto @md:pl-0"
+      <div class="mx-auto flex min-h-0 w-full max-w-5xl flex-col">
+        <div class="@container -mr-3 min-h-0 space-y-2 overflow-auto pr-3">
+          <div
+            v-for="(step, index) in state.run.steps"
+            :key="index"
+            class="flex flex-wrap items-start gap-x-2 gap-y-1 text-sm"
           >
-            <span
-              class="min-w-0 flex-1 truncate text-right @md:w-64 @md:flex-none"
-              :title="formatProgress(step.progress.done, step.progress.total, speedOf(state.run.id, index, step))"
-            >{{ formatProgress(step.progress.done, step.progress.total, speedOf(state.run.id, index, step)) }}</span>
-            <span class="h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-muted">
-              <span
-                v-if="progressPercent(step.progress.done, step.progress.total) !== null"
-                class="block h-full rounded-full bg-sky-500 transition-[width]"
-                :style="{ width: `${progressPercent(step.progress.done, step.progress.total)}%` }"
-              />
-              <span
-                v-else
-                class="block h-full w-1/3 animate-indeterminate rounded-full bg-sky-500"
+            <span class="mt-0.5 size-4 shrink-0 overflow-hidden">
+              <component
+                :is="stepIcon(step).icon"
+                :class="cn('size-4', stepIcon(step).class)"
               />
             </span>
-          </span>
-          <span
-            v-if="step.detail"
-            :class="cn('min-w-0 flex-1 basis-0 truncate text-xs leading-5', step.status === 'failed' ? 'text-destructive' : 'text-muted-foreground')"
-            :title="step.detail"
-          >{{ step.detail }}</span>
-          <Button
-            v-if="cancellable(step)"
-            size="icon"
-            variant="ghost"
-            :class="cn('ml-auto size-5 shrink-0', step.progress && '@md:ml-0')"
-            title="Cancel the transfer of this item"
-            :aria-label="`Cancel the transfer of ${step.target}`"
-            @click="wsStore.envCancel(state.run.id, index)"
-          >
-            <X class="size-3.5" />
-          </Button>
+            <span
+              class="max-w-2/3 min-w-0 shrink-0 truncate font-mono text-xs leading-5 @md:max-w-1/2"
+              :title="step.target"
+            >{{ step.target }}</span>
+            <span
+              v-if="step.progress"
+              class="order-last flex min-w-0 basis-full items-center gap-2 pl-6 text-xs leading-5 text-muted-foreground tabular-nums @md:order-none @md:ml-auto @md:basis-auto @md:pl-0"
+            >
+              <span
+                class="min-w-0 flex-1 truncate text-right @md:w-64 @md:flex-none"
+                :title="formatProgress(step.progress.done, step.progress.total, speedOf(state.run.id, index, step))"
+              >{{ formatProgress(step.progress.done, step.progress.total, speedOf(state.run.id, index, step)) }}</span>
+              <span class="h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-muted">
+                <span
+                  v-if="progressPercent(step.progress.done, step.progress.total) !== null"
+                  class="block h-full rounded-full bg-sky-500 transition-[width]"
+                  :style="{ width: `${progressPercent(step.progress.done, step.progress.total)}%` }"
+                />
+                <span
+                  v-else
+                  class="block h-full w-1/3 animate-indeterminate rounded-full bg-sky-500"
+                />
+              </span>
+            </span>
+            <span
+              v-if="step.detail"
+              :class="cn('min-w-0 flex-1 basis-0 truncate text-xs leading-5', step.status === 'failed' ? 'text-destructive' : 'text-muted-foreground')"
+              :title="step.detail"
+            >{{ step.detail }}</span>
+            <Button
+              v-if="cancellable(step)"
+              size="icon"
+              variant="ghost"
+              :class="cn('ml-auto size-5 shrink-0', step.progress && '@md:ml-0')"
+              title="Cancel the transfer of this item"
+              :aria-label="`Cancel the transfer of ${step.target}`"
+              @click="wsStore.envCancel(state.run.id, index)"
+            >
+              <X class="size-3.5" />
+            </Button>
+          </div>
         </div>
       </div>
     </div>

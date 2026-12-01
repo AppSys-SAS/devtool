@@ -11,6 +11,8 @@ const props = defineProps<{
   shortcut: SidebarShortcut
   /** Shows only the icon, for a shortcut placed in another row. */
   compact?: boolean
+  /** Shows the row a little lower, for a row held by a project. */
+  nested?: boolean
 }>()
 
 const COUNT_CLASS = 'rounded-full bg-sky-500/20 px-1.5 text-[10px] leading-4 font-semibold tabular-nums text-sky-700 dark:text-sky-300'
@@ -51,12 +53,13 @@ const active = computed(() => {
   </button>
   <div
     v-else
-    class="group relative flex w-full items-center rounded-md transition-colors hover:bg-accent/60"
+    class="group relative flex w-full items-center rounded-md border transition-colors hover:bg-accent/60"
     :class="{
       'bg-accent': active,
       'bg-accent/60': running && !active,
-      'border border-destructive/40': stream?.status === 'ERROR',
-      'border border-valid/40': stream?.status === 'STOPPED'
+      'border-destructive/40': stream?.status === 'ERROR',
+      'border-valid/40': stream?.status === 'STOPPED',
+      'border-transparent': stream?.status !== 'ERROR' && stream?.status !== 'STOPPED'
     }"
   >
     <span
@@ -70,7 +73,8 @@ const active = computed(() => {
     </span>
     <button
       type="button"
-      class="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-sm"
+      class="flex min-w-0 flex-1 items-center gap-2 px-2 text-left text-sm"
+      :class="nested ? 'py-1' : 'py-1.5'"
       @click="shortcut.open()"
     >
       <Icon
@@ -85,7 +89,7 @@ const active = computed(() => {
     </button>
     <div
       v-if="shortcut.command"
-      class="flex shrink-0 items-center gap-0.5 pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+      class="-my-1 flex shrink-0 items-center gap-0.5 pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
     >
       <template v-if="stream && running">
         <Button
