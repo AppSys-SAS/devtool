@@ -1,21 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { FitAddon } from '@xterm/addon-fit'
-import { SearchAddon } from '@xterm/addon-search'
-import { Unicode11Addon } from '@xterm/addon-unicode11'
-import { WebLinksAddon } from '@xterm/addon-web-links'
-import { Terminal } from '@xterm/xterm'
-import { Eraser, Play, RotateCcw, Search, Square, Trash2 } from '@lucide/vue'
+import { ArrowDownToLine, CaseSensitive, Eraser, Play, Regex, RotateCcw, Search, Square, Trash2, WholeWord } from '@lucide/vue'
 import router from '@/router'
 import PortConflictBanner from '@/components/PortConflictBanner.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
+import { type StreamTerminal, streamTerminal, type TerminalSearchFlags } from '@/lib/stream-terminals'
+import { cn } from '@/lib/utils'
 import configStore from '@/stores/config'
 import wsStore from '@/stores/ws'
-import type { CommandStreamLine } from '@/types'
-import type { CommandStreamOutputStore } from '@/stores/command-stream-output'
 
 const props = withDefaults(
   defineProps<{
@@ -29,9 +24,34 @@ const props = withDefaults(
   }
 )
 
+const sectionElement = ref<HTMLElement | null>(null)
 const terminalElement = ref<HTMLElement | null>(null)
+const atBottom = ref(true)
 const searchVisible = ref(false)
 const searchQuery = ref('')
+const searchResults = ref({ index: -1, count: 0 })
+const searchFlags = ref<TerminalSearchFlags>({ caseSensitive: false, wholeWord: false, regex: false })
+const SEARCH_OPTIONS = [
+  { key: 'caseSensitive', label: 'Match case', icon: CaseSensitive },
+  { key: 'wholeWord', label: 'Match whole word', icon: WholeWord },
+  { key: 'regex', label: 'Use regular expression', icon: Regex }
+] as const
+const SEARCH_MIN_LENGTH = 3
+const SEARCH_TYPING_MS = 250
+const searchInvalid = computed(() => searchFlags.value.regex && !isPattern(searchQuery.value))
+const searchCount = computed(() => {
+  const { index, count } = searchResults.value
+  if (searchQuery.value.length < SEARCH_MIN_LENGTH) {
+    return ''
+  }
+  if (searchInvalid.value) {
+    return 'Invalid regex'
+  }
+  if (!count) {
+    return 'No results'
+  }
+  return index < 0 ? `${count}` : `${index + 1}/${count}`
+})
 const withInformation = ref(false)
 
 const stream = computed(
@@ -52,7 +72,7 @@ const stream = computed(
       return true
     }) ?? null
 )
-const outputStoreRef = computed(() => configStore.getCommandStreamsOutput(props.streamSlug))
+const outputStoreRef = computed(() => (stream.value ? configStore.getCommandStreamsOutput(stream.value.slug) : null))
 const cwd = computed(() => stream.value?.cwd ?? 'N/A')
 const runningDate = computed(() => (stream.value?.runningDate ? formatDate(stream.value.runningDate) : null))
 const stoppedDate = computed(() =>
@@ -63,73 +83,22 @@ const args = computed(() => Object.values(stream.value?.args ?? {}).map(value =>
 const exitCode = computed(() => stream.value?.exitCode ?? null)
 const env = computed(() => Object.entries(stream.value?.env ?? {}).map(([key, value]) => `${key}=${value}`))
 const fullName = computed(() => stream.value?.name ?? 'N/A')
+/** The actions of the toolbar, by state of the command, their label shown when the toolbar is wide enough. */
+const toolbarActions = computed(() => {
+  const stopped = Boolean(stream.value?.stoppedDate)
+  return [
+    ...(stopped
+      ? [{ label: 'Start', icon: Play, run: actionStart }]
+      : [{ label: 'Stop', icon: Square, run: actionStop }, { label: 'Restart', icon: RotateCcw, run: actionRestart }]),
+    { label: 'Search', icon: Search, run: toggleSearch },
+    { label: 'Clear', icon: Eraser, run: actionClear },
+    ...(stopped ? [{ label: 'Close', icon: Trash2, run: actionClose }] : [])
+  ]
+})
 
-let terminal: Terminal | null = null
-let fitAddon: FitAddon | null = null
-let searchAddon: SearchAddon | null = null
+let shown: StreamTerminal | null = null
 let resizeObserver: ResizeObserver | null = null
-let outputStore: CommandStreamOutputStore | null = null
-let fitFrame: number | null = null
-let replaying = false
-let heldWhileClearing: CommandStreamLine[] | null = null
-
-const CLEAR_NORMAL_SCREEN = '\u001b[H\u001b[2J\u001b[3J'
-const CLEAR_BOTH_SCREENS = `\u001b[?1047l${CLEAR_NORMAL_SCREEN}\u001b7\u001b[?1047h\u001b[H\u001b[2J`
-
-const outputListener = (event: Event): void => {
-  if (!(event instanceof CustomEvent) || !terminal) {
-    return
-  }
-  writeLine(event.detail as CommandStreamLine)
-}
-
-/**
- * Erases the terminal once the output written before has been shown: its screen, cursor row and scrollback, and
- * the normal screen too while a program shows the alternate one, which stays shown, the cursor the program goes back
- * to on leaving it being moved to the top like a terminal showing only the output after the erase; the output that arrives
- * meanwhile is held, then written after the erase. An erase is dropped when the output is shown again meanwhile.
- */
-const clearListener = (): void => {
-  if (!terminal) {
-    return
-  }
-  if (heldWhileClearing) {
-    heldWhileClearing.length = 0
-    return
-  }
-  const held: CommandStreamLine[] = []
-  heldWhileClearing = held
-  terminal.write('', () => {
-    if (heldWhileClearing !== held) {
-      return
-    }
-    heldWhileClearing = null
-    if (!terminal) {
-      return
-    }
-    terminal.write(terminal.buffer.active.type === 'alternate' ? CLEAR_BOTH_SCREENS : CLEAR_NORMAL_SCREEN)
-    held.forEach(writeLine)
-  })
-}
-
-/**
- * Writes a piece of output in the terminal, held instead while the terminal is being erased.
- * @param line The piece of output.
- */
-function writeLine (line: CommandStreamLine): void {
-  if (!terminal) {
-    return
-  }
-  if (heldWhileClearing) {
-    heldWhileClearing.push(line)
-    return
-  }
-  if (line.type === 'stdout' || line.type === 'stderr' || line.type === 'stdin') {
-    terminal.write(line.content)
-    return
-  }
-  terminal.writeln(`\r\n${line.content}`)
-}
+let typedSearch: ReturnType<typeof setTimeout> | null = null
 
 function formatDate (value: number, diffWith?: number): string {
   const date = new Date(value)
@@ -151,96 +120,192 @@ function formatDate (value: number, diffWith?: number): string {
 }
 
 /**
- * Shows the output kept for the stream, then follows the new output. While the kept output is
- * written, the answers the terminal gives to the queries it holds are not sent to the command, which
- * asked them long ago.
+ * Shows the terminal of the stream, kept alive between the views showing it, in place of the one shown before, once
+ * both the stream and the element of the view exist, the element followed for its size, the search open run in it,
+ * the terminal taking the keyboard otherwise.
  */
-function syncOutputStore (): void {
-  if (!terminal) {
+function showTerminal (): void {
+  shown?.hide(terminalElement.value)
+  shown = null
+  resizeObserver?.disconnect()
+  const store = outputStoreRef.value
+  if (!store || !terminalElement.value) {
     return
   }
-
-  if (outputStore) {
-    outputStore.removeEventListener('output', outputListener)
-    outputStore.removeEventListener('clear', clearListener)
-  }
-
-  outputStore = outputStoreRef.value
-  heldWhileClearing = null
-  terminal.clear()
-  replaying = true
-  for (const line of outputStore?.output ?? []) {
-    writeLine(line)
-  }
-  terminal.write('', () => {
-    replaying = false
-  })
-  terminal.scrollToBottom()
-
-  if (outputStore) {
-    outputStore.addEventListener('output', outputListener)
-    outputStore.addEventListener('clear', clearListener)
-  }
-}
-
-function fitTerminal (): void {
-  if (!terminal || !fitAddon || !terminalElement.value) {
-    return
-  }
-
-  if (fitFrame !== null) {
-    window.cancelAnimationFrame(fitFrame)
-  }
-
-  fitFrame = window.requestAnimationFrame(() => {
-    if (!terminal || !fitAddon || !terminalElement.value) {
-      return
+  resizeObserver?.observe(terminalElement.value)
+  shown = streamTerminal(props.streamSlug, store)
+  shown.show(terminalElement.value, {
+    clear: actionClear,
+    endOfInput: () => {
+      if (stream.value?.stoppedDate) {
+        actionClose()
+      }
+    },
+    scrolled: value => {
+      atBottom.value = value
+    },
+    searched: (index, count) => {
+      searchResults.value = { index, count }
     }
-
-    fitAddon.fit()
-    terminal.scrollToBottom()
-    wsStore.streamResize(props.streamSlug, terminal.cols, terminal.rows)
-    fitFrame = null
   })
+  if (searchVisible.value) {
+    search(true, true)
+  } else {
+    shown.focus()
+  }
 }
 
+/**
+ * Shows the last line of the terminal, which then follows the output.
+ */
+function scrollToBottom (): void {
+  shown?.scrollToBottom()
+}
+
+/**
+ * Fits the terminal shown to its view.
+ */
+function fitTerminal (): void {
+  shown?.fit()
+}
+
+/**
+ * Opens the search of the terminal, or closes it when open.
+ */
 function toggleSearch (): void {
-  searchVisible.value = !searchVisible.value
-  if (!searchVisible.value) {
+  if (searchVisible.value) {
+    closeSearch()
     return
+  }
+  openSearch()
+}
+
+/**
+ * Opens the search of the terminal, its text searched again, or goes back to it when open, its text selected.
+ */
+function openSearch (): void {
+  if (!searchVisible.value) {
+    searchVisible.value = true
+    search(true, true)
   }
   void nextTick(() => {
     const input = document.getElementById('stream-search-input')
     if (input instanceof HTMLInputElement) {
       input.focus()
+      input.select()
     }
   })
 }
 
+/**
+ * Closes the search of the terminal, the terminal taking the keyboard again.
+ */
+function closeSearch (): void {
+  searchVisible.value = false
+  cancelTypedSearch()
+  shown?.clearSearch()
+  shown?.focus()
+}
+
+/**
+ * Opens the search of the terminal on the search shortcut of the system, Cmd+F or Ctrl+F, instead of the search of
+ * the browser, unless the view shows no terminal or the keyboard is in a dialog or in a field outside the view.
+ * @param event The key pressed.
+ */
+function onSearchShortcut (event: KeyboardEvent): void {
+  const section = sectionElement.value
+  if (!section) {
+    return
+  }
+  const target = event.target instanceof HTMLElement ? event.target : null
+  const elsewhere = target !== null && !section.contains(target)
+    && (target.closest('[role="dialog"]') !== null || target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+  if (!elsewhere && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+    event.preventDefault()
+    event.stopPropagation()
+    openSearch()
+  }
+}
+
+/**
+ * Tells whether a text is a valid regular expression.
+ * @param text The text.
+ * @returns Whether it is valid.
+ */
+function isPattern (text: string): boolean {
+  try {
+    RegExp(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Finds the text searched in the terminal with the options chosen at once, the search planned while typing dropped,
+ * its matches cleared while the text is too short, or not a valid regular expression when looked for as one.
+ * @param backwards Whether the text is looked for above the current match.
+ * @param incremental Whether the current match stays while it still matches the text, as when the text is typed.
+ */
+function search (backwards: boolean, incremental = false): void {
+  cancelTypedSearch()
+  if (searchQuery.value.length < SEARCH_MIN_LENGTH || searchInvalid.value) {
+    shown?.clearSearch()
+    return
+  }
+  shown?.find(searchQuery.value, searchFlags.value, backwards, incremental)
+}
+
+/**
+ * Drops the search planned while the text or the options are changed.
+ */
+function cancelTypedSearch (): void {
+  if (typedSearch !== null) {
+    clearTimeout(typedSearch)
+    typedSearch = null
+  }
+}
+
+/**
+ * Finds the next match of the text searched in the terminal.
+ */
 function searchNext (): void {
-  if (!searchAddon) {
-    return
-  }
-  searchAddon.findNext(searchQuery.value)
+  search(false)
 }
 
+/**
+ * Finds the previous match of the text searched in the terminal.
+ */
 function searchPrevious (): void {
-  if (!searchAddon) {
-    return
-  }
-  searchAddon.findPrevious(searchQuery.value)
+  search(true)
 }
 
+/**
+ * Turns an option of the search on or off.
+ * @param key The option.
+ */
+function toggleSearchFlag (key: keyof TerminalSearchFlags): void {
+  searchFlags.value = { ...searchFlags.value, [key]: !searchFlags.value[key] }
+}
+
+/**
+ * Starts the command of the stream again, the terminal taking the keyboard.
+ */
 function actionStart (): void {
   wsStore.updateCommandStream(props.streamSlug, 'start')
+  shown?.focus()
 }
 
 function actionStop (): void {
   wsStore.updateCommandStream(props.streamSlug, 'stop')
 }
 
+/**
+ * Restarts the command of the stream, the terminal taking the keyboard.
+ */
 function actionRestart (): void {
   wsStore.updateCommandStream(props.streamSlug, 'restart')
+  shown?.focus()
 }
 
 /**
@@ -257,94 +322,35 @@ function actionClose (): void {
 }
 
 onMounted(() => {
-  terminal = new Terminal({
-    convertEol: true,
-    cursorBlink: true,
-    fontSize: 13,
-    lineHeight: 1.1,
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace',
-    allowProposedApi: true,
-    theme: {
-      overviewRulerBorder: 'black'
-    },
-    overviewRuler: {
-      width: 9
-    }
-  })
-
-  fitAddon = new FitAddon()
-  searchAddon = new SearchAddon()
-
-  terminal.loadAddon(fitAddon)
-  terminal.loadAddon(searchAddon)
-  terminal.loadAddon(new Unicode11Addon())
-  terminal.loadAddon(
-    new WebLinksAddon((_, url) => {
-      window.open(url, '_blank', 'noreferrer')
-    })
-  )
-
-  terminal.unicode.activeVersion = '11'
-  terminal.onData(data => {
-    if (!replaying) {
-      wsStore.streamInput(props.streamSlug, data)
-    }
-  })
-  terminal.onKey(event => {
-    if (event.domEvent.ctrlKey && event.domEvent.key === 'f') {
-      event.domEvent.preventDefault()
-      toggleSearch()
-    }
-
-    if (event.domEvent.ctrlKey && event.domEvent.key === 'l') {
-      event.domEvent.preventDefault()
-      actionClear()
-    }
-  })
-
-  if (terminalElement.value) {
-    terminal.open(terminalElement.value)
-    resizeObserver = new ResizeObserver(() => fitTerminal())
-    resizeObserver.observe(terminalElement.value)
-  }
-
+  resizeObserver = new ResizeObserver(() => fitTerminal())
   window.addEventListener('resize', fitTerminal)
-  fitTerminal()
-  syncOutputStore()
+  window.addEventListener('keydown', onSearchShortcut, true)
+  showTerminal()
 })
 
 onBeforeUnmount(() => {
-  if (outputStore) {
-    outputStore.removeEventListener('output', outputListener)
-    outputStore.removeEventListener('clear', clearListener)
-  }
   resizeObserver?.disconnect()
   window.removeEventListener('resize', fitTerminal)
-  if (fitFrame !== null) {
-    window.cancelAnimationFrame(fitFrame)
-  }
-  terminal?.dispose()
-  outputStore = null
-  terminal = null
-  fitAddon = null
-  searchAddon = null
+  window.removeEventListener('keydown', onSearchShortcut, true)
+  cancelTypedSearch()
+  shown?.hide(terminalElement.value)
+  shown = null
   resizeObserver = null
-  fitFrame = null
+})
+
+watch([searchQuery, searchFlags], () => {
+  cancelTypedSearch()
+  if (searchVisible.value) {
+    typedSearch = setTimeout(() => search(true, true), SEARCH_TYPING_MS)
+  }
 })
 
 watch(
-  () => props.streamSlug,
+  [outputStoreRef, terminalElement],
   () => {
-    syncOutputStore()
-    fitTerminal()
-  }
-)
-
-watch(
-  () => outputStoreRef.value,
-  () => {
-    syncOutputStore()
-  }
+    showTerminal()
+  },
+  { flush: 'post' }
 )
 
 watch(
@@ -383,18 +389,56 @@ watch(
 <template>
   <section
     v-if="stream"
+    ref="sectionElement"
     class="relative flex h-full min-h-0 flex-col"
   >
     <div
       v-if="searchVisible"
-      class="absolute right-4 top-4 z-50 flex w-full max-w-md items-center gap-2 rounded-md border bg-background p-2 shadow-sm"
+      role="search"
+      class="absolute right-4 top-4 z-50 flex w-full max-w-xl items-center gap-2 rounded-md border bg-background p-2 shadow-sm"
     >
-      <Input
-        id="stream-search-input"
-        v-model="searchQuery"
-        placeholder="Search..."
-        @keydown.enter.prevent="searchNext"
-      />
+      <div class="relative min-w-0 flex-1">
+        <Input
+          id="stream-search-input"
+          v-model="searchQuery"
+          placeholder="Search..."
+          class="pr-[5.25rem]"
+          :aria-invalid="searchInvalid || undefined"
+          @keydown.enter.exact.prevent="searchPrevious"
+          @keydown.shift.enter.prevent="searchNext"
+          @keydown.esc.prevent="closeSearch"
+        />
+        <div
+          role="group"
+          aria-label="Search options"
+          class="absolute inset-y-0 right-1.5 flex items-center gap-0.5"
+        >
+          <button
+            v-for="option in SEARCH_OPTIONS"
+            :key="option.key"
+            type="button"
+            :title="option.label"
+            :aria-label="option.label"
+            :aria-pressed="searchFlags[option.key]"
+            :class="cn(
+              'flex size-6 items-center justify-center rounded transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+              searchFlags[option.key] ? 'bg-primary/15 text-foreground ring-1 ring-primary/40' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+            )"
+            @mousedown.prevent
+            @click="toggleSearchFlag(option.key)"
+          >
+            <component
+              :is="option.icon"
+              class="size-3.5"
+            />
+          </button>
+        </div>
+      </div>
+      <span
+        v-if="searchCount"
+        role="status"
+        class="shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+      >{{ searchCount }}</span>
       <Button
         size="sm"
         variant="secondary"
@@ -412,17 +456,28 @@ watch(
       <Button
         size="sm"
         variant="ghost"
-        @click="searchVisible = false"
+        @click="closeSearch"
       >
         Close
       </Button>
     </div>
 
-    <div class="min-h-0 flex-1 px-1">
+    <div class="relative min-h-0 flex-1 px-1">
       <div
         ref="terminalElement"
         class="h-full w-full overflow-hidden"
       />
+      <Button
+        v-if="!atBottom"
+        size="icon"
+        variant="secondary"
+        class="absolute right-6 bottom-3 z-10 shadow-md"
+        aria-label="Scroll to bottom"
+        title="Scroll to bottom"
+        @click="scrollToBottom"
+      >
+        <ArrowDownToLine class="size-4" />
+      </Button>
     </div>
 
     <section
@@ -457,60 +512,29 @@ watch(
       @resolve="wsStore.resolvePortConflict(stream.slug, $event)"
     />
 
-    <footer class="mx-3 mb-3 mt-2 flex flex-wrap items-center gap-1 rounded-md border bg-card p-2">
+    <footer class="@container mx-3 mb-3 mt-2 flex items-center gap-1 rounded-md border bg-card p-2">
       <SidebarToggle
         side="left"
-        class="size-8"
+        class="size-8 shrink-0"
       />
       <Button
-        v-if="stream.stoppedDate"
+        v-for="action in toolbarActions"
+        :key="action.label"
         size="sm"
         variant="secondary"
-        @click="actionStart"
+        :title="action.label"
+        :aria-label="action.label"
+        @click="action.run"
       >
-        <Play class="mr-1 size-3.5" /> Start
-      </Button>
-      <Button
-        v-if="!stream.stoppedDate"
-        size="sm"
-        variant="secondary"
-        @click="actionStop"
-      >
-        <Square class="mr-1 size-3.5" /> Stop
-      </Button>
-      <Button
-        v-if="!stream.stoppedDate"
-        size="sm"
-        variant="secondary"
-        @click="actionRestart"
-      >
-        <RotateCcw class="mr-1 size-3.5" /> Restart
-      </Button>
-      <Button
-        size="sm"
-        variant="secondary"
-        @click="toggleSearch"
-      >
-        <Search class="mr-1 size-3.5" /> Search
-      </Button>
-      <Button
-        size="sm"
-        variant="secondary"
-        @click="actionClear"
-      >
-        <Eraser class="mr-1 size-3.5" /> Clear
-      </Button>
-      <Button
-        v-if="stream.stoppedDate"
-        size="sm"
-        variant="secondary"
-        @click="actionClose"
-      >
-        <Trash2 class="mr-1 size-3.5" /> Close
+        <component
+          :is="action.icon"
+          class="size-3.5 @xl:mr-1"
+        />
+        <span class="hidden @xl:inline">{{ action.label }}</span>
       </Button>
       <Separator
         orientation="vertical"
-        class="mx-1 h-6"
+        class="mx-1 h-6 shrink-0"
       />
       <p class="min-w-0 flex-1 truncate text-sm text-muted-foreground">
         {{ fullName }}
@@ -524,7 +548,7 @@ watch(
       </Button>
       <SidebarToggle
         side="right"
-        class="size-8"
+        class="size-8 shrink-0"
       />
     </footer>
   </section>

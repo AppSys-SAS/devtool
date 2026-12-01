@@ -2,14 +2,15 @@ import { spawn as spawnDetached } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { spawn as spawnPty, type IPty } from '@lydell/node-pty'
 import xtermHeadless, { type Terminal as ScreenTerminal } from '@xterm/headless'
 import treeKill from 'tree-kill'
 import type { CommandArg, CommandInputValue, PortConflict, PortConflictAction, StreamOutputLine, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
 import { expandCommandArgs, logger, missingCommandInputs, replaceVariables } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
-import { AnswerMatcher, type CommandAutomation, CommandSecrets } from './command-automation.js'
-import { killPortOwners, PortConflictWatcher } from './ports.js'
+import { type CommandAutomation, CommandSecrets } from './command-automation.js'
+import { killPortOwners } from './ports.js'
+import { type HostedPty, ptyHost } from './pty-host-client.js'
+import { TerminalViewers } from './terminal-viewers.js'
 import type { CommandStreamCreatePayload } from './types.js'
 import type { DevtoolServer } from './server.js'
 
@@ -28,10 +29,9 @@ export interface CommandStreamEvents {
   close: []
 }
 
-const MAX_OUTPUT = 2048
+const PIECE_OVERHEAD = 64
 const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]'])
 const STOP_TIMEOUT_MS = 10_000
-const SCRUB_IDLE_MS = 50
 const ANSI_RESET = '\u001b[0m'
 const ANSI_INFO_PREFIX = '\u001b[38;5;195m\u001b[48;5;27m'
 
@@ -165,8 +165,23 @@ export class DevtoolCommandStream {
   /** How many pieces of output were dropped from the start of `output`. */
   private _outputStart = 0
 
+  /** The bytes `output` is counted for against the history of the terminals. */
+  private _outputLength = 0
+
+  /** Sends the output to the interfaces showing the terminal. */
+  private readonly _viewers: TerminalViewers
+
   /** The screen of the terminal as a person would see it, rendered once first asked for. */
   private _screen: ScreenTerminal | null = null
+
+  /** The size the output written to the screen last was written for. */
+  private _screenSize = { cols: 0, rows: 0 }
+
+  /** The characters written to the screen since it was read last. */
+  private _screenUnread = 0
+
+  /** The screens being read and how many reads each, disposed by their last read once forgotten meanwhile. */
+  private readonly _screensRead = new Map<ScreenTerminal, number>()
 
   private automation: CommandAutomation | null
 
@@ -209,9 +224,7 @@ export class DevtoolCommandStream {
 
   public output: StreamOutputLine[]
 
-  private portWatcher: PortConflictWatcher | null
-
-  private proc: IPty | null
+  private proc: HostedPty | null
 
   private exited: Promise<void> | null
 
@@ -252,7 +265,9 @@ export class DevtoolCommandStream {
     this.exitCode = null
     this.portConflict = null
     this.output = []
-    this.portWatcher = null
+    this._viewers = new TerminalViewers(this.slug, () => ({ start: this._outputStart, lines: this.output, shown: this.server.config.adt.terminals.scrollback + this.rows }), (viewer, type, data) => {
+      void this.sendToWsConnections(type, data, viewer as WebSocket)
+    })
     this.proc = null
     this.exited = null
     this.defaultEnv = {
@@ -271,9 +286,11 @@ export class DevtoolCommandStream {
    * @param data The command.
    * @param detached Whether it runs outside of any terminal.
    * @param hooks What the server adds to a command it starts itself.
+   * @param register Keeps a terminal among the streams of the server before it is announced and started, so that the
+   * messages of the interfaces reach it from the start.
    * @returns The command.
    */
-  static async create (server: DevtoolServer, data: CommandStreamCreatePayload, detached = false, hooks: CommandStreamHooks = {}): Promise<DevtoolCommandStream> {
+  static async create (server: DevtoolServer, data: CommandStreamCreatePayload, detached = false, hooks: CommandStreamHooks = {}, register: (stream: DevtoolCommandStream) => void = () => undefined): Promise<DevtoolCommandStream> {
     const instance = new DevtoolCommandStream(server)
     instance._onExit = hooks.onExit ?? null
     instance.create(data)
@@ -286,6 +303,7 @@ export class DevtoolCommandStream {
       return instance
     }
 
+    register(instance)
     await instance.sendUpdate()
     if (data.options?.redirect) {
       await instance.sendToWsConnections('streamRedirect', { streamSlug: instance.slug })
@@ -426,29 +444,86 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Renders the visible screen of the terminal, the output kept so far replayed the first time.
+   * Renders the visible screen of the terminal, the output kept so far replayed the first time, each piece at the
+   * size it was written for.
    * @returns The lines of the screen, trailing spaces removed.
    */
   async screen (): Promise<string> {
     if (!this._screen) {
       this._screen = new xtermHeadless.Terminal({ cols: this.cols, rows: this.rows, allowProposedApi: true })
+      this._screenSize = { cols: this.cols, rows: this.rows }
       for (const line of this.output) {
-        this._screen.write(line.content)
+        this.writeScreen(line, false)
       }
     }
+    this._screenUnread = 0
     const screen = this._screen
+    this._screensRead.set(screen, (this._screensRead.get(screen) ?? 0) + 1)
     await new Promise<void>(resolve => {
       screen.write('', resolve)
     })
+    const reads = (this._screensRead.get(screen) ?? 1) - 1
+    if (reads) {
+      this._screensRead.set(screen, reads)
+    } else {
+      this._screensRead.delete(screen)
+    }
+    if (this._screen === screen && (screen.cols !== this.cols || screen.rows !== this.rows)) {
+      screen.resize(this.cols, this.rows)
+      this._screenSize = { cols: this.cols, rows: this.rows }
+    }
 
     const buffer = screen.buffer.active
     const lines: string[] = []
     for (let row = 0; row < screen.rows; row += 1) {
       lines.push(buffer.getLine(buffer.viewportY + row)?.translateToString(true) ?? '')
     }
+    if (this._screen !== screen && !this._screensRead.has(screen)) {
+      screen.dispose()
+    }
     return lines.join('\n').trimEnd()
   }
 
+  /**
+   * Forgets the screen rendered for agents, disposed at once unless a read of it is in progress, which disposes it.
+   */
+  private dropScreen (): void {
+    const screen = this._screen
+    this._screen = null
+    this._screenUnread = 0
+    if (screen && !this._screensRead.has(screen)) {
+      screen.dispose()
+    }
+  }
+
+  /**
+   * Writes a piece of output to the screen rendered for agents, at the size it was written for, dropping the screen
+   * once more output than the history went unread, to be rendered again on the next read.
+   * @param line The piece.
+   * @param unread Whether the piece counts as output left unread, false while the output kept is replayed.
+   */
+  private writeScreen (line: StreamOutputLine, unread = true): void {
+    const screen = this._screen
+    if (!screen) {
+      return
+    }
+    this._screenUnread += unread ? line.content.length : 0
+    if (this._screenUnread > this.server.config.adt.terminals.history) {
+      this.dropScreen()
+      return
+    }
+    if (line.cols !== this._screenSize.cols || line.rows !== this._screenSize.rows) {
+      const { cols, rows } = line
+      this._screenSize = { cols, rows }
+      screen.write('', () => screen.resize(cols, rows))
+    }
+    screen.write(line.content)
+  }
+
+  /**
+   * Types text into the running command.
+   * @param data The text.
+   */
   writeInput (data: string): void {
     if (!this.proc) {
       return
@@ -457,7 +532,7 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Resizes the terminal, and its rendered screen when there is one.
+   * Resizes the terminal; its rendered screen follows with the output written for the new size, or when read.
    * @param cols The number of columns.
    * @param rows The number of rows.
    */
@@ -468,7 +543,6 @@ export class DevtoolCommandStream {
 
     this.cols = cols
     this.rows = rows
-    this._screen?.resize(cols, rows)
 
     if (!this.proc) {
       return
@@ -518,21 +592,36 @@ export class DevtoolCommandStream {
   async clearOutput (): Promise<void> {
     this._outputStart += this.output.length
     this.output = []
-    this._screen?.dispose()
-    this._screen = null
+    this._outputLength = 0
+    this.dropScreen()
+    this._viewers.cleared()
     await this.sendToWsConnections('streamCleared', { slug: this.slug })
   }
 
-  async sendOutput (output: StreamOutputLine | null = null, wsInstance: WebSocket | null = null): Promise<void> {
-    await this.sendToWsConnections(
-      'streamOutput',
-      {
-        slug: this.slug,
-        output: output ? [output] : this.output,
-        initial: wsInstance !== null
-      },
-      wsInstance
-    )
+  /**
+   * Starts sending the output to an interface showing the terminal, from the output kept.
+   * @param ws The connection of the interface.
+   */
+  subscribe (ws: WebSocket): void {
+    this._viewers.subscribe(ws)
+  }
+
+  /**
+   * Stops sending the output to an interface, such as one no longer showing the terminal or whose connection closed.
+   * @param ws The connection of the interface.
+   */
+  unsubscribe (ws: WebSocket): void {
+    this._viewers.unsubscribe(ws)
+  }
+
+  /**
+   * Takes the acknowledgement of output an interface has shown, sending it what follows.
+   * @param ws The connection of the interface.
+   * @param subscription The subscription the output was sent for.
+   * @param characters The characters shown.
+   */
+  acknowledge (ws: WebSocket, subscription: number, characters: number): void {
+    this._viewers.acknowledge(ws, subscription, characters)
   }
 
   /**
@@ -649,63 +738,30 @@ export class DevtoolCommandStream {
         }
       } catch (error) {
         secrets.close()
-        await this.handleStartFailure(error)
+        this.handleStartFailure(error)
         await this.sendUpdate()
         return
       }
     }
 
-    await this.addOutput('info', finalArgs.length ? `Execute Command: ${finalArgs.join(' ')}\n` : 'Execute Shell\n')
+    this.addOutput('info', finalArgs.length ? `Execute Command: ${finalArgs.join(' ')}\n` : 'Execute Shell\n')
     // await this.addOutput("info", this.cwd);
 
-    const spawnOptions = {
-      cwd: this.cwd,
-      env: { ...process.env, ...this.defaultEnv, ...resolvedEnv },
-      cols: this.cols,
-      rows: this.rows,
-      name: 'xterm-256color'
-    } as const
-
     const spawnErrors: string[] = []
-    const preferredShell = normalizeShell(this.shell)
+    if (process.platform === 'win32') {
+      secrets.close()
+      this.handleStartFailure(new Error(`Unable to start command: ${finalArgs.join(' ')}`))
+      await this.sendUpdate()
+      return
+    }
 
-    if (!this.proc) {
-      if (process.platform === 'win32') {
-        secrets.close()
-        await this.handleStartFailure(
-          new Error(
-            `Unable to start command: ${finalArgs.join(' ')}${spawnErrors.length ? ` | attempts: ${spawnErrors.join(' || ')}` : ''}`
-          )
-        )
-        await this.sendUpdate()
-        return
-      }
-
-      const command = resolvedArgs.map(shellEscapePosix).join(' ')
-      for (const shell of getShellCandidates(preferredShell)) {
-        if (!canAttemptShell(shell)) {
-          spawnErrors.push(`shell ${shell}: not found`)
-          continue
-        }
-
-        try {
-          this.proc = spawnPty(shell, getShellArgs(shell, command), spawnOptions)
-          // await this.addOutput("info", `${preferredShell ? "Using shell" : "Using shell"}: ${shell}`);
-          break
-        } catch (fallbackError) {
-          spawnErrors.push(`shell ${shell}: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`)
-        }
-      }
-
-      if (!this.proc) {
-        secrets.close()
-        await this.handleStartFailure(
-          new Error(
-            `Unable to start command: ${finalArgs.join(' ')}${spawnErrors.length ? ` | attempts: ${spawnErrors.join(' || ')}` : ''}`
-          )
-        )
-        await this.sendUpdate()
-        return
+    const command = resolvedArgs.map(shellEscapePosix).join(' ')
+    const attempts: { file: string, args: string[] }[] = []
+    for (const shell of getShellCandidates(normalizeShell(this.shell))) {
+      if (canAttemptShell(shell)) {
+        attempts.push({ file: shell, args: getShellArgs(shell, command) })
+      } else {
+        spawnErrors.push(`shell ${shell}: not found`)
       }
     }
 
@@ -716,66 +772,75 @@ export class DevtoolCommandStream {
     this.exitCode = null
     this.portConflict = null
 
-    const answers = new AnswerMatcher(this.automation?.answers ?? [])
-    const portWatcher = new PortConflictWatcher(this.expectedPorts())
-    this.portWatcher = portWatcher
-    const proc = this.proc
-    const scrubber = secrets.scrubber()
-    let idle: NodeJS.Timeout | null = null
-    const showKept = (): void => {
-      if (idle) {
-        clearTimeout(idle)
-        idle = null
-      }
-      const kept = scrubber.flush()
-      if (kept) {
-        void this.addOutput('stdout', kept)
-      }
-    }
-    proc.onData(data => {
-      const answer = answers.feed(data)
-      if (answer !== null) {
-        void this.typeAnswer(proc, secrets, answer)
-      }
-      if (idle) {
-        clearTimeout(idle)
-        idle = null
-      }
-      const shown = scrubber.feed(data)
-      if (shown) {
-        void this.addOutput('stdout', shown)
-      }
-      if (scrubber.pending) {
-        idle = setTimeout(showKept, SCRUB_IDLE_MS)
-      }
-      void this.watchPorts(portWatcher, data)
-    })
-
+    const answers = this.automation?.answers ?? []
+    let exited = (): void => undefined
     this.exited = new Promise<void>(resolve => {
-      proc.onExit(({ exitCode }) => {
-        showKept()
-        secrets.close()
-        const killed = this.stoppedDate !== null
-        this.exitCode = exitCode
-        if (killed) {
-          this.exitCode = 0
-          void this.addOutput('info', 'Process killed')
-        } else if (exitCode) {
-          void this.addOutput('info', `Process exited with code ${exitCode}`)
-        } else {
-          void this.addOutput('info', 'Process exited successfully')
-        }
-
-        this.stoppedDate = Date.now()
-        this.proc = null
-        this.exited = null
-        this.runningArgs = null
-
-        void this.sendUpdate()
-        this._onExit?.(killed ? -1 : exitCode)
-        resolve()
-      })
+      exited = resolve
     })
+    const proc: HostedPty = ptyHost.spawn(
+      {
+        attempts,
+        cwd: this.cwd,
+        env: { ...process.env, ...this.defaultEnv, ...resolvedEnv } as Record<string, string>,
+        cols: this.cols,
+        rows: this.rows,
+        secrets: secrets.entries(),
+        answers: answers.map(answer => ({ source: answer.pattern.source, flags: answer.pattern.flags })),
+        ports: this.expectedPorts(),
+        serverPid: process.pid,
+        history: this.server.config.adt.terminals.history
+      },
+      {
+        output: (data, cols, rows) => {
+          this.addOutput('stdout', data, { cols, rows })
+        },
+        answer: index => {
+          void this.typeAnswer(proc, secrets, answers[index].value)
+        },
+        portConflict: conflict => {
+          if (this.proc === proc) {
+            this.portConflict = conflict
+            void this.sendUpdate()
+          }
+        },
+        exit: exitCode => {
+          secrets.close()
+          const killed = this.stoppedDate !== null
+          this.exitCode = exitCode ?? 1
+          if (exitCode === null) {
+            this.addOutput('info', 'Process lost: the terminal host stopped')
+          } else if (killed) {
+            this.exitCode = 0
+            this.addOutput('info', 'Process killed')
+          } else if (exitCode) {
+            this.addOutput('info', `Process exited with code ${exitCode}`)
+          } else {
+            this.addOutput('info', 'Process exited successfully')
+          }
+
+          this.stoppedDate = Date.now()
+          this.proc = null
+          this.exited = null
+          this.runningArgs = null
+
+          void this.sendUpdate()
+          this._onExit?.(killed ? -1 : (exitCode ?? 1))
+          exited()
+        }
+      }
+    )
+    this.proc = proc
+
+    if ((await proc.started) === null) {
+      secrets.close()
+      this.proc = null
+      this.exited = null
+      exited()
+      const errors = [...spawnErrors, ...proc.errors]
+      this.handleStartFailure(new Error(`Unable to start command: ${finalArgs.join(' ')}${errors.length ? ` | attempts: ${errors.join(' || ')}` : ''}`))
+      await this.sendUpdate()
+      return
+    }
 
     if (withUpdate) {
       await this.sendUpdate()
@@ -795,8 +860,8 @@ export class DevtoolCommandStream {
     }
 
     this.runningDate = Date.now()
-    await this.addOutput('stdout', `${result.stdout}${result.stderr}`.replace(/\r?\n/g, '\r\n'))
-    await this.addOutput('info', `Skipped: ${unless.join(' ')} succeeded\n`)
+    this.addOutput('stdout', `${result.stdout}${result.stderr}`.replace(/\r?\n/g, '\r\n'))
+    this.addOutput('info', `Skipped: ${unless.join(' ')} succeeded\n`)
     this.exitCode = 0
     this.stoppedDate = Date.now()
     this.runningArgs = null
@@ -817,7 +882,7 @@ export class DevtoolCommandStream {
 
     const errors = await killPortOwners(conflict.owners)
     const pids = conflict.owners.map(owner => owner.pid).join(', ')
-    await this.addOutput('info', errors.length ? `Port ${conflict.port} not freed: ${errors.join(', ')}` : `Port ${conflict.port} freed: stopped pid ${pids}`)
+    this.addOutput('info', errors.length ? `Port ${conflict.port} not freed: ${errors.join(', ')}` : `Port ${conflict.port} freed: stopped pid ${pids}`)
     await this.sendUpdate()
     if (action === 'killAndRestart' && !errors.length) {
       await this.update({ action: this.proc ? 'restart' : 'start' })
@@ -834,19 +899,6 @@ export class DevtoolCommandStream {
       .flatMap(rule => rule.targets.map(target => new URL(target)))
       .filter(url => LOCAL_HOSTNAMES.has(url.hostname) && url.port)
     return [...new Set(localTargets.map(url => Number(url.port)))]
-  }
-
-  /**
-   * Reports the port a run of the command could not use once its output tells so.
-   * @param watcher Follows the output of the run.
-   * @param data Output of the run.
-   */
-  private async watchPorts (watcher: PortConflictWatcher, data: string): Promise<void> {
-    const conflict = await watcher.feed(data)
-    if (conflict && this.portWatcher === watcher) {
-      this.portConflict = conflict
-      await this.sendUpdate()
-    }
   }
 
   /**
@@ -886,20 +938,21 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Types an answer into a running command once its value blocks are read, showing why when they
-   * cannot be.
+   * Types an answer into a running command once its value blocks are read, the values read hidden in the output
+   * before the answer is typed, showing why when they cannot be read.
    * @param proc The process of the command.
    * @param secrets Reads the value blocks.
    * @param answer The answer.
    */
-  private async typeAnswer (proc: IPty, secrets: CommandSecrets, answer: string): Promise<void> {
+  private async typeAnswer (proc: HostedPty, secrets: CommandSecrets, answer: string): Promise<void> {
     try {
       const value = await secrets.resolve(answer)
       if (this.proc === proc) {
+        proc.remember(secrets.entries())
         proc.write(`${value}\r`)
       }
     } catch (error) {
-      await this.addOutput('info', `${error instanceof Error ? error.message : String(error)}\n`)
+      this.addOutput('info', `${error instanceof Error ? error.message : String(error)}\n`)
     }
   }
 
@@ -907,7 +960,7 @@ export class DevtoolCommandStream {
    * Marks the command as failed before it could start, showing why.
    * @param error Why it could not start.
    */
-  private async handleStartFailure (error: unknown): Promise<void> {
+  private handleStartFailure (error: unknown): void {
     this.exitCode = 127
     this.runningArgs = null
     this.runningDate = Date.now()
@@ -915,8 +968,8 @@ export class DevtoolCommandStream {
     this.proc = null
 
     const message = error instanceof Error ? error.message : 'Unable to start process'
-    await this.addOutput('stderr', `${message}\r\n`)
-    await this.addOutput('info', 'Process failed to start')
+    this.addOutput('stderr', `${message}\r\n`)
+    this.addOutput('info', 'Process failed to start')
   }
 
   private resolveKillSignalFromConfig (): string | null {
@@ -1005,17 +1058,22 @@ export class DevtoolCommandStream {
    * Stops the process and waits for it to exit, killing it when it outlives the stop timeout.
    */
   private async stop (): Promise<void> {
-    if (!this.proc || !this.exited) {
+    const proc = this.proc
+    if (!proc || this.exited === null) {
+      return
+    }
+    const pid = await proc.started
+    if (pid === null || this.exited === null) {
       return
     }
 
     const signal = normalizeKillSignal(this.killSignal) ?? this.resolveKillSignalFromConfig() ?? 'SIGTERM'
     this.killSignal = signal
 
-    await this.addOutput('info', `Killing the process (${signal})...`)
+    this.addOutput('info', `Killing the process (${signal})...`)
     this.stoppedDate = Date.now()
     const exited = this.exited
-    await this.killTree(this.proc.pid, signal)
+    await this.killTree(pid, signal)
 
     let timer: ReturnType<typeof setTimeout> | undefined
     const timedOut = await Promise.race([
@@ -1027,8 +1085,8 @@ export class DevtoolCommandStream {
     clearTimeout(timer)
 
     if (timedOut && this.proc) {
-      await this.addOutput('info', `Still running after ${STOP_TIMEOUT_MS / 1000}s, killing the process (SIGKILL)...`)
-      await this.killTree(this.proc.pid, 'SIGKILL')
+      this.addOutput('info', `Still running after ${STOP_TIMEOUT_MS / 1000}s, killing the process (SIGKILL)...`)
+      await this.killTree(pid, 'SIGKILL')
       await exited
     }
   }
@@ -1047,8 +1105,8 @@ export class DevtoolCommandStream {
         }
         resolve()
       })
-    }).catch(async (error: unknown) => {
-      await this.addOutput('stderr', error instanceof Error ? error.message : 'Unable to kill process')
+    }).catch((error: unknown) => {
+      this.addOutput('stderr', error instanceof Error ? error.message : 'Unable to kill process')
       this.proc?.kill(signal)
     })
   }
@@ -1059,7 +1117,7 @@ export class DevtoolCommandStream {
   private async restart (): Promise<void> {
     const args = this.runningArgs ?? this.args
     await this.stop()
-    await this.addOutput('info', 'Restarting process...')
+    this.addOutput('info', 'Restarting process...')
     await this.start({ args })
   }
 
@@ -1075,17 +1133,19 @@ export class DevtoolCommandStream {
     await this.sendToWsConnections('streamRemove', { slug: this.slug })
     this.events.emit('close')
     this.events.removeAllListeners()
-    this._screen?.dispose()
-    this._screen = null
+    this.dropScreen()
   }
 
   /**
-   * Keeps a piece of output, sends it to the interfaces and the listeners and renders it on the
-   * screen, dropping the oldest pieces beyond the limit.
+   * Keeps a piece of output, sends it to the interfaces showing the terminal and the listeners and renders it on the
+   * screen, dropping the oldest pieces beyond the history of the terminals.
    * @param type The kind of output.
    * @param content The text, information wrapped in its colors.
+   * @param size The size of the terminal the output was written for, its current size by default.
+   * @param size.cols The columns.
+   * @param size.rows The rows.
    */
-  private async addOutput (type: StreamOutputLine['type'], content: string): Promise<void> {
+  private addOutput (type: StreamOutputLine['type'], content: string, size: { cols: number, rows: number } = { cols: this.cols, rows: this.rows }): void {
     if (type === 'info') {
       content = infoContent(content)
     }
@@ -1093,18 +1153,21 @@ export class DevtoolCommandStream {
     const output: StreamOutputLine = {
       date: Date.now(),
       type,
-      content
+      content,
+      cols: size.cols,
+      rows: size.rows
     }
 
     this.output.push(output)
-    this._screen?.write(content)
-    this.events.emit('output', output)
-    await this.sendOutput(output)
-
-    while (this.output.length > MAX_OUTPUT) {
-      this.output.shift()
+    this._outputLength += content.length + PIECE_OVERHEAD
+    while (this._outputLength > this.server.config.adt.terminals.history && this.output.length > 1) {
+      const dropped = this.output.shift()
+      this._outputLength -= (dropped?.content.length ?? 0) + PIECE_OVERHEAD
       this._outputStart += 1
     }
+    this.writeScreen(output)
+    this.events.emit('output', output)
+    this._viewers.added(output, this.server.http.openConnections())
   }
 
   private async sendToWsConnections (type: string, data: unknown, wsInstance: WebSocket | null = null): Promise<void> {

@@ -61,6 +61,10 @@ export class DevtoolHttp {
         void this.onMessage(wsConnection, message as Buffer)
       })
 
+      wsConnection.on('close', () => {
+        this.context.onConnectionClose(wsConnection)
+      })
+
       this.context.onNewConnection(wsConnection).catch((error: unknown) => {
         logger.error('HTTP', 'WS connection', error instanceof Error ? error.message : 'Unknown WS connection error')
         wsConnection.close(INCOMPLETE_STATE_CODE, 'The devtool could not send its state, see its logs.')
@@ -118,7 +122,15 @@ export class DevtoolHttp {
    * @returns The number of open connections.
    */
   clientCount (): number {
-    return [...this.wss.clients].filter(ws => ws.readyState === ws.OPEN).length
+    return this.openConnections().length
+  }
+
+  /**
+   * Lists the connections of the interfaces that are open.
+   * @returns The open connections.
+   */
+  openConnections (): WebSocket[] {
+    return [...this.wss.clients].filter(ws => ws.readyState === ws.OPEN)
   }
 
   /**

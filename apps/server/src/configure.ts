@@ -1,7 +1,7 @@
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import net from 'node:net'
-import type { AgentAction, AgentDefinition, CertificateAcme, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode } from '@appsys-sas/devtool-shared'
+import type { AgentAction, AgentDefinition, CertificateAcme, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
 import { AGENT_ACTIONS, DEFAULT_AGENT_PROMPTS, defaultMcpRules, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
 import { filePatternProblem } from '@appsys-sas/devtool-shared/file-filter'
 import { type AuthOptions, readAuthOptions } from '@appsys-sas/devtool-auth'
@@ -70,6 +70,10 @@ const MAX_SHOWN_PATTERN = 80
 const INTEGRATION_TYPES: readonly IntegrationType[] = ['web', ...FORGE_KINDS]
 /** The optional parts of the sidebar, each shown or hidden. */
 const SIDEBAR_PARTS = ['environment', 'configs', 'login'] as const satisfies readonly (keyof SidebarSettings)[]
+const MEGABYTE = 1024 * 1024
+const DEFAULT_TERMINAL_HISTORY_MB = 8
+const MAX_TERMINAL_HISTORY_MB = 32
+const DEFAULT_TERMINAL_SCROLLBACK = 10_000
 
 /**
  * Gives the settings of the devtool before the configuration is read.
@@ -90,7 +94,8 @@ function defaultAdt (): AdtDefinition {
     access: 'local',
     sidebar: { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [], icons: [], lines: [] },
     mcp: defaultMcpSettings(true),
-    agents: []
+    agents: [],
+    terminals: { history: DEFAULT_TERMINAL_HISTORY_MB * MEGABYTE, scrollback: DEFAULT_TERMINAL_SCROLLBACK }
   }
 }
 
@@ -240,6 +245,7 @@ export class DevtoolConfigure {
       projects: this.projects,
       sidebar: this.adt.sidebar,
       agents: this.adt.agents,
+      terminals: this.adt.terminals,
       mcp: {
         ...this.adt.mcp,
         port: this.adt.ports.server,
@@ -438,6 +444,8 @@ export class DevtoolConfigure {
       this.adt.notifications = adt.notifications
     }
 
+    this.adt.terminals = this.readTerminals(adt.terminals)
+
     this.adt.access = this.readAccess('adt.access', adt.access)
 
     const sidebar = toRecord(adt.sidebar)
@@ -462,6 +470,34 @@ export class DevtoolConfigure {
         this.addWarning(`adt.agentPrompts.${kind}`, `is not a kind of integration, expected ${FORGE_KINDS.join(' or ')}`)
       }
     }
+  }
+
+  /**
+   * Reads how much output of the terminals is kept, `adt.terminals`.
+   * @param value The raw `adt.terminals`.
+   * @returns The settings, defaults for what is missing or invalid.
+   */
+  private readTerminals (value: unknown): TerminalSettings {
+    const terminals = toRecord(value)
+    const settings: TerminalSettings = { history: DEFAULT_TERMINAL_HISTORY_MB * MEGABYTE, scrollback: DEFAULT_TERMINAL_SCROLLBACK }
+    if (value !== undefined && !isObject(value)) {
+      this.addWarning('adt.terminals', 'must be a map')
+    }
+    if (terminals.history !== undefined) {
+      if (Number.isInteger(terminals.history) && (terminals.history as number) >= 1 && (terminals.history as number) <= MAX_TERMINAL_HISTORY_MB) {
+        settings.history = (terminals.history as number) * MEGABYTE
+      } else {
+        this.addWarning('adt.terminals.history', `must be a whole number of megabytes from 1 to ${MAX_TERMINAL_HISTORY_MB}, ${DEFAULT_TERMINAL_HISTORY_MB} is used`)
+      }
+    }
+    if (terminals.scrollback !== undefined) {
+      if (Number.isInteger(terminals.scrollback) && (terminals.scrollback as number) >= 0) {
+        settings.scrollback = terminals.scrollback as number
+      } else {
+        this.addWarning('adt.terminals.scrollback', `must be a whole number of lines, ${DEFAULT_TERMINAL_SCROLLBACK} is used`)
+      }
+    }
+    return settings
   }
 
   /**

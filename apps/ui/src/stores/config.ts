@@ -1,12 +1,13 @@
 import { ref } from 'vue'
 import router from '@/router'
-import type { AgentDefinition, ClientConfigPayload, IntegrationDefinition, LoadBalancerAddress, ProjectDefinition, SidebarSettings, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
+import type { AgentDefinition, ClientConfigPayload, IntegrationDefinition, LoadBalancerAddress, ProjectDefinition, SidebarSettings, StreamUpdatePayload, TerminalSettings, WsPayloadMap } from '@appsys-sas/devtool-shared'
 import { CommandStreamStore } from './command-stream'
 import { CommandStreamOutputStore } from './command-stream-output'
 import type { WsConfigPayload } from '@/types'
 
 const HIDDEN_SIDEBAR: SidebarSettings = { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [], icons: [], lines: [] }
 const DEFAULT_LOAD_BALANCER: LoadBalancerAddress = { port: 443, secure: true }
+const DEFAULT_TERMINALS: TerminalSettings = { history: 8 * 1024 * 1024, scrollback: 10_000 }
 
 class ConfigStore {
   /** The identifier of the devtool, such as the name of its MCP server, kept while disconnected. */
@@ -37,6 +38,9 @@ class ConfigStore {
   /** The AI agents the interface starts, in the order of the configuration. */
   agents = ref<AgentDefinition[]>([])
 
+  /** How much output of the terminals is kept. */
+  terminals = ref<TerminalSettings>({ ...DEFAULT_TERMINALS })
+
   commandStreams = ref<CommandStreamStore[]>([])
 
   commandStreamsOutput: Record<string, CommandStreamOutputStore> = {}
@@ -55,6 +59,7 @@ class ConfigStore {
       this.sidebar.value = { ...HIDDEN_SIDEBAR }
       this.mcp.value = null
       this.agents.value = []
+      this.terminals.value = { ...DEFAULT_TERMINALS }
       return
     }
 
@@ -69,14 +74,25 @@ class ConfigStore {
     this.sidebar.value = config.sidebar
     this.mcp.value = config.mcp
     this.agents.value = config.agents
+    this.terminals.value = config.terminals
   }
 
+  /**
+   * Forgets the configuration and the terminals, the views of their output told to free what they hold.
+   */
   reset (): void {
     this.loadConfig(null)
     this.commandStreams.value = []
+    for (const output of Object.values(this.commandStreamsOutput)) {
+      output.dispose()
+    }
     this.commandStreamsOutput = {}
   }
 
+  /**
+   * Takes the state of a terminal, creating its stores the first time, its output followed once a view shows it.
+   * @param data The state of the terminal.
+   */
   streamUpdate (data: StreamUpdatePayload): void {
     let stream = this.commandStreams.value.find(item => item.slug === data.slug)
     if (!stream) {
@@ -88,7 +104,7 @@ class ConfigStore {
       const directory = data.directorySlug && project ? project.directories[data.directorySlug] : null
       const defaultNotificationName = directory?.name ?? project?.name ?? null
 
-      this.commandStreamsOutput[data.slug] = new CommandStreamOutputStore(defaultNotificationName)
+      this.commandStreamsOutput[data.slug] = new CommandStreamOutputStore(defaultNotificationName, () => this.terminals.value.history)
       this.commandStreamsOutput[data.slug].update({
         slug: data.slug,
         name: data.name,
@@ -111,8 +127,14 @@ class ConfigStore {
     })
   }
 
+  /**
+   * Forgets a closed terminal, the views of its output told to free what they hold.
+   * @param data The terminal.
+   * @param data.slug Its slug.
+   */
   streamRemove (data: { slug: string }): void {
     this.commandStreams.value = this.commandStreams.value.filter(stream => stream.slug !== data.slug)
+    this.commandStreamsOutput[data.slug]?.dispose()
     delete this.commandStreamsOutput[data.slug]
   }
 
@@ -138,18 +160,33 @@ class ConfigStore {
     }
   }
 
-  streamOutput (data: { slug: string, output: { date: number, type: 'stdout' | 'stderr' | 'stdin' | 'info', content: string }[], initial: boolean }): void {
-    const streamOutput = this.commandStreamsOutput[data.slug]
-    if (!streamOutput) {
-      return
+  /**
+   * Takes output of a terminal followed by the interface, marking the terminal unread when its page is not shown.
+   * @param data The terminal and its output.
+   */
+  streamOutput (data: WsPayloadMap['streamOutput']): void {
+    if (this.commandStreamsOutput[data.slug]?.receive(data.output, data.initial, data.more, data.subscription)) {
+      this.markUnread(data.slug)
     }
+  }
 
-    const unread = streamOutput.addOutput(data.output, data.initial)
-    if (!unread) {
-      return
+  /**
+   * Takes the news that a terminal not followed by the interface wrote output, marking it unread when its page is
+   * not shown.
+   * @param data The terminal and the error it wrote, if any.
+   */
+  streamActivity (data: WsPayloadMap['streamActivity']): void {
+    if (this.commandStreamsOutput[data.slug]?.activity(data.stderr)) {
+      this.markUnread(data.slug)
     }
+  }
 
-    const commandStream = this.commandStreams.value.find(stream => stream.slug === data.slug)
+  /**
+   * Marks a terminal as having output not seen yet.
+   * @param streamSlug The terminal.
+   */
+  private markUnread (streamSlug: string): void {
+    const commandStream = this.commandStreams.value.find(stream => stream.slug === streamSlug)
     if (commandStream && !commandStream.unread) {
       commandStream.unread = true
     }

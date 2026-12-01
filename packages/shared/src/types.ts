@@ -28,6 +28,15 @@ export interface AdtDefinition {
   mcp: McpSettings
   /** The AI agents the interface starts, in the order of the configuration. */
   agents: AgentDefinition[]
+  terminals: TerminalSettings
+}
+
+/** How much of the output of the terminals is kept. */
+export interface TerminalSettings {
+  /** The bytes of output the server keeps for each terminal, shown again on opening it and read by agents. */
+  history: number
+  /** The lines a terminal of the interface keeps above its screen. */
+  scrollback: number
 }
 
 /** How an agent may do something: freely, after asking, on the keys of a file only, or never. */
@@ -679,6 +688,7 @@ export interface ClientConfigPayload {
   sidebar: SidebarSettings
   /** The AI agents the interface starts. */
   agents: AgentDefinition[]
+  terminals: TerminalSettings
   /** The MCP server and its rules, those of the certificates by name. */
   mcp: McpSettings & {
     port: number
@@ -694,6 +704,10 @@ export interface StreamOutputLine {
   date: number
   type: 'stdout' | 'stderr' | 'stdin' | 'info'
   content: string
+  /** The columns of the terminal the output was written for. */
+  cols: number
+  /** The rows of the terminal the output was written for. */
+  rows: number
 }
 
 export interface StreamUpdatePayload {
@@ -964,7 +978,17 @@ export interface WsPayloadMap {
   streamOutput: {
     slug: string
     output: StreamOutputLine[]
+    /** Whether the output starts the whole output kept, replacing what the interface shows. */
     initial: boolean
+    /** Whether more of the whole output kept follows in the next messages, the output after it following the command. */
+    more: boolean
+    /** The subscription the output is sent for, given back when acknowledging it. */
+    subscription: number
+  }
+  /** Tells an interface not following a terminal that it wrote output, with its text when it is an error. */
+  streamActivity: {
+    slug: string
+    stderr: string | null
   }
   streamRedirect: {
     streamSlug: string

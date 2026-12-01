@@ -19,6 +19,9 @@ adt:
     public: 17731
   shell: /bin/sh
   notifications: true
+  terminals:
+    history: 8
+    scrollback: 10000
   sidebar:
     environment: true
     configs: true

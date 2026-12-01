@@ -55,6 +55,28 @@ async function closeRowTerminals (row: Locator, streams: StreamWatch): Promise<v
   }
 }
 
+/**
+ * Runs the Hello command from its page, whatever terminals it already holds, and waits for the end of that run.
+ * @param page - The page.
+ */
+async function runHello (page: Page): Promise<void> {
+  const states: (number | null)[] = []
+  let listening = false
+  page.on('websocket', socket => socket.on('framereceived', frame => {
+    const payload = JSON.parse(String(frame.payload)) as { type: string, data: { command?: string, stoppedDate?: number | null } | null }
+    if (listening && payload.type === 'streamUpdate' && payload.data?.command === 'hello') {
+      states.push(payload.data.stoppedDate ?? null)
+    }
+  }))
+  await page.goto('/p/demo/d/app/c/hello')
+  const run = page.getByRole('main').getByRole('button', { name: /^(Run|Start)$/ }).first()
+  await expect(run).toBeVisible()
+  listening = true
+  await run.click()
+  await expect.poll(() => states.includes(null) && states.slice(states.indexOf(null)).some(stopped => stopped !== null)).toBe(true)
+  await expect(page.locator('.xterm-rows')).toContainText('hello-e2e')
+}
+
 test.describe('terminal', () => {
   test('runs the main command of a project and shows its output', async ({ page }) => {
     await page.goto('/p/demo/d/app')
@@ -99,6 +121,101 @@ test.describe('terminal', () => {
     await expect(terminal).toContainText('user ••••, adam')
     await expect(terminal).toContainText('bye a')
     await expect(terminal).not.toContainText('user ada')
+  })
+
+  test('shows a progress redrawn in place the same once the window is narrowed and the page reloaded', async ({ page }) => {
+    await page.setViewportSize({ width: 1800, height: 900 })
+    await page.goto('/p/demo/d/app')
+    const row = page.getByRole('button', { name: /^Progress/ }).locator('..')
+    await row.getByRole('button', { name: 'Start' }).click()
+    await expect(page).toHaveURL(/\/p\/demo\/d\/app\/s\/[^/]+$/)
+    const terminal = page.locator('.xterm-rows')
+    await expect(terminal).toContainText('frame-3')
+
+    await page.setViewportSize({ width: 1100, height: 900 })
+    await expect.poll(async () => (await terminal.innerText()).match(/progress-alpha/g)?.length).toBe(1)
+    await page.reload()
+    await expect(terminal).toContainText('frame-3')
+    expect((await terminal.innerText()).match(/progress-alpha/g)).toHaveLength(1)
+    expect(await terminal.innerText()).not.toContain('frame-1')
+
+    await page.getByRole('main').getByRole('button', { name: 'Stop' }).click()
+  })
+
+  test('opens the search of the terminal on the search shortcut instead of the one of the browser', async ({ page }) => {
+    await runHello(page)
+
+    for (const shortcut of ['Control+f', 'Meta+f']) {
+      await page.getByRole('main').click({ position: { x: 5, y: 5 } })
+      await page.keyboard.press(shortcut)
+      await expect(page.getByPlaceholder('Search...')).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(page.getByPlaceholder('Search...')).toBeHidden()
+      await expect(page.locator('.xterm-helper-textarea')).toBeFocused()
+    }
+  })
+
+  test('matches the text searched in the terminal with the options chosen', async ({ page }) => {
+    await runHello(page)
+    await page.getByRole('main').getByRole('button', { name: 'Search', exact: true }).click()
+    const search = page.getByRole('search')
+    const input = search.getByPlaceholder('Search...')
+    const count = search.getByRole('status')
+
+    await input.fill('he')
+    await page.waitForTimeout(500)
+    await expect(count).toBeHidden()
+    await input.fill('HELLO-E2E')
+    await expect(count).toHaveText(/\d/)
+    await search.getByRole('button', { name: 'Match case' }).click()
+    await expect(search.getByRole('button', { name: 'Match case' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(count).toHaveText('No results')
+    await search.getByRole('button', { name: 'Match case' }).click()
+
+    await input.fill('hello-e2')
+    await expect(count).toHaveText(/\d/)
+    await search.getByRole('button', { name: 'Match whole word' }).click()
+    await expect(count).toHaveText('No results')
+    await search.getByRole('button', { name: 'Match whole word' }).click()
+
+    await search.getByRole('button', { name: 'Use regular expression' }).click()
+    await input.fill('hel+o-e\\d')
+    await expect(count).toHaveText(/\d/)
+    await input.fill('hello(')
+    await expect(count).toHaveText('Invalid regex')
+    await expect(input).toHaveAttribute('aria-invalid', 'true')
+  })
+
+  test('closes a stopped terminal on Ctrl+D and leaves a running one to its command', async ({ page }) => {
+    const hello = watchStreams(page, 'hello')
+    await runHello(page)
+    await expect(page.getByRole('main').getByRole('button', { name: 'Close', exact: true })).toBeVisible()
+    await expect(page.locator('.xterm-helper-textarea')).toBeFocused()
+    await page.keyboard.press('Control+d')
+    await expect.poll(() => hello.removed.length).toBeGreaterThan(0)
+
+    const watch = watchStreams(page, 'watch')
+    await page.goto('/p/demo/d/app/c/watch')
+    await page.getByRole('main').getByRole('button', { name: /^(Run|Restart)$/ }).first().click()
+    await expect(page.locator('.xterm-rows')).toContainText('watch-e2e')
+    await expect(page.locator('.xterm-helper-textarea')).toBeFocused()
+    await page.keyboard.press('Control+d')
+    await page.waitForTimeout(1000)
+    expect(watch.removed).toEqual([])
+    await page.getByRole('main').getByRole('button', { name: 'Stop', exact: true }).click()
+  })
+
+  test('leaves no highlight in a terminal once its page is left', async ({ page }) => {
+    await runHello(page)
+    await page.getByRole('main').getByRole('button', { name: 'Search', exact: true }).click()
+    await page.getByRole('search').getByPlaceholder('Search...').fill('hello-e2e')
+    await expect(page.locator('.xterm-find-result-decoration').first()).toBeAttached()
+
+    await page.getByRole('complementary').first().getByRole('button', { name: 'Watch', exact: true }).click()
+    await expect(page).toHaveURL(/\/c\/watch$/)
+    await page.goBack()
+    await expect(page.locator('.xterm-rows')).toContainText('hello-e2e')
+    await expect(page.locator('.xterm-find-result-decoration')).toHaveCount(0)
   })
 
   test('keeps the page of a terminal on reload', async ({ page }) => {

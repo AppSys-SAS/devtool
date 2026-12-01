@@ -16,6 +16,11 @@
       "types": "./lib/index.d.ts",
       "development": "./src/index.ts",
       "import": "./lib/index.js"
+    },
+    "./pty-host-process": {
+      "types": "./lib/pty-host-process.d.ts",
+      "development": "./src/pty-host-process.ts",
+      "import": "./lib/pty-host-process.js"
     }
   },
   "scripts": {

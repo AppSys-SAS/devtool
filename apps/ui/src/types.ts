@@ -11,6 +11,10 @@ export interface CommandStreamLine {
   type: 'stdout' | 'stderr' | 'stdin' | 'info'
   date: string
   content: string
+  /** The columns of the terminal the output was written for. */
+  cols: number
+  /** The rows of the terminal the output was written for. */
+  rows: number
 }
 
 export interface ConfigState {

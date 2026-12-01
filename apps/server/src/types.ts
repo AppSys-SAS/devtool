@@ -107,6 +107,20 @@ export interface CommandStreamResizePayload {
   rows: number
 }
 
+/** A terminal an interface starts or stops showing. */
+export interface CommandStreamSubscribePayload {
+  streamSlug: string
+}
+
+/** Output of a terminal an interface has shown. */
+export interface CommandStreamAckPayload {
+  streamSlug: string
+  /** The subscription the output was sent for. */
+  subscription: number
+  /** The characters shown. */
+  characters: number
+}
+
 /** Asks to free the port a command could not use, or to forget the conflict. */
 export interface CommandStreamPortConflictPayload {
   streamSlug: string
@@ -228,6 +242,14 @@ export type ConnectionMessage
     data: CommandStreamClearPayload
   }
   | {
+    type: 'streamSubscribe' | 'streamUnsubscribe'
+    data: CommandStreamSubscribePayload
+  }
+  | {
+    type: 'streamAck'
+    data: CommandStreamAckPayload
+  }
+  | {
     type: 'portConflict'
     data: CommandStreamPortConflictPayload
   }
@@ -237,5 +259,6 @@ export interface ServerContextLike {
   config: RuntimeConfig
   onNewConnection(ws: WebSocket): Promise<void>
   onConnectionMessage(type: string, data: unknown, ws: WebSocket): Promise<void>
+  onConnectionClose(ws: WebSocket): void
   onMcpRequest(req: IncomingMessage, res: ServerResponse): Promise<void>
 }

@@ -40,6 +40,7 @@ const KEY_NAMES = Object.keys(KEYS) as [keyof typeof KEYS, ...(keyof typeof KEYS
 const SCREEN_DELAY_MS = 300
 const MAX_WAIT_SECONDS = 300
 const DEFAULT_LINES = 200
+const OUTPUT_CHECK_MS = 100
 
 const waitSchema = z
   .object({
@@ -242,7 +243,8 @@ async function authorizeTerminal (host: McpHost, call: McpCall, stream: McpTermi
 }
 
 /**
- * Waits for a pattern in the output of a terminal after a cursor, or for the end of its process.
+ * Waits for a pattern in the output of a terminal after a cursor, or for the end of its process, the output looked
+ * at most every tenth of a second while it keeps coming.
  * @param stream The terminal.
  * @param options What to wait for.
  * @param options.pattern A regular expression awaited in the output.
@@ -255,24 +257,48 @@ function waitForOutput (stream: McpTerminal, options: { pattern?: string, exit?:
   const regex = options.pattern ? new RegExp(options.pattern, 'm') : null
   const exit = options.exit ?? !regex
   return new Promise(resolve => {
+    let pending: ReturnType<typeof setTimeout> | null = null
+    /**
+     * Ends the wait, its listeners and timers removed, with the output read since the cursor.
+     * @param status Why the wait ends.
+     */
     const finish = (status: 'matched' | 'exited' | 'closed' | 'timeout'): void => {
       clearTimeout(timer)
-      stream.events.off('output', check)
+      if (pending) {
+        clearTimeout(pending)
+      }
+      stream.events.off('output', outputAdded)
       stream.events.off('update', check)
       stream.events.off('close', closed)
       const { text, cursor } = terminalLog(stream, since, DEFAULT_LINES)
       resolve({ status, exitCode: stream.exitCode, running: stream.running, cursor, output: text })
     }
+    /**
+     * Ends the wait once the output since the cursor matches, or once the process ended when that ends the wait.
+     */
     const check = (): void => {
+      if (pending) {
+        clearTimeout(pending)
+        pending = null
+      }
       if (regex?.test(terminalLog(stream, since, Number.MAX_SAFE_INTEGER, undefined, false).text)) {
         finish('matched')
       } else if (exit && !stream.running) {
         finish('exited')
       }
     }
+    /**
+     * Looks at the output shortly after it changes, once for all the output written meanwhile.
+     */
+    const outputAdded = (): void => {
+      pending ??= setTimeout(check, OUTPUT_CHECK_MS)
+    }
+    /**
+     * Ends the wait once the terminal is closed.
+     */
     const closed = (): void => finish('closed')
     const timer = setTimeout(() => finish('timeout'), (options.timeout ?? 60) * 1000)
-    stream.events.on('output', check)
+    stream.events.on('output', outputAdded)
     stream.events.on('update', check)
     stream.events.on('close', closed)
     check()
