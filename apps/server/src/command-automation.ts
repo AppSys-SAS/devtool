@@ -503,6 +503,24 @@ export class CommandSecrets {
   }
 
   /**
+   * Gives the values read so far, by the expression of their block.
+   * @returns The expressions and their values.
+   */
+  entries (): [string, string][] {
+    return [...this._values.entries()]
+  }
+
+  /**
+   * Takes values read elsewhere as read here, so that they are hidden in output and not read again.
+   * @param entries The expressions and their values.
+   */
+  remember (entries: [string, string][]): void {
+    for (const [expression, value] of entries) {
+      this._values.set(expression, value)
+    }
+  }
+
+  /**
    * Closes the 1Password terminal, the next run of the command asking 1Password again.
    */
   close (): void {

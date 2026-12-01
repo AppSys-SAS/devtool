@@ -13,6 +13,9 @@ const PORT_IN_USE_WITH_PORT = [
   /\balready running (?:at|on) \S*?:(\d{2,5})\b/i
 ]
 const PORT_IN_USE = /EADDRINUSE|address already in use|port is already allocated/i
+const PORT_IN_USE_HINT = /EADDRINUSE|in use|already allocated|already running/gi
+const HINT_CONTEXT = 2048
+const LOOKUP_TIMEOUT_MS = 5_000
 const KILL_TIMEOUT_MS = 5_000
 const KILL_POLL_MS = 200
 const MAX_WATCHED_OUTPUT = 4096
@@ -33,15 +36,38 @@ export function findPortInUse (text: string): number | null | undefined {
 }
 
 /**
- * Lists the processes listening on a TCP port, the current process excepted.
+ * Keeps the lines of an output holding a word every report of a port in use holds, each once and in order, a long
+ * line cut to the part around that word.
+ * @param text Complete lines of output.
+ * @returns The lines kept, each ending with a line break.
+ */
+function hintedLines (text: string): string {
+  let kept = ''
+  let keptEnd = 0
+  for (const match of text.matchAll(PORT_IN_USE_HINT)) {
+    if (match.index < keptEnd) {
+      continue
+    }
+    const start = Math.max(text.lastIndexOf('\n', match.index) + 1, match.index - HINT_CONTEXT)
+    const end = text.indexOf('\n', match.index)
+    keptEnd = Math.min(end, match.index + HINT_CONTEXT)
+    kept += `${text.slice(start, keptEnd)}\n`
+  }
+  return kept
+}
+
+/**
+ * Lists the processes listening on a TCP port, the processes of the devtool excepted, a lookup that does not answer
+ * within a few seconds given up.
  * @param port The port.
+ * @param excluded The processes of the devtool, the current process by default.
  * @returns The processes, with their command line.
  */
-export async function listPortOwners (port: number): Promise<PortOwner[]> {
+export async function listPortOwners (port: number, excluded: number[] = [process.pid]): Promise<PortOwner[]> {
   let pids: number[]
   try {
-    const { stdout } = await execFileAsync('lsof', ['-nP', '-t', `-iTCP:${port}`, '-sTCP:LISTEN'])
-    pids = [...new Set(stdout.split('\n').map(Number).filter(pid => pid > 0 && pid !== process.pid))]
+    const { stdout } = await execFileAsync('lsof', ['-nP', '-t', `-iTCP:${port}`, '-sTCP:LISTEN'], { timeout: LOOKUP_TIMEOUT_MS, killSignal: 'SIGKILL' })
+    pids = [...new Set(stdout.split('\n').map(Number).filter(pid => pid > 0 && !excluded.includes(pid)))]
   } catch {
     return []
   }
@@ -50,7 +76,7 @@ export async function listPortOwners (port: number): Promise<PortOwner[]> {
   }
 
   try {
-    const { stdout } = await execFileAsync('ps', ['-o', 'pid=,command=', '-p', pids.join(',')])
+    const { stdout } = await execFileAsync('ps', ['-o', 'pid=,command=', '-p', pids.join(',')], { timeout: LOOKUP_TIMEOUT_MS, killSignal: 'SIGKILL' })
     return stdout
       .split('\n')
       .map(line => /^\s*(\d+)\s+(.*)$/.exec(line))
@@ -113,17 +139,21 @@ export async function killPortOwners (owners: PortOwner[]): Promise<string[]> {
  * processes holding it.
  */
 export class PortConflictWatcher {
-  private _output = ''
+  private _line = ''
 
   private _reported = false
 
   /**
    * @param _fallbackPorts The ports the command is expected to use, checked when its error names none.
+   * @param _excluded The processes of the devtool, never reported as holding a port.
    */
-  constructor (private readonly _fallbackPorts: number[]) {}
+  constructor (
+    private readonly _fallbackPorts: number[],
+    private readonly _excluded: number[] = [process.pid]
+  ) {}
 
   /**
-   * Takes output of the command.
+   * Takes output of the command, reading only the complete lines that may report a port in use.
    * @param data The output.
    * @returns The conflict the first time complete lines report one whose port is held, null otherwise.
    */
@@ -132,15 +162,17 @@ export class PortConflictWatcher {
       return null
     }
 
-    this._output = `${this._output}${stripAnsi(data)}`.slice(-MAX_WATCHED_OUTPUT)
-    const port = findPortInUse(this._output.slice(0, this._output.lastIndexOf('\n') + 1))
+    const text = `${this._line}${data}`
+    const end = text.lastIndexOf('\n') + 1
+    this._line = text.slice(end).slice(-MAX_WATCHED_OUTPUT)
+    const port = findPortInUse(stripAnsi(hintedLines(text.slice(0, end))))
     if (port === undefined) {
       return null
     }
 
     this._reported = true
     for (const candidate of port === null ? this._fallbackPorts : [port]) {
-      const owners = await listPortOwners(candidate)
+      const owners = await listPortOwners(candidate, this._excluded)
       if (owners.length) {
         return { port: candidate, owners }
       }

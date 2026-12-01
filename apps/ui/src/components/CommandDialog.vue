@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import { CircleCheck, CircleX, Loader2, Send, Square } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
@@ -7,8 +7,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { pendingPrompt, terminalText } from '@/lib/command-prompt'
 import { STREAM_STATUS } from '@/stores/command-stream'
+import type { StreamOutputView } from '@/stores/command-stream-output'
 import configStore from '@/stores/config'
 import wsStore from '@/stores/ws'
+
+const SHOWN_CHARACTERS = 256 * 1024
 
 const props = defineProps<{
   tag: string
@@ -25,11 +28,44 @@ const answer = shallowRef('')
 
 const stream = computed(() => configStore.commandStreams.value.find(item => item.tag === props.tag) ?? null)
 const running = computed(() => stream.value?.status === STREAM_STATUS.RUNNING)
+const outputStore = computed(() => (stream.value ? configStore.getCommandStreamsOutput(stream.value.slug) : null))
 const text = computed(() => {
-  const output = stream.value ? (configStore.getCommandStreamsOutput(stream.value.slug)?.output ?? []) : []
-  return terminalText(output.map(line => (line.type === 'info' ? `\n${line.content}\n` : line.content))).replace(/^\n+/, '')
+  const store = outputStore.value
+  if (!store) {
+    return ''
+  }
+  void store.version.value
+  const shown: string[] = []
+  let characters = 0
+  for (let index = store.lines.length - 1; index >= 0 && characters < SHOWN_CHARACTERS; index -= 1) {
+    const line = store.lines[index]
+    const content = line.type === 'info' ? `\n${line.content}\n` : line.content
+    shown.push(content)
+    characters += content.length
+  }
+  return terminalText(shown.reverse()).replace(/^\n+/, '')
 })
 const prompt = computed(() => (running.value ? pendingPrompt(text.value) : null))
+
+/** Follows the output of the command, shown as text once kept by its store. */
+const view: StreamOutputView = {
+  write: (_, done) => done(),
+  replay: (_lines, _first, _last, done) => done(),
+  clear: () => undefined
+}
+
+watch(
+  outputStore,
+  (store, previous) => {
+    previous?.detach(view)
+    store?.attach(view)
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(() => {
+  outputStore.value?.detach(view)
+})
 
 watch(running, (isRunning, wasRunning) => {
   if (wasRunning && !isRunning) {

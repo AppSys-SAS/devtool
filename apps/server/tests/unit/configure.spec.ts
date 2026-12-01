@@ -243,6 +243,25 @@ describe('adt', () => {
     })
   })
 
+  it('keeps 8 megabytes and 10000 lines of each terminal by default, and the declared amounts otherwise', async () => {
+    expect((await load({})).adt.terminals).toEqual({ history: 8 * 1024 * 1024, scrollback: 10_000 })
+    const { adt, warnings } = await load({ adt: { terminals: { history: 32, scrollback: 0 } } })
+    expect(warnings).toEqual([])
+    expect(adt.terminals).toEqual({ history: 32 * 1024 * 1024, scrollback: 0 })
+  })
+
+  it.each([
+    [{ history: 0 }, 'adt.terminals.history: must be a whole number of megabytes from 1 to 32, 8 is used.'],
+    [{ history: 1.5 }, 'adt.terminals.history: must be a whole number of megabytes from 1 to 32, 8 is used.'],
+    [{ history: 33 }, 'adt.terminals.history: must be a whole number of megabytes from 1 to 32, 8 is used.'],
+    [{ scrollback: -1 }, 'adt.terminals.scrollback: must be a whole number of lines, 10000 is used.'],
+    [{ scrollback: '100' }, 'adt.terminals.scrollback: must be a whole number of lines, 10000 is used.']
+  ])('warns about terminal amounts %j that are not whole numbers and keeps the default', async (terminals, warning) => {
+    const { adt, warnings } = await load({ adt: { terminals } })
+    expect(adt.terminals).toEqual({ history: 8 * 1024 * 1024, scrollback: 10_000 })
+    expect(warnings).toEqual([warning])
+  })
+
   it('keeps the default ports when the declared ones are not positive integers', async () => {
     const { adt, warnings } = await load({ adt: { ports: { server: 0, loadBalancer: 'x' } } })
     expect(adt.ports).toEqual({ server: 6730, loadBalancer: 6731, public: null })

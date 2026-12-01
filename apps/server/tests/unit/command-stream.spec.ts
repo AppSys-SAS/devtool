@@ -1,6 +1,52 @@
 import xtermHeadless from '@xterm/headless'
 import { describe, expect, it } from 'vitest'
-import { infoContent } from '../../src/command-stream.js'
+import { DevtoolCommandStream, infoContent } from '../../src/command-stream.js'
+
+/** A stopped terminal whose output is written without running a command. */
+interface WrittenStream {
+  stream: DevtoolCommandStream
+  write: (content: string) => void
+}
+
+/**
+ * Builds a stopped terminal keeping a given history, its output written by hand.
+ * @param history The characters of output kept.
+ * @returns The terminal and a way to write its output.
+ */
+function writtenStream (history: number): WrittenStream {
+  const server = {
+    config: { adt: { cacheDir: '/tmp', terminals: { history, scrollback: 0 } } },
+    http: { openConnections: () => [], sendToWsConnections: async () => undefined }
+  }
+  const stream = new (DevtoolCommandStream as unknown as new (owner: unknown) => DevtoolCommandStream)(server)
+  const output = stream as unknown as { addOutput: (type: 'stdout', content: string) => void }
+  return { stream, write: content => output.addOutput('stdout', content) }
+}
+
+describe('DevtoolCommandStream screen', () => {
+  it('renders the screen again after it was dropped for output left unread, from the output kept', async () => {
+    const { stream, write } = writtenStream(1000)
+    write('hello\r\n')
+    expect(await stream.screen()).toContain('hello')
+
+    for (let index = 0; index < 3; index++) {
+      write(`${'x'.repeat(390)}\r\n`)
+    }
+    write('latest\r\n')
+    const screen = await stream.screen()
+    expect(screen).toContain('latest')
+    expect(await stream.screen()).toBe(screen)
+  })
+
+  it('keeps the output of the terminal within its history, its cursor moving on', () => {
+    const { stream, write } = writtenStream(1000)
+    for (let index = 0; index < 10; index++) {
+      write('x'.repeat(200))
+    }
+    expect(stream.output.reduce((sum, line) => sum + line.content.length + 64, 0)).toBeLessThanOrEqual(1000)
+    expect(stream.outputStart + stream.output.length).toBe(10)
+  })
+})
 
 /**
  * Writes text in a terminal and waits for it to be parsed.

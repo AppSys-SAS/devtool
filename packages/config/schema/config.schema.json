@@ -216,6 +216,15 @@
         },
         "shell": { "type": "string", "description": "Default shell of the commands. Default: $SHELL." },
         "notifications": { "type": "boolean", "default": true, "description": "Notify when a command ends; the default of every section, project and command." },
+        "terminals": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "How much output of the terminals is kept.",
+          "properties": {
+            "history": { "type": "integer", "minimum": 1, "maximum": 32, "default": 8, "description": "Megabytes of output the server keeps for each terminal: read by agents, its last scrollback lines shown again on opening the terminal." },
+            "scrollback": { "type": "integer", "minimum": 0, "default": 10000, "description": "Lines a terminal of the interface keeps above its screen." }
+          }
+        },
         "sidebar": {
           "type": "object",
           "additionalProperties": false,

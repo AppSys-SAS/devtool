@@ -287,10 +287,19 @@ export class DevtoolServer implements McpServerHost {
     this.forgeItems.start()
     for (const stream of this.commandStreams) {
       await stream.sendUpdate(ws)
-      await stream.sendOutput(null, ws)
     }
     await this.mcp.sendTo(ws)
     await this.http.sendToWsConnections('ready', null, ws)
+  }
+
+  /**
+   * Stops sending the output of the terminals to an interface whose connection closed.
+   * @param ws The connection of the interface.
+   */
+  onConnectionClose (ws: WebSocket): void {
+    for (const stream of this.commandStreams) {
+      stream.unsubscribe(ws)
+    }
   }
 
   /**
@@ -451,6 +460,21 @@ export class DevtoolServer implements McpServerHost {
 
     if (message.type === 'streamClear') {
       await this.commandStreams.find(item => item.slug === message.data.streamSlug)?.clearOutput()
+      return
+    }
+
+    if (message.type === 'streamSubscribe') {
+      this.commandStreams.find(item => item.slug === message.data.streamSlug)?.subscribe(ws)
+      return
+    }
+
+    if (message.type === 'streamUnsubscribe') {
+      this.commandStreams.find(item => item.slug === message.data.streamSlug)?.unsubscribe(ws)
+      return
+    }
+
+    if (message.type === 'streamAck') {
+      this.commandStreams.find(item => item.slug === message.data.streamSlug)?.acknowledge(ws, message.data.subscription, message.data.characters)
       return
     }
 
@@ -725,10 +749,10 @@ export class DevtoolServer implements McpServerHost {
    * @returns The terminal.
    */
   async newCommandStream (data: CommandStreamCreatePayload, hooks: CommandStreamHooks = {}): Promise<DevtoolCommandStream> {
-    const stream = await DevtoolCommandStream.create(this, data, false, hooks)
-    this.commandStreams.push(stream)
-    this.mcp.streamsChanged()
-    return stream
+    return DevtoolCommandStream.create(this, data, false, hooks, stream => {
+      this.commandStreams.push(stream)
+      this.mcp.streamsChanged()
+    })
   }
 
   /**

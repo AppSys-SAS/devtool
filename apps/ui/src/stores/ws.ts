@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, PortConflictAction, SidebarOrderChange } from '@appsys-sas/devtool-shared'
 import configStore from './config'
+import { connectStreamOutput } from './command-stream-output'
 import filesStore from './files'
 import certificatesStore from './certificates'
 import forgeItemsStore from './forge-items'
@@ -95,11 +96,14 @@ class WsStore {
           case 'streamOutput':
             configStore.streamOutput(payload.data as never)
             break
+          case 'streamActivity':
+            configStore.streamActivity(payload.data as never)
+            break
           case 'streamRemove':
             configStore.streamRemove(payload.data as never)
             break
           case 'streamCleared':
-            configStore.getCommandStreamsOutput((payload.data as { slug: string }).slug)?.clear()
+            configStore.getCommandStreamsOutput((payload.data as { slug: string }).slug)?.clear(true)
             break
           case 'mcpState':
             mcpStore.load(payload.data as never)
@@ -135,6 +139,18 @@ class WsStore {
 
   send (type: string, data: unknown): void {
     this.socket?.send(JSON.stringify({ type, data }))
+  }
+
+  /**
+   * Sends a message about the output of a terminal while the connection is open, the server forgetting the
+   * terminals followed by a closed connection.
+   * @param type The type of the message.
+   * @param data Its payload.
+   */
+  sendWhileOpen (type: string, data: unknown): void {
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      this.send(type, data)
+    }
   }
 
   newCommandStream (
@@ -401,4 +417,12 @@ class WsStore {
   }
 }
 
-export default new WsStore()
+const wsStore = new WsStore()
+
+connectStreamOutput({
+  subscribe: streamSlug => wsStore.sendWhileOpen('streamSubscribe', { streamSlug }),
+  unsubscribe: streamSlug => wsStore.sendWhileOpen('streamUnsubscribe', { streamSlug }),
+  acknowledge: (streamSlug, subscription, characters) => wsStore.sendWhileOpen('streamAck', { streamSlug, subscription, characters })
+})
+
+export default wsStore

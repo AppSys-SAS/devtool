@@ -44,6 +44,9 @@ projects:
         name: Split value
         args: [ sh, -c, 'printf "user a"; sleep 0.005; printf "da, adam\n"; printf "bye a"' ]
         env: { NAME: "{{ $(printf ada) }}" }
+      progress:
+        name: Progress
+        args: [ sh, -c, 'sleep 1; width=$(($(stty size | cut -d " " -f 2) - 10)); for frame in 1 2 3; do [ $frame = 1 ] || printf "\033[2A"; for name in alpha beta; do printf "%-${width}s%s\n" "progress-$name" "frame-$frame"; done; sleep 0.2; done; sleep 60' ]
     lines: [ command:watch, files:docs ]
     files:
       docs: { name: Docs, path: docs }
