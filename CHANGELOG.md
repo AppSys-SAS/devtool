@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.1.3](https://github.com/AppSys-SAS/devtool/compare/v1.1.2...v1.1.3) (2026-12-01)
+
+
+### Bug Fixes
+
+* **ui:** close terminals from section and project rows, steady row heights ([69caae0](https://github.com/AppSys-SAS/devtool/commit/69caae00617b35762a375f5e775cf36cfd797dc3))
+* **ui:** erase a cleared terminal after its queued output, cursor row included ([4691570](https://github.com/AppSys-SAS/devtool/commit/469157000ca0a46358adaff70f9bdbc6df4ea005))
+* **ui:** keep terminals cleared and info colors on their line, spread the sidebar top ([65d97e1](https://github.com/AppSys-SAS/devtool/commit/65d97e19e37e529b9954537f0870a02b995a5a8d))
+* **ui:** show row actions on focus, label close buttons, keep each clear's held output ([d38571b](https://github.com/AppSys-SAS/devtool/commit/d38571bd9d5f34a5bfd1702e7aba25254b91ce60))
+
+
+### Miscellaneous Chores
+
+* release 1.1.3 ([700ce0e](https://github.com/AppSys-SAS/devtool/commit/700ce0e11396ca0401326209a776c6b95f9deed4))
+
 ## [1.1.2](https://github.com/AppSys-SAS/devtool/compare/v1.1.1...v1.1.2) (2026-11-30)
 
 
