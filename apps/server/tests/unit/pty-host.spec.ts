@@ -87,6 +87,20 @@ function outputOf (messages: PtyHostEvent[][], id: number): string {
   return messages.flat().filter(event => event.type === 'output' && event.id === id).map(event => (event.type === 'output' ? event.data : '')).join('')
 }
 
+/**
+ * Tells whether a process still exists.
+ * @param pid - The process.
+ * @returns Whether it exists.
+ */
+function running (pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
 describe('PtyHost', () => {
   it('tells the process, then the whole output, then the exit of a command, in that order', async () => {
     const recorded = recordedHost()
@@ -147,6 +161,42 @@ describe('PtyHost', () => {
     } finally {
       holder.kill()
     }
+  })
+
+  it('reports a port in use written without a final line break by a command that stops right after', async () => {
+    const holder = spawnProcess(process.execPath, ['-e', 'const s = require("net").createServer().listen(0, "127.0.0.1", () => console.log(s.address().port))'])
+    try {
+      const port = await new Promise<number>(resolve => {
+        holder.stdout.once('data', (data: Buffer) => resolve(Number(data.toString().trim())))
+      })
+      const recorded = recordedHost()
+      recorded.host.handle(request(1, `printf "Error: listen EADDRINUSE: address already in use 127.0.0.1:${port}"; exit 1`))
+      await recorded.waitFor(event => event.type === 'exit')
+
+      const types = recorded.messages.flat().map(event => event.type)
+      expect(types.indexOf('portConflict')).toBeGreaterThan(-1)
+      expect(types.indexOf('portConflict')).toBeLessThan(types.indexOf('exit'))
+    } finally {
+      holder.kill()
+    }
+  })
+
+  it('keeps the output queued for a lagging server within the history when answers release it', async () => {
+    const recorded = recordedHost(true)
+    const history = 64 * 1024
+    const block = (letter: string): string => `head -c 70000 /dev/zero | tr "\\000" ${letter}`
+    recorded.host.handle(request(1, `${block('a')}; echo ask-one; ${block('b')}; echo ask-two; ${block('c')}; sleep 1`, {
+      history,
+      answers: [{ source: 'ask-one', flags: '' }, { source: 'ask-two', flags: '' }]
+    }))
+    await new Promise(resolve => {
+      setTimeout(resolve, 700)
+    })
+    recorded.release()
+    await recorded.waitFor(event => event.type === 'exit')
+
+    expect(recorded.messages.flat().filter(event => event.type === 'answer')).toHaveLength(2)
+    expect(outputOf(recorded.messages, 1).length).toBeLessThanOrEqual(history)
   })
 
   it('keeps the latest output up to the history while the server reads slower than the output comes', async () => {
@@ -252,6 +302,21 @@ describe('PtyHost', () => {
 
     const sizes = recorded.messages.flat().flatMap(event => (event.type === 'output' ? [`${event.data}@${event.cols}x${event.rows}`] : []))
     expect(sizes).toEqual(['before@80x24', 'after@120x40'])
+  })
+
+  it('kills on shutdown a descendant of a command that ignores the request to stop', async () => {
+    const recorded = recordedHost()
+    recorded.host.handle(request(1, '(trap "" TERM HUP; exec sleep 30) & echo child=$!; wait'))
+    await recorded.waitFor(event => event.type === 'output' && /child=\d+/.test(event.data))
+    const child = Number(/child=(\d+)/.exec(outputOf(recorded.messages, 1))?.[1])
+    try {
+      await recorded.host.shutdown()
+      await vi.waitFor(() => expect(running(child)).toBe(false))
+    } finally {
+      if (running(child)) {
+        process.kill(child, 'SIGKILL')
+      }
+    }
   })
 
   it('stops every command it runs on shutdown', async () => {

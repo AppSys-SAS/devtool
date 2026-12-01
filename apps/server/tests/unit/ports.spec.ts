@@ -47,4 +47,10 @@ describe('PortConflictWatcher', () => {
     expect((await watcher.feed('\u001b[31mError: address already in use\u001b[0m\n'))?.port).toBe(port)
     expect(await watcher.feed(`Error: listen EADDRINUSE :${port}\n`)).toBeNull()
   })
+
+  it('finds a port in use reported with colors between its words', async () => {
+    const port = await listen()
+    const watcher = new PortConflictWatcher([port])
+    expect((await watcher.feed('Error: address already \u001b[31min\u001b[0m use\n'))?.port).toBe(port)
+  })
 })
