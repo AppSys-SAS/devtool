@@ -80,7 +80,7 @@ const outputListener = (event: Event): void => {
 }
 
 const clearListener = (): void => {
-  terminal?.clear()
+  terminal?.write('\u001b[H\u001b[2J\u001b[3J')
 }
 
 function writeLine (line: CommandStreamLine): void {
