@@ -93,15 +93,18 @@ const clearListener = (): void => {
   if (!terminal) {
     return
   }
-  const pending = heldWhileClearing !== null
-  heldWhileClearing = []
-  if (pending) {
+  if (heldWhileClearing) {
+    heldWhileClearing.length = 0
     return
   }
+  const held: CommandStreamLine[] = []
+  heldWhileClearing = held
   terminal.write('', () => {
-    const held = heldWhileClearing
+    if (heldWhileClearing !== held) {
+      return
+    }
     heldWhileClearing = null
-    if (!terminal || held === null) {
+    if (!terminal) {
       return
     }
     terminal.write(terminal.buffer.active.type === 'alternate' ? CLEAR_BOTH_SCREENS : CLEAR_NORMAL_SCREEN)

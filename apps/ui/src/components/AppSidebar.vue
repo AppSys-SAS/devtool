@@ -478,7 +478,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
           >
             <FolderTree class="size-3.5" />
             <span class="min-w-0 flex-1 truncate">{{ project.name }}</span>
-            <div class="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+            <div class="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
               <Button
                 v-if="project.startable"
                 size="icon"
@@ -505,6 +505,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                 variant="ghost"
                 class="size-5"
                 title="Close the stopped terminals of the section"
+                :aria-label="`Close the stopped terminals of ${project.name}`"
                 @click.prevent.stop="closeSection(project.slug)"
               >
                 <Trash2 class="size-3" />
@@ -587,13 +588,14 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                     class="size-3.5 shrink-0 text-muted-foreground"
                   />
                   <span class="min-w-0 flex-1 truncate">{{ directory.name }}</span>
-                  <div class="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                  <div class="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                     <Button
                       v-if="directory.stream && directory.stream.status !== 'RUNNING'"
                       size="icon"
                       variant="ghost"
                       class="size-6"
                       title="Close"
+                      :aria-label="`Close the terminal of ${directory.name}`"
                       @click.prevent.stop="streamUpdate(directory.stream.slug, 'close')"
                     >
                       <Trash2 class="size-3.5" />
