@@ -13,7 +13,8 @@ const PORT_IN_USE_WITH_PORT = [
   /\balready running (?:at|on) \S*?:(\d{2,5})\b/i
 ]
 const PORT_IN_USE = /EADDRINUSE|address already in use|port is already allocated/i
-const PORT_IN_USE_HINT = /EADDRINUSE|in use|already allocated|already running/gi
+const HINT_GAP = String.raw`(?:\s|\u001b\[[0-9;]*m)+`
+const PORT_IN_USE_HINT = new RegExp(`EADDRINUSE|in${HINT_GAP}use|already${HINT_GAP}(?:allocated|running)`, 'gi')
 const HINT_CONTEXT = 2048
 const LOOKUP_TIMEOUT_MS = 5_000
 const KILL_TIMEOUT_MS = 5_000

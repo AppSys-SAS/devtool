@@ -258,11 +258,16 @@ function waitForOutput (stream: McpTerminal, options: { pattern?: string, exit?:
   const exit = options.exit ?? !regex
   return new Promise(resolve => {
     let pending: ReturnType<typeof setTimeout> | null = null
+    let done = false
     /**
-     * Ends the wait, its listeners and timers removed, with the output read since the cursor.
+     * Ends the wait once, its listeners and timers removed, with the output read since the cursor.
      * @param status Why the wait ends.
      */
     const finish = (status: 'matched' | 'exited' | 'closed' | 'timeout'): void => {
+      if (done) {
+        return
+      }
+      done = true
       clearTimeout(timer)
       if (pending) {
         clearTimeout(pending)
@@ -297,7 +302,10 @@ function waitForOutput (stream: McpTerminal, options: { pattern?: string, exit?:
      * Ends the wait once the terminal is closed.
      */
     const closed = (): void => finish('closed')
-    const timer = setTimeout(() => finish('timeout'), (options.timeout ?? 60) * 1000)
+    const timer = setTimeout(() => {
+      check()
+      finish('timeout')
+    }, (options.timeout ?? 60) * 1000)
     stream.events.on('output', outputAdded)
     stream.events.on('update', check)
     stream.events.on('close', closed)

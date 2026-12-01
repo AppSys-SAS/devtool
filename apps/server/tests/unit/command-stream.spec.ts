@@ -16,7 +16,8 @@ interface WrittenStream {
 function writtenStream (history: number): WrittenStream {
   const server = {
     config: { adt: { cacheDir: '/tmp', terminals: { history, scrollback: 0 } } },
-    http: { openConnections: () => [], sendToWsConnections: async () => undefined }
+    http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+    removeCommandStream: () => undefined
   }
   const stream = new (DevtoolCommandStream as unknown as new (owner: unknown) => DevtoolCommandStream)(server)
   const output = stream as unknown as { addOutput: (type: 'stdout', content: string) => void }
@@ -45,6 +46,32 @@ describe('DevtoolCommandStream screen', () => {
     }
     expect(stream.output.reduce((sum, line) => sum + line.content.length + 64, 0)).toBeLessThanOrEqual(1000)
     expect(stream.outputStart + stream.output.length).toBe(10)
+  })
+
+  it('refuses to close a terminal while its command is being started, and closes it once started', async () => {
+    const { stream } = writtenStream(1000)
+    let checked = (_done: boolean): void => undefined
+    const internals = stream as unknown as { automation: unknown, alreadyDone: () => Promise<boolean> }
+    internals.automation = { unless: ['true'], answers: [] }
+    internals.alreadyDone = async () => new Promise(resolve => {
+      checked = resolve
+    })
+
+    const starting = stream.update({ action: 'start' })
+    await expect(stream.update({ action: 'close' })).rejects.toThrow('Process starting')
+    checked(true)
+    await starting
+    await expect(stream.update({ action: 'close' })).resolves.toBeUndefined()
+  })
+
+  it('signals only the process it stops when its descendants cannot be signaled, never the one running since', async () => {
+    const { stream } = writtenStream(1000)
+    const signaled: string[] = []
+    const stopped = { kill: () => signaled.push('stopped') }
+    const internals = stream as unknown as { proc: unknown, killTree: (proc: unknown, pid: number, signal: string) => Promise<void> }
+    internals.proc = { kill: () => signaled.push('running') }
+    await internals.killTree(stopped, 999_999, 'SIGUNKNOWN')
+    expect(signaled).toEqual(['stopped'])
   })
 })
 
