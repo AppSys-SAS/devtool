@@ -114,6 +114,32 @@ adt:
   notifications: false
 ```
 
+### Terminal history
+
+`adt.terminals` sets how much output each terminal keeps:
+
+```yaml [config.yml]
+adt:
+  terminals:
+    history: 16
+    scrollback: 20000
+```
+
+- `history` is the output the server keeps for each terminal, in megabytes of text (about a million characters
+  each), from 1 to 32. Agents read all of it; opening a terminal, or reloading the page, shows it again in the interface, within its `scrollback`.
+  Beyond it, the oldest output is dropped.
+- `scrollback` is the number of lines a terminal of the interface keeps above its screen.
+
+A terminal opened in the interface stays open until its command is closed, so that coming back to it shows it at
+once, where it was scrolled. It receives the output at the pace the browser shows it: a command writing faster
+never waits for the interface, and a page that falls behind so far that the output it missed is dropped beyond
+`history` gets the latest output instead. Terminals never opened in the page only mark their unread output.
+
+`Cmd+F` (macOS) or `Ctrl+F` searches the terminal shown, from 3 characters, starting from its latest output:
+`Enter` goes to the previous match, `Shift+Enter` to the next one, and `Esc` closes the search. Every match is
+highlighted, in the terminal and on its scrollbar, and the search can match case, whole words or a regular
+expression.
+
 ### What your commands receive
 
 Besides their own `env`, commands get:
@@ -174,6 +200,8 @@ drag the items, then save.
 | `ports.public` | port | `ports.loadBalancer` | Port browsers reach the load balancer on; the interface opens services on it. |
 | `shell` | path | `$SHELL` | Default shell of the commands. |
 | `notifications` | boolean | `true` | Notify when a command ends. |
+| `terminals.history` | whole number of megabytes, from 1 to 32 | `8` | Output kept for each terminal, read by agents and shown again on opening it within `scrollback`. |
+| `terminals.scrollback` | whole number of lines | `10000` | Lines a terminal of the interface keeps above its screen. |
 | `sidebar` | map | | See below. |
 | `mcp` | map | | See [Agent permissions (MCP)](/configuration/mcp). |
 | `agents`, `agentPrompts` | map | | See [Coding agents](/agents/coding-agents). |
@@ -197,6 +225,9 @@ drag the items, then save.
 - `adt.icon: must be a .svg, .png, .jpg, .jpeg, .icns file`, or `<path> does not exist`
 - `adt.access: must be local or network, local is used`
 - `adt.shell: is not a string`
+- `adt.terminals: must be a map`
+- `adt.terminals.history: must be a whole number of megabytes from 1 to 32, 8 is used`
+- `adt.terminals.scrollback: must be a whole number of lines, 10000 is used`
 - `adt.sidebar.<key>: is not a boolean`
 - `adt.sidebar.sort: must be config, name, manual`
 - `adt.sidebar.order: must be a list`, or `<slug> names nothing here`
