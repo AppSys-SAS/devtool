@@ -130,13 +130,23 @@ test.describe('terminal', () => {
       await row.getByRole('button', { name: 'Start' }).click()
       await expect.poll(() => streams.slugs.length).toBeGreaterThan(0)
     }
-    await page.goto(`/p/demo/d/app/s/${streams.slugs.at(-1)}`)
+    const slug = streams.slugs.at(-1)
+    await page.goto(`/p/demo/d/app/s/${slug}`)
     await expect(page.locator('.xterm-rows')).toContainText('watch-e2e')
 
     await page.getByRole('button', { name: 'Clear', exact: true }).click()
     await expect(page.locator('.xterm-rows')).not.toContainText('watch-e2e')
+    const restored: string[] = []
+    page.on('websocket', socket => socket.on('framereceived', frame => {
+      const payload = JSON.parse(String(frame.payload)) as { type: string, data: { slug?: string, initial?: boolean, output?: { content: string }[] } | null }
+      const data = payload.data
+      if (payload.type === 'streamOutput' && data !== null && data.slug === slug && data.initial === true) {
+        restored.push((data.output ?? []).map(line => line.content).join(''))
+      }
+    }))
     await page.reload()
-    await expect(page.locator('.xterm-rows')).toBeVisible()
+    await expect.poll(() => restored.length).toBeGreaterThan(0)
+    expect(restored[0]).not.toContain('watch-e2e')
     await expect(page.locator('.xterm-rows')).not.toContainText('watch-e2e')
   })
 })
