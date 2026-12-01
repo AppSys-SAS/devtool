@@ -228,6 +228,18 @@ export function stopSection (projectSlug: string): void {
 }
 
 /**
+ * Closes every terminal of a section that does not run.
+ * @param projectSlug The slug of the section.
+ */
+export function closeSection (projectSlug: string): void {
+  for (const stream of configStore.commandStreams.value) {
+    if (stream.projectSlug === projectSlug && stream.status !== 'RUNNING') {
+      wsStore.updateCommandStream(stream.slug, 'close')
+    }
+  }
+}
+
+/**
  * Starts the default command of a directory, again with the same values when it already ran; the
  * values of its inputs are those given, else its default ones when they are enough, else asked in a dialog.
  * @param projectSlug The slug of the project.

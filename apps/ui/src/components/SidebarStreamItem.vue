@@ -12,6 +12,8 @@ const props = defineProps<{
   route: RouteLocationRaw
   label: string
   icon?: string
+  /** Shows the row a little lower, for a row held by a project. */
+  nested?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -27,11 +29,14 @@ const isRunning = computed(() => props.stream.status === 'RUNNING')
 <template>
   <RouterLink
     :to="route"
-    class="group relative flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-accent/60"
+    class="group relative flex items-center gap-2 rounded-md border px-2 text-sm transition-colors hover:bg-accent/60"
     :class="{
+      'py-1': nested,
+      'py-1.5': !nested,
       'bg-accent/60': isRunning,
-      'border border-destructive/40': stream.status === 'ERROR',
-      'border border-valid/40': stream.status === 'STOPPED'
+      'border-destructive/40': stream.status === 'ERROR',
+      'border-valid/40': stream.status === 'STOPPED',
+      'border-transparent': stream.status !== 'ERROR' && stream.status !== 'STOPPED'
     }"
   >
     <span
