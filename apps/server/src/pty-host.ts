@@ -1,5 +1,6 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import type { IPty, IPtyForkOptions } from '@lydell/node-pty'
-import treeKill from 'tree-kill'
 import { AnswerMatcher, CommandSecrets, type OutputScrubber } from './command-automation.js'
 import { PortConflictWatcher } from './ports.js'
 import type { PtyHostEvent, PtyHostMessage, PtyHostRequest, PtySpawnRequest } from './pty-host-protocol.js'
@@ -11,7 +12,10 @@ const MESSAGE_CHARACTERS = 1024 * 1024
 const SCRUB_IDLE_MS = 50
 const ANSWER_WINDOW = 4096
 const SHUTDOWN_TIMEOUT_MS = 2_000
+const LISTING_TIMEOUT_MS = 1_000
 const LOOKUP_LIMIT_MS = 10_000
+
+const execFileAsync = promisify(execFile)
 
 /** Starts a process in a pseudo terminal. */
 export type PtySpawner = (file: string, args: string[], options: IPtyForkOptions) => IPty
@@ -28,7 +32,10 @@ interface OutputSegment {
 
 /** A command running in a terminal of the host, and what follows its output. */
 interface HostedTerminal {
+  id: number
   pty: IPty
+  /** Whether its process exited, the terminal kept until its last port lookups end. */
+  ended: boolean
   cols: number
   rows: number
   /** Output read from the terminal and not looked at yet. */
@@ -45,7 +52,9 @@ interface HostedTerminal {
   /** Output looked at and not handed to the server yet. */
   pending: OutputSegment[]
   pendingLength: number
-  /** The characters of output held at most while the server reads it slower than it comes. */
+  /** The characters of output queued for the server and not sent yet. */
+  queued: number
+  /** The characters of output held at most, kept and queued, while the server reads it slower than it comes. */
   history: number
 }
 
@@ -109,18 +118,21 @@ export class PtyHost {
   }
 
   /**
-   * Stops every terminal and its descendants, killing those still running after a while.
-   * @returns A promise resolved once every terminal ended or was killed.
+   * Stops every terminal and its descendants, found before any of them stops, killing those still running after a
+   * while.
+   * @returns A promise resolved once every process ended or was killed.
    */
   async shutdown (): Promise<void> {
+    const running = [...this._terminals.values()].filter(terminal => !terminal.ended)
+    const pids = await processTrees(running.map(terminal => terminal.pty.pid), Date.now() + LISTING_TIMEOUT_MS)
     const deadline = Date.now() + SHUTDOWN_TIMEOUT_MS
-    await killTrees([...this._terminals.values()].map(terminal => terminal.pty.pid), 'SIGTERM', deadline)
-    while (this._terminals.size && Date.now() < deadline) {
+    signalAll(pids, 'SIGTERM')
+    while (pids.some(isAlive) && Date.now() < deadline) {
       await new Promise(resolve => {
         setTimeout(resolve, 50)
       })
     }
-    await killTrees([...this._terminals.values()].map(terminal => terminal.pty.pid), 'SIGKILL', Date.now() + SHUTDOWN_TIMEOUT_MS)
+    signalAll(pids.filter(isAlive), 'SIGKILL')
   }
 
   /**
@@ -169,7 +181,9 @@ export class PtyHost {
     const secrets = new CommandSecrets({ account: null, folder: request.cwd, runShell: unavailable, readAuth: unavailable })
     secrets.remember(request.secrets)
     const terminal: HostedTerminal = {
+      id: request.id,
       pty,
+      ended: false,
       cols: request.cols,
       rows: request.rows,
       raw: '',
@@ -181,6 +195,7 @@ export class PtyHost {
       idle: null,
       pending: [],
       pendingLength: 0,
+      queued: 0,
       history: request.history
     }
     this._terminals.set(request.id, terminal)
@@ -192,7 +207,9 @@ export class PtyHost {
       this._timer ??= setTimeout(() => this.flush(), FLUSH_MS)
     })
     pty.onExit(({ exitCode }) => {
+      terminal.ended = true
       this.look(request.id, terminal)
+      this.watchPorts(request.id, terminal, '\n')
       this.showKept(terminal)
       void Promise.allSettled(terminal.lookups).then(() => {
         this.enqueue({ type: 'exit', id: request.id, exitCode })
@@ -276,6 +293,17 @@ export class PtyHost {
         this.enqueue({ type: 'answer', id, index: Number(answer) })
       }
     }
+    this.watchPorts(id, terminal, data)
+  }
+
+  /**
+   * Watches output of a terminal for a port reported in use, telling the server who holds it, the lookup given up
+   * after a while.
+   * @param id The terminal.
+   * @param terminal The terminal.
+   * @param data The output.
+   */
+  private watchPorts (id: number, terminal: HostedTerminal, data: string): void {
     let timer: ReturnType<typeof setTimeout> | undefined
     const lookup = Promise.race([
       terminal.ports.feed(data).then(conflict => {
@@ -304,8 +332,8 @@ export class PtyHost {
   }
 
   /**
-   * Keeps output for the server with the size of the terminal, in pieces of bounded size, the oldest output dropped
-   * beyond the history.
+   * Keeps output for the server with the size of the terminal, in pieces of bounded size, the oldest output not sent
+   * yet dropped beyond the history, queued output first.
    * @param terminal The terminal.
    * @param data The output, its values hidden.
    */
@@ -324,15 +352,39 @@ export class PtyHost {
       }
     }
     terminal.pendingLength += data.length
-    while (terminal.pendingLength > terminal.history && terminal.pending.length) {
+    this.dropQueued(terminal, terminal.pendingLength + terminal.queued - terminal.history)
+    while (terminal.pendingLength + terminal.queued > terminal.history && terminal.pending.length) {
       const first = terminal.pending[0]
-      const excess = terminal.pendingLength - terminal.history
+      const excess = terminal.pendingLength + terminal.queued - terminal.history
       if (first.data.length <= excess) {
         terminal.pending.shift()
         terminal.pendingLength -= first.data.length
       } else {
         first.data = first.data.slice(excess)
         terminal.pendingLength -= excess
+      }
+    }
+  }
+
+  /**
+   * Drops the oldest output of a terminal queued for the server and not sent yet, the events around it kept in order.
+   * @param terminal The terminal.
+   * @param excess The characters to drop at most.
+   */
+  private dropQueued (terminal: HostedTerminal, excess: number): void {
+    let index = 0
+    while (excess > 0 && terminal.queued > 0 && index < this._queue.length) {
+      const event = this._queue[index]
+      if (event.type !== 'output' || event.id !== terminal.id) {
+        index += 1
+      } else if (event.data.length <= excess) {
+        this._queue.splice(index, 1)
+        terminal.queued -= event.data.length
+        excess -= event.data.length
+      } else {
+        event.data = event.data.slice(excess)
+        terminal.queued -= excess
+        excess = 0
       }
     }
   }
@@ -349,6 +401,7 @@ export class PtyHost {
     for (const segment of terminal.pending) {
       this._queue.push({ type: 'output', id, ...segment })
     }
+    terminal.queued += terminal.pendingLength
     terminal.pending = []
     terminal.pendingLength = 0
   }
@@ -390,6 +443,14 @@ export class PtyHost {
       return
     }
     const events = this._queue.splice(0, count)
+    for (const event of events) {
+      if (event.type === 'output') {
+        const terminal = this._terminals.get(event.id)
+        if (terminal) {
+          terminal.queued -= event.data.length
+        }
+      }
+    }
     this._sending = true
     this._send({ events }, () => {
       this._sending = false
@@ -399,22 +460,63 @@ export class PtyHost {
 }
 
 /**
- * Sends a signal to processes and their descendants, ignoring a process already gone, waiting for the listing of
- * their descendants until a deadline at most.
+ * Lists processes and all their descendants, the processes alone when the system cannot list them before a deadline.
  * @param pids The processes.
- * @param signal The signal.
- * @param deadline When to stop waiting, in milliseconds since the epoch.
- * @returns A promise resolved once the signals are sent, could not be, or the deadline passed.
+ * @param deadline When to stop waiting for the listing, in milliseconds since the epoch.
+ * @returns The processes and their descendants.
  */
-async function killTrees (pids: number[], signal: string, deadline: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  await Promise.race([
-    Promise.all(pids.map(async pid => new Promise<void>(resolve => {
-      treeKill(pid, signal, () => resolve())
-    }))),
-    new Promise<void>(resolve => {
-      timer = setTimeout(resolve, Math.max(0, deadline - Date.now()))
-    })
-  ])
-  clearTimeout(timer)
+async function processTrees (pids: number[], deadline: number): Promise<number[]> {
+  if (!pids.length) {
+    return []
+  }
+  let listing: string
+  try {
+    const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=,ppid='], { timeout: Math.max(1, deadline - Date.now()), killSignal: 'SIGKILL' })
+    listing = stdout
+  } catch {
+    return pids
+  }
+  const children = new Map<number, number[]>()
+  for (const row of listing.split('\n')) {
+    const [pid, parent] = row.trim().split(/\s+/).map(Number)
+    if (pid > 0 && parent > 0) {
+      children.set(parent, [...(children.get(parent) ?? []), pid])
+    }
+  }
+  const found = new Set(pids)
+  for (const pid of found) {
+    for (const child of children.get(pid) ?? []) {
+      found.add(child)
+    }
+  }
+  return [...found]
+}
+
+/**
+ * Sends a signal to processes, ignoring those already gone or not allowed.
+ * @param pids The processes.
+ * @param name The signal.
+ */
+function signalAll (pids: number[], name: NodeJS.Signals): void {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, name)
+    } catch {
+      continue
+    }
+  }
+}
+
+/**
+ * Tells whether a process still exists.
+ * @param pid The process.
+ * @returns Whether it exists.
+ */
+function isAlive (pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
 }

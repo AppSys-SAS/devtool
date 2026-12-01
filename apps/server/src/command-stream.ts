@@ -226,6 +226,9 @@ export class DevtoolCommandStream {
 
   private proc: HostedPty | null
 
+  /** The starts in progress, during which the stream cannot be closed. */
+  private _starting = 0
+
   private exited: Promise<void> | null
 
   private readonly defaultEnv: Record<string, string>
@@ -303,12 +306,17 @@ export class DevtoolCommandStream {
       return instance
     }
 
-    register(instance)
-    await instance.sendUpdate()
-    if (data.options?.redirect) {
-      await instance.sendToWsConnections('streamRedirect', { streamSlug: instance.slug })
+    instance._starting += 1
+    try {
+      register(instance)
+      await instance.sendUpdate()
+      if (data.options?.redirect) {
+        await instance.sendToWsConnections('streamRedirect', { streamSlug: instance.slug })
+      }
+      await instance.start({ withUpdate: false })
+    } finally {
+      instance._starting -= 1
     }
-    await instance.start({ withUpdate: false })
 
     return instance
   }
@@ -689,6 +697,19 @@ export class DevtoolCommandStream {
   }
 
   /**
+   * Starts the process, the stream refusing to close until the start is over.
+   * @param options What to start.
+   */
+  private async start (options: Parameters<DevtoolCommandStream['launch']>[0] = {}): Promise<void> {
+    this._starting += 1
+    try {
+      await this.launch(options)
+    } finally {
+      this._starting -= 1
+    }
+  }
+
+  /**
    * Starts the process in a terminal and follows its output and exit, the values read hidden from its output
    * even when split across chunks. The value blocks of the configuration are read in its own arguments only,
    * never in the values typed for its inputs.
@@ -697,7 +718,7 @@ export class DevtoolCommandStream {
    * @param options.args The arguments of the command, ignored for a command of the configuration.
    * @param options.notifications Whether the interfaces notify the end of the process.
    */
-  private async start ({
+  private async launch ({
     withUpdate = true,
     args = this.args,
     notifications = this.notifications
@@ -1073,7 +1094,7 @@ export class DevtoolCommandStream {
     this.addOutput('info', `Killing the process (${signal})...`)
     this.stoppedDate = Date.now()
     const exited = this.exited
-    await this.killTree(pid, signal)
+    await this.killTree(proc, pid, signal)
 
     let timer: ReturnType<typeof setTimeout> | undefined
     const timedOut = await Promise.race([
@@ -1084,19 +1105,20 @@ export class DevtoolCommandStream {
     ])
     clearTimeout(timer)
 
-    if (timedOut && this.proc) {
+    if (timedOut && this.proc === proc) {
       this.addOutput('info', `Still running after ${STOP_TIMEOUT_MS / 1000}s, killing the process (SIGKILL)...`)
-      await this.killTree(pid, 'SIGKILL')
+      await this.killTree(proc, pid, 'SIGKILL')
       await exited
     }
   }
 
   /**
    * Sends a signal to a process and its descendants, falling back to the process alone.
+   * @param proc The terminal running the process.
    * @param pid The process.
    * @param signal The signal.
    */
-  private async killTree (pid: number, signal: string): Promise<void> {
+  private async killTree (proc: HostedPty, pid: number, signal: string): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       treeKill(pid, signal, error => {
         if (error) {
@@ -1107,27 +1129,36 @@ export class DevtoolCommandStream {
       })
     }).catch((error: unknown) => {
       this.addOutput('stderr', error instanceof Error ? error.message : 'Unable to kill process')
-      this.proc?.kill(signal)
+      proc.kill(signal)
     })
   }
 
   /**
-   * Stops the process, waits for it to exit, then starts it again with the same arguments.
+   * Stops the process, waits for it to exit, then starts it again with the same arguments, the stream refusing to
+   * close meanwhile.
    */
   private async restart (): Promise<void> {
     const args = this.runningArgs ?? this.args
-    await this.stop()
-    this.addOutput('info', 'Restarting process...')
-    await this.start({ args })
+    this._starting += 1
+    try {
+      await this.stop()
+      this.addOutput('info', 'Restarting process...')
+      await this.start({ args })
+    } finally {
+      this._starting -= 1
+    }
   }
 
   /**
    * Removes the stopped stream from the server and the interfaces, and tells its listeners.
-   * @throws When the process still runs.
+   * @throws When the process still runs or is being started.
    */
   private async close (): Promise<void> {
     if (this.proc) {
       throw new Error('Process not stopped')
+    }
+    if (this._starting) {
+      throw new Error('Process starting')
     }
     this.server.removeCommandStream(this.slug)
     await this.sendToWsConnections('streamRemove', { slug: this.slug })
