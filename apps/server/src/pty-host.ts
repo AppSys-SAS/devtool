@@ -120,8 +120,8 @@ export class PtyHost {
 
   /**
    * Stops every terminal: its process group, and its descendants that left that group, found before any of them
-   * stops, each told once; then kills those still running after a while, a descendant only when it is still the
-   * process found before, or still exists when the processes cannot be listed again.
+   * stops, each told once; then kills those still running after a while, a descendant only when a new listing shows
+   * it is still the process found before.
    * @returns A promise resolved once every process ended or was killed.
    */
   async shutdown (): Promise<void> {
@@ -143,7 +143,7 @@ export class PtyHost {
       return
     }
     const listed = strays.length ? await listProcesses(Date.now() + LISTING_TIMEOUT_MS) : []
-    const survivors = strays.filter(entry => (listed.length ? listed.some(current => sameProcess(entry, current)) : isAlive(entry.pid)))
+    const survivors = strays.filter(entry => listed.some(current => sameProcess(entry, current)))
     signalAll([...groups.filter(isAlive), ...survivors.map(entry => entry.pid)], 'SIGKILL')
   }
 
