@@ -42,6 +42,9 @@ const SCREEN_DELAY_MS = 300
 const MAX_WAIT_SECONDS = 300
 const DEFAULT_LINES = 200
 const WAIT_WINDOW = 4 * 1024
+const KEPT_CHECK_MS = 1000
+const KEPT_CHECK_SHARE = 10
+const CUT_ROW = '\u0000'
 
 const waitSchema = z
   .object({
@@ -253,8 +256,10 @@ async function authorizeTerminal (host: McpHost, call: McpCall, stream: McpTermi
 }
 
 /**
- * Waits for a pattern in the output of a terminal after a cursor, or for the end of its process, each piece of output
- * looked at as it comes, with the end of the output before it, so that none is missed once dropped from the terminal.
+ * Waits for a pattern in the output of a terminal after a cursor, or for the end of its process. Each piece of output
+ * is looked at once the turn of the event loop that brought it ends, with the end of the output before it, so that a
+ * match is found even once dropped from the terminal; the whole output the terminal keeps since the cursor is also
+ * looked at, at most every second and before the wait ends, for a match spanning more output.
  * @param stream The terminal.
  * @param options What to wait for.
  * @param options.pattern A regular expression awaited in the output.
@@ -271,8 +276,10 @@ function waitForOutput (stream: McpTerminal, options: { pattern?: string, exit?:
     let done = false
     let arrived: StreamOutputLine[] = []
     let pending: ReturnType<typeof setImmediate> | null = null
+    let kept: ReturnType<typeof setTimeout> | null = null
+    let keptNext = 0
     /**
-     * Ends the wait once, its listeners and timer removed, with the output read since the cursor.
+     * Ends the wait once, its listeners and timers removed, with the output read since the cursor.
      * @param status Why the wait ends.
      */
     const finish = (status: 'matched' | 'exited' | 'closed' | 'timeout'): void => {
@@ -281,9 +288,8 @@ function waitForOutput (stream: McpTerminal, options: { pattern?: string, exit?:
       }
       done = true
       clearTimeout(timer)
-      if (pending) {
-        clearImmediate(pending)
-      }
+      clearTimeout(kept ?? undefined)
+      clearImmediate(pending ?? undefined)
       stream.events.off('output', added)
       stream.events.off('update', ended)
       stream.events.off('close', closed)
@@ -291,66 +297,102 @@ function waitForOutput (stream: McpTerminal, options: { pattern?: string, exit?:
       resolve({ status, exitCode: stream.exitCode, running: stream.running, cursor, output: text })
     }
     /**
-     * Ends the wait once output of the command matches, read after the end of the output looked at before it.
-     * @param lines The output.
+     * Keeps the end of output to read the next piece after, a line whose start is left out marked so that it never
+     * matches from its start.
+     * @param text The output.
      */
-    const look = (lines: StreamOutputLine[]): void => {
-      if (!regex) {
+    const remember = (text: string): void => {
+      const cut = text.length - WAIT_WINDOW
+      if (cut <= 0) {
+        seen = text
         return
       }
-      const text = `${seen}${lines.filter(line => line.type !== 'info').map(line => line.content).join('')}`
+      const row = text.indexOf('\n', cut - 1)
+      seen = row === -1 ? `${CUT_ROW}${text.slice(cut)}` : text.slice(row + 1)
+    }
+    /**
+     * Ends the wait once a piece of output matches, read after the end of the output looked at before it.
+     * @param line The piece.
+     */
+    const look = (line: StreamOutputLine): void => {
+      if (!regex || done || line.type === 'info') {
+        return
+      }
+      const text = `${seen}${line.content}`
       if (regex.test(plainRows(stripVTControlCharacters(text)).join('\n'))) {
         finish('matched')
         return
       }
-      const cut = Math.max(0, text.length - WAIT_WINDOW)
-      const row = cut ? text.indexOf('\n', cut) : -1
-      seen = text.slice(row === -1 ? cut : row + 1)
+      remember(text)
     }
     /**
-     * Looks at the output kept since it was last looked at.
+     * Ends the wait once the whole output the terminal keeps since the cursor matches, the next look waiting a
+     * multiple of the time this one took.
+     */
+    const lookKept = (): void => {
+      kept = null
+      const began = Date.now()
+      if (regex && !done && regex.test(terminalLog(stream, since, Number.MAX_SAFE_INTEGER, undefined, false).text)) {
+        finish('matched')
+      }
+      keptNext = Date.now() + Math.max(KEPT_CHECK_MS, (Date.now() - began) * KEPT_CHECK_SHARE)
+    }
+    /**
+     * Looks at the pieces of output kept since they were last looked at, then at the whole output within a second.
      */
     const flush = (): void => {
-      if (pending) {
-        clearImmediate(pending)
-        pending = null
-      }
+      clearImmediate(pending ?? undefined)
+      pending = null
       const lines = arrived
       arrived = []
-      look(lines)
+      lines.forEach(look)
+      if (regex && !done) {
+        kept ??= setTimeout(lookKept, Math.max(0, keptNext - Date.now()))
+      }
     }
     /**
-     * Ends the wait once the process ended, when that ends the wait, after the output written before.
+     * Ends the wait for a reason other than a match, once the output written before was looked at.
+     * @param status Why the wait ends.
+     */
+    const settle = (status: 'exited' | 'closed' | 'timeout'): void => {
+      flush()
+      lookKept()
+      finish(status)
+    }
+    /**
+     * Ends the wait once the process ended, when that ends the wait.
      */
     const ended = (): void => {
       if (exit && !stream.running) {
-        flush()
-        finish('exited')
+        settle('exited')
       }
     }
     /**
-     * Keeps a piece of output as it comes, looked at with the pieces that come in the same turn of the event loop.
+     * Keeps a piece of output written after the cursor, looked at once the current turn of the event loop ends.
      * @param line The piece.
      */
     const added = (line: StreamOutputLine): void => {
+      if (stream.outputStart + stream.output.length - 1 < since) {
+        return
+      }
       arrived.push(line)
       pending ??= setImmediate(flush)
     }
     /**
-     * Ends the wait once the terminal is closed, after the output written before.
+     * Ends the wait once the terminal is closed.
      */
-    const closed = (): void => {
-      flush()
-      finish('closed')
-    }
-    const timer = setTimeout(() => {
-      flush()
-      finish('timeout')
-    }, (options.timeout ?? 60) * 1000)
+    const closed = (): void => settle('closed')
+    const timer = setTimeout(() => settle('timeout'), (options.timeout ?? 60) * 1000)
     stream.events.on('output', added)
     stream.events.on('update', ended)
     stream.events.on('close', closed)
-    look(stream.output.slice(Math.max(since - stream.outputStart, 0)))
+    const retained = stream.output.slice(Math.max(since - stream.outputStart, 0)).filter(line => line.type !== 'info')
+    let tail = ''
+    for (let index = retained.length - 1; index >= 0 && tail.length < WAIT_WINDOW; index -= 1) {
+      tail = `${retained[index].content}${tail}`
+    }
+    remember(tail)
+    lookKept()
     ended()
   })
 }
