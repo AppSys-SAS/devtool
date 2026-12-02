@@ -151,11 +151,15 @@ adt:
       env: { DEMO_USER: "{{ auth://email }}" }
       answers: [ { match: Continue, value: "yes" } ]
       opAccount: example.dev
-  agentPrompts:
-    pullRequests: { review: "Review %{ADT:PR_URL} (%{ADT:PR_BRANCH} into %{ADT:PR_BASE}) without checking it out." }
+  # The actions of agents an integration offers with agentActions: true.
+  agentActions:
+    pullRequests:
+      review: { prompt: "Review %{ADT:PR_URL} (%{ADT:PR_BRANCH} into %{ADT:PR_BASE}) without checking it out." }
+      fix: true
+      explain: { name: Explain, icon: "lucide:book-open", prompt: "Explain what %{ADT:PR_URL} changes and why, without changing any file." }
     issues:
-      analyze: "Analyze %{ADT:ISSUE_URL} and list the files involved, changing none."
-      fix: "Fix %{ADT:ISSUE_URL} on a branch named issue-%{ADT:ISSUE_NUMBER}, then run the tests."
+      analyze: { prompt: "Analyze %{ADT:ISSUE_URL} and list the files involved, changing none." }
+      fix: { prompt: "Fix %{ADT:ISSUE_URL} on a branch named issue-%{ADT:ISSUE_NUMBER}, then run the tests." }
 
   # What agents connected to the MCP server may do.
   mcp:

@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { configSourceKey } from '@appsys-sas/devtool-config'
-import { BUILTIN_PALETTES, DEFAULT_AGENT_PROMPTS, logger } from '@appsys-sas/devtool-shared'
+import { BUILTIN_PALETTES, DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import type { DirectoryDefinition, McpRules } from '@appsys-sas/devtool-shared'
 import { agentAutomationKey, certificateAutomationKey, DevtoolConfigure, integrationAutomationKey } from '../../src/configure.js'
 import type { ServiceHeaders } from '../../src/service-headers.js'
@@ -540,18 +540,16 @@ describe('adt.agents', () => {
   })
 })
 
-describe('adt.agentPrompts', () => {
-  it('warns about prompts that are not a map', async () => {
-    expect((await load({ adt: { agentPrompts: 'review' } })).warnings).toEqual(['adt.agentPrompts: must be a map of prompts by kind of integration.'])
+describe('adt.agentActions', () => {
+  it('warns that adt.agentPrompts is replaced by adt.agentActions', async () => {
+    expect((await load({ adt: { agentPrompts: { pullRequests: { review: 'Review' } } } })).warnings).toEqual(['adt.agentPrompts: is replaced by adt.agentActions.'])
   })
 
-  it('warns about unknown kinds, unknown actions and prompts that are not texts', async () => {
-    const configure = await load({ adt: { agentPrompts: { merges: {}, issues: { review: 'Review', analyze: 5 }, pullRequests: 'Review' } } })
-    expect(configure.warnings).toEqual([
-      'adt.agentPrompts.merges: is not a kind of integration, expected pullRequests or issues.',
-      'adt.agentPrompts.issues.review: is not an action of issues, which offer analyze, fix.',
-      'adt.agentPrompts.issues.analyze: is not a string.',
-      'adt.agentPrompts.pullRequests: must be a map of prompts by action.'
+  it('warns about actions that are not a map, unknown kinds and kinds that are not maps', async () => {
+    expect((await load({ adt: { agentActions: 'review' } })).warnings).toEqual(['adt.agentActions: must be a map of actions by kind of integration.'])
+    expect((await load({ adt: { agentActions: { merges: {}, issues: true } } })).warnings).toEqual([
+      'adt.agentActions.merges: is not a kind of integration, expected pullRequests or issues.',
+      'adt.agentActions.issues: must be a map of actions.'
     ])
   })
 })
@@ -905,8 +903,8 @@ describe('integrations', () => {
     })
     expect(configure.warnings).toEqual([])
     expect(configure.integrations).toEqual([
-      { slug: 'mail', name: 'Mail', type: 'web', icon: 'lucide:app-window', url: 'https://mail.example.dev', embed: true, provider: null, agentActions: [], agentPrompts: {}, badge: false, refresh: 0, mcp: null, mcpTarget: null },
-      { slug: 'docs', name: 'Docs', type: 'web', icon: 'mdi:book', url: 'http://docs.example.dev/path', embed: false, provider: null, agentActions: [], agentPrompts: {}, badge: false, refresh: 0, mcp: null, mcpTarget: null }
+      { slug: 'mail', name: 'Mail', type: 'web', icon: 'lucide:app-window', url: 'https://mail.example.dev', embed: true, provider: null, filters: [], agentActions: [], badge: false, refresh: 0, mcp: null, mcpTarget: null },
+      { slug: 'docs', name: 'Docs', type: 'web', icon: 'mdi:book', url: 'http://docs.example.dev/path', embed: false, provider: null, filters: [], agentActions: [], badge: false, refresh: 0, mcp: null, mcpTarget: null }
     ])
     expect(configure.getForClient('1.0.0').integrations).toBe(configure.integrations)
   })
@@ -970,8 +968,8 @@ describe('pull requests and issues', () => {
       url: 'https://github.com/example/api',
       embed: false,
       provider: { name: 'github', label: 'GitHub' },
+      filters: DEFAULT_FORGE_FILTERS.pullRequests,
       agentActions: [],
-      agentPrompts: { review: DEFAULT_AGENT_PROMPTS.review },
       badge: true,
       refresh: 5,
       mcp: configure.adt.mcp.integrations,
@@ -993,15 +991,15 @@ describe('pull requests and issues', () => {
   })
 
   it('reads the issues of a GitLab repository from an SSH remote with the actions of agents', async () => {
-    const configure = await loadIntegrations({ issues: { name: 'Issues', type: 'issues', icon: 'mdi:bug', url: 'git@gitlab.com:example/api.git', agentAnalyze: true, agentFix: false, badge: false, refresh: 0 } })
+    const configure = await loadIntegrations({ issues: { name: 'Issues', type: 'issues', icon: 'mdi:bug', url: 'git@gitlab.com:example/api.git', agentActions: true, badge: false, refresh: 0 } })
     expect(configure.warnings).toEqual([])
     expect(configure.projects.main.integrations[0]).toMatchObject({
       type: 'issues',
       icon: 'mdi:bug',
       url: 'https://gitlab.com/example/api',
       provider: { name: 'gitlab', label: 'GitLab' },
-      agentActions: ['analyze'],
-      agentPrompts: { analyze: DEFAULT_AGENT_PROMPTS.analyze, fix: DEFAULT_AGENT_PROMPTS.fix },
+      filters: DEFAULT_FORGE_FILTERS.issues,
+      agentActions: DEFAULT_AGENT_ACTIONS.issues,
       badge: false,
       refresh: 0
     })
@@ -1013,13 +1011,200 @@ describe('pull requests and issues', () => {
     expect(configure.projects.main.integrations[0]).toMatchObject({ url: 'https://git.example.dev/team/api', provider: { name: 'gitlab', label: 'GitLab' } })
   })
 
-  it('takes the prompts of the integration over those of the devtool settings and the defaults', async () => {
+  it('reads declared filters in order, with their name, badge and criteria, open items by default', async () => {
+    const configure = await loadIntegrations({
+      pulls: {
+        name: 'Pulls',
+        type: 'pullRequests',
+        url: 'https://github.com/example/api',
+        filters: {
+          'to-review': { name: 'To review', labels: ['code::to-review'], reviewer: true, badge: true },
+          'merged': { name: 'Merged', state: 'merged' },
+          'done': { name: 'Done', state: ['merged', 'closed', 'merged'], author: false, assignee: true, draft: false }
+        }
+      }
+    })
+    expect(configure.warnings).toEqual([])
+    expect(configure.projects.main.integrations[0].filters).toEqual([
+      { slug: 'to-review', name: 'To review', badge: true, criteria: { ...OPEN_ITEMS, labels: ['code::to-review'], reviewer: true } },
+      { slug: 'merged', name: 'Merged', badge: false, criteria: { ...OPEN_ITEMS, states: ['merged'] } },
+      { slug: 'done', name: 'Done', badge: false, criteria: { ...OPEN_ITEMS, states: ['merged', 'closed'], author: false, assignee: true, draft: false } }
+    ])
+  })
+
+  it('leaves out invalid filters with a warning, keeping the others', async () => {
+    const configure = await loadIntegrations({
+      pulls: {
+        name: 'Pulls',
+        type: 'pullRequests',
+        url: 'https://github.com/example/api',
+        filters: {
+          'open': { name: 'Open' },
+          'bad slug': { name: 'Bad' },
+          'text': 'Open',
+          'nameless': { badge: true },
+          'blank': { name: ' ' },
+          'badge': { name: 'Badge', badge: 'yes' },
+          'state': { name: 'State', state: 'draft' },
+          'states': { name: 'States', state: [] },
+          'labels': { name: 'Labels', labels: 'bug' },
+          'blank-label': { name: 'Blank label', labels: ['bug', ''] },
+          'mine': { name: 'Mine', author: 'me' },
+          'typo': { name: 'Typo', lables: ['bug'] }
+        }
+      }
+    })
+    const setting = 'projects[main].integrations.pulls.filters'
+    expect(configure.projects.main.integrations[0].filters.map(filter => filter.slug)).toEqual(['open'])
+    expect(configure.warnings).toEqual([
+      `${setting}.bad slug: is not a slug (a-z0-9-/_.).`,
+      `${setting}.text: must be a map of a name, badge and criteria.`,
+      `${setting}.nameless.name: is not a string.`,
+      `${setting}.blank.name: is empty.`,
+      `${setting}.badge.badge: must be true or false.`,
+      `${setting}.state.state: must be open, closed, merged or a list of them.`,
+      `${setting}.states.state: must be open, closed, merged or a list of them.`,
+      `${setting}.labels.labels: must be a list of labels.`,
+      `${setting}.blank-label.labels: must be a list of labels.`,
+      `${setting}.mine.author: must be true or false.`,
+      `${setting}.typo.lables: is not a criterion, expected state, labels, author, reviewer, assignee, draft.`
+    ])
+  })
+
+  it('refuses the criteria of pull requests on issues', async () => {
+    const configure = await loadIntegrations({
+      issues: {
+        name: 'Issues',
+        type: 'issues',
+        url: 'https://github.com/example/api',
+        filters: { open: { name: 'Open' }, merged: { name: 'Merged', state: 'merged' }, draft: { name: 'Draft', draft: true }, review: { name: 'Review', reviewer: true }, typo: { name: 'Typo', asignee: true } }
+      }
+    })
+    const setting = 'projects[main].integrations.issues.filters'
+    expect(configure.projects.main.integrations[0].filters.map(filter => filter.slug)).toEqual(['open'])
+    expect(configure.warnings).toEqual([
+      `${setting}.merged.state: must be open, closed or a list of them.`,
+      `${setting}.draft.draft: only applies to pull requests.`,
+      `${setting}.review.reviewer: only applies to pull requests.`,
+      `${setting}.typo.asignee: is not a criterion, expected state, labels, author, assignee.`
+    ])
+  })
+
+  it('shows the default filters when the filters are not a map or hold no valid filter', async () => {
+    const pulls = { name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api' }
+    const configure = await loadIntegrations({ list: { ...pulls, filters: ['open'] }, empty: { ...pulls, filters: {} }, invalid: { ...pulls, filters: { open: { name: 5 } } } })
+    expect(configure.projects.main.integrations.map(integration => integration.filters)).toEqual([DEFAULT_FORGE_FILTERS.pullRequests, DEFAULT_FORGE_FILTERS.pullRequests, DEFAULT_FORGE_FILTERS.pullRequests])
+    expect(configure.warnings).toEqual([
+      'projects[main].integrations.list.filters: must be a map of filters, the default filters are shown.',
+      'projects[main].integrations.empty.filters: holds no valid filter, the default filters are shown.',
+      'projects[main].integrations.invalid.filters.open.name: is not a string.',
+      'projects[main].integrations.invalid.filters: holds no valid filter, the default filters are shown.'
+    ])
+  })
+
+  it('offers no action of agents unless declared, the default actions of the kind for true', async () => {
+    const pulls = { name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api' }
+    const configure = await loadIntegrations({ absent: pulls, off: { ...pulls, agentActions: false }, on: { ...pulls, agentActions: true } })
+    expect(configure.warnings).toEqual([])
+    expect(configure.projects.main.integrations.map(integration => integration.agentActions)).toEqual([[], [], DEFAULT_AGENT_ACTIONS.pullRequests])
+    expect(DEFAULT_AGENT_ACTIONS.pullRequests.map(action => action.slug)).toEqual(['review', 'fix'])
+  })
+
+  it('takes a default action as is or with the fields given, and new actions with their name and prompt', async () => {
+    const [review, fix] = DEFAULT_AGENT_ACTIONS.pullRequests
+    const configure = await loadIntegrations({
+      pulls: {
+        name: 'Pulls',
+        type: 'pullRequests',
+        url: 'https://github.com/example/api',
+        agentActions: {
+          fix: { labels: ['code::to-fix'], author: true },
+          review: true,
+          explain: { name: 'Explain', prompt: 'Explain %{ADT:PR_URL}', state: ['open', 'merged'] }
+        }
+      }
+    })
+    expect(configure.warnings).toEqual([])
+    expect(configure.projects.main.integrations[0].agentActions).toEqual([
+      { ...fix, criteria: { ...OPEN_ITEMS, labels: ['code::to-fix'], author: true } },
+      review,
+      { slug: 'explain', name: 'Explain', icon: 'lucide:bot', prompt: 'Explain %{ADT:PR_URL}', criteria: { ...OPEN_ITEMS, states: ['open', 'merged'] } }
+    ])
+  })
+
+  it('leaves out invalid actions of agents with a warning', async () => {
+    const pulls = { name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api' }
+    const configure = await loadIntegrations({
+      text: { ...pulls, agentActions: 'review' },
+      pulls: {
+        ...pulls,
+        agentActions: {
+          review: 'yes',
+          explain: true,
+          nameless: { prompt: 'Explain' },
+          promptless: { name: 'Explain' },
+          blank: { name: 'Blank', prompt: 'Explain', icon: '  ' },
+          icon: { name: 'Icon', prompt: 'Explain', icon: 5 },
+          state: { name: 'State', prompt: 'Explain', state: 'draft' },
+          fix: { draft: 'no' }
+        }
+      },
+      blank: { ...pulls, agentActions: { review: { prompt: '' } } }
+    })
+    const setting = 'projects[main].integrations.pulls.agentActions'
+    expect(configure.projects.main.integrations.map(integration => integration.agentActions)).toEqual([[], [], []])
+    expect(configure.warnings).toEqual([
+      'projects[main].integrations.text.agentActions: must be true, false or a map of actions.',
+      `${setting}.review: must be true or a map of a name, icon, prompt and criteria.`,
+      `${setting}.explain: must be a map of a name, icon, prompt and criteria, explain being no default action of pullRequests.`,
+      `${setting}.nameless.name: is not a string.`,
+      `${setting}.promptless.prompt: is not a string.`,
+      `${setting}.blank.icon: is empty.`,
+      `${setting}.icon.icon: is not a string.`,
+      `${setting}.state.state: must be open, closed, merged or a list of them.`,
+      `${setting}.fix.draft: must be true or false.`,
+      'projects[main].integrations.blank.agentActions.review.prompt: is empty.'
+    ])
+  })
+
+  it('takes the default actions of adt.agentActions over those of the devtool, with the same rules', async () => {
+    const [review] = DEFAULT_AGENT_ACTIONS.pullRequests
     const configure = await loadIntegrations(
-      { issues: { name: 'Issues', type: 'issues', url: 'https://github.com/example/api', agentPrompts: { fix: 'Fix %{ADT:ISSUE_URL}' } } },
-      { adt: { agentPrompts: { issues: { analyze: 'Analyze %{ADT:ISSUE_URL}', fix: 'Ignored' }, pullRequests: { review: 'Review %{ADT:PR_URL}' } } } }
+      { pulls: { name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', agentActions: true }, issues: { name: 'Issues', type: 'issues', url: 'https://github.com/example/api', agentActions: true } },
+      { adt: { agentActions: { pullRequests: { review: { prompt: 'Review %{ADT:PR_URL}', draft: false }, explain: { name: 'Explain', icon: 'lucide:book-open', prompt: 'Explain' } } } } }
     )
     expect(configure.warnings).toEqual([])
-    expect(configure.projects.main.integrations[0].agentPrompts).toEqual({ analyze: 'Analyze %{ADT:ISSUE_URL}', fix: 'Fix %{ADT:ISSUE_URL}' })
+    const [pulls, issues] = configure.projects.main.integrations
+    expect(pulls.agentActions).toEqual([
+      { ...review, prompt: 'Review %{ADT:PR_URL}', criteria: { ...OPEN_ITEMS, draft: false } },
+      { slug: 'explain', name: 'Explain', icon: 'lucide:book-open', prompt: 'Explain', criteria: OPEN_ITEMS }
+    ])
+    expect(issues.agentActions).toEqual(DEFAULT_AGENT_ACTIONS.issues)
+  })
+
+  it('takes over the slugs of adt.agentActions in an integration, the fields given replacing theirs', async () => {
+    const configure = await loadIntegrations(
+      { pulls: { name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', agentActions: { explain: { labels: ['docs'] }, fix: true } } },
+      { adt: { agentActions: { pullRequests: { explain: { name: 'Explain', prompt: 'Explain', draft: false } } } } }
+    )
+    expect(configure.warnings).toEqual([`projects[main].integrations.pulls.agentActions.fix: must be a map of a name, icon, prompt and criteria, fix being no default action of pullRequests.`])
+    expect(configure.projects.main.integrations[0].agentActions).toEqual([
+      { slug: 'explain', name: 'Explain', icon: 'lucide:bot', prompt: 'Explain', criteria: { ...OPEN_ITEMS, labels: ['docs'], draft: false } }
+    ])
+  })
+
+  it('warns that the former settings of the actions of agents are replaced by agentActions, keeping the integration', async () => {
+    const configure = await loadIntegrations({
+      pulls: { name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', agentReview: true, agentPrompts: { review: 'Review' } },
+      issues: { name: 'Issues', type: 'issues', url: 'https://github.com/example/api', agentAnalyze: true, agentFix: 'yes' }
+    })
+    expect(configure.projects.main.integrations.map(integration => [integration.slug, integration.agentActions])).toEqual([['pulls', []], ['issues', []]])
+    expect(configure.warnings).toEqual([
+      'projects[main].integrations.pulls.agentReview: is replaced by agentActions.',
+      'projects[main].integrations.pulls.agentPrompts: is replaced by agentActions.',
+      'projects[main].integrations.issues.agentAnalyze: is replaced by agentActions.',
+      'projects[main].integrations.issues.agentFix: is replaced by agentActions.'
+    ])
   })
 
   it('keeps the token and its automation by the key of the integration', async () => {
@@ -1056,7 +1241,6 @@ describe('pull requests and issues', () => {
       provider: { ...pulls, provider: 'bitbucket' },
       refresh: { ...pulls, refresh: -1 },
       badge: { ...pulls, badge: 'yes' },
-      review: { ...pulls, agentReview: 1 },
       token: { ...pulls, token: 5 }
     })
     expect(configure.projects.main.integrations).toEqual([])
@@ -1066,24 +1250,8 @@ describe('pull requests and issues', () => {
       'projects[main].integrations.provider.provider: must be one of github, gitlab.',
       'projects[main].integrations.refresh.refresh: must be a number of minutes, 0 to read on demand only.',
       'projects[main].integrations.badge.badge: must be true or false.',
-      'projects[main].integrations.review.agentReview: must be true or false.',
       'projects[main].integrations.token.token: is not a string.'
     ])
-  })
-
-  it('warns about actions and prompts the kind does not offer, keeping the integration', async () => {
-    const configure = await loadIntegrations({ pulls: { name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', agentReview: true, agentFix: true, agentPrompts: { fix: 'Fix' } } })
-    expect(configure.projects.main.integrations[0].agentActions).toEqual(['review'])
-    expect(configure.warnings).toEqual([
-      'projects[main].integrations.pulls.agentFix: is not an action of pullRequests, which offer agentReview.',
-      'projects[main].integrations.pulls.agentPrompts.fix: is not an action of pullRequests, which offer review.'
-    ])
-  })
-
-  it('warns about prompts that are not a map', async () => {
-    const configure = await loadIntegrations({ issues: { name: 'Issues', type: 'issues', url: 'https://github.com/example/api', agentPrompts: 'Fix' } })
-    expect(configure.projects.main.integrations).toHaveLength(1)
-    expect(configure.warnings).toEqual(['projects[main].integrations.issues.agentPrompts: must be a map of prompts by action.'])
   })
 })
 

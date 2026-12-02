@@ -15,7 +15,7 @@ adt:
 ```
 
 Agents have their own pages: [Agent permissions (MCP)](/configuration/mcp) covers `adt.mcp`, and
-[Coding agents](/agents/coding-agents) covers `adt.agents` and `adt.agentPrompts`.
+[Coding agents](/agents/coding-agents) covers `adt.agents` and `adt.agentActions`.
 
 ## Name and icon
 
@@ -323,7 +323,7 @@ drag the items, then save.
 | `palettes` | map of palettes by slug | | See below. |
 | `sidebar` | map | | See below. |
 | `mcp` | map | | See [Agent permissions (MCP)](/configuration/mcp). |
-| `agents`, `agentPrompts` | map | | See [Coding agents](/agents/coding-agents). |
+| `agents`, `agentActions` | map | | See [Coding agents](/agents/coding-agents). |
 
 ### `adt.palettes.<slug>`
 

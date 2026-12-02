@@ -15,7 +15,14 @@ sections:
         type: pullRequests
         url: https://github.com/vuejs/core
         token: "{{ $(gh auth token) }}"
-        agentReview: true
+        filters:
+          open: { name: Open }
+          review-requested: { name: Review requested, reviewer: true, badge: true }
+          mine: { name: Mine, author: true }
+          draft: { name: Draft, draft: true }
+          merged: { name: Merged, state: merged }
+          bugs: { name: Bugs, labels: [ bug ] }
+        agentActions: true
       issues:
         name: Issues
         type: issues
@@ -24,11 +31,9 @@ sections:
         token: "{{ $(gh auth token) }}"
         refresh: 0
         badge: false
-        agentAnalyze: true
-        agentFix: true
-        agentPrompts:
-          analyze: "Analyze %{ADT:ISSUE_URL} (%{ADT:ISSUE_TITLE}) and list the files involved."
-          fix: "Fix %{ADT:ISSUE_URL} on a branch named issue-%{ADT:ISSUE_NUMBER}."
+        agentActions:
+          analyze: { prompt: "Analyze %{ADT:ISSUE_URL} (%{ADT:ISSUE_TITLE}) and list the files involved." }
+          fix: { prompt: "Fix %{ADT:ISSUE_URL} on a branch named issue-%{ADT:ISSUE_NUMBER}.", assignee: true }
         mcp: { read: allow }
     icons: [ integration:issues, integration:guide ]
     lines: [ integration:pulls ]
@@ -192,8 +197,8 @@ projects:
         token: "{{ $(gh auth token) }}"
         refresh: 10
         badge: true
-        agentReview: true
-        agentPrompts: { review: "Review %{ADT:PR_URL} by %{ADT:PR_AUTHOR}, %{ADT:PR_TITLE}, and list the risky changes." }
+        agentActions:
+          review: { prompt: "Review %{ADT:PR_URL} by %{ADT:PR_AUTHOR}, %{ADT:PR_TITLE}, and list the risky changes.", draft: false }
     icons: [ integration:front, service:app ]
     lines: [ integration:pulls, files:public ]
 

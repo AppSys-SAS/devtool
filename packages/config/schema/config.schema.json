@@ -265,7 +265,15 @@
           "description": "Coding agents started by the agent buttons of pull requests and issues.",
           "additionalProperties": { "$ref": "#/$defs/agent" }
         },
-        "agentPrompts": { "$ref": "#/$defs/agentPrompts" },
+        "agentActions": {
+          "type": "object",
+          "description": "Actions of agents of each kind of integration, offered by agentActions: true. A kind declared here replaces the actions of the devtool for it.",
+          "additionalProperties": false,
+          "properties": {
+            "pullRequests": { "$ref": "#/$defs/agentActionMap" },
+            "issues": { "$ref": "#/$defs/agentActionMap" }
+          }
+        },
         "mcp": { "$ref": "#/$defs/mcp" }
       }
     },
@@ -431,22 +439,52 @@
         "env": { "$ref": "#/$defs/env" }
       }
     },
-    "agentPrompts": {
+    "forgeCriteria": {
       "type": "object",
-      "description": "Prompts of the agent actions, by kind of integration.",
-      "additionalProperties": false,
+      "description": "What a pull request or an issue must match, every criterion together.",
       "properties": {
-        "pullRequests": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": { "review": { "type": "string" } }
+        "state": {
+          "oneOf": [
+            { "$ref": "#/$defs/forgeState" },
+            { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/forgeState" } }
+          ],
+          "default": "open",
+          "description": "One state or a list; merged for pull requests only."
         },
-        "issues": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": { "analyze": { "type": "string" }, "fix": { "type": "string" } }
-        }
+        "labels": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Labels the item must all have." },
+        "author": { "type": "boolean", "description": "true: you wrote it, false: someone else did." },
+        "reviewer": { "type": "boolean", "description": "Pull requests: your review is requested (true) or not (false)." },
+        "assignee": { "type": "boolean", "description": "Assigned to you (true) or not (false)." },
+        "draft": { "type": "boolean", "description": "Pull requests: a draft (true) or not (false)." }
       }
+    },
+    "forgeState": { "type": "string", "enum": ["open", "closed", "merged"] },
+    "forgeFilter": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/forgeCriteria" }],
+      "required": ["name"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "Name of the tab." },
+        "badge": { "type": "boolean", "default": false, "description": "Count the items it keeps in the sidebar." }
+      }
+    },
+    "agentAction": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/forgeCriteria" }],
+      "unevaluatedProperties": false,
+      "description": "The criteria are the conditions of the items it is offered on. A default action keeps the fields not given; any other action needs name and prompt.",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "Name of the button." },
+        "icon": { "$ref": "#/$defs/iconName", "default": "lucide:bot" },
+        "prompt": { "type": "string", "minLength": 1, "description": "Prompt of the agent: %{ADT:PR_URL}, %{ADT:ISSUE_URL} and the other variables of the item are replaced." }
+      }
+    },
+    "agentActionMap": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-zA-Z0-9\\-/_.]+$" },
+      "description": "Actions of agents by slug, in order: true takes a default action as is.",
+      "additionalProperties": { "oneOf": [{ "const": true }, { "$ref": "#/$defs/agentAction" }] }
     },
     "mcp": {
       "type": "object",
@@ -577,14 +615,18 @@
         "provider": { "type": "string", "enum": ["github", "gitlab"], "description": "The forge, guessed from github.* and gitlab.* hosts." },
         "token": { "type": "string", "description": "Access token of the forge. Value blocks are read." },
         "refresh": { "type": "number", "minimum": 0, "default": 5, "description": "Minutes between two reads, 0 to read from the button only." },
-        "badge": { "type": "boolean", "default": true, "description": "Count in the sidebar the pull requests waiting for your review, or the issues assigned to you." },
-        "agentReview": { "type": "boolean", "default": false, "description": "pullRequests: a Review button starting an agent." },
-        "agentAnalyze": { "type": "boolean", "default": false, "description": "issues: a button asking an agent for a plan." },
-        "agentFix": { "type": "boolean", "default": false, "description": "issues: a button asking an agent to fix the issue on its own branch." },
-        "agentPrompts": {
+        "badge": { "type": "boolean", "default": true, "description": "Count in the sidebar the items kept by the filters with badge: true; false never counts." },
+        "filters": {
           "type": "object",
-          "additionalProperties": false,
-          "properties": { "review": { "type": "string" }, "analyze": { "type": "string" }, "fix": { "type": "string" } }
+          "propertyNames": { "pattern": "^[a-zA-Z0-9\\-/_.]+$" },
+          "minProperties": 1,
+          "description": "pullRequests and issues: the tabs of the list, in order, replacing the default ones (Open, Review requested or Assigned, Mine, Draft).",
+          "additionalProperties": { "$ref": "#/$defs/forgeFilter" }
+        },
+        "agentActions": {
+          "oneOf": [{ "type": "boolean" }, { "$ref": "#/$defs/agentActionMap" }],
+          "default": false,
+          "description": "pullRequests and issues: buttons starting an agent on an item. true offers the default actions of the kind (adt.agentActions, else Review and Fix, or Analyze and Fix)."
         },
         "mcp": { "$ref": "#/$defs/mcpRules", "description": "pullRequests and issues: whether agents may read its items (read). Default: adt.mcp.integrations, then the section and the project." }
       },

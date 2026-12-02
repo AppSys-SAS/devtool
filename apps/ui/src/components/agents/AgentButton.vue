@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { type Component, computed, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Icon } from '@iconify/vue'
 import { useLocalStorage } from '@vueuse/core'
-import { ChevronDown, Sparkles } from '@lucide/vue'
+import { ChevronDown } from '@lucide/vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import type { AgentDefinition } from '@appsys-sas/devtool-shared'
 import AgentChooserDialog from '@/components/agents/AgentChooserDialog.vue'
@@ -11,10 +11,12 @@ import { Button } from '@/components/ui/button'
 import configStore from '@/stores/config'
 
 defineProps<{
-  /** What the button does, its text or, with an icon, its title. */
+  /** What the button does, its text, or its title when compact. */
   label: string
-  /** The icon shown alone in place of the text and of the icon of the agent. */
-  icon?: Component
+  /** Iconify name of the icon of what it does. */
+  icon: string
+  /** Whether the button shows the icon alone. */
+  compact: boolean
 }>()
 
 const emit = defineEmits<{
@@ -59,21 +61,11 @@ function startLast (): void {
       :title="last ? `${label} with ${last.name}` : `${label} with an agent`"
       @click="startLast"
     >
-      <component
-        :is="icon"
-        v-if="icon"
+      <Icon
+        :icon="icon"
         class="size-3.5"
       />
-      <template v-else>
-        <Icon
-          v-if="last"
-          :icon="last.icon"
-          class="size-3.5"
-        />
-        <Sparkles
-          v-else
-          class="size-3.5"
-        />
+      <template v-if="!compact">
         {{ label }}
       </template>
     </Button>
