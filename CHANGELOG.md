@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.1.5](https://github.com/AppSys-SAS/devtool/compare/v1.1.4...v1.1.5) (2026-12-02)
+
+
+### Features
+
+* **ui/server/shared:** color palettes for the interface, terminals and editor ([5ea0ce6](https://github.com/AppSys-SAS/devtool/commit/5ea0ce69e560cb4808dc1260d39a8e65cce33e88))
+
+
+### Bug Fixes
+
+* **ui:** accent text on accent surfaces, editor font styles without syntax colors ([5108da6](https://github.com/AppSys-SAS/devtool/commit/5108da667ab4875c17fd141e4dd63626f5a5946d))
+* **ui:** grouped lists in the project panel, visible hovers, light mode contrast ([1d718f9](https://github.com/AppSys-SAS/devtool/commit/1d718f951045c5a11836305c4c3e846fc4cac7ee))
+* **ui:** keep the accent background of the selected shortcut row on hover ([9ca52cb](https://github.com/AppSys-SAS/devtool/commit/9ca52cb2b54692c4e004db20ec77da7712179580))
+
+
+### Miscellaneous Chores
+
+* release 1.1.5 ([891a1dc](https://github.com/AppSys-SAS/devtool/commit/891a1dc07a97b45f47539c0a4f82a824c137fa8c))
+
 ## [1.1.4](https://github.com/AppSys-SAS/devtool/compare/v1.1.3...v1.1.4) (2026-12-02)
 
 
