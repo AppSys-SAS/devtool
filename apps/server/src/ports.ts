@@ -38,23 +38,23 @@ export function findPortInUse (text: string): number | null | undefined {
 
 /**
  * Keeps the lines of an output holding a word every report of a port in use holds, each once and in order, a long
- * line cut to the part around that word.
+ * line cut to the parts around those words, parts that overlap kept as one.
  * @param text Complete lines of output.
  * @returns The lines kept, each ending with a line break.
  */
 function hintedLines (text: string): string {
-  let kept = ''
-  let keptEnd = 0
+  const parts: { start: number, end: number }[] = []
   for (const match of text.matchAll(PORT_IN_USE_HINT)) {
-    if (match.index < keptEnd) {
-      continue
-    }
     const start = Math.max(text.lastIndexOf('\n', match.index) + 1, match.index - HINT_CONTEXT)
-    const end = text.indexOf('\n', match.index)
-    keptEnd = Math.min(end, match.index + HINT_CONTEXT)
-    kept += `${text.slice(start, keptEnd)}\n`
+    const end = Math.min(text.indexOf('\n', match.index), match.index + HINT_CONTEXT)
+    const last = parts.at(-1)
+    if (last && start <= last.end) {
+      last.end = Math.max(last.end, end)
+    } else {
+      parts.push({ start, end })
+    }
   }
-  return kept
+  return parts.map(part => `${text.slice(part.start, part.end)}\n`).join('')
 }
 
 /**

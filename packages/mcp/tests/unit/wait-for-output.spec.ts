@@ -5,11 +5,22 @@ import type { McpHost, McpTerminal, McpTerminalEvents } from '../../src/host.js'
 import { terminalTools } from '../../src/terminals.js'
 import type { McpCall } from '../../src/tool.js'
 
+/** A running terminal an agent waits on, and how its output is written. */
+interface WaitedTerminal {
+  stream: McpTerminal
+  /** Writes a piece of output, the oldest pieces dropped beyond the history given. */
+  write: (content: string, kept?: number) => void
+  /** The result of the wait. */
+  waiting: Promise<{ status: string }>
+}
+
 /**
- * Builds a running terminal an agent may read, and the host holding it.
- * @returns The terminal, its output and the host.
+ * Starts waiting on a running terminal an agent may read, its timers faked.
+ * @param input - What the wait is asked for.
+ * @returns The terminal, how its output is written and the result of the wait.
  */
-function readableTerminal (): { stream: McpTerminal, output: StreamOutputLine[], host: McpHost } {
+async function waitOn (input: { pattern?: string, exit?: boolean, since?: number, timeout: number }): Promise<WaitedTerminal> {
+  vi.useFakeTimers()
   const output: StreamOutputLine[] = []
   const stream = {
     slug: 't1',
@@ -29,12 +40,25 @@ function readableTerminal (): { stream: McpTerminal, output: StreamOutputLine[],
     outputStart: 0,
     size: { cols: 80, rows: 24 },
     events: new EventEmitter<McpTerminalEvents>()
-  } as unknown as McpTerminal
+  } as unknown as McpTerminal & { outputStart: number }
   const host = {
     config: { adt: { mcp: { terminals: { read: { level: 'allow', from: 'test' } }, ownTerminals: 'allow' } }, projects: {} },
     streams: [stream]
   } as unknown as McpHost
-  return { stream, output, host }
+  const tool = terminalTools(host).find(candidate => candidate.name === 'wait_for_output')
+  const call = { client: null, describe: () => undefined, authorize: async () => ({}) } as unknown as McpCall
+  const waiting = tool?.run({ terminal: 't1', ...input }, call) as Promise<{ status: string }>
+  await vi.advanceTimersByTimeAsync(0)
+  const write = (content: string, kept = Number.MAX_SAFE_INTEGER): void => {
+    const line: StreamOutputLine = { date: 0, type: 'stdout', content, cols: 80, rows: 24 }
+    output.push(line)
+    while (output.length > kept) {
+      output.shift()
+      stream.outputStart += 1
+    }
+    stream.events.emit('output', line)
+  }
+  return { stream, write, waiting }
 }
 
 afterEach(() => {
@@ -43,72 +67,71 @@ afterEach(() => {
 
 describe('wait_for_output', () => {
   it('reports a match written shortly before the timeout as matched', async () => {
-    vi.useFakeTimers()
-    const { stream, output, host } = readableTerminal()
-    const tool = terminalTools(host).find(candidate => candidate.name === 'wait_for_output')
-    const call = { client: null, describe: () => undefined, authorize: async () => ({}) } as unknown as McpCall
-    const waiting = tool?.run({ terminal: 't1', pattern: 'ready', timeout: 1 }, call) as Promise<{ status: string }>
-
+    const { write, waiting } = await waitOn({ pattern: 'ready', timeout: 1 })
     await vi.advanceTimersByTimeAsync(950)
-    const line: StreamOutputLine = { date: 0, type: 'stdout', content: 'ready\n', cols: 80, rows: 24 }
-    output.push(line)
-    stream.events.emit('output', line)
+    write('ready\n')
     await vi.advanceTimersByTimeAsync(60)
-
     expect((await waiting).status).toBe('matched')
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('reports a match written right before the process ends as matched', async () => {
-    vi.useFakeTimers()
-    const { stream, output, host } = readableTerminal()
-    const tool = terminalTools(host).find(candidate => candidate.name === 'wait_for_output')
-    const call = { client: null, describe: () => undefined, authorize: async () => ({}) } as unknown as McpCall
-    const waiting = tool?.run({ terminal: 't1', pattern: 'ready', exit: true, timeout: 1 }, call) as Promise<{ status: string }>
-    await vi.advanceTimersByTimeAsync(0)
-
-    const line: StreamOutputLine = { date: 0, type: 'stdout', content: 'ready\n', cols: 80, rows: 24 }
-    output.push(line)
-    stream.events.emit('output', line)
+    const { stream, write, waiting } = await waitOn({ pattern: 'ready', exit: true, timeout: 1 })
+    write('ready\n')
     ;(stream as { running: boolean }).running = false
     stream.events.emit('update')
     await vi.advanceTimersByTimeAsync(0)
-
     expect((await waiting).status).toBe('matched')
   })
 
   it('reports a match written right before the terminal closes as matched', async () => {
-    vi.useFakeTimers()
-    const { stream, output, host } = readableTerminal()
-    const tool = terminalTools(host).find(candidate => candidate.name === 'wait_for_output')
-    const call = { client: null, describe: () => undefined, authorize: async () => ({}) } as unknown as McpCall
-    const waiting = tool?.run({ terminal: 't1', pattern: 'ready', timeout: 1 }, call) as Promise<{ status: string }>
-    await vi.advanceTimersByTimeAsync(0)
-
-    const line: StreamOutputLine = { date: 0, type: 'stdout', content: 'ready\n', cols: 80, rows: 24 }
-    output.push(line)
-    stream.events.emit('output', line)
+    const { stream, write, waiting } = await waitOn({ pattern: 'ready', timeout: 1 })
+    write('ready\n')
     stream.events.emit('close')
     await vi.advanceTimersByTimeAsync(0)
-
     expect((await waiting).status).toBe('matched')
   })
 
   it('reports a match dropped from the terminal right after it was written as matched', async () => {
-    vi.useFakeTimers()
-    const { stream, output, host } = readableTerminal()
-    const tool = terminalTools(host).find(candidate => candidate.name === 'wait_for_output')
-    const call = { client: null, describe: () => undefined, authorize: async () => ({}) } as unknown as McpCall
-    const waiting = tool?.run({ terminal: 't1', pattern: 'ready', timeout: 1 }, call) as Promise<{ status: string }>
-    await vi.advanceTimersByTimeAsync(0)
-
+    const { write, waiting } = await waitOn({ pattern: 'ready', timeout: 1 })
     for (const content of ['rea', 'dy\n', 'later\n']) {
-      const line: StreamOutputLine = { date: 0, type: 'stdout', content, cols: 80, rows: 24 }
-      output.splice(0, output.length, line)
-      ;(stream as { outputStart: number }).outputStart += 1
-      stream.events.emit('output', line)
+      write(content, 1)
     }
     await vi.advanceTimersByTimeAsync(1100)
+    expect((await waiting).status).toBe('matched')
+  })
 
+  it('reports a line rewritten in the same turn as matched when it matched before', async () => {
+    const { write, waiting } = await waitOn({ pattern: '^ready$', timeout: 1 })
+    write('ready\r')
+    write('busy\n')
+    await vi.advanceTimersByTimeAsync(1100)
+    expect((await waiting).status).toBe('matched')
+  })
+
+  it('never matches the start of a line from the middle of a long line', async () => {
+    const { write, waiting } = await waitOn({ pattern: '^ready +GO$', timeout: 1 })
+    write(`prefixready${' '.repeat(4091)}`)
+    await vi.advanceTimersByTimeAsync(0)
+    write('GO\n')
+    await vi.advanceTimersByTimeAsync(1100)
+    expect((await waiting).status).toBe('timeout')
+  })
+
+  it('looks only at the output written after the cursor', async () => {
+    const { write, waiting } = await waitOn({ pattern: 'ready', since: 2, timeout: 1 })
+    write('ready\n')
+    await vi.advanceTimersByTimeAsync(1100)
+    expect((await waiting).status).toBe('timeout')
+  })
+
+  it('reports a match spanning more output than a piece and its window as matched', async () => {
+    const { write, waiting } = await waitOn({ pattern: 'BEGIN[\\s\\S]*END', timeout: 3 })
+    for (const content of ['BEGIN\n', `${'x'.repeat(5000)}\n`, 'END\n']) {
+      write(content)
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    await vi.advanceTimersByTimeAsync(1100)
     expect((await waiting).status).toBe('matched')
   })
 })

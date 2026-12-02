@@ -48,6 +48,12 @@ describe('PortConflictWatcher', () => {
     expect(await watcher.feed(`Error: listen EADDRINUSE :${port}\n`)).toBeNull()
   })
 
+  it('finds a port in use reported far into a long line after another hint', async () => {
+    const port = await listen()
+    const watcher = new PortConflictWatcher([])
+    expect((await watcher.feed(`in use ${'x'.repeat(2028)} already running at 127.0.0.1:${port}\n`))?.port).toBe(port)
+  })
+
   it('finds a port in use reported with escape sequences between or inside its words', async () => {
     const port = await listen()
     for (const report of [
