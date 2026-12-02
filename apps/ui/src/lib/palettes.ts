@@ -542,8 +542,8 @@ export function xtermTheme (colors: TerminalColors): ITheme {
 }
 
 /**
- * Builds the Monaco theme of editor colors, on the syntax of the light or dark built-in theme unless the colors hold
- * their own syntax.
+ * Builds the Monaco theme of editor colors, on the syntax of the light or dark built-in theme: each kind of text the
+ * colors give a color or a font style replaces that of the built-in theme, a style alone keeping its color.
  * @param colors The colors.
  * @returns The theme.
  */
@@ -555,12 +555,11 @@ export function monacoTheme (colors: EditorColors): editor.IStandaloneThemeData 
    */
   const strip = (color: string): string => color.slice(1, 7)
   const rules: editor.ITokenThemeRule[] = [{ token: '', foreground: strip(colors.foreground), background: strip(colors.background) }]
-  if (colors.syntax) {
-    for (const [token, key] of MONACO_TOKENS) {
-      const color = key ? colors.syntax[key] : colors.foreground
-      if (color) {
-        rules.push({ token, foreground: strip(color), fontStyle: (key && colors.styles?.[key]) || '' })
-      }
+  for (const [token, key] of MONACO_TOKENS) {
+    const color = key ? colors.syntax?.[key] : colors.syntax && colors.foreground
+    const style = key ? colors.styles?.[key] : undefined
+    if (color || style) {
+      rules.push({ token, ...(color ? { foreground: strip(color) } : {}), fontStyle: style || '' })
     }
   }
   const guide = mix(colors.background, colors.foreground, 0.12)

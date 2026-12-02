@@ -55,7 +55,7 @@ const active = computed(() => {
     v-else
     class="group relative flex w-full items-center rounded-md border transition-colors hover:bg-accent/60"
     :class="{
-      'bg-accent': active,
+      'bg-accent text-accent-foreground': active,
       'bg-accent/60': running && !active,
       'border-destructive/40': stream?.status === 'ERROR',
       'border-valid/40': stream?.status === 'STOPPED',

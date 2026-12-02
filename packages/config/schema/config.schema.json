@@ -373,7 +373,7 @@
         "syntax": { "$ref": "#/$defs/paletteSyntax" },
         "styles": {
           "type": "object",
-          "description": "Font styles of the syntax, by kind of text, for the kinds syntax colors.",
+          "description": "Font styles of the syntax, by kind of text. A kind with a style and no syntax color keeps the color of Monaco.",
           "propertyNames": { "$ref": "#/$defs/paletteSyntaxKey" },
           "additionalProperties": { "type": "string", "pattern": "^\\s*(italic|bold|underline|strikethrough)(\\s+(italic|bold|underline|strikethrough))*\\s*$" }
         }

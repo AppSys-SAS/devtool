@@ -96,7 +96,7 @@ function focusShown (event: Event): void {
               v-for="palette in family.palettes"
               :key="palette.slug"
               :value="palette.slug"
-              class="relative flex cursor-pointer items-center gap-2 rounded-sm py-1.5 pr-2 pl-7 text-sm outline-none data-[highlighted]:bg-accent"
+              class="relative flex cursor-pointer items-center gap-2 rounded-sm py-1.5 pr-2 pl-7 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
             >
               <DropdownMenuItemIndicator class="absolute left-2 inline-flex items-center">
                 <Check class="size-3.5" />

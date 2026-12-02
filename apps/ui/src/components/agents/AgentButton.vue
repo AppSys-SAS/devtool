@@ -99,7 +99,7 @@ function startLast (): void {
           <DropdownMenuItem
             v-for="agent in agents"
             :key="agent.slug"
-            class="flex cursor-pointer rounded-sm px-2 py-1.5 outline-none data-[highlighted]:bg-accent"
+            class="flex cursor-pointer rounded-sm px-2 py-1.5 outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
             @select="start(agent)"
           >
             <AgentOption :agent="agent" />

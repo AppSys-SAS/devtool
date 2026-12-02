@@ -103,6 +103,27 @@ describe('resolvePaletteMode', () => {
   })
 })
 
+describe('monacoTheme', () => {
+  it('applies the font styles of a palette giving no syntax colors, on the colors of the built-in theme', () => {
+    const { editor } = resolvePaletteMode({ ...SIMPLE.dark, editor: { styles: { comment: 'italic', heading: 'bold' } } }, 'dark', read)
+    expect(monacoTheme(editor).rules).toEqual([
+      { token: '', foreground: 'e6edf3', background: '101418' },
+      { token: 'comment', fontStyle: 'italic' },
+      { token: 'metatag.shell', fontStyle: 'italic' },
+      { token: 'keyword.md', fontStyle: 'bold' }
+    ])
+  })
+
+  it('applies the font style of a kind of text the syntax colors leave out, without a color', () => {
+    const { editor } = resolvePaletteMode({ ...SIMPLE.dark, editor: { syntax: { keyword: '#c792ea' }, styles: { keyword: 'bold', comment: 'italic' } } }, 'dark', read)
+    const rules = monacoTheme(editor).rules
+    expect(rules).toContainEqual({ token: 'keyword', foreground: 'c792ea', fontStyle: 'bold' })
+    expect(rules).toContainEqual({ token: 'comment', fontStyle: 'italic' })
+    expect(rules).toContainEqual({ token: 'attribute.name.shell', foreground: 'e6edf3', fontStyle: '' })
+    expect(rules.map(rule => rule.token)).not.toContain('string')
+  })
+})
+
 describe('xtermTheme', () => {
   it('keeps the colors of xterm for the black terminal, the info lines on their 256-color indexes', () => {
     const theme = xtermTheme(BLACK_TERMINAL)

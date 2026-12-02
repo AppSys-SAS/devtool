@@ -371,7 +371,7 @@ The colors of a mode:
 | `lineNumber`, `lineNumberActive` | Line numbers, and the number of the line of the cursor. |
 | `brackets` | Up to 6 colors of the nested brackets, from the outermost; the deeper levels keep the colors of Monaco. |
 | `syntax` | Colors by kind of text: `keyword`, `control` (`if`, `return`...), `string`, `escape`, `regexp`, `number`, `comment`, `docComment`, `type`, `function` (commands of shell scripts), `variable`, `constant`, `literal` (`true`, `false`, `null` of JSON and YAML), `delimiter`, `operator`, `tag`, `tagPunctuation`, `attribute`, `key` (keys of JSON), `yamlKey`, `yamlValue`, `anchor`, `annotation`, `heading`, `link`, `code` (the last three of Markdown), `invalid`. |
-| `styles` | Font styles by kind of text, for the kinds `syntax` colors: `italic`, `bold`, `underline`, `strikethrough`, or several separated by spaces. |
+| `styles` | Font styles by kind of text, the kinds of `syntax`: `italic`, `bold`, `underline`, `strikethrough`, or several separated by spaces. A kind with a style and no `syntax` color keeps the color of Monaco. |
 
 ### `adt.sidebar`
 
