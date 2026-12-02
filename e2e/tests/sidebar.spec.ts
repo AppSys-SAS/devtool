@@ -90,6 +90,19 @@ test.describe('sidebar', () => {
     await expect(row).toHaveClass(/(^|\s)bg-accent(\s|$)/)
   })
 
+  test('keeps the background of the selected shortcut row under the mouse', async ({ page }) => {
+    await page.goto('/p/demo/d/app/files/docs?path=README.md')
+    await page.addStyleTag({ content: '* { transition: none !important; }' })
+    const row = page.getByRole('complementary').first().getByRole('button', { name: 'Docs', exact: true }).locator('..')
+    await expect(row).toHaveClass(/(^|\s)bg-accent(\s|$)/)
+    const selected = await row.evaluate(element => getComputedStyle(element).backgroundColor)
+
+    await row.hover()
+
+    expect(await row.evaluate(element => element.matches(':hover'))).toBe(true)
+    await expect(row).toHaveCSS('background-color', selected)
+  })
+
   test('opens a project with its main command', async ({ page }) => {
     await page.goto('/')
     await page.getByRole('link', { name: 'App', exact: true }).click()
