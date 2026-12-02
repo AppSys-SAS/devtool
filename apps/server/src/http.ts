@@ -166,7 +166,7 @@ export class DevtoolHttp {
   /**
    * Answers an HTTP request: the MCP server, icons from the installed icon sets, the icon of the devtool,
    * else the files of the interface. A page navigation to a path that is not a file gets the index page,
-   * any other request for a missing file a 404.
+   * any other request for a missing file a 404, both answers varying with the accepted types.
    * @param req The request.
    * @param res Its response.
    */
@@ -188,10 +188,11 @@ export class DevtoolHttp {
         return
       }
 
-      const filePath = await findUiFile(uiPath, (req.url ?? '/').split('?')[0] ?? '/')
-        ?? (isPageNavigation(req) ? path.resolve(uiPath, 'index.html') : null)
+      const requested = await findUiFile(uiPath, (req.url ?? '/').split('?')[0] ?? '/')
+      const vary = requested === null ? { vary: 'Accept' } : {}
+      const filePath = requested ?? (isPageNavigation(req) ? path.resolve(uiPath, 'index.html') : null)
       if (!filePath) {
-        res.writeHead(404, { 'content-type': 'text/plain' })
+        res.writeHead(404, { 'content-type': 'text/plain', ...vary })
         res.end('Not found')
         return
       }
@@ -199,7 +200,7 @@ export class DevtoolHttp {
       const content = await fs.readFile(filePath)
       const contentType = mime.lookup(path.extname(filePath)) || 'text/plain'
 
-      res.writeHead(200, { 'content-type': contentType })
+      res.writeHead(200, { 'content-type': contentType, ...vary })
       res.end(content)
     } catch (error) {
       logger.error('HTTP', 'Request', error instanceof Error ? error.message : 'Unknown HTTP error')
