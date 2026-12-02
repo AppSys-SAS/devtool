@@ -20,7 +20,7 @@ window.devtool = {
 }
 
 addAPIProvider('', { resources: [window.location.origin], path: '/icons/' })
-reloadOnStaleBuild(router)
+reloadOnStaleBuild(router, import.meta.url)
 
 const app = createApp(App)
 app.use(router)

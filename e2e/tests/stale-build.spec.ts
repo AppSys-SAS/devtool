@@ -50,9 +50,9 @@ test.describe('interface files of another version', () => {
 
     await page.locator('a[href="/"]').first().click()
 
+    await expect.poll(loads).toBe(1)
     await expect(page).toHaveURL(/\/$/)
     await expect(page.getByText('Configuration status and validation warnings.')).toBeVisible()
-    expect(loads()).toBe(1)
   })
 
   test('reloads at the latest destination when an earlier navigation ends first', async ({ page }) => {
@@ -71,9 +71,9 @@ test.describe('interface files of another version', () => {
     await page.getByRole('link', { name: 'Demo' }).click()
     await page.locator('a[href="/"]').first().click()
 
+    await expect.poll(loads).toBe(1)
     await expect(page).toHaveURL(/\/$/)
     await expect(page.getByText('Configuration status and validation warnings.')).toBeVisible()
-    expect(loads()).toBe(1)
   })
 
   test('reloads the current page when a navigation back to it cancelled the one that fails', async ({ page }) => {
