@@ -1,22 +1,27 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { ExternalLink } from '@lucide/vue'
-import type { AgentAction, AgentDefinition } from '@appsys-sas/devtool-shared'
+import type { AgentDefinition, ForgeAgentAction, ForgeEntry } from '@appsys-sas/devtool-shared'
+import { forgeCriteriaKeep } from '@appsys-sas/devtool-shared'
 import AgentButton from '@/components/agents/AgentButton.vue'
 import { Button } from '@/components/ui/button'
-import { AGENT_ACTION_VIEWS } from '@/lib/forge'
 
-defineProps<{
-  /** The web address of the item on its forge. */
-  url: string
+const props = defineProps<{
+  /** The item. */
+  entry: ForgeEntry
   /** The name of the forge, in the title of its link. */
   forge: string
-  /** What agents may do with the item, in order. */
-  actions: AgentAction[]
+  /** What agents may do with the items of the integration, offered on those matching their conditions. */
+  actions: ForgeAgentAction[]
+  /** Whether the buttons of the agents show their icon alone. */
+  compact: boolean
 }>()
 
 const emit = defineEmits<{
-  start: [action: AgentAction, agent: AgentDefinition]
+  start: [action: ForgeAgentAction, agent: AgentDefinition]
 }>()
+
+const offered = computed(() => props.actions.filter(action => forgeCriteriaKeep(action.criteria, props.entry)))
 </script>
 
 <template>
@@ -28,7 +33,7 @@ const emit = defineEmits<{
       class="size-7"
     >
       <a
-        :href="url"
+        :href="entry.item.url"
         target="_blank"
         rel="noopener"
         :title="`Open on ${forge}`"
@@ -37,10 +42,11 @@ const emit = defineEmits<{
       </a>
     </Button>
     <AgentButton
-      v-for="action in actions"
-      :key="action"
-      :label="AGENT_ACTION_VIEWS[action].label"
-      :icon="AGENT_ACTION_VIEWS[action].compact ? AGENT_ACTION_VIEWS[action].icon : undefined"
+      v-for="action in offered"
+      :key="action.slug"
+      :label="action.name"
+      :icon="action.icon"
+      :compact="compact"
       @start="emit('start', action, $event)"
     />
   </div>

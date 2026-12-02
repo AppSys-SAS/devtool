@@ -1,6 +1,6 @@
 import type { RouteLocationRaw } from 'vue-router'
 import type { DirectoryDefinition, DirectoryShortcut, ForgeItemsPayload, IntegrationDefinition } from '@appsys-sas/devtool-shared'
-import { integrationKey, serviceUrl } from '@appsys-sas/devtool-shared'
+import { forgeCriteriaKeep, forgeEntries, integrationKey, serviceUrl } from '@appsys-sas/devtool-shared'
 import router from '@/router'
 import { commandName, directoryCommandRoute, iconFromMeta, latestCommandStream, startCommandFromButton, startDefaultCommand } from '@/lib/directory-commands'
 import { serviceIcon } from '@/lib/services'
@@ -55,21 +55,19 @@ export function hasIntegrationPage (integration: IntegrationDefinition): boolean
 }
 
 /**
- * Counts the items of an integration waiting for the person: the pull requests whose review is
- * requested, the issues assigned.
- * @param state The items of the integration.
+ * Counts the items of an integration kept by at least one of its filters with `badge`, each item once.
+ * @param integration The integration.
+ * @param state Its items.
  * @returns Their number, 0 before they are read.
  */
-function waitingCount (state: ForgeItemsPayload | null): number {
-  if (!state) {
-    return 0
-  }
-  return state.kind === 'pullRequests' ? state.items.filter(item => item.reviewRequested).length : state.items.filter(item => item.assigned).length
+function badgeCount (integration: IntegrationDefinition, state: ForgeItemsPayload | null): number {
+  const counted = integration.filters.filter(filter => filter.badge)
+  return state ? forgeEntries(state).filter(entry => counted.some(filter => forgeCriteriaKeep(filter.criteria, entry))).length : 0
 }
 
 /**
  * Gives the shortcut opening an integration: its page when embedded or listing pull requests or issues,
- * else its URL in a new tab; pull requests and issues count those waiting for the person, unless `badge` is off.
+ * else its URL in a new tab; pull requests and issues count those kept by the filters with `badge`, unless `badge` is off.
  * @param integration The integration.
  * @param projectSlug The project declaring it, or holding the directory declaring it, if any.
  * @param directorySlug The directory declaring it, if any.
@@ -77,7 +75,7 @@ function waitingCount (state: ForgeItemsPayload | null): number {
  */
 export function integrationShortcut (integration: IntegrationDefinition, projectSlug?: string, directorySlug?: string): SidebarShortcut {
   const route = hasIntegrationPage(integration) ? integrationRoute(integration, projectSlug, directorySlug) : null
-  const waiting = integration.badge && projectSlug ? waitingCount(forgeItemsStore.get(integrationKey(projectSlug, directorySlug ?? null, integration.slug))) : 0
+  const waiting = integration.badge && projectSlug ? badgeCount(integration, forgeItemsStore.get(integrationKey(projectSlug, directorySlug ?? null, integration.slug))) : 0
   return {
     key: `integration:${integration.slug}`,
     name: integration.name,

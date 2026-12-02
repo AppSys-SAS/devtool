@@ -61,9 +61,7 @@ The schema is also published with the npm package, as `@appsys-sas/devtool/dist/
 | `adt.agents.<slug>.url` | string | none | [Coding agents](/agents/coding-agents#open-an-application-instead) |
 | `adt.agents.<slug>.env` | map or list of maps | none | [Coding agents](/agents/coding-agents#api-keys-from-your-secrets) |
 | `adt.agents.<slug>.opAccount`, `.unless`, `.answers` | | | [Automation](/configuration/automation) |
-| `adt.agentPrompts.pullRequests.review` | string | built-in | [Coding agents](/agents/coding-agents#prompts) |
-| `adt.agentPrompts.issues.analyze` | string | built-in | [Coding agents](/agents/coding-agents#prompts) |
-| `adt.agentPrompts.issues.fix` | string | built-in | [Coding agents](/agents/coding-agents#prompts) |
+| `adt.agentActions.pullRequests.<slug>`, `adt.agentActions.issues.<slug>` | `true` or action | built-in | [Coding agents](/agents/coding-agents#prompts) |
 | `adt.mcp.enabled` | boolean | `false` | [Agent permissions](/configuration/mcp) |
 | `adt.mcp.notifications` | boolean | `adt.notifications` | [Agent permissions](/configuration/mcp) |
 | `adt.mcp.skills` | boolean | `true` | [Agent skills](/agents/skills#serve-them-over-mcp) |
@@ -159,9 +157,9 @@ Also under `sections.<slug>.integrations` and `projects.<slug>.integrations`.
 | `provider` | `github`, `gitlab` | guessed | [Integrations](/configuration/integrations#pull-requests-and-issues) |
 | `token`, `opAccount` | string | none | [Integrations](/configuration/integrations#pull-requests-and-issues) |
 | `refresh` | number | `5` | [Integrations](/configuration/integrations#what-you-see) |
-| `badge` | boolean | `true` | [Integrations](/configuration/integrations#what-you-see) |
-| `agentReview`, `agentAnalyze`, `agentFix` | boolean | `false` | [Integrations](/configuration/integrations#coding-agents-on-pull-requests-and-issues) |
-| `agentPrompts.review`, `.analyze`, `.fix` | string | `adt.agentPrompts` | [Coding agents](/agents/coding-agents#prompts) |
+| `badge` | boolean | `true` | [Integrations](/configuration/integrations#tabs-and-the-sidebar-count) |
+| `filters.<slug>` | filter | Open, Review requested or Assigned, Mine, Draft | [Integrations](/configuration/integrations#filter) |
+| `agentActions` | `true`, `false` or map of actions | none | [Integrations](/configuration/integrations#action-of-agents) |
 
 ## loadBalancers.&lt;domain&gt;
 

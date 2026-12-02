@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { ForgeItemsPayload, ForgeTimelinePayload, ForgeKind, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { ForgeItemsPayload, ForgeItemState, ForgeTimelinePayload, ForgeKind, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { integrationKey, logger } from '@appsys-sas/devtool-shared'
-import { findForge, ForgeError, type GitForge, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
+import { findForge, ForgeError, type GitForge, type IssueState, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
 import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
 import { integrationAutomationKey } from './configure.js'
 
@@ -10,6 +10,15 @@ const execFileAsync = promisify(execFile)
 const MINUTE_MS = 60_000
 /** How many of the last events of a timeline are read first, the others on demand. */
 const TIMELINE_LAST = 30
+
+/**
+ * Lists the states of the items of an integration a read asks for: open, and those its filters and actions of agents name.
+ * @param integration The integration.
+ * @returns The states, open first.
+ */
+function readStates (integration: IntegrationDefinition): ForgeItemState[] {
+  return [...new Set<ForgeItemState>(['open', ...[...integration.filters, ...integration.agentActions].flatMap(entry => entry.criteria.states)])]
+}
 
 /** What the items of the forges need from the server. */
 export interface ForgeItemsHost {
@@ -31,9 +40,9 @@ interface ForgeSource {
 }
 
 /**
- * The open pull requests and issues of the integrations listing them, read on demand and every
- * `refresh` minutes once an interface asked for them, and the timeline of an item when asked for,
- * each token read once until the configuration changes or the forge refuses it.
+ * The pull requests and issues of the integrations listing them, open and in the states their filters and
+ * actions name, read on demand and every `refresh` minutes once an interface asked for them, and the timeline
+ * of an item when asked for, each token read once until the configuration changes or the forge refuses it.
  */
 export class DevtoolForgeItems {
   private _sources = new Map<string, ForgeSource>()
@@ -130,7 +139,10 @@ export class DevtoolForgeItems {
       used = this.token(key, source)
       const token = await used
       const common = { key, updatedAt: new Date().toISOString(), loading: false, error: null }
-      next = source.kind === 'pullRequests' ? { ...common, kind: 'pullRequests', ...(await forge.pullRequests(repository, token)) } : { ...common, kind: 'issues', ...(await forge.issues(repository, token)) }
+      const states = readStates(source.integration)
+      next = source.kind === 'pullRequests'
+        ? { ...common, kind: 'pullRequests', ...(await forge.pullRequests(repository, token, states)) }
+        : { ...common, kind: 'issues', ...(await forge.issues(repository, token, states.filter((state): state is IssueState => state !== 'merged'))) }
     } catch (error) {
       next = { ...state, loading: false, error: this.failure(key, error, used) }
     }

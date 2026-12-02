@@ -4,6 +4,7 @@ import { Circle, CircleX, Eye, FilePen, GitCommitHorizontal, GitMerge, Link, Loa
 import type { ForgeEventKind, ForgeReviewState, ForgeTimelineEvent } from '@appsys-sas/devtool-shared'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
 import ForgeReviewThread from '@/components/forge/ForgeReviewThread.vue'
+import ForgeThread from '@/components/forge/ForgeThread.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { formatRelativeDate } from '@/lib/format'
@@ -92,6 +93,10 @@ const entries = computed(() =>
             </li>
           </ul>
         </div>
+        <ForgeThread
+          v-else-if="entry.event.type === 'thread'"
+          :thread="entry.event"
+        />
         <article
           v-else-if="entry.event.type === 'comment' || entry.event.type === 'review'"
           class="rounded-lg border"

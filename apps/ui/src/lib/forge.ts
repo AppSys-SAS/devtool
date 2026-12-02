@@ -1,40 +1,30 @@
 import type { Component } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
-import { CircleDot, GitPullRequest, Search, Sparkles, Wrench } from '@lucide/vue'
-import type { AgentAction, AgentDefinition, ForgeEntry, ForgeKind, IntegrationDefinition } from '@appsys-sas/devtool-shared'
-import { agentPrompt, DEFAULT_AGENT_PROMPTS } from '@appsys-sas/devtool-shared'
+import { CircleCheck, CircleDot, GitMerge, GitPullRequest, GitPullRequestClosed } from '@lucide/vue'
+import type { AgentDefinition, ForgeAgentAction, ForgeEntry } from '@appsys-sas/devtool-shared'
+import { agentPrompt } from '@appsys-sas/devtool-shared'
 import { type AgentPlace, startAgent } from '@/lib/agents'
 
-/** How the interface shows an action of agents: its name, its icon, and whether its button shows the icon alone. */
-export const AGENT_ACTION_VIEWS: Record<AgentAction, { label: string, icon: Component, compact: boolean }> = {
-  review: { label: 'Review', icon: Sparkles, compact: false },
-  analyze: { label: 'Analyze', icon: Search, compact: true },
-  fix: { label: 'Fix', icon: Wrench, compact: true }
-}
+const OPEN_CLASS = 'text-emerald-600'
+const MERGED_CLASS = 'text-violet-600'
 
-/** A tab of the list of the items of a kind. */
-export interface ForgeFilter {
-  value: string
-  label: string
-  keep: (entry: ForgeEntry) => boolean
+/**
+ * Gives the icon of an item, telling its kind and state, and the class of its color.
+ * @param entry The item.
+ * @returns The icon and its class.
+ */
+export function forgeItemIcon (entry: ForgeEntry): { icon: Component, class: string } {
+  if (entry.kind === 'issues') {
+    return entry.item.state === 'open' ? { icon: CircleDot, class: OPEN_CLASS } : { icon: CircleCheck, class: MERGED_CLASS }
+  }
+  if (entry.item.state === 'merged') {
+    return { icon: GitMerge, class: MERGED_CLASS }
+  }
+  if (entry.item.state === 'closed') {
+    return { icon: GitPullRequestClosed, class: 'text-destructive' }
+  }
+  return { icon: GitPullRequest, class: entry.item.draft ? 'text-muted-foreground' : OPEN_CLASS }
 }
-
-/** The tabs of the list of each kind, the first showing every item. */
-export const FORGE_FILTERS: Record<ForgeKind, ForgeFilter[]> = {
-  pullRequests: [
-    { value: 'open', label: 'Open', keep: () => true },
-    { value: 'review', label: 'Review requested', keep: entry => entry.kind === 'pullRequests' && entry.item.reviewRequested },
-    { value: 'mine', label: 'Mine', keep: entry => entry.item.mine }
-  ],
-  issues: [
-    { value: 'open', label: 'Open', keep: () => true },
-    { value: 'assigned', label: 'Assigned', keep: entry => entry.kind === 'issues' && entry.item.assigned },
-    { value: 'mine', label: 'Mine', keep: entry => entry.item.mine }
-  ]
-}
-
-/** The icon of an open item of each kind. */
-export const FORGE_ICONS: Record<ForgeKind, Component> = { pullRequests: GitPullRequest, issues: CircleDot }
 
 /**
  * Gives the page of an item of an integration.
@@ -49,14 +39,12 @@ export function forgeItemRoute (place: AgentPlace, integration: string, number: 
 }
 
 /**
- * Starts an action of an agent on an item of an integration, with the prompt of the integration.
- * @param integration The integration listing the item.
+ * Starts an action of an agent on an item of an integration, with the prompt of the action.
  * @param place Where the agent works.
  * @param entry The item.
  * @param action What the agent does.
  * @param agent The agent.
  */
-export function startForgeAction (integration: IntegrationDefinition, place: AgentPlace, entry: ForgeEntry, action: AgentAction, agent: AgentDefinition): void {
-  const prompt = agentPrompt(integration.agentPrompts[action] ?? DEFAULT_AGENT_PROMPTS[action], entry)
-  startAgent(agent, place, prompt, `${AGENT_ACTION_VIEWS[action].label} #${entry.item.number}`)
+export function startForgeAction (place: AgentPlace, entry: ForgeEntry, action: ForgeAgentAction, agent: AgentDefinition): void {
+  startAgent(agent, place, agentPrompt(action.prompt, entry), `${action.name} #${entry.item.number}`)
 }

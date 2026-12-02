@@ -251,8 +251,48 @@ export type ForgeKind = 'pullRequests' | 'issues'
 /** What an integration shows: a web page, or what a forge lists for a repository. */
 export type IntegrationType = 'web' | ForgeKind
 
-/** What an agent does with an item of a forge: review a pull request, analyze or fix an issue. */
-export type AgentAction = 'review' | 'analyze' | 'fix'
+/** Where an item of a forge stands: open, closed, or merged for a pull request. */
+export type ForgeItemState = 'open' | 'closed' | 'merged'
+
+/** What an item of a forge must match, every criterion together. */
+export interface ForgeCriteria {
+  /** The states it may be in, never empty. */
+  states: ForgeItemState[]
+  /** The labels it must all have. */
+  labels: string[]
+  /** Whether the person must, or must not, have written it, null for either. */
+  author: boolean | null
+  /** Whether a review of the person must, or must not, be requested, null for either. */
+  reviewer: boolean | null
+  /** Whether it must, or must not, be assigned to the person, null for either. */
+  assignee: boolean | null
+  /** Whether a pull request must, or must not, be a draft, null for either. */
+  draft: boolean | null
+}
+
+/** A tab of the list of the items of an integration. */
+export interface ForgeFilter {
+  slug: string
+  /** The name of the tab. */
+  name: string
+  /** Whether the sidebar counts the items it keeps. */
+  badge: boolean
+  /** What the items it keeps match. */
+  criteria: ForgeCriteria
+}
+
+/** What an agent may do with the items of an integration that match its conditions. */
+export interface ForgeAgentAction {
+  slug: string
+  /** The name of its button. */
+  name: string
+  /** Iconify name of its icon. */
+  icon: string
+  /** The prompt given to the agent, with the variables of the item. */
+  prompt: string
+  /** What the items it is offered on match. */
+  criteria: ForgeCriteria
+}
 
 /** An external tool reachable from the interface, shown in the devtool or opened in a new tab. */
 export interface IntegrationDefinition {
@@ -267,11 +307,11 @@ export interface IntegrationDefinition {
   embed: boolean
   /** The forge hosting the repository, its name in the configuration and the one shown, null for a web page. */
   provider: { name: string, label: string } | null
-  /** What agents may do with each item, in order. */
-  agentActions: AgentAction[]
-  /** The prompt of each action of agents, from the integration, the devtool settings or the devtool itself. */
-  agentPrompts: Partial<Record<AgentAction, string>>
-  /** Whether the sidebar counts the items waiting for the person: reviews requested, issues assigned. */
+  /** The tabs of the list of its items, in order, none for a web page. */
+  filters: ForgeFilter[]
+  /** What agents may do with its items, in order, none for a web page. */
+  agentActions: ForgeAgentAction[]
+  /** Whether the sidebar counts the items its filters with `badge` keep. */
   badge: boolean
   /** Minutes between two reads of the items, 0 to read them on demand only. */
   refresh: number
@@ -318,21 +358,22 @@ export interface ForgeItemBase {
   labels: ForgeLabel[]
   /** Its last change, in ISO format. */
   updatedAt: string
+  state: ForgeItemState
   /** Whether the person wrote it. */
   mine: boolean
-}
-
-/** An open issue of a repository. */
-export interface IssuePayload extends ForgeItemBase {
   /** The usernames of the people it is assigned to. */
   assignees: string[]
-  /** Its number of comments. */
-  comments: number
   /** Whether it is assigned to the person. */
   assigned: boolean
 }
 
-/** An open pull request of a repository. */
+/** An issue of a repository. */
+export interface IssuePayload extends ForgeItemBase {
+  /** Its number of comments. */
+  comments: number
+}
+
+/** A pull request of a repository. */
 export interface PullRequestPayload extends ForgeItemBase {
   /** Its source branch. */
   branch: string
@@ -347,7 +388,7 @@ export interface PullRequestPayload extends ForgeItemBase {
   reviewRequested: boolean
 }
 
-/** The open items of an integration listing what a forge holds. */
+/** The items of an integration listing what a forge holds: the open ones, and the others its filters or actions need. */
 export type ForgeItemsPayload = {
   /** The integration, `<section>[/<project>]/<slug>`. */
   key: string
@@ -376,17 +417,21 @@ export interface ForgeComment {
   createdAt: string
 }
 
-/** A discussion about lines of the code of a pull request, its first comment and the replies. */
-export interface ForgeReviewThread {
+/** A discussion of an item of a forge, its first comment and the replies. */
+export interface ForgeThread {
+  resolved: boolean
+  comments: ForgeComment[]
+}
+
+/** A discussion about lines of the code of a pull request. */
+export interface ForgeReviewThread extends ForgeThread {
   path: string
   /** The line commented, null when the forge no longer places it. */
   line: number | null
-  /** The lines of the change around the comment, in the unified diff format, null when the forge gives none. */
+  /** The lines of the change up to the line commented, in the unified diff format, null when the forge gives none. */
   diffHunk: string | null
-  resolved: boolean
   /** Whether the code changed since, the comment then being about an older version. */
   outdated: boolean
-  comments: ForgeComment[]
 }
 
 /** Something that happened to an item of a forge, in its timeline. */
@@ -397,6 +442,7 @@ export type ForgeTimelineEvent = {
   createdAt: string
 } & (
   | { type: 'comment', body: string }
+  | ({ type: 'thread' } & ForgeThread)
   | { type: 'review', state: ForgeReviewState, body: string, threads: ForgeReviewThread[] }
   | { type: 'commit', sha: string, message: string }
   | { type: 'event', kind: ForgeEventKind, text: string, label: ForgeLabel | null }

@@ -1,5 +1,5 @@
-import type { ForgeKind, ForgeLabel, ForgeTimelinePage, PullRequestChecks, PullRequestReview } from '@appsys-sas/devtool-shared'
-import { ForgeError, type GitForge, requestJson } from './forge.js'
+import type { ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeTimelinePage, PullRequestChecks, PullRequestReview } from '@appsys-sas/devtool-shared'
+import { ForgeError, type GitForge, joinStates, LIST_SIZE, requestJson } from './forge.js'
 import {
   GITHUB_REVIEW_THREADS_QUERY,
   githubReviewThread,
@@ -11,29 +11,31 @@ import {
 } from './github-timeline.js'
 import type { ForgeRepository } from './repository.js'
 
-const ITEM_FIELDS = 'number title url body updatedAt author { login } labels(first: 20) { nodes { name color } }'
+const ITEM_FIELDS = 'number title url body updatedAt author { login } labels(first: 20) { nodes { name color } } assignees(first: 20) { nodes { login } }'
 
-const PULL_REQUESTS_QUERY = `query ($owner: String!, $name: String!) {
-  viewer { login }
-  repository(owner: $owner, name: $name) {
-    items: pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) {
-      nodes {
-        ${ITEM_FIELDS} isDraft headRefName baseRefName reviewDecision
+/** The fields read of the items of each kind. */
+const KIND_FIELDS: Record<ForgeKind, string> = {
+  pullRequests: `${ITEM_FIELDS} isDraft headRefName baseRefName reviewDecision
         reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
-        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-      }
-    }
-  }
-}`
+        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`,
+  issues: `${ITEM_FIELDS} comments { totalCount }`
+}
 
-const ISSUES_QUERY = `query ($owner: String!, $name: String!) {
+/**
+ * Writes the query reading the last changed items of a kind in each state, each state under its own name.
+ * @param kind What the query reads.
+ * @param states The states read.
+ * @returns The query, taking `$owner` and `$name`.
+ */
+function listQuery (kind: ForgeKind, states: readonly ForgeItemState[]): string {
+  const lists = states.map(state => `${state}: ${kind}(states: ${state.toUpperCase()}, first: ${LIST_SIZE}, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${KIND_FIELDS[kind]} } }`)
+  return `query ($owner: String!, $name: String!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
-    items: issues(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) {
-      nodes { ${ITEM_FIELDS} assignees(first: 20) { nodes { login } } comments { totalCount } }
-    }
+    ${lists.join('\n    ')}
   }
 }`
+}
 
 /** The most pages of 100 nodes of a list of an item read. */
 const ITEM_PAGES = 10
@@ -109,6 +111,7 @@ interface GithubItem {
   updatedAt: string
   author: { login: string } | null
   labels: { nodes: { name: string, color: string }[] } | null
+  assignees: { nodes: { login: string }[] }
 }
 
 interface GithubPullRequest extends GithubItem {
@@ -121,7 +124,6 @@ interface GithubPullRequest extends GithubItem {
 }
 
 interface GithubIssue extends GithubItem {
-  assignees: { nodes: { login: string }[] }
   comments: { totalCount: number }
 }
 
@@ -159,9 +161,12 @@ async function queryRepository<T> (repository: ForgeRepository, token: string | 
  * Reads what every item of GitHub has.
  * @param item The pull request or the issue.
  * @param viewer The username of the token.
- * @returns Its number, title, link, author, description, labels, last change and whether the person wrote it.
+ * @param state The state it was read in.
+ * @returns Its number, title, link, author, description, labels, last change, state, assignees and whether
+ * the person wrote it or is assigned to it.
  */
-function baseOf (item: GithubItem, viewer: string) {
+function baseOf (item: GithubItem, viewer: string, state: ForgeItemState) {
+  const assignees = item.assignees.nodes.map(assignee => assignee.login)
   return {
     number: item.number,
     title: item.title,
@@ -170,8 +175,31 @@ function baseOf (item: GithubItem, viewer: string) {
     body: item.body,
     labels: (item.labels?.nodes ?? []).map((label): ForgeLabel => ({ name: label.name, color: `#${label.color}` })),
     updatedAt: item.updatedAt,
-    mine: item.author?.login === viewer
+    state,
+    mine: item.author?.login === viewer,
+    assignees,
+    assigned: assignees.includes(viewer)
   }
+}
+
+/**
+ * Reads the last changed items of a kind in each state asked for, in one query.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param kind What is read.
+ * @param states The states read.
+ * @param read Turns an item of GitHub read in a state into an item of the devtool.
+ * @returns The username of the token and the items, the last changed first.
+ */
+async function readItems<T extends ForgeItemBase, R extends GithubItem> (
+  repository: ForgeRepository,
+  token: string | null,
+  kind: ForgeKind,
+  states: readonly ForgeItemState[],
+  read: (item: R, viewer: string, state: ForgeItemState) => T
+): Promise<{ viewer: string, items: T[] }> {
+  const { viewer, repository: lists } = await queryRepository<Partial<Record<ForgeItemState, { nodes: R[] }>>>(repository, token, listQuery(kind, states))
+  return { viewer, items: joinStates(states.map(state => (lists[state]?.nodes ?? []).map(item => read(item, viewer, state)))) }
 }
 
 /** GitHub and GitHub Enterprise Server, read through their GraphQL API. */
@@ -184,34 +212,23 @@ export const github: GitForge = {
     return host === 'github.com' || host.startsWith('github.')
   },
 
-  async pullRequests (repository, token) {
-    const { viewer, repository: read } = await queryRepository<{ items: { nodes: GithubPullRequest[] } }>(repository, token, PULL_REQUESTS_QUERY)
-    return {
-      viewer,
-      items: read.items.nodes.map(pullRequest => {
-        const checks = pullRequest.commits.nodes[0]?.commit.statusCheckRollup?.state
-        return {
-          ...baseOf(pullRequest, viewer),
-          branch: pullRequest.headRefName,
-          base: pullRequest.baseRefName,
-          draft: pullRequest.isDraft,
-          checks: checks ? (CHECKS[checks] ?? null) : null,
-          review: pullRequest.reviewDecision ? (REVIEWS[pullRequest.reviewDecision] ?? null) : null,
-          reviewRequested: pullRequest.reviewRequests.nodes.some(request => request.requestedReviewer?.login === viewer)
-        }
-      })
-    }
+  pullRequests (repository, token, states) {
+    return readItems(repository, token, 'pullRequests', states, (pullRequest: GithubPullRequest, viewer, state) => {
+      const checks = pullRequest.commits.nodes[0]?.commit.statusCheckRollup?.state
+      return {
+        ...baseOf(pullRequest, viewer, state),
+        branch: pullRequest.headRefName,
+        base: pullRequest.baseRefName,
+        draft: pullRequest.isDraft,
+        checks: checks ? (CHECKS[checks] ?? null) : null,
+        review: pullRequest.reviewDecision ? (REVIEWS[pullRequest.reviewDecision] ?? null) : null,
+        reviewRequested: pullRequest.reviewRequests.nodes.some(request => request.requestedReviewer?.login === viewer)
+      }
+    })
   },
 
-  async issues (repository, token) {
-    const { viewer, repository: read } = await queryRepository<{ items: { nodes: GithubIssue[] } }>(repository, token, ISSUES_QUERY)
-    return {
-      viewer,
-      items: read.items.nodes.map(issue => {
-        const assignees = issue.assignees.nodes.map(assignee => assignee.login)
-        return { ...baseOf(issue, viewer), assignees, comments: issue.comments.totalCount, assigned: assignees.includes(viewer) }
-      })
-    }
+  issues (repository, token, states) {
+    return readItems(repository, token, 'issues', states, (issue: GithubIssue, viewer, state) => ({ ...baseOf(issue, viewer, state), comments: issue.comments.totalCount }))
   },
 
   async timeline (repository, token, kind, number, page) {

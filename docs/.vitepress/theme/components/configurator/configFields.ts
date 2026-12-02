@@ -162,5 +162,6 @@ export const INTEGRATION_FIELDS: FieldDefinition[] = [
   { path: ['type'], label: 'Type', type: 'select', options: ['web', 'pullRequests', 'issues'], defaultValue: 'web' },
   { path: ['url'], label: 'URL', placeholder: 'page, or repository by default' },
   { path: ['icon'], label: 'Icon', placeholder: 'lucide:git-pull-request' },
-  { path: ['token'], label: 'Token', placeholder: '{{ $(gh auth token) }}' }
+  { path: ['token'], label: 'Token', placeholder: '{{ $(gh auth token) }}' },
+  { path: ['agentActions'], label: 'Agent buttons', type: 'checkbox', hint: 'pullRequests and issues: Review and Fix, or Analyze and Fix.' }
 ]

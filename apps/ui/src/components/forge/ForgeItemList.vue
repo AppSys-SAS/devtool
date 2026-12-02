@@ -3,11 +3,11 @@ import { computed } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import type { ForgeItemsPayload, IntegrationDefinition } from '@appsys-sas/devtool-shared'
-import { forgeEntries } from '@appsys-sas/devtool-shared'
+import { forgeCriteriaKeep, forgeEntries } from '@appsys-sas/devtool-shared'
 import ForgeItemActions from '@/components/forge/ForgeItemActions.vue'
 import ForgeItemSummary from '@/components/forge/ForgeItemSummary.vue'
 import type { AgentPlace } from '@/lib/agents'
-import { FORGE_FILTERS, FORGE_ICONS, forgeItemRoute, startForgeAction } from '@/lib/forge'
+import { forgeItemIcon, forgeItemRoute, startForgeAction } from '@/lib/forge'
 import { formatRelativeDate } from '@/lib/format'
 import configStore from '@/stores/config'
 
@@ -21,15 +21,18 @@ const props = defineProps<{
 
 const route = useRoute()
 const router = useRouter()
-const filters = computed(() => FORGE_FILTERS[props.state.kind])
+const filters = computed(() => props.integration.filters)
 const tab = computed({
-  get: () => filters.value.find(filter => filter.value === route.query.tab)?.value ?? filters.value[0].value,
+  get: () => (filters.value.find(filter => filter.slug === route.query.tab) ?? filters.value[0])?.slug ?? '',
   set: (value: string) => void router.replace({ query: { ...route.query, tab: value } })
 })
 
 const entries = computed(() => forgeEntries(props.state))
-const tabs = computed(() => filters.value.map(filter => ({ ...filter, count: entries.value.filter(filter.keep).length })))
-const shown = computed(() => entries.value.filter(filters.value.find(filter => filter.value === tab.value)?.keep ?? (() => true)))
+const tabs = computed(() => filters.value.map(filter => ({ ...filter, count: entries.value.filter(entry => forgeCriteriaKeep(filter.criteria, entry)).length })))
+const rows = computed(() => {
+  const filter = filters.value.find(candidate => candidate.slug === tab.value)
+  return (filter ? entries.value.filter(entry => forgeCriteriaKeep(filter.criteria, entry)) : entries.value).map(entry => ({ entry, icon: forgeItemIcon(entry) }))
+})
 </script>
 
 <template>
@@ -41,11 +44,11 @@ const shown = computed(() => entries.value.filter(filters.value.find(filter => f
       <TabsList class="flex gap-1">
         <TabsTrigger
           v-for="item in tabs"
-          :key="item.value"
-          :value="item.value"
+          :key="item.slug"
+          :value="item.slug"
           class="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-accent data-[state=active]:text-accent-foreground"
         >
-          {{ item.label }}
+          {{ item.name }}
           <span class="rounded-full bg-muted px-1.5 text-[11px] tabular-nums text-muted-foreground">{{ item.count }}</span>
         </TabsTrigger>
       </TabsList>
@@ -68,14 +71,14 @@ const shown = computed(() => entries.value.filter(filters.value.find(filter => f
     </p>
     <div class="mt-2">
       <div
-        v-for="entry in shown"
+        v-for="{ entry, icon } in rows"
         :key="entry.item.number"
         class="grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-start gap-3 border-t px-4 py-2.5 transition-colors hover:bg-accent/30"
       >
         <component
-          :is="FORGE_ICONS[entry.kind]"
+          :is="icon.icon"
           class="mt-0.5 size-4"
-          :class="entry.kind === 'pullRequests' && entry.item.draft ? 'text-muted-foreground' : 'text-emerald-600'"
+          :class="icon.class"
         />
         <div class="min-w-0 space-y-0.5">
           <RouterLink
@@ -90,14 +93,15 @@ const shown = computed(() => entries.value.filter(filters.value.find(filter => f
           <ForgeItemSummary :entry="entry" />
         </div>
         <ForgeItemActions
-          :url="entry.item.url"
+          :entry="entry"
           :forge="integration.provider?.label ?? 'the forge'"
           :actions="integration.agentActions"
-          @start="(action, agent) => startForgeAction(integration, place, entry, action, agent)"
+          compact
+          @start="(action, agent) => startForgeAction(place, entry, action, agent)"
         />
       </div>
       <p
-        v-if="!shown.length && state.updatedAt"
+        v-if="!rows.length && state.updatedAt"
         class="border-t px-4 py-6 text-center text-sm text-muted-foreground"
       >
         Nothing here.

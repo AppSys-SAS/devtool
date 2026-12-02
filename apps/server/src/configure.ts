@@ -1,8 +1,8 @@
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import net from 'node:net'
-import type { AgentAction, AgentDefinition, CertificateAcme, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
-import { AGENT_ACTIONS, DEFAULT_AGENT_PROMPTS, defaultAppearance, defaultMcpRules, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
+import type { AgentDefinition, CertificateAcme, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemState, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
+import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, defaultAppearance, FORGE_ITEM_STATES, OPEN_ITEMS, defaultMcpRules, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
 import { filePatternProblem } from '@appsys-sas/devtool-shared/file-filter'
 import { type AuthOptions, readAuthOptions } from '@appsys-sas/devtool-auth'
 import { readBackends } from '@appsys-sas/devtool-environment'
@@ -62,8 +62,17 @@ const HOST_PATTERN_REGEXP = /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*$/
 const DNS_SERVER_REGEXP = /^(?:\[([0-9a-f:.]+)\]|([a-z0-9-]+(?:\.[a-z0-9-]+)*))(?::(\d{1,5}))?$/i
 const DEFAULT_INTEGRATION_ICON = 'lucide:app-window'
 const DEFAULT_FORGE_ICONS: Record<ForgeKind, string> = { pullRequests: 'lucide:git-pull-request', issues: 'lucide:circle-dot' }
-/** The setting turning on each action of agents on the items of an integration. */
-const AGENT_ACTION_SETTINGS: Record<AgentAction, string> = { review: 'agentReview', analyze: 'agentAnalyze', fix: 'agentFix' }
+/** The settings of an integration `agentActions` replaces. */
+const REPLACED_AGENT_SETTINGS = ['agentReview', 'agentAnalyze', 'agentFix', 'agentPrompts']
+/** The criteria of a filter or of an action of agents that are true or false. */
+const BOOLEAN_CRITERIA = ['author', 'reviewer', 'assignee', 'draft'] as const satisfies readonly (keyof ForgeCriteria)[]
+/** The criteria only pull requests have. */
+const PULL_REQUEST_CRITERIA: readonly string[] = ['reviewer', 'draft']
+/** The criteria the items of each kind may be filtered by. */
+const CRITERIA: Record<ForgeKind, readonly string[]> = {
+  pullRequests: ['state', 'labels', ...BOOLEAN_CRITERIA],
+  issues: ['state', 'labels', ...BOOLEAN_CRITERIA.filter(criterion => !PULL_REQUEST_CRITERIA.includes(criterion))]
+}
 const FORGE_KINDS: readonly ForgeKind[] = ['pullRequests', 'issues']
 const DEFAULT_AGENT_ICON = 'lucide:bot'
 /** The most characters of a glob a warning quotes. */
@@ -188,8 +197,8 @@ export class DevtoolConfigure {
   /** The identity provider signing the developers in, null when the configuration declares none. */
   public auth: AuthOptions | null
 
-  /** The prompts of the actions of agents by kind of items, `adt.agentPrompts`, over those of the devtool. */
-  private agentPrompts: Partial<Record<ForgeKind, Partial<Record<AgentAction, string>>>>
+  /** The actions of agents an integration offers with `agentActions: true`, by kind of items: `adt.agentActions`, else those of the devtool. */
+  private agentActions: Record<ForgeKind, readonly ForgeAgentAction[]>
 
   /** Where the settings of the configuration come from. */
   private readonly origin: ConfigOrigin
@@ -209,7 +218,7 @@ export class DevtoolConfigure {
     this.integrationTokens = {}
     this.serviceHeaders = {}
     this.auth = null
-    this.agentPrompts = {}
+    this.agentActions = DEFAULT_AGENT_ACTIONS
     this.projects = {}
     this.automations = {}
     this.warnings = []
@@ -341,7 +350,7 @@ export class DevtoolConfigure {
     this.integrations = []
     this.integrationTokens = {}
     this.serviceHeaders = {}
-    this.agentPrompts = {}
+    this.agentActions = DEFAULT_AGENT_ACTIONS
     this.projects = {}
     this.automations = {}
     this.warnings = []
@@ -470,17 +479,38 @@ export class DevtoolConfigure {
     Object.assign(this.adt.sidebar, this.readSort('adt.sidebar', sidebar, 'config'))
 
     this.adt.agents = this.readAgents(adt.agents)
-    const agentPrompts = adt.agentPrompts === undefined || isObject(adt.agentPrompts) ? toRecord(adt.agentPrompts) : null
-    if (!agentPrompts) {
-      this.addWarning('adt.agentPrompts', 'must be a map of prompts by kind of integration')
+    if (adt.agentPrompts !== undefined) {
+      this.addWarning('adt.agentPrompts', 'is replaced by adt.agentActions')
     }
-    for (const [kind, prompts] of Object.entries(agentPrompts ?? {})) {
-      if (FORGE_KINDS.includes(kind as ForgeKind)) {
-        this.agentPrompts[kind as ForgeKind] = this.readAgentPrompts(`adt.agentPrompts.${kind}`, kind as ForgeKind, prompts)
+    this.agentActions = this.readDefaultAgentActions(adt.agentActions)
+  }
+
+  /**
+   * Reads the actions of agents an integration offers with `agentActions: true`, `adt.agentActions`:
+   * `{ <kind>: { <slug>: <action> } }`, each kind declared replacing the actions of the devtool for it.
+   * @param value The raw `adt.agentActions`.
+   * @returns The actions, by kind of items.
+   */
+  private readDefaultAgentActions (value: unknown): Record<ForgeKind, readonly ForgeAgentAction[]> {
+    const actions = { ...DEFAULT_AGENT_ACTIONS }
+    if (value === undefined) {
+      return actions
+    }
+    if (!isObject(value)) {
+      this.addWarning('adt.agentActions', 'must be a map of actions by kind of integration')
+      return actions
+    }
+    for (const [kind, raw] of Object.entries(value)) {
+      const setting = `adt.agentActions.${kind}`
+      if (!FORGE_KINDS.includes(kind as ForgeKind)) {
+        this.addWarning(setting, `is not a kind of integration, expected ${FORGE_KINDS.join(' or ')}`)
+      } else if (isObject(raw)) {
+        actions[kind as ForgeKind] = this.readAgentActionEntries(setting, kind as ForgeKind, raw, DEFAULT_AGENT_ACTIONS[kind as ForgeKind])
       } else {
-        this.addWarning(`adt.agentPrompts.${kind}`, `is not a kind of integration, expected ${FORGE_KINDS.join(' or ')}`)
+        this.addWarning(setting, 'must be a map of actions')
       }
     }
+    return actions
   }
 
   /**
@@ -1326,8 +1356,8 @@ export class DevtoolConfigure {
         url: integration.url,
         embed: integration.embed ?? true,
         provider: null,
+        filters: [],
         agentActions: [],
-        agentPrompts: {},
         badge: false,
         refresh: 0,
         mcp: null,
@@ -1340,10 +1370,9 @@ export class DevtoolConfigure {
   /**
    * Reads an integration listing the pull requests or the issues of a repository: `url`, the `origin`
    * remote of the folder of its owner by default, `provider`, guessed from the host by default, `token`,
-   * read with value blocks, `opAccount`, `refresh` in minutes, `badge`, the actions of agents its kind
-   * offers (`agentReview`, `agentAnalyze`, `agentFix`), each off by default, their `agentPrompts`,
-   * over those of `adt.agentPrompts` and of the devtool, and `mcp`, what agents may do with its items,
-   * over `adt.mcp.integrations` and the rules of its section and project.
+   * read with value blocks, `opAccount`, `refresh` in minutes, `badge`, the tabs of its list (`filters`),
+   * the actions of agents on its items (`agentActions`), none by default, and `mcp`, what agents may do
+   * with its items, over `adt.mcp.integrations` and the rules of its section and project.
    * @param setting Names the integration in warnings.
    * @param slug The slug of the integration.
    * @param kind What it lists.
@@ -1369,21 +1398,16 @@ export class DevtoolConfigure {
       this.addWarning(`${setting}.refresh`, 'must be a number of minutes, 0 to read on demand only')
       return null
     }
-    for (const flag of ['badge', ...Object.values(AGENT_ACTION_SETTINGS)]) {
-      if (integration[flag] !== undefined && typeof integration[flag] !== 'boolean') {
-        this.addWarning(`${setting}.${flag}`, 'must be true or false')
-        return null
-      }
-    }
-    for (const [action, flag] of Object.entries(AGENT_ACTION_SETTINGS) as [AgentAction, string][]) {
-      if (integration[flag] !== undefined && !AGENT_ACTIONS[kind].includes(action)) {
-        this.addWarning(`${setting}.${flag}`, `is not an action of ${kind}, which offer ${AGENT_ACTIONS[kind].map(item => AGENT_ACTION_SETTINGS[item]).join(', ')}`)
-      }
+    if (integration.badge !== undefined && typeof integration.badge !== 'boolean') {
+      this.addWarning(`${setting}.badge`, 'must be true or false')
+      return null
     }
     if (integration.token !== undefined && !this.checkString(`${setting}.token`, integration.token)) {
       return null
     }
-    const prompts = this.readAgentPrompts(`${setting}.agentPrompts`, kind, integration.agentPrompts)
+    for (const replaced of REPLACED_AGENT_SETTINGS.filter(key => integration[key] !== undefined)) {
+      this.addWarning(`${setting}.${replaced}`, 'is replaced by agentActions')
+    }
     const fromPath = owner.project === null ? ['sections', owner.section, 'integrations', slug] : ['projects', owner.project, 'integrations', slug]
 
     const key = integrationKey(owner.section, owner.project, slug)
@@ -1402,9 +1426,9 @@ export class DevtoolConfigure {
       url: repository.webUrl,
       embed: false,
       provider: { name: forge.name, label: forge.label },
-      agentActions: AGENT_ACTIONS[kind].filter(action => integration[AGENT_ACTION_SETTINGS[action]] === true),
-      agentPrompts: Object.fromEntries(AGENT_ACTIONS[kind].map(action => [action, prompts[action] ?? this.agentPrompts[kind]?.[action] ?? DEFAULT_AGENT_PROMPTS[action]])),
-      badge: (integration.badge as boolean | undefined) ?? true,
+      filters: this.readForgeFilters(`${setting}.filters`, kind, integration.filters),
+      agentActions: this.readAgentActions(`${setting}.agentActions`, kind, integration.agentActions),
+      badge: integration.badge ?? true,
       refresh,
       mcp: this.readMcpRules(`${setting}.mcp`, integration.mcp, this.layeredRules(this.adt.mcp.integrations, owner.layers), fromPath),
       mcpTarget: this.settingTarget([...fromPath, 'mcp'])
@@ -1412,29 +1436,149 @@ export class DevtoolConfigure {
   }
 
   /**
-   * Reads prompts of the actions of agents, `{ <action>: <prompt> }`, keeping those of the actions of a kind.
-   * @param slug Names the setting in warnings.
-   * @param kind The kind of the items the actions are about.
-   * @param value The raw setting.
-   * @returns The prompts, by action.
+   * Reads the tabs of the list of an integration, `{ <slug>: { name, badge, <criteria> } }`, in the order
+   * they are declared; an invalid filter is left out, the default filters of the kind shown when none is left.
+   * @param setting Names the setting in warnings.
+   * @param kind The kind of the items listed.
+   * @param value The raw `filters`.
+   * @returns The filters.
    */
-  private readAgentPrompts (slug: string, kind: ForgeKind, value: unknown): Partial<Record<AgentAction, string>> {
+  private readForgeFilters (setting: string, kind: ForgeKind, value: unknown): ForgeFilter[] {
     if (value === undefined) {
-      return {}
+      return [...DEFAULT_FORGE_FILTERS[kind]]
     }
     if (!isObject(value)) {
-      this.addWarning(slug, 'must be a map of prompts by action')
-      return {}
+      this.addWarning(setting, 'must be a map of filters, the default filters are shown')
+      return [...DEFAULT_FORGE_FILTERS[kind]]
     }
-    const prompts: Partial<Record<AgentAction, string>> = {}
-    for (const [action, prompt] of Object.entries(value)) {
-      if (!AGENT_ACTIONS[kind].includes(action as AgentAction)) {
-        this.addWarning(`${slug}.${action}`, `is not an action of ${kind}, which offer ${AGENT_ACTIONS[kind].join(', ')}`)
-      } else if (this.checkString(`${slug}.${action}`, prompt)) {
-        prompts[action as AgentAction] = prompt as string
+    const filters: ForgeFilter[] = []
+    for (const [slug, raw] of Object.entries(value)) {
+      const entry = `${setting}.${slug}`
+      if (!this.checkSlug(entry, slug)) {
+        continue
+      }
+      if (!isObject(raw)) {
+        this.addWarning(entry, 'must be a map of a name, badge and criteria')
+        continue
+      }
+      if (!this.checkText(`${entry}.name`, raw.name)) {
+        continue
+      }
+      if (raw.badge !== undefined && typeof raw.badge !== 'boolean') {
+        this.addWarning(`${entry}.badge`, 'must be true or false')
+        continue
+      }
+      const criteria = this.readForgeCriteria(entry, kind, raw, ['name', 'badge'], OPEN_ITEMS)
+      if (criteria) {
+        filters.push({ slug, name: raw.name as string, badge: raw.badge === true, criteria })
       }
     }
-    return prompts
+    if (!filters.length) {
+      this.addWarning(setting, 'holds no valid filter, the default filters are shown')
+      return [...DEFAULT_FORGE_FILTERS[kind]]
+    }
+    return filters
+  }
+
+  /**
+   * Reads the actions of agents an integration offers, `agentActions`: none when absent or false, the default
+   * actions of its kind for true, else those of a map.
+   * @param setting Names the setting in warnings.
+   * @param kind The kind of the items of the integration.
+   * @param value The raw `agentActions`.
+   * @returns The actions, in order.
+   */
+  private readAgentActions (setting: string, kind: ForgeKind, value: unknown): ForgeAgentAction[] {
+    if (value === undefined || value === false) {
+      return []
+    }
+    if (value === true) {
+      return [...this.agentActions[kind]]
+    }
+    if (!isObject(value)) {
+      this.addWarning(setting, 'must be true, false or a map of actions')
+      return []
+    }
+    return this.readAgentActionEntries(setting, kind, value, this.agentActions[kind])
+  }
+
+  /**
+   * Reads actions of agents, `{ <slug>: true | { name, icon, prompt, <criteria> } }`, in the order they are
+   * declared: the slug of a default action takes it, as is for true, else with the fields given replacing
+   * its own; any other slug needs its name and prompt. An invalid action is left out.
+   * @param setting Names the setting in warnings.
+   * @param kind The kind of the items the actions are about.
+   * @param value The raw actions.
+   * @param defaults The default actions of the kind.
+   * @returns The valid actions.
+   */
+  private readAgentActionEntries (setting: string, kind: ForgeKind, value: Record<string, unknown>, defaults: readonly ForgeAgentAction[]): ForgeAgentAction[] {
+    const actions: ForgeAgentAction[] = []
+    for (const [slug, raw] of Object.entries(value)) {
+      const entry = `${setting}.${slug}`
+      const inherited = defaults.find(action => action.slug === slug)
+      if (!this.checkSlug(entry, slug)) {
+        continue
+      }
+      if (raw === true && inherited) {
+        actions.push(inherited)
+        continue
+      }
+      if (!isObject(raw)) {
+        this.addWarning(entry, inherited ? 'must be true or a map of a name, icon, prompt and criteria' : `must be a map of a name, icon, prompt and criteria, ${slug} being no default action of ${kind}`)
+        continue
+      }
+      const { name = inherited?.name, icon = inherited?.icon ?? DEFAULT_AGENT_ICON, prompt = inherited?.prompt } = raw
+      if (!this.checkText(`${entry}.name`, name) || !this.checkText(`${entry}.icon`, icon) || !this.checkText(`${entry}.prompt`, prompt)) {
+        continue
+      }
+      const criteria = this.readForgeCriteria(entry, kind, raw, ['name', 'icon', 'prompt'], inherited?.criteria ?? OPEN_ITEMS)
+      if (criteria) {
+        actions.push({ slug, name: name as string, icon: icon as string, prompt: prompt as string, criteria })
+      }
+    }
+    return actions
+  }
+
+  /**
+   * Reads the criteria of a filter or of an action of agents: `state`, one state or a list, `labels`, all
+   * present, and `author`, `reviewer`, `assignee` and `draft`, true or false for the person or the draft.
+   * @param setting Names the filter or the action in warnings.
+   * @param kind The kind of the items the criteria are about.
+   * @param raw The raw filter or action.
+   * @param own The keys of the filter or the action that are no criteria.
+   * @param base The criteria of what is not given.
+   * @returns The criteria, null when one is invalid.
+   */
+  private readForgeCriteria (setting: string, kind: ForgeKind, raw: Record<string, unknown>, own: readonly string[], base: ForgeCriteria): ForgeCriteria | null {
+    const criteria = { ...base }
+    let valid = true
+    for (const [key, value] of Object.entries(raw).filter(([name]) => !own.includes(name))) {
+      const field = `${setting}.${key}`
+      if (key === 'state') {
+        const states: unknown = typeof value === 'string' ? [value] : value
+        if (Array.isArray(states) && states.length && states.every(state => FORGE_ITEM_STATES[kind].includes(state as ForgeItemState))) {
+          criteria.states = [...new Set(states as ForgeItemState[])]
+        } else {
+          valid = this.addWarning(field, `must be ${FORGE_ITEM_STATES[kind].join(', ')} or a list of them`)
+        }
+      } else if (key === 'labels') {
+        if (Array.isArray(value) && value.every((label): label is string => typeof label === 'string' && label.trim() !== '')) {
+          criteria.labels = value
+        } else {
+          valid = this.addWarning(field, 'must be a list of labels')
+        }
+      } else if (!(BOOLEAN_CRITERIA as readonly string[]).includes(key)) {
+        valid = this.addWarning(field, `is not a criterion, expected ${CRITERIA[kind].join(', ')}`)
+      } else if (kind !== 'pullRequests' && PULL_REQUEST_CRITERIA.includes(key)) {
+        valid = this.addWarning(field, 'only applies to pull requests')
+      } else if (typeof value === 'boolean') {
+        criteria[key as (typeof BOOLEAN_CRITERIA)[number]] = value
+      } else {
+        valid = this.addWarning(field, 'must be true or false')
+      }
+    }
+    return valid ? criteria : null
   }
 
   /**
@@ -2039,6 +2183,19 @@ export class DevtoolConfigure {
     }
 
     return true
+  }
+
+  /**
+   * Checks that a setting is a text holding more than blanks, warning otherwise.
+   * @param slug Names the setting in warnings.
+   * @param value The raw setting.
+   * @returns Whether it is such a text.
+   */
+  private checkText (slug: string, value: unknown): boolean {
+    if (!this.checkString(slug, value)) {
+      return false
+    }
+    return (value as string).trim() ? true : this.addWarning(slug, 'is empty')
   }
 
   /**

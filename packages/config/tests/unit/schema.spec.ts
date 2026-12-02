@@ -32,7 +32,7 @@ describe('config schema', () => {
       workspace: '~/Workspace',
       include: ['projects/*.yml'],
       adt: { displayName: 'Acme Devtool', mcp: { enabled: true, default: { read: 'allow', run: 'ask' }, shell: { level: 'ask', allow: ['git status*'] } } },
-      sections: { api: { path: 'api', icons: ['integration:pulls'], integrations: { pulls: { name: 'Pull requests', type: 'pullRequests', agentReview: true } } } },
+      sections: { api: { path: 'api', icons: ['integration:pulls'], integrations: { pulls: { name: 'Pull requests', type: 'pullRequests', agentActions: true } } } },
       projects: {
         web: {
           section: 'api',
@@ -74,6 +74,30 @@ describe('config schema', () => {
       }
     }
     expect(validate(config), JSON.stringify(validate.errors)).toBe(true)
+  })
+
+  it('accepts the filters and the actions of agents of an integration and of the devtool', () => {
+    const pulls = {
+      name: 'Pull requests',
+      type: 'pullRequests',
+      filters: {
+        'open': { name: 'Open' },
+        'to-review': { name: 'To review', labels: ['to-review'], reviewer: true, badge: true },
+        'done': { name: 'Done', state: ['merged', 'closed'], author: false, assignee: true, draft: false }
+      },
+      agentActions: { review: true, fix: { labels: ['to-fix'], author: true }, explain: { name: 'Explain', icon: 'lucide:book-open', prompt: 'Explain %{ADT:PR_URL}', state: 'merged' } }
+    }
+    const adt = { agentActions: { pullRequests: { review: { prompt: 'Review' } }, issues: { fix: true } } }
+    expect(validate({ adt, sections: { api: { integrations: { pulls, issues: { name: 'Issues', type: 'issues', agentActions: false } } } } }), JSON.stringify(validate.errors)).toBe(true)
+  })
+
+  it('rejects the former settings of the actions of agents and invalid filters and actions', () => {
+    const pulls = { name: 'Pull requests', type: 'pullRequests' }
+    for (const settings of [{ agentReview: true }, { agentPrompts: { review: 'Review' } }, { filters: {} }, { filters: { open: { badge: true } } }, { filters: { open: { name: 'Open', state: 'draft' } } }, { filters: { open: { name: 'Open', lables: [] } } }, { agentActions: { review: false } }, { agentActions: { review: { prompt: 5 } } }]) {
+      expect(validate({ sections: { api: { integrations: { pulls: { ...pulls, ...settings } } } } }), JSON.stringify(settings)).toBe(false)
+    }
+    expect(validate({ adt: { agentPrompts: { pullRequests: { review: 'Review' } } } })).toBe(false)
+    expect(validate({ adt: { agentActions: { merges: {} } } })).toBe(false)
   })
 
   it('needs the upload and remove commands of a scripts backend unless its groups refuse every push', () => {

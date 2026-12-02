@@ -44,12 +44,12 @@ async function describeTargets (targets: string[]): Promise<{ url: string, liste
 }
 
 /**
- * Lists the items of one kind of the integrations of the sections and projects an agent may read, as
+ * Lists the open items of one kind of the integrations of the sections and projects an agent may read, as
  * last read, asking a person once for all the integrations whose rule asks.
  * @param host The server.
  * @param kind The pull requests or the issues.
  * @param call The call of the tool.
- * @returns For each integration, where it is declared, its repository and its items.
+ * @returns For each integration, where it is declared, its repository and its open items.
  */
 async function listForgeItems (host: McpHost, kind: ForgeKind, call: McpCall) {
   const label = kind === 'pullRequests' ? 'pull requests' : 'issues'
@@ -83,7 +83,7 @@ async function listForgeItems (host: McpHost, kind: ForgeKind, call: McpCall) {
       viewer: state?.viewer ?? null,
       updatedAt: state?.updatedAt ?? null,
       error: state?.error ?? null,
-      [kind]: state?.items ?? []
+      [kind]: (state?.items ?? []).filter(item => item.state === 'open')
     }
   })
 }
@@ -329,7 +329,7 @@ export function environmentTools (host: McpHost): McpTool[] {
       name: 'list_pull_requests',
       title: 'List pull requests',
       description:
-        'Lists the open pull requests of the repositories of the sections (project null) and projects, as last read from their forge: number, title, link, author, description, labels, branches, draft, checks, review, whether a review of the user is requested and whether the user wrote it.',
+        'Lists the open pull requests of the repositories of the sections (project null) and projects, as last read from their forge: number, title, link, author, description, labels, assignees, branches, draft, checks, review, whether a review of the user is requested and whether the user wrote it or is assigned to it.',
       input: {},
       readOnly: true,
       run: (_input, call) => listForgeItems(host, 'pullRequests', call)
