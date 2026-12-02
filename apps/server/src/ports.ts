@@ -13,8 +13,8 @@ const PORT_IN_USE_WITH_PORT = [
   /\balready running (?:at|on) \S*?:(\d{2,5})\b/i
 ]
 const PORT_IN_USE = /EADDRINUSE|address already in use|port is already allocated/i
-const HINT_GAP = String.raw`(?:\s|\u001b\[[0-9;]*m)+`
-const PORT_IN_USE_HINT = new RegExp(`EADDRINUSE|in${HINT_GAP}use|already${HINT_GAP}(?:allocated|running)`, 'gi')
+const PORT_IN_USE_HINT = /EADDRINUSE|in use|already allocated|already running/gi
+const ESCAPE_SEQUENCE = new RegExp(String.raw`(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[ -/]*[0-~]`, 'g')
 const HINT_CONTEXT = 2048
 const LOOKUP_TIMEOUT_MS = 5_000
 const KILL_TIMEOUT_MS = 5_000
@@ -154,7 +154,8 @@ export class PortConflictWatcher {
   ) {}
 
   /**
-   * Takes output of the command, reading only the complete lines that may report a port in use.
+   * Takes output of the command, reading only the complete lines that may report a port in use once their escape
+   * sequences, such as colors, character sets and titles, are left out.
    * @param data The output.
    * @returns The conflict the first time complete lines report one whose port is held, null otherwise.
    */
@@ -166,7 +167,7 @@ export class PortConflictWatcher {
     const text = `${this._line}${data}`
     const end = text.lastIndexOf('\n') + 1
     this._line = text.slice(end).slice(-MAX_WATCHED_OUTPUT)
-    const port = findPortInUse(stripAnsi(hintedLines(text.slice(0, end))))
+    const port = findPortInUse(stripAnsi(hintedLines(text.slice(0, end).replace(ESCAPE_SEQUENCE, ''))))
     if (port === undefined) {
       return null
     }

@@ -14,7 +14,8 @@ import {
   type McpDetail,
   type McpRule,
   type ProjectDefinition,
-  type RuntimeConfig
+  type RuntimeConfig,
+  type StreamOutputLine
 } from '@appsys-sas/devtool-shared'
 import { z } from 'zod'
 import { patternRule } from './approvals.js'
@@ -40,7 +41,7 @@ const KEY_NAMES = Object.keys(KEYS) as [keyof typeof KEYS, ...(keyof typeof KEYS
 const SCREEN_DELAY_MS = 300
 const MAX_WAIT_SECONDS = 300
 const DEFAULT_LINES = 200
-const OUTPUT_CHECK_MS = 100
+const WAIT_WINDOW = 4 * 1024
 
 const waitSchema = z
   .object({
@@ -164,6 +165,15 @@ export function describeTerminal (stream: McpTerminal): Record<string, unknown> 
 }
 
 /**
+ * Splits output without escape sequences into lines, a line rewritten with carriage returns kept as last written.
+ * @param text The output.
+ * @returns The lines.
+ */
+function plainRows (text: string): string[] {
+  return text.split(/\r?\n/).map(row => row.split('\r').filter(Boolean).at(-1) ?? '')
+}
+
+/**
  * Gives the output of a terminal as plain lines, colors and cursor moves removed, a line rewritten
  * with carriage returns kept as last written.
  * @param stream The terminal.
@@ -183,7 +193,7 @@ export function terminalLog (stream: McpTerminal, since: number | undefined, lin
       .map(line => line.content)
       .join('')
   )
-  let rows = text.split(/\r?\n/).map(row => row.split('\r').filter(Boolean).at(-1) ?? '')
+  let rows = plainRows(text)
   if (grep) {
     const regex = new RegExp(grep, 'i')
     rows = rows.filter(row => regex.test(row))
@@ -243,8 +253,8 @@ async function authorizeTerminal (host: McpHost, call: McpCall, stream: McpTermi
 }
 
 /**
- * Waits for a pattern in the output of a terminal after a cursor, or for the end of its process, the output looked
- * at most every tenth of a second while it keeps coming.
+ * Waits for a pattern in the output of a terminal after a cursor, or for the end of its process, each piece of output
+ * looked at as it comes, with the end of the output before it, so that none is missed once dropped from the terminal.
  * @param stream The terminal.
  * @param options What to wait for.
  * @param options.pattern A regular expression awaited in the output.
@@ -257,10 +267,12 @@ function waitForOutput (stream: McpTerminal, options: { pattern?: string, exit?:
   const regex = options.pattern ? new RegExp(options.pattern, 'm') : null
   const exit = options.exit ?? !regex
   return new Promise(resolve => {
-    let pending: ReturnType<typeof setTimeout> | null = null
+    let seen = ''
     let done = false
+    let arrived: StreamOutputLine[] = []
+    let pending: ReturnType<typeof setImmediate> | null = null
     /**
-     * Ends the wait once, its listeners and timers removed, with the output read since the cursor.
+     * Ends the wait once, its listeners and timer removed, with the output read since the cursor.
      * @param status Why the wait ends.
      */
     const finish = (status: 'matched' | 'exited' | 'closed' | 'timeout'): void => {
@@ -270,46 +282,76 @@ function waitForOutput (stream: McpTerminal, options: { pattern?: string, exit?:
       done = true
       clearTimeout(timer)
       if (pending) {
-        clearTimeout(pending)
+        clearImmediate(pending)
       }
-      stream.events.off('output', outputAdded)
-      stream.events.off('update', check)
+      stream.events.off('output', added)
+      stream.events.off('update', ended)
       stream.events.off('close', closed)
       const { text, cursor } = terminalLog(stream, since, DEFAULT_LINES)
       resolve({ status, exitCode: stream.exitCode, running: stream.running, cursor, output: text })
     }
     /**
-     * Ends the wait once the output since the cursor matches, or once the process ended when that ends the wait.
+     * Ends the wait once output of the command matches, read after the end of the output looked at before it.
+     * @param lines The output.
      */
-    const check = (): void => {
+    const look = (lines: StreamOutputLine[]): void => {
+      if (!regex) {
+        return
+      }
+      const text = `${seen}${lines.filter(line => line.type !== 'info').map(line => line.content).join('')}`
+      if (regex.test(plainRows(stripVTControlCharacters(text)).join('\n'))) {
+        finish('matched')
+        return
+      }
+      const cut = Math.max(0, text.length - WAIT_WINDOW)
+      const row = cut ? text.indexOf('\n', cut) : -1
+      seen = text.slice(row === -1 ? cut : row + 1)
+    }
+    /**
+     * Looks at the output kept since it was last looked at.
+     */
+    const flush = (): void => {
       if (pending) {
-        clearTimeout(pending)
+        clearImmediate(pending)
         pending = null
       }
-      if (regex?.test(terminalLog(stream, since, Number.MAX_SAFE_INTEGER, undefined, false).text)) {
-        finish('matched')
-      } else if (exit && !stream.running) {
+      const lines = arrived
+      arrived = []
+      look(lines)
+    }
+    /**
+     * Ends the wait once the process ended, when that ends the wait, after the output written before.
+     */
+    const ended = (): void => {
+      if (exit && !stream.running) {
+        flush()
         finish('exited')
       }
     }
     /**
-     * Looks at the output shortly after it changes, once for all the output written meanwhile.
+     * Keeps a piece of output as it comes, looked at with the pieces that come in the same turn of the event loop.
+     * @param line The piece.
      */
-    const outputAdded = (): void => {
-      pending ??= setTimeout(check, OUTPUT_CHECK_MS)
+    const added = (line: StreamOutputLine): void => {
+      arrived.push(line)
+      pending ??= setImmediate(flush)
     }
     /**
-     * Ends the wait once the terminal is closed.
+     * Ends the wait once the terminal is closed, after the output written before.
      */
-    const closed = (): void => finish('closed')
+    const closed = (): void => {
+      flush()
+      finish('closed')
+    }
     const timer = setTimeout(() => {
-      check()
+      flush()
       finish('timeout')
     }, (options.timeout ?? 60) * 1000)
-    stream.events.on('output', outputAdded)
-    stream.events.on('update', check)
+    stream.events.on('output', added)
+    stream.events.on('update', ended)
     stream.events.on('close', closed)
-    check()
+    look(stream.output.slice(Math.max(since - stream.outputStart, 0)))
+    ended()
   })
 }
 
