@@ -33,12 +33,17 @@ test.describe('interface files of another version', () => {
     const script = /\/assets\/[^"]+\.js/.exec(index)?.[0]
     expect(script).toBeDefined()
 
-    expect((await request.get(script!)).status()).toBe(200)
-    expect((await request.get('/assets/DashboardView-gone.js')).status()).toBe(404)
+    const existing = await request.get(script!)
+    expect(existing.status()).toBe(200)
+    expect(existing.headers().vary).toBeUndefined()
+    const missing = await request.get('/assets/DashboardView-gone.js')
+    expect(missing.status()).toBe(404)
+    expect(missing.headers().vary).toBe('Accept')
 
     const page = await request.get('/p/demo/d/app.v2', { headers: { accept: 'text/html' } })
     expect(page.status()).toBe(200)
     expect(page.headers()['content-type']).toContain('text/html')
+    expect(page.headers().vary).toBe('Accept')
     expect(await page.text()).toBe(index)
   })
 
