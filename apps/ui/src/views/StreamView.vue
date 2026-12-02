@@ -390,7 +390,7 @@ watch(
   <section
     v-if="stream"
     ref="sectionElement"
-    class="relative flex h-full min-h-0 flex-col"
+    class="relative flex h-full min-h-0 flex-col bg-(--terminal-background)"
   >
     <div
       v-if="searchVisible"

@@ -1,9 +1,11 @@
 import { watch } from 'vue'
 import { FitAddon } from '@xterm/addon-fit'
-import { SearchAddon } from '@xterm/addon-search'
+import { type ISearchDecorationOptions, SearchAddon } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebLinksAddon } from '@xterm/addon-web-links'
-import { Terminal } from '@xterm/xterm'
+import { type ITheme, Terminal } from '@xterm/xterm'
+import { isDark } from '@/lib/palettes'
+import appearanceStore from '@/stores/appearance'
 import configStore from '@/stores/config'
 import wsStore from '@/stores/ws'
 import type { CommandStreamOutputStore, StreamOutputView } from '@/stores/command-stream-output'
@@ -15,12 +17,25 @@ const FULL_RESET = '\u001bc'
 const CLEAR_KEY = '\u000c'
 const END_OF_INPUT_KEY = '\u0004'
 const REVEAL_MS = 150
-const SEARCH_DECORATIONS = {
-  matchBackground: '#5c4a00',
-  matchOverviewRuler: '#b38f00',
-  activeMatchBackground: '#f2c94c',
-  activeMatchBorder: '#ffffff',
-  activeMatchColorOverviewRuler: '#f2c94c'
+/** Whether the background of a terminal is dark or light. */
+type TerminalShade = 'dark' | 'light'
+
+/** The colors of the matches of a search, on a dark and on a light terminal. */
+const SEARCH_DECORATIONS: Record<TerminalShade, ISearchDecorationOptions> = {
+  dark: {
+    matchBackground: '#5c4a00',
+    matchOverviewRuler: '#b38f00',
+    activeMatchBackground: '#f2c94c',
+    activeMatchBorder: '#ffffff',
+    activeMatchColorOverviewRuler: '#f2c94c'
+  },
+  light: {
+    matchBackground: '#ffe58f',
+    matchOverviewRuler: '#b38f00',
+    activeMatchBackground: '#f2c94c',
+    activeMatchBorder: '#000000',
+    activeMatchColorOverviewRuler: '#b38f00'
+  }
 }
 
 /** How the text searched in a terminal is matched. */
@@ -65,6 +80,12 @@ export class StreamTerminal implements StreamOutputView {
 
   /** The options of the last search, its highlights found again from scratch when they change. */
   private _searchFlags = ''
+
+  /** How the text of the last search is matched. */
+  private _searchOptions: TerminalSearchFlags = { caseSensitive: false, wholeWord: false, regex: false }
+
+  /** The shade of the terminal the matches of the last search are highlighted for, their highlights found again from scratch when it changes. */
+  private _searchShade: TerminalShade | null = null
 
   /** The text of the last search, empty once the search is cleared. */
   private _searchQuery = ''
@@ -113,9 +134,7 @@ export class StreamTerminal implements StreamOutputView {
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace',
       scrollback: configStore.terminals.value.scrollback,
       allowProposedApi: true,
-      theme: {
-        overviewRulerBorder: 'black'
-      },
+      theme: appearanceStore.terminalTheme.value,
       overviewRuler: {
         width: 9
       }
@@ -246,19 +265,23 @@ export class StreamTerminal implements StreamOutputView {
       this.clearSearch()
       return
     }
+    const shade = terminalShade()
     const key = `${flags.caseSensitive}/${flags.wholeWord}/${flags.regex}`
-    if (incremental && key === this._searchFlags && query === this._searchQuery) {
+    if (incremental && key === this._searchFlags && shade === this._searchShade && query === this._searchQuery) {
       return
     }
-    if (key !== this._searchFlags) {
+    if (key !== this._searchFlags || shade !== this._searchShade) {
       this._search.clearDecorations()
     }
     this._searchFlags = key
+    this._searchOptions = { ...flags }
+    this._searchShade = shade
     this._searchQuery = query
+    const decorations = SEARCH_DECORATIONS[shade]
     if (backwards) {
-      this._search.findPrevious(query, { ...flags, decorations: SEARCH_DECORATIONS })
+      this._search.findPrevious(query, { ...flags, decorations })
     } else {
-      this._search.findNext(query, { ...flags, incremental, decorations: SEARCH_DECORATIONS })
+      this._search.findNext(query, { ...flags, incremental, decorations })
     }
   }
 
@@ -281,6 +304,20 @@ export class StreamTerminal implements StreamOutputView {
    */
   setScrollback (scrollback: number): void {
     this._terminal.options.scrollback = scrollback
+  }
+
+  /**
+   * Changes the colors of the terminal, the matches of a search made for a terminal of the other shade highlighted
+   * again for this one, the lines shown kept.
+   * @param theme The colors.
+   */
+  setTheme (theme: ITheme): void {
+    this._terminal.options.theme = theme
+    if (this._searchQuery && this._searchShade !== terminalShade()) {
+      const top = this._terminal.buffer.active.viewportY
+      this.find(this._searchQuery, this._searchOptions, false, true)
+      this._terminal.scrollToLine(top)
+    }
   }
 
   /**
@@ -449,6 +486,14 @@ export class StreamTerminal implements StreamOutputView {
 const terminals = new Map<string, StreamTerminal>()
 
 /**
+ * Tells whether the terminals are dark or light.
+ * @returns The shade of their background.
+ */
+function terminalShade (): TerminalShade {
+  return isDark(appearanceStore.terminalColors.value.background) ? 'dark' : 'light'
+}
+
+/**
  * Gives the terminal of a stream, built the first time it is shown and kept until the stream is gone.
  * @param slug The stream.
  * @param store The output of the stream.
@@ -470,6 +515,15 @@ watch(
   scrollback => {
     for (const terminal of terminals.values()) {
       terminal.setScrollback(scrollback)
+    }
+  }
+)
+
+watch(
+  () => appearanceStore.terminalTheme.value,
+  theme => {
+    for (const terminal of terminals.values()) {
+      terminal.setTheme(theme)
     }
   }
 )

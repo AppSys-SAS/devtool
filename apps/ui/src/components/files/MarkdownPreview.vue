@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { computedAsync, useColorMode } from '@vueuse/core'
+import { computedAsync } from '@vueuse/core'
 import DOMPurify from 'dompurify'
 import MarkdownIt, { type StateCore } from 'markdown-it'
 import { splitFrontMatter } from '@appsys-sas/devtool-shared'
+import type { EditorTheme } from '@/lib/palettes'
+import appearanceStore from '@/stores/appearance'
 
 const props = defineProps<{
   /** The Markdown text, its HTML kept once sanitized, its task lists shown as checkboxes, its alerts as callouts and its YAML front matter left out. */
@@ -72,22 +74,19 @@ purify.addHook('afterSanitizeAttributes', node => {
 /** The languages whose tokens come from a language service started by an editor, colored with a close grammar. */
 const COLORIZED_AS: Record<string, string> = { json: 'javascript' }
 
-const colorMode = useColorMode({ storageKey: 'devtool-color-mode' })
-const theme = computed(() => (colorMode.state.value === 'dark' ? 'vs-dark' : 'vs'))
-
 /**
  * Colors the fenced code blocks of an HTML document with the editor tokenizer of their language, leaving the unknown languages as plain text.
  * @param html The HTML document.
  * @param theme The editor theme the colors come from.
  * @returns The HTML document with its code blocks colored.
  */
-async function highlight (html: string, theme: string): Promise<string> {
+async function highlight (html: string, theme: EditorTheme): Promise<string> {
   const template = document.createElement('template')
   template.innerHTML = html
   const blocks = [...template.content.querySelectorAll<HTMLElement>('pre > code[class*="language-"]')]
   if (blocks.length === 0) return html
   const monaco = await import('@/lib/monaco')
-  monaco.editor.setTheme(theme)
+  monaco.applyEditorTheme(theme)
   await Promise.all(blocks.map(async block => {
     const language = monaco.languageNamed(/language-(\S+)/.exec(block.className)?.[1] ?? '')
     if (language) {
@@ -97,8 +96,13 @@ async function highlight (html: string, theme: string): Promise<string> {
   return template.innerHTML
 }
 
+const codeColors = computed(() => {
+  const surface = appearanceStore.editorTheme.value.surface
+  return surface ? { '--code-background': surface.background, '--code-foreground': surface.foreground } : {}
+})
+
 const rendered = computedAsync(
-  async () => purify.sanitize(await highlight(markdown.render(splitFrontMatter(props.source).body), theme.value)),
+  async () => purify.sanitize(await highlight(markdown.render(splitFrontMatter(props.source).body), appearanceStore.editorTheme.value)),
   ''
 )
 </script>
@@ -107,6 +111,7 @@ const rendered = computedAsync(
   <!-- eslint-disable vue/no-v-html -- the HTML is sanitized by DOMPurify -->
   <div
     class="markdown-preview overflow-auto px-6 py-4 text-sm"
+    :style="codeColors"
     v-html="rendered"
   />
   <!-- eslint-enable vue/no-v-html -->
@@ -152,7 +157,8 @@ const rendered = computedAsync(
 .markdown-preview :deep(pre) {
   overflow-x: auto;
   border-radius: 0.375rem;
-  background: var(--muted);
+  background: var(--code-background, var(--muted));
+  color: var(--code-foreground);
   padding: 0.75em 1em;
 }
 .markdown-preview :deep(pre code) {

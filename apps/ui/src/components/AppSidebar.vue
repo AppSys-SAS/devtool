@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { useColorMode } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
-import { ArrowDownUp, Bookmark, Bot, Download, FileCog, FolderTree, FolderX, Monitor, Moon, Play, RefreshCw, RotateCcw, Square, Sun, Trash2 } from '@lucide/vue'
+import { ArrowDownUp, Bookmark, Bot, Download, FileCog, FolderTree, FolderX, Play, RefreshCw, RotateCcw, Square, Trash2 } from '@lucide/vue'
 import AuthSession from '@/components/AuthSession.vue'
+import PaletteMenu from '@/components/PaletteMenu.vue'
 import SidebarStreamItem from '@/components/SidebarStreamItem.vue'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -70,32 +70,6 @@ const route = useRoute()
 const mcpWaiting = computed(() => mcpStore.state.value?.pending.length ?? 0)
 const bookmarkedOnly = ref(false)
 const appVersion = window.devtool?.version ?? '0.0.0'
-const colorMode = useColorMode({
-  emitAuto: true,
-  storageKey: 'devtool-color-mode'
-})
-
-const colorModeLabel = computed(() => {
-  if (colorMode.value === 'dark') {
-    return 'Dark'
-  }
-  if (colorMode.value === 'light') {
-    return 'Light'
-  }
-  return 'Auto'
-})
-
-function toggleColorMode (): void {
-  if (colorMode.value === 'auto') {
-    colorMode.value = 'light'
-    return
-  }
-  if (colorMode.value === 'light') {
-    colorMode.value = 'dark'
-    return
-  }
-  colorMode.value = 'auto'
-}
 
 watch(
   () => bookmarkStore.slugs.value.length,
@@ -728,26 +702,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
       >
         <RefreshCw class="size-3.5" />
       </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        class="h-8 shrink-0 gap-1.5 px-2 text-xs"
-        @click="toggleColorMode"
-      >
-        <Monitor
-          v-if="colorMode === 'auto'"
-          class="size-3.5"
-        />
-        <Sun
-          v-else-if="colorMode === 'light'"
-          class="size-3.5"
-        />
-        <Moon
-          v-else
-          class="size-3.5"
-        />
-        {{ colorModeLabel }}
-      </Button>
+      <PaletteMenu />
     </div>
   </aside>
 </template>

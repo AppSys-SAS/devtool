@@ -1,8 +1,8 @@
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import net from 'node:net'
-import type { AgentAction, AgentDefinition, CertificateAcme, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
-import { AGENT_ACTIONS, DEFAULT_AGENT_PROMPTS, defaultMcpRules, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
+import type { AgentAction, AgentDefinition, CertificateAcme, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
+import { AGENT_ACTIONS, DEFAULT_AGENT_PROMPTS, defaultAppearance, defaultMcpRules, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
 import { filePatternProblem } from '@appsys-sas/devtool-shared/file-filter'
 import { type AuthOptions, readAuthOptions } from '@appsys-sas/devtool-auth'
 import { readBackends } from '@appsys-sas/devtool-environment'
@@ -10,6 +10,7 @@ import { type LegoOptionValue, legoRunArgs } from '@appsys-sas/devtool-certs'
 import { configSourceKey, resolveAppIdentity, resolveCacheFolder } from '@appsys-sas/devtool-config'
 import { FORGES, findForge, originUrl, repositoryOf } from '@appsys-sas/devtool-git'
 import { type AuthReader, type CommandAnswer, type CommandAutomation, findInvalidValueBlocks } from './command-automation.js'
+import { readAppearance, readPaletteColors } from './palettes.js'
 import { listScripts } from './scripts.js'
 import { type DeclaredServiceHeaders, exposesServiceHeaders, type ServiceHeaderEntry, type ServiceHeaderKind, serviceHeaderNameProblem, ServiceHeadersSource, serviceHeaderTextProblem } from './service-headers.js'
 import type { ConfigOrigin } from './types.js'
@@ -95,7 +96,9 @@ function defaultAdt (): AdtDefinition {
     sidebar: { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [], icons: [], lines: [] },
     mcp: defaultMcpSettings(true),
     agents: [],
-    terminals: { history: DEFAULT_TERMINAL_HISTORY_MB * MEGABYTE, scrollback: DEFAULT_TERMINAL_SCROLLBACK }
+    terminals: { history: DEFAULT_TERMINAL_HISTORY_MB * MEGABYTE, scrollback: DEFAULT_TERMINAL_SCROLLBACK, colors: 'palette' },
+    editor: { colors: 'palette' },
+    appearance: defaultAppearance()
   }
 }
 
@@ -246,6 +249,8 @@ export class DevtoolConfigure {
       sidebar: this.adt.sidebar,
       agents: this.adt.agents,
       terminals: this.adt.terminals,
+      editor: this.adt.editor,
+      appearance: this.adt.appearance,
       mcp: {
         ...this.adt.mcp,
         port: this.adt.ports.server,
@@ -444,7 +449,13 @@ export class DevtoolConfigure {
       this.adt.notifications = adt.notifications
     }
 
+    const { appearance, problems: appearanceProblems } = readAppearance(adt)
+    this.adt.appearance = appearance
+    for (const problem of appearanceProblems) {
+      this.addWarning(problem.setting, problem.message)
+    }
     this.adt.terminals = this.readTerminals(adt.terminals)
+    this.adt.editor = this.readEditor(adt.editor)
 
     this.adt.access = this.readAccess('adt.access', adt.access)
 
@@ -473,13 +484,18 @@ export class DevtoolConfigure {
   }
 
   /**
-   * Reads how much output of the terminals is kept, `adt.terminals`.
+   * Reads how much output of the terminals is kept and where their colors come from, `adt.terminals`, once the
+   * palettes are read.
    * @param value The raw `adt.terminals`.
    * @returns The settings, defaults for what is missing or invalid.
    */
   private readTerminals (value: unknown): TerminalSettings {
     const terminals = toRecord(value)
-    const settings: TerminalSettings = { history: DEFAULT_TERMINAL_HISTORY_MB * MEGABYTE, scrollback: DEFAULT_TERMINAL_SCROLLBACK }
+    const settings: TerminalSettings = {
+      history: DEFAULT_TERMINAL_HISTORY_MB * MEGABYTE,
+      scrollback: DEFAULT_TERMINAL_SCROLLBACK,
+      colors: this.readColors('adt.terminals.colors', terminals.colors)
+    }
     if (value !== undefined && !isObject(value)) {
       this.addWarning('adt.terminals', 'must be a map')
     }
@@ -498,6 +514,32 @@ export class DevtoolConfigure {
       }
     }
     return settings
+  }
+
+  /**
+   * Reads the settings of the file editor, `adt.editor`, once the palettes are read.
+   * @param value The raw `adt.editor`.
+   * @returns The settings, defaults for what is missing or invalid.
+   */
+  private readEditor (value: unknown): EditorSettings {
+    if (value !== undefined && !isObject(value)) {
+      this.addWarning('adt.editor', 'must be a map')
+    }
+    return { colors: this.readColors('adt.editor.colors', toRecord(value).colors) }
+  }
+
+  /**
+   * Reads where the colors of the terminals or of the editor come from, among the palettes read.
+   * @param setting The setting.
+   * @param value Its raw value.
+   * @returns The colors, `palette` when missing or invalid.
+   */
+  private readColors (setting: string, value: unknown): PaletteColors {
+    const { colors, problem } = readPaletteColors(setting, value, this.adt.appearance)
+    if (problem) {
+      this.addWarning(problem.setting, problem.message)
+    }
+    return colors
   }
 
   /**

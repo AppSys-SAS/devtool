@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { configSourceKey } from '@appsys-sas/devtool-config'
-import { DEFAULT_AGENT_PROMPTS, logger } from '@appsys-sas/devtool-shared'
+import { BUILTIN_PALETTES, DEFAULT_AGENT_PROMPTS, logger } from '@appsys-sas/devtool-shared'
 import type { DirectoryDefinition, McpRules } from '@appsys-sas/devtool-shared'
 import { agentAutomationKey, certificateAutomationKey, DevtoolConfigure, integrationAutomationKey } from '../../src/configure.js'
 import type { ServiceHeaders } from '../../src/service-headers.js'
@@ -244,10 +244,10 @@ describe('adt', () => {
   })
 
   it('keeps 8 megabytes and 10000 lines of each terminal by default, and the declared amounts otherwise', async () => {
-    expect((await load({})).adt.terminals).toEqual({ history: 8 * 1024 * 1024, scrollback: 10_000 })
+    expect((await load({})).adt.terminals).toEqual({ history: 8 * 1024 * 1024, scrollback: 10_000, colors: 'palette' })
     const { adt, warnings } = await load({ adt: { terminals: { history: 32, scrollback: 0 } } })
     expect(warnings).toEqual([])
-    expect(adt.terminals).toEqual({ history: 32 * 1024 * 1024, scrollback: 0 })
+    expect(adt.terminals).toEqual({ history: 32 * 1024 * 1024, scrollback: 0, colors: 'palette' })
   })
 
   it.each([
@@ -258,8 +258,96 @@ describe('adt', () => {
     [{ scrollback: '100' }, 'adt.terminals.scrollback: must be a whole number of lines, 10000 is used.']
   ])('warns about terminal amounts %j that are not whole numbers and keeps the default', async (terminals, warning) => {
     const { adt, warnings } = await load({ adt: { terminals } })
-    expect(adt.terminals).toEqual({ history: 8 * 1024 * 1024, scrollback: 10_000 })
+    expect(adt.terminals).toEqual({ history: 8 * 1024 * 1024, scrollback: 10_000, colors: 'palette' })
     expect(warnings).toEqual([warning])
+  })
+
+  it('offers every built-in palette and shows the default one when the configuration sets none', async () => {
+    const configure = await load({})
+    expect(configure.adt.appearance).toEqual({ palette: 'default', builtinPalettes: Object.keys(BUILTIN_PALETTES), palettes: {} })
+    expect(configure.adt.editor).toEqual({ colors: 'palette' })
+    expect(configure.getForClient('1.0.0')).toMatchObject({ appearance: configure.adt.appearance, editor: { colors: 'palette' }, terminals: { colors: 'palette' } })
+  })
+
+  it('reads the palettes of the configuration, a built-in slug replacing the built-in palette', async () => {
+    const nord = { name: 'Team Nord', family: 'Team', dark: { background: '#101418', foreground: '#e6edf3', terminal: { ansi: Array(16).fill('#123456'), info: { background: '#1f2937' } }, editor: { lineHighlightStyle: 'border', brackets: ['#ff0000'], syntax: { keyword: '#ff7b72' }, styles: { comment: 'italic bold' } } } }
+    const { adt, warnings } = await load({ adt: { palette: 'nord', builtinPalettes: ['nord', 'dracula'], palettes: { nord, maison: { light: { primary: '#b5651d' } } } } })
+    expect(warnings).toEqual([])
+    expect(adt.appearance).toEqual({
+      palette: 'nord',
+      builtinPalettes: ['default', 'nord', 'dracula'],
+      palettes: { nord, maison: { name: 'maison', family: 'Custom', light: { primary: '#b5651d' } } }
+    })
+  })
+
+  it('keeps the name and the family of the built-in palette a palette of the configuration replaces without naming them', async () => {
+    const { adt } = await load({ adt: { palettes: { nord: { dark: { primary: '#88c0d0' } } } } })
+    expect(adt.appearance.palettes.nord).toEqual({ name: BUILTIN_PALETTES.nord.name, family: BUILTIN_PALETTES.nord.family, dark: { primary: '#88c0d0' } })
+  })
+
+  it('trims the name and the family of a palette, so that a family groups its palettes whatever their spaces', async () => {
+    const { adt } = await load({ adt: { palettes: { maison: { name: ' Maison ', family: 'Team ', dark: {} } } } })
+    expect(adt.appearance.palettes.maison).toMatchObject({ name: 'Maison', family: 'Team' })
+  })
+
+  it('keeps a built-in palette copied into the configuration unchanged', async () => {
+    const { adt, warnings } = await load({ adt: { palettes: { copy: BUILTIN_PALETTES['jetbrains-islands'] } } })
+    expect(warnings).toEqual([])
+    expect(adt.appearance.palettes.copy).toEqual(BUILTIN_PALETTES['jetbrains-islands'])
+  })
+
+  it('offers a palette of the configuration as the default palette and as the colors of the terminals and the editor', async () => {
+    const { adt, warnings } = await load({ adt: { palette: 'maison', builtinPalettes: [], palettes: { maison: { dark: {} } }, terminals: { colors: 'palette:maison' }, editor: { colors: 'palette:dracula' } } })
+    expect(warnings).toEqual([])
+    expect(adt.appearance.palette).toBe('maison')
+    expect(adt.appearance.builtinPalettes).toEqual(['default'])
+    expect(adt.terminals.colors).toBe('palette:maison')
+    expect(adt.editor.colors).toBe('palette:dracula')
+  })
+
+  it.each(['palette', 'black', 'white', 'palette:default', 'palette:tokyo-night'])('takes %s as the colors of the terminals and of the editor', async colors => {
+    const { adt, warnings } = await load({ adt: { terminals: { colors }, editor: { colors } } })
+    expect(warnings).toEqual([])
+    expect(adt.terminals.colors).toBe(colors)
+    expect(adt.editor.colors).toBe(colors)
+  })
+
+  it.each([
+    [{ palette: 'unknown' }, ['adt.palette: unknown names no palette offered, default is used.']],
+    [{ palette: 'nord', builtinPalettes: ['dracula'] }, ['adt.palette: nord names no palette offered, default is used.']],
+    [{ palette: 3 }, ['adt.palette: is not a string, default is used.']],
+    [{ builtinPalettes: 'nord' }, ['adt.builtinPalettes: must be a list of built-in palettes, all are offered.']],
+    [{ builtinPalettes: ['nord', 'unknown'] }, ['adt.builtinPalettes: unknown names no built-in palette.']],
+    [{ palettes: ['maison'] }, ['adt.palettes: must be a map of palettes.']],
+    [{ palettes: { default: { dark: {} } } }, ['adt.palettes.default: is the palette of the devtool, it cannot be replaced.']],
+    [{ palettes: { maison: 'red' } }, ['adt.palettes.maison: must be a map.']],
+    [{ palettes: { maison: { name: 'Maison' } } }, ['adt.palettes.maison: needs light or dark colors.']],
+    [{ palettes: { maison: { dark: 'red' } } }, ['adt.palettes.maison.dark: must be a map of colors.', 'adt.palettes.maison: needs light or dark colors.']],
+    [{ palettes: { maison: { name: 3, dark: {} } } }, ['adt.palettes.maison.name: must be a text.']],
+    [{ palettes: { maison: { colors: {}, dark: {} } } }, ['adt.palettes.maison.colors: is unknown.']],
+    [{ palettes: { maison: { dark: { surface: '#000000' } } } }, ['adt.palettes.maison.dark.surface: is unknown.']],
+    [{ palettes: { maison: { dark: { primary: 255 } } } }, ['adt.palettes.maison.dark.primary: is not a string.']],
+    [{ palettes: { maison: { dark: { terminal: [] } } } }, ['adt.palettes.maison.dark.terminal: must be a map of colors.']],
+    [{ palettes: { maison: { dark: { terminal: { ansi: ['#000000'] } } } } }, ['adt.palettes.maison.dark.terminal.ansi: must be a list of 16 colors.']],
+    [{ palettes: { maison: { dark: { terminal: { info: '#000000' } } } } }, ['adt.palettes.maison.dark.terminal.info: must be a map of colors.']],
+    [{ palettes: { maison: { dark: { terminal: { info: { text: '#000000' } } } } } }, ['adt.palettes.maison.dark.terminal.info.text: is unknown.']],
+    [{ palettes: { maison: { dark: { editor: { gutter: '#000000' } } } } }, ['adt.palettes.maison.dark.editor.gutter: is unknown.']],
+    [{ palettes: { maison: { dark: { editor: { lineHighlightStyle: 'line' } } } } }, ['adt.palettes.maison.dark.editor.lineHighlightStyle: must be fill or border.']],
+    [{ palettes: { maison: { dark: { editor: { brackets: [] } } } } }, ['adt.palettes.maison.dark.editor.brackets: must be a list of 1 to 6 colors.']],
+    [{ palettes: { maison: { dark: { editor: { syntax: { keywords: '#ff0000' } } } } } }, ['adt.palettes.maison.dark.editor.syntax.keywords: is unknown.']],
+    [{ palettes: { maison: { dark: { editor: { styles: { comment: 'oblique' } } } } } }, ['adt.palettes.maison.dark.editor.styles.comment: must be italic, bold, underline, strikethrough or several of them separated by spaces.']],
+    [{ palettes: { maison: { dark: { editor: { styles: { comment: ' ' } } } } } }, ['adt.palettes.maison.dark.editor.styles.comment: must be italic, bold, underline, strikethrough or several of them separated by spaces.']],
+    [{ terminals: { colors: 'grey' } }, ['adt.terminals.colors: must be palette, black, white or palette:<slug>, palette is used.']],
+    [{ terminals: { colors: 'palette:' } }, ['adt.terminals.colors: must be palette, black, white or palette:<slug>, palette is used.']],
+    [{ terminals: { colors: 'palette:unknown' } }, ['adt.terminals.colors: unknown names no palette, palette is used.']],
+    [{ editor: { colors: 'palette:unknown' } }, ['adt.editor.colors: unknown names no palette, palette is used.']],
+    [{ editor: 'black' }, ['adt.editor: must be a map.']]
+  ])('warns about the palette settings %j and leaves the wrong values out', async (settings, expected) => {
+    const { adt, warnings } = await load({ adt: settings })
+    expect(warnings).toEqual(expected)
+    expect(Object.keys(adt.appearance.palettes)).not.toContain('default')
+    expect(adt.appearance.builtinPalettes).toContain('default')
+    expect(adt.terminals.colors === 'palette' || adt.terminals.colors.startsWith('palette:')).toBe(true)
   })
 
   it('keeps the default ports when the declared ones are not positive integers', async () => {

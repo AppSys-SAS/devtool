@@ -22,6 +22,107 @@ adt:
   terminals:
     history: 8
     scrollback: 10000
+    colors: palette
+  editor:
+    colors: palette
+
+  # Colors: the palette of browsers choosing none, the built-in palettes offered, and palettes of the team.
+  palette: default
+  builtinPalettes: [ default, nord, catppuccin, vscode, jetbrains-islands, dracula ]
+  palettes:
+    # A simple palette: everything else is derived from these three colors.
+    dusk:
+      name: Dusk
+      family: Demo
+      dark:
+        background: '#1b1d2b'
+        foreground: '#e2e4f3'
+        primary: '#f0a05a'
+    # A complete palette, as detailed as a built-in one.
+    harbor:
+      name: Harbor
+      family: Demo
+      light:
+        background: '#eef1f5'
+        foreground: '#1f2933'
+        primary: '#2563eb'
+      dark:
+        background: '#0f1720'
+        foreground: '#d9e2ec'
+        card: '#16212c'
+        cardForeground: '#d9e2ec'
+        popover: '#16212c'
+        popoverForeground: '#d9e2ec'
+        primary: '#5aa9e6'
+        primaryForeground: '#0f1720'
+        secondary: '#1e2b38'
+        secondaryForeground: '#d9e2ec'
+        muted: '#1e2b38'
+        mutedForeground: '#8fa3b5'
+        accent: '#263646'
+        accentForeground: '#d9e2ec'
+        destructive: '#f07178'
+        destructiveForeground: '#f07178'
+        valid: '#7fd18b'
+        validForeground: '#0f1720'
+        border: '#2a3a4a'
+        input: '#344656'
+        ring: '#5aa9e6'
+        sidebar: '#16212c'
+        sidebarForeground: '#d9e2ec'
+        sidebarPrimary: '#5aa9e6'
+        sidebarPrimaryForeground: '#0f1720'
+        sidebarAccent: '#263646'
+        sidebarAccentForeground: '#d9e2ec'
+        sidebarBorder: '#2a3a4a'
+        sidebarRing: '#5aa9e6'
+        terminal:
+          background: '#0b121a'
+          foreground: '#d9e2ec'
+          cursor: '#5aa9e6'
+          selection: '#24415c'
+          info: { background: '#263646', foreground: '#5aa9e6' }
+          ansi: [ '#1e2b38', '#f07178', '#7fd18b', '#e6c07b', '#5aa9e6', '#c792ea', '#56c2c6', '#d9e2ec',
+                  '#52677a', '#ff8b92', '#9be3a5', '#f2d49b', '#82c4f5', '#ddb0f5', '#7fdde0', '#ffffff' ]
+        editor:
+          background: '#0b121a'
+          foreground: '#d9e2ec'
+          selection: '#24415c'
+          lineHighlight: '#131e29'
+          lineHighlightStyle: fill
+          lineNumber: '#52677a'
+          lineNumberActive: '#d9e2ec'
+          cursor: '#5aa9e6'
+          brackets: [ '#e6c07b', '#c792ea', '#5aa9e6' ]
+          syntax:
+            keyword: '#c792ea'
+            control: '#c792ea'
+            string: '#7fd18b'
+            escape: '#56c2c6'
+            regexp: '#56c2c6'
+            number: '#f78c6c'
+            comment: '#5f7488'
+            docComment: '#6f8599'
+            type: '#e6c07b'
+            function: '#5aa9e6'
+            variable: '#d9e2ec'
+            constant: '#f78c6c'
+            literal: '#f78c6c'
+            delimiter: '#8fa3b5'
+            operator: '#56c2c6'
+            tag: '#f07178'
+            tagPunctuation: '#8fa3b5'
+            attribute: '#e6c07b'
+            key: '#5aa9e6'
+            yamlKey: '#5aa9e6'
+            yamlValue: '#7fd18b'
+            anchor: '#e6c07b'
+            annotation: '#c792ea'
+            heading: '#5aa9e6'
+            link: '#56c2c6'
+            code: '#7fd18b'
+            invalid: '#f07178'
+          styles: { comment: italic, docComment: italic, heading: bold }
   sidebar:
     environment: true
     configs: true

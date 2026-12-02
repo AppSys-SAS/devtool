@@ -1,3 +1,5 @@
+import type { AppearanceSettings, EditorSettings, PaletteColors } from './palettes.js'
+
 /** Who reaches a host through the load balancer: clients of this machine only, or any client. */
 export type HostAccess = 'local' | 'network'
 
@@ -29,14 +31,19 @@ export interface AdtDefinition {
   /** The AI agents the interface starts, in the order of the configuration. */
   agents: AgentDefinition[]
   terminals: TerminalSettings
+  editor: EditorSettings
+  /** The palettes of colors offered to the interfaces. */
+  appearance: AppearanceSettings
 }
 
-/** How much of the output of the terminals is kept. */
+/** How much of the output of the terminals is kept, and their colors. */
 export interface TerminalSettings {
   /** The bytes of output the server keeps for each terminal, shown again on opening it and read by agents. */
   history: number
   /** The lines a terminal of the interface keeps above its screen. */
   scrollback: number
+  /** Where the colors of the terminals of the interface come from. */
+  colors: PaletteColors
 }
 
 /** How an agent may do something: freely, after asking, on the keys of a file only, or never. */
@@ -689,6 +696,9 @@ export interface ClientConfigPayload {
   /** The AI agents the interface starts. */
   agents: AgentDefinition[]
   terminals: TerminalSettings
+  editor: EditorSettings
+  /** The palettes of colors offered. */
+  appearance: AppearanceSettings
   /** The MCP server and its rules, those of the certificates by name. */
   mcp: McpSettings & {
     port: number
