@@ -4,7 +4,10 @@ import 'monaco-editor/languages/definitions/register.all'
 import 'monaco-editor/languages/features/json/register'
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker'
 import JsonWorker from 'monaco-editor/languages/features/json/json.worker?worker'
+import { watch } from 'vue'
 import { parseDocument } from 'yaml'
+import type { EditorTheme } from '@/lib/palettes'
+import appearanceStore from '@/stores/appearance'
 
 globalThis.MonacoEnvironment = {
   /**
@@ -68,5 +71,28 @@ monaco.editor.onDidCreateModel(model => {
   markYamlProblems(model)
   model.onDidChangeContent(() => markYamlProblems(model))
 })
+
+/** The theme shown in the editors last. */
+let appliedTheme: EditorTheme | null = null
+
+/**
+ * Shows a theme in every editor, defining it first when it is built from a palette, unless it is shown already or
+ * no longer the theme of the editors.
+ * @param theme The theme.
+ */
+export function applyEditorTheme (theme: EditorTheme): void {
+  if (theme === appliedTheme || theme !== appearanceStore.editorTheme.value) {
+    return
+  }
+  appliedTheme = theme
+  if (theme.data) {
+    monaco.editor.defineTheme(theme.name, theme.data)
+  }
+  monaco.editor.setTheme(theme.name)
+}
+
+// Monaco adds the text color of a theme built on vs-dark to the rules of vs-dark itself until vs-dark is first shown.
+monaco.editor.setTheme('vs-dark')
+watch(() => appearanceStore.editorTheme.value, applyEditorTheme, { immediate: true })
 
 export * from 'monaco-editor/editor'

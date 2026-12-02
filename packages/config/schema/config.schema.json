@@ -219,11 +219,32 @@
         "terminals": {
           "type": "object",
           "additionalProperties": false,
-          "description": "How much output of the terminals is kept.",
+          "description": "How much output of the terminals is kept, and their colors.",
           "properties": {
             "history": { "type": "integer", "minimum": 1, "maximum": 32, "default": 8, "description": "Megabytes of output the server keeps for each terminal: read by agents, its last scrollback lines shown again on opening the terminal." },
-            "scrollback": { "type": "integer", "minimum": 0, "default": 10000, "description": "Lines a terminal of the interface keeps above its screen." }
+            "scrollback": { "type": "integer", "minimum": 0, "default": 10000, "description": "Lines a terminal of the interface keeps above its screen." },
+            "colors": { "$ref": "#/$defs/paletteColors", "description": "Colors of the terminals: palette (those of the palette shown), black (xterm), white (IntelliJ Light console) or palette:<slug>." }
           }
+        },
+        "editor": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The file editor.",
+          "properties": {
+            "colors": { "$ref": "#/$defs/paletteColors", "description": "Colors of the editor: palette (those of the palette shown), black (Monaco vs-dark), white (Monaco vs) or palette:<slug>." }
+          }
+        },
+        "palette": { "type": "string", "default": "default", "description": "Palette of the browsers choosing none: a built-in palette offered or a palette of adt.palettes." },
+        "builtinPalettes": {
+          "type": "array",
+          "description": "Built-in palettes offered in the menu, the default one always among them. Default: all.",
+          "items": { "$ref": "#/$defs/builtinPalette" }
+        },
+        "palettes": {
+          "type": "object",
+          "description": "Palettes of the configuration, by slug; a built-in slug replaces the built-in palette.",
+          "propertyNames": { "not": { "const": "default" } },
+          "additionalProperties": { "$ref": "#/$defs/palette" }
         },
         "sidebar": {
           "type": "object",
@@ -246,6 +267,154 @@
         },
         "agentPrompts": { "$ref": "#/$defs/agentPrompts" },
         "mcp": { "$ref": "#/$defs/mcp" }
+      }
+    },
+    "builtinPalette": {
+      "type": "string",
+      "enum": ["default", "coffee", "appsys", "vscode", "vscode-classic", "catppuccin", "nord", "rose-pine", "tokyo-night", "jetbrains-islands", "jetbrains-new-ui", "jetbrains-classic", "material-oceanic", "material-darker", "material-palenight", "material-deep-ocean", "atom-one", "github", "solarized", "owl", "horizon", "prism", "dracula", "monokai-pro", "synthwave-84", "cobalt2", "shades-of-purple", "noctis", "moonlight", "arc-dark", "omni", "winter-is-coming", "material-forest", "material-volcano", "material-space", "material-sky-blue", "material-sandy-beach"]
+    },
+    "paletteColors": {
+      "type": "string",
+      "pattern": "^(palette|black|white|palette:.+)$",
+      "default": "palette"
+    },
+    "paletteColor": { "type": "string", "description": "A CSS color, such as #1e1e2e, oklch(0.7 0.15 255) or color-mix(in oklab, #1e1e2e 90%, white)." },
+    "palette": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A palette of colors in a light mode, a dark mode or both; a palette with one mode imposes it.",
+      "anyOf": [{ "required": ["light"] }, { "required": ["dark"] }],
+      "properties": {
+        "name": { "type": "string", "pattern": "\\S", "description": "Name in the menu. Default: the slug." },
+        "family": { "type": "string", "pattern": "\\S", "default": "Custom", "description": "Group of the menu." },
+        "light": { "$ref": "#/$defs/paletteMode" },
+        "dark": { "$ref": "#/$defs/paletteMode" }
+      }
+    },
+    "paletteMode": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The colors of a palette in one mode, each optional: the missing ones are derived from those given.",
+      "properties": {
+        "background": { "$ref": "#/$defs/paletteColor", "description": "Background of the page." },
+        "foreground": { "$ref": "#/$defs/paletteColor", "description": "Text." },
+        "card": { "$ref": "#/$defs/paletteColor", "description": "Background of the panels and cards. Default: background." },
+        "cardForeground": { "$ref": "#/$defs/paletteColor" },
+        "popover": { "$ref": "#/$defs/paletteColor", "description": "Background of the menus. Default: card." },
+        "popoverForeground": { "$ref": "#/$defs/paletteColor" },
+        "primary": { "$ref": "#/$defs/paletteColor", "description": "Main buttons, links and focus. Default: the one of the default palette." },
+        "primaryForeground": { "$ref": "#/$defs/paletteColor", "description": "Text on the primary color. Default: white or near black, whichever reads better." },
+        "secondary": { "$ref": "#/$defs/paletteColor", "description": "Secondary buttons. Default: muted." },
+        "secondaryForeground": { "$ref": "#/$defs/paletteColor" },
+        "muted": { "$ref": "#/$defs/paletteColor", "description": "Quiet surfaces. Default: card mixed with 8% (dark) or 4% (light) of the text." },
+        "mutedForeground": { "$ref": "#/$defs/paletteColor", "description": "Secondary text. Default: card mixed with 65% (dark) or 52% (light) of the text." },
+        "accent": { "$ref": "#/$defs/paletteColor", "description": "Hovered rows and buttons. Default: card mixed with 14% (dark) or 8% (light) of the text." },
+        "accentForeground": { "$ref": "#/$defs/paletteColor" },
+        "destructive": { "$ref": "#/$defs/paletteColor", "description": "Errors. Default: the one of the default palette." },
+        "destructiveForeground": { "$ref": "#/$defs/paletteColor", "description": "Default: destructive." },
+        "valid": { "$ref": "#/$defs/paletteColor", "description": "Successes. Default: the one of the default palette." },
+        "validForeground": { "$ref": "#/$defs/paletteColor", "description": "Text on the valid color. Default: white or near black, whichever reads better." },
+        "border": { "$ref": "#/$defs/paletteColor", "description": "Borders. Default: card mixed with 12% (dark) or 13% (light) of the text." },
+        "input": { "$ref": "#/$defs/paletteColor", "description": "Borders of the fields. Default: card mixed with 18% (dark) or 13% (light) of the text." },
+        "ring": { "$ref": "#/$defs/paletteColor", "description": "Focus ring. Default: primary." },
+        "sidebar": { "$ref": "#/$defs/paletteColor", "description": "Default: card." },
+        "sidebarForeground": { "$ref": "#/$defs/paletteColor" },
+        "sidebarPrimary": { "$ref": "#/$defs/paletteColor", "description": "Default: primary." },
+        "sidebarPrimaryForeground": { "$ref": "#/$defs/paletteColor", "description": "Default: primaryForeground." },
+        "sidebarAccent": { "$ref": "#/$defs/paletteColor", "description": "Default: accent." },
+        "sidebarAccentForeground": { "$ref": "#/$defs/paletteColor" },
+        "sidebarBorder": { "$ref": "#/$defs/paletteColor", "description": "Default: border." },
+        "sidebarRing": { "$ref": "#/$defs/paletteColor", "description": "Default: ring." },
+        "terminal": { "$ref": "#/$defs/paletteTerminal" },
+        "editor": { "$ref": "#/$defs/paletteEditor" }
+      }
+    },
+    "paletteTerminal": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Colors of the terminals. Default: those of the editor, else the background and text of the page.",
+      "properties": {
+        "background": { "$ref": "#/$defs/paletteColor" },
+        "foreground": { "$ref": "#/$defs/paletteColor" },
+        "cursor": { "$ref": "#/$defs/paletteColor", "description": "Default: the cursor of the editor, else primary." },
+        "selection": { "$ref": "#/$defs/paletteColor", "description": "Default: the selection of the editor, else 30% of primary over the background." },
+        "info": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Lines the devtool writes, such as the command run. Default: accent and primary.",
+          "properties": {
+            "background": { "$ref": "#/$defs/paletteColor" },
+            "foreground": { "$ref": "#/$defs/paletteColor" }
+          }
+        },
+        "ansi": {
+          "type": "array",
+          "minItems": 16,
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/paletteColor" },
+          "description": "Black, red, green, yellow, blue, magenta, cyan, white, then their bright variants. Default: those of xterm on a dark background, of the IntelliJ Light console on a light one."
+        }
+      }
+    },
+    "paletteEditor": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Colors of the file editor. Default: those of the terminals.",
+      "properties": {
+        "background": { "$ref": "#/$defs/paletteColor" },
+        "foreground": { "$ref": "#/$defs/paletteColor" },
+        "selection": { "$ref": "#/$defs/paletteColor" },
+        "lineHighlight": { "$ref": "#/$defs/paletteColor", "description": "Line of the cursor. Default: background mixed with 6% (dark background) or 4% (light background) of the text." },
+        "lineHighlightStyle": { "type": "string", "enum": ["fill", "border"], "default": "fill", "description": "Whether the line of the cursor takes lineHighlight as its background or as its border." },
+        "lineNumber": { "$ref": "#/$defs/paletteColor", "description": "Default: background mixed with 45% of the text." },
+        "lineNumberActive": { "$ref": "#/$defs/paletteColor", "description": "Number of the line of the cursor. Default: foreground." },
+        "cursor": { "$ref": "#/$defs/paletteColor", "description": "Default: the cursor of the terminals." },
+        "brackets": { "type": "array", "minItems": 1, "maxItems": 6, "items": { "$ref": "#/$defs/paletteColor" }, "description": "Colors of the nested brackets, from the outermost; the deeper levels keep the colors of Monaco." },
+        "syntax": { "$ref": "#/$defs/paletteSyntax" },
+        "styles": {
+          "type": "object",
+          "description": "Font styles of the syntax, by kind of text, for the kinds syntax colors.",
+          "propertyNames": { "$ref": "#/$defs/paletteSyntaxKey" },
+          "additionalProperties": { "type": "string", "pattern": "^\\s*(italic|bold|underline|strikethrough)(\\s+(italic|bold|underline|strikethrough))*\\s*$" }
+        }
+      }
+    },
+    "paletteSyntaxKey": {
+      "type": "string",
+      "enum": ["keyword", "control", "string", "escape", "regexp", "number", "comment", "docComment", "type", "function", "variable", "constant", "literal", "delimiter", "operator", "tag", "tagPunctuation", "attribute", "key", "yamlKey", "yamlValue", "anchor", "annotation", "heading", "link", "code", "invalid"]
+    },
+    "paletteSyntax": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Colors of the syntax, by kind of text. Without them, the editor colors the syntax as Monaco does on a dark or light background.",
+      "properties": {
+        "keyword": { "$ref": "#/$defs/paletteColor" },
+        "control": { "$ref": "#/$defs/paletteColor", "description": "Keywords of the control flow, such as if or return." },
+        "string": { "$ref": "#/$defs/paletteColor" },
+        "escape": { "$ref": "#/$defs/paletteColor", "description": "Escapes in strings." },
+        "regexp": { "$ref": "#/$defs/paletteColor" },
+        "number": { "$ref": "#/$defs/paletteColor" },
+        "comment": { "$ref": "#/$defs/paletteColor" },
+        "docComment": { "$ref": "#/$defs/paletteColor" },
+        "type": { "$ref": "#/$defs/paletteColor" },
+        "function": { "$ref": "#/$defs/paletteColor", "description": "Commands of shell scripts." },
+        "variable": { "$ref": "#/$defs/paletteColor" },
+        "constant": { "$ref": "#/$defs/paletteColor" },
+        "literal": { "$ref": "#/$defs/paletteColor", "description": "true, false and null of JSON and YAML." },
+        "delimiter": { "$ref": "#/$defs/paletteColor" },
+        "operator": { "$ref": "#/$defs/paletteColor" },
+        "tag": { "$ref": "#/$defs/paletteColor" },
+        "tagPunctuation": { "$ref": "#/$defs/paletteColor", "description": "< and > of HTML and XML tags." },
+        "attribute": { "$ref": "#/$defs/paletteColor", "description": "Names of the attributes of tags." },
+        "key": { "$ref": "#/$defs/paletteColor", "description": "Keys of JSON." },
+        "yamlKey": { "$ref": "#/$defs/paletteColor" },
+        "yamlValue": { "$ref": "#/$defs/paletteColor" },
+        "anchor": { "$ref": "#/$defs/paletteColor", "description": "Anchors and aliases of YAML." },
+        "annotation": { "$ref": "#/$defs/paletteColor", "description": "Decorators and annotations." },
+        "heading": { "$ref": "#/$defs/paletteColor", "description": "Headings of Markdown." },
+        "link": { "$ref": "#/$defs/paletteColor", "description": "Links of Markdown." },
+        "code": { "$ref": "#/$defs/paletteColor", "description": "Code of Markdown." },
+        "invalid": { "$ref": "#/$defs/paletteColor" }
       }
     },
     "agent": {

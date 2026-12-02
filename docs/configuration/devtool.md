@@ -1,12 +1,12 @@
 ---
-description: Settings of the devtool itself under adt - name, icon, ports, cache, shell, notifications and the sidebar.
+description: Settings of the devtool itself under adt - name, icon, ports, cache, shell, notifications, colors and the sidebar.
 ---
 
 # The devtool (`adt`)
 
 The `adt` map holds the settings of the devtool itself rather than of your projects: the name it shows,
-its icon, the ports it listens on, the default shell of your commands and what the sidebar shows. Every
-setting has a sensible default, so you only add what you want to change.
+its icon, the ports it listens on, the default shell of your commands, its colors and what the sidebar shows.
+Every setting has a sensible default, so you only add what you want to change.
 
 ```yaml [config.yml]
 adt:
@@ -151,6 +151,120 @@ Besides their own `env`, commands get:
 | `FORCE_COLOR` | `3`, so tools keep their colors in the terminal |
 | `TERM` | `xterm-256color` |
 
+## Colors
+
+The two buttons at the bottom of the sidebar set the colors of the interface. The first one switches the mode:
+automatic (that of the system), light, then dark. The second one opens the menu of the palettes, grouped by
+family. Each browser keeps its own mode and palette, so everyone on a shared devtool picks their own.
+
+A palette colors the whole interface: the page, the terminals and the file editor. `Default` keeps the colors of
+the devtool, with black terminals and the light or dark editor of Monaco. Some palettes exist in one mode only,
+marked in the menu: while one of them is shown, it imposes its mode and the mode button is disabled.
+
+| Family | Palettes |
+|---|---|
+| Devtool | `default`, `coffee`, `appsys` |
+| VS Code | `vscode`, `vscode-classic`, `catppuccin`, `nord`, `rose-pine`, `tokyo-night` |
+| JetBrains | `jetbrains-islands`, `jetbrains-new-ui`, `jetbrains-classic`, then the Material Theme UI ones: `material-oceanic`, `material-darker`, `material-palenight`, `material-deep-ocean`, `atom-one`, `github`, `solarized`, `owl`, `horizon`, `prism`; dark only: `dracula`, `monokai-pro`, `synthwave-84`, `cobalt2`, `shades-of-purple`, `noctis`, `moonlight`, `arc-dark`, `omni`, `winter-is-coming`, `material-forest`, `material-volcano`, `material-space`; light only: `material-sky-blue`, `material-sandy-beach` |
+
+### The palette of the team
+
+`palette` is the palette of the browsers that chose none, and of those whose palette is no longer offered.
+`builtinPalettes` lists the built-in palettes the menu offers; `default` is always among them.
+
+```yaml [config.yml]
+adt:
+  palette: nord
+  builtinPalettes: [ nord, catppuccin, jetbrains-islands, dracula ]
+```
+
+### Your own palettes
+
+`palettes` adds palettes to the menu, under their `family` (`Custom` by default). A palette gives its colors in
+`light`, in `dark` or in both; with one mode only, it imposes it. Only that is required: every color left out is
+derived from those given, so three colors make a coherent palette.
+
+```yaml [config.yml]
+adt:
+  palettes:
+    dusk:
+      name: Dusk
+      family: Team
+      dark:
+        background: '#1b1d2b'
+        foreground: '#e2e4f3'
+        primary: '#f0a05a'
+```
+
+A palette can also be as detailed as a built-in one: the colors of the interface, of the terminals (`terminal`)
+and of the editor (`editor`, with its `syntax`). The built-in palettes are written in this very format, in
+[`builtin-palettes.ts`](https://github.com/AppSys-SAS/devtool/blob/main/packages/shared/src/builtin-palettes.ts):
+copy one into `palettes` to start from it. A palette with the slug of a built-in one replaces it, and keeps its
+name and its family unless it gives its own.
+
+```yaml [config.yml]
+adt:
+  palettes:
+    harbor:
+      name: Harbor
+      family: Team
+      dark:
+        background: '#0f1720'
+        foreground: '#d9e2ec'
+        card: '#16212c'
+        primary: '#5aa9e6'
+        mutedForeground: '#8fa3b5'
+        border: '#2a3a4a'
+        terminal:
+          background: '#0b121a'
+          cursor: '#5aa9e6'
+          selection: '#24415c'
+          info: { background: '#263646', foreground: '#5aa9e6' }
+          ansi: [ '#1e2b38', '#f07178', '#7fd18b', '#e6c07b', '#5aa9e6', '#c792ea', '#56c2c6', '#d9e2ec',
+                  '#52677a', '#ff8b92', '#9be3a5', '#f2d49b', '#82c4f5', '#ddb0f5', '#7fdde0', '#ffffff' ]
+        editor:
+          lineHighlight: '#131e29'
+          lineNumber: '#52677a'
+          syntax: { keyword: '#c792ea', string: '#7fd18b', number: '#f78c6c', comment: '#5f7488', type: '#e6c07b' }
+          styles: { comment: italic }
+```
+
+Colors are CSS colors: `#rrggbb`, `rgb()`, `oklch()`, `color-mix()`... A value the browser does not read as a
+color is left out, and derived like a missing one. What is derived:
+
+- `card` is the `background`; `popover` and `sidebar` are the `card`.
+- The quiet surfaces mix the text into the card: `muted` and `secondary` 8 % (dark) or 4 % (light), `accent` and
+  `sidebarAccent` 14 % or 8 %, `border` and `sidebarBorder` 12 % or 13 %, `input` 18 % or 13 %, `mutedForeground`
+  65 % or 52 %. These shares stay close to the colors of `Default`.
+- `ring` and `sidebarPrimary` are the `primary`, `sidebarRing` is the `ring`. The text on `primary` and on `valid`
+  is white or near black, whichever reads better, and `sidebarPrimaryForeground` is the `primaryForeground`;
+  `destructiveForeground` is the `destructive`; every other text color is the `foreground`.
+- `destructive` and `valid` keep those of `Default`, as do `background`, `foreground` and `primary` when a mode
+  gives none.
+- The terminals take the colors of the editor, else the background and text of the page; their cursor is the
+  `primary`, their selection 30 % of the `primary` over their background, the lines the devtool writes the `accent`
+  and the `primary`, their ANSI colors those of xterm on a dark background and of the IntelliJ Light console on a
+  light one.
+- The editor takes the colors of the terminals; without `syntax`, it colors the code as Monaco does on a dark or
+  light background.
+
+### Colors of the terminals and of the editor
+
+`terminals.colors` and `editor.colors` keep the terminals or the editor apart from the palette shown:
+
+```yaml [config.yml]
+adt:
+  terminals:
+    colors: black
+  editor:
+    colors: palette:dracula
+```
+
+- `palette`, the default, takes the colors of the palette shown.
+- `black` gives the terminals the colors of xterm and the editor the dark theme of Monaco (`vs-dark`).
+- `white` gives the terminals the colors of the IntelliJ Light console and the editor the light theme of Monaco (`vs`).
+- `palette:<slug>` takes those of a palette, built-in or of `palettes`, in the mode shown when it has both.
+
 ## The sidebar
 
 `adt.sidebar` shows optional links and root integrations, all hidden by default, and orders the sections:
@@ -202,9 +316,62 @@ drag the items, then save.
 | `notifications` | boolean | `true` | Notify when a command ends. |
 | `terminals.history` | whole number of megabytes, from 1 to 32 | `8` | Output kept for each terminal, read by agents and shown again on opening it within `scrollback`. |
 | `terminals.scrollback` | whole number of lines | `10000` | Lines a terminal of the interface keeps above its screen. |
+| `terminals.colors` | `palette`, `black`, `white` or `palette:<slug>` | `palette` | Colors of the terminals. |
+| `editor.colors` | `palette`, `black`, `white` or `palette:<slug>` | `palette` | Colors of the file editor. |
+| `palette` | palette slug | `default` | Palette of the browsers choosing none. |
+| `builtinPalettes` | list of built-in palette slugs | all | Built-in palettes offered, `default` always among them. |
+| `palettes` | map of palettes by slug | | See below. |
 | `sidebar` | map | | See below. |
 | `mcp` | map | | See [Agent permissions (MCP)](/configuration/mcp). |
 | `agents`, `agentPrompts` | map | | See [Coding agents](/agents/coding-agents). |
+
+### `adt.palettes.<slug>`
+
+Every key is optional, except `light` or `dark`. Each color is a CSS color; see
+[what is derived](#your-own-palettes) from the colors given.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `name` | text | the slug | Name in the menu. |
+| `family` | text | `Custom` | Group of the menu. |
+| `light`, `dark` | map | | Colors of the mode. |
+
+The colors of a mode:
+
+| Key | Description |
+|---|---|
+| `background`, `foreground` | Page and text. |
+| `card`, `cardForeground` | Panels and cards. |
+| `popover`, `popoverForeground` | Menus. |
+| `primary`, `primaryForeground` | Main buttons, links and focus. |
+| `secondary`, `secondaryForeground` | Secondary buttons. |
+| `muted`, `mutedForeground` | Quiet surfaces and secondary text. |
+| `accent`, `accentForeground` | Hovered rows and buttons. |
+| `destructive`, `destructiveForeground` | Errors. |
+| `valid`, `validForeground` | Successes. |
+| `border`, `input`, `ring` | Borders, borders of the fields and focus ring. |
+| `sidebar`, `sidebarForeground`, `sidebarPrimary`, `sidebarPrimaryForeground`, `sidebarAccent`, `sidebarAccentForeground`, `sidebarBorder`, `sidebarRing` | The same, for the sidebar. |
+| `terminal` | Colors of the terminals, below. |
+| `editor` | Colors of the file editor, below. |
+
+`terminal`:
+
+| Key | Description |
+|---|---|
+| `background`, `foreground`, `cursor`, `selection` | Colors of the terminal. |
+| `info` | `background` and `foreground` of the lines the devtool writes, such as the command run. |
+| `ansi` | The 16 ANSI colors: black, red, green, yellow, blue, magenta, cyan, white, then their bright variants. |
+
+`editor`:
+
+| Key | Description |
+|---|---|
+| `background`, `foreground`, `selection`, `cursor` | Colors of the editor. |
+| `lineHighlight`, `lineHighlightStyle` | Line of the cursor, as its background (`fill`, the default) or its border (`border`). |
+| `lineNumber`, `lineNumberActive` | Line numbers, and the number of the line of the cursor. |
+| `brackets` | Up to 6 colors of the nested brackets, from the outermost; the deeper levels keep the colors of Monaco. |
+| `syntax` | Colors by kind of text: `keyword`, `control` (`if`, `return`...), `string`, `escape`, `regexp`, `number`, `comment`, `docComment`, `type`, `function` (commands of shell scripts), `variable`, `constant`, `literal` (`true`, `false`, `null` of JSON and YAML), `delimiter`, `operator`, `tag`, `tagPunctuation`, `attribute`, `key` (keys of JSON), `yamlKey`, `yamlValue`, `anchor`, `annotation`, `heading`, `link`, `code` (the last three of Markdown), `invalid`. |
+| `styles` | Font styles by kind of text, for the kinds `syntax` colors: `italic`, `bold`, `underline`, `strikethrough`, or several separated by spaces. |
 
 ### `adt.sidebar`
 
@@ -228,6 +395,26 @@ drag the items, then save.
 - `adt.terminals: must be a map`
 - `adt.terminals.history: must be a whole number of megabytes from 1 to 32, 8 is used`
 - `adt.terminals.scrollback: must be a whole number of lines, 10000 is used`
+- `adt.terminals.colors: must be palette, black, white or palette:<slug>, palette is used`, or
+  `<slug> names no palette, palette is used` (same for `adt.editor.colors`)
+- `adt.editor: must be a map`
+- `adt.palette: <slug> names no palette offered, default is used`, or `is not a string, default is used`
+- `adt.builtinPalettes: must be a list of built-in palettes, all are offered`, or `<slug> names no built-in palette`
+- `adt.palettes: must be a map of palettes`
+- `adt.palettes.default: is the palette of the devtool, it cannot be replaced`
+- `adt.palettes.<slug>: must be a map`, or `needs light or dark colors` (the palette is left out)
+- `adt.palettes.<slug>.name: must be a text` (same for `family`)
+- `adt.palettes.<slug>.<key>: is unknown` (same for the keys of the modes, of `terminal`, `info`, `editor`,
+  `syntax` and `styles`)
+- `adt.palettes.<slug>.<mode>.<key>: is not a string` (same for the colors of `terminal`, `info`, `editor` and
+  `syntax`)
+- `adt.palettes.<slug>.<mode>: must be a map of colors` (same for `terminal`, `info`, `editor` and `syntax`)
+- `adt.palettes.<slug>.<mode>.terminal.ansi: must be a list of 16 colors`
+- `adt.palettes.<slug>.<mode>.editor.lineHighlightStyle: must be fill or border`
+- `adt.palettes.<slug>.<mode>.editor.brackets: must be a list of 1 to 6 colors`
+- `adt.palettes.<slug>.<mode>.editor.styles: must be a map of font styles`
+- `adt.palettes.<slug>.<mode>.editor.styles.<key>: must be italic, bold, underline, strikethrough or several of
+  them separated by spaces`
 - `adt.sidebar.<key>: is not a boolean`
 - `adt.sidebar.sort: must be config, name, manual`
 - `adt.sidebar.order: must be a list`, or `<slug> names nothing here`
