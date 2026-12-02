@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
-import { useColorMode } from '@vueuse/core'
+import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 import * as monaco from '@/lib/monaco'
 
 const props = defineProps<{
@@ -14,8 +13,6 @@ const emit = defineEmits<{
 }>()
 
 const container = useTemplateRef<HTMLDivElement>('container')
-const colorMode = useColorMode({ storageKey: 'devtool-color-mode' })
-const theme = computed(() => (colorMode.state.value === 'dark' ? 'vs-dark' : 'vs'))
 let editor: monaco.editor.IStandaloneCodeEditor | null = null
 
 /**
@@ -45,7 +42,6 @@ onMounted(() => {
   const model = createModel(props.path, content.value)
   editor = monaco.editor.create(container.value, {
     model,
-    theme: theme.value,
     automaticLayout: true,
     wordWrap: wordWrapOf(model),
     hideCursorInOverviewRuler: true,
@@ -72,8 +68,6 @@ watch(
     previous?.dispose()
   }
 )
-
-watch(theme, value => monaco.editor.setTheme(value))
 
 watch(content, value => {
   if (editor && editor.getValue() !== value) {

@@ -3,6 +3,7 @@ import { createApp } from 'vue'
 import pkg from '../package.json'
 import App from './App.vue'
 import router from './router'
+import './stores/appearance'
 import './style.css'
 
 declare global {

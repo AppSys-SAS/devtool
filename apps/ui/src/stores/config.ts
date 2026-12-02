@@ -1,13 +1,13 @@
 import { ref } from 'vue'
 import router from '@/router'
-import type { AgentDefinition, ClientConfigPayload, IntegrationDefinition, LoadBalancerAddress, ProjectDefinition, SidebarSettings, StreamUpdatePayload, TerminalSettings, WsPayloadMap } from '@appsys-sas/devtool-shared'
+import { type AgentDefinition, type AppearanceSettings, type ClientConfigPayload, defaultAppearance, type EditorSettings, type IntegrationDefinition, type LoadBalancerAddress, type ProjectDefinition, type SidebarSettings, type StreamUpdatePayload, type TerminalSettings, type WsPayloadMap } from '@appsys-sas/devtool-shared'
 import { CommandStreamStore } from './command-stream'
 import { CommandStreamOutputStore } from './command-stream-output'
 import type { WsConfigPayload } from '@/types'
 
 const HIDDEN_SIDEBAR: SidebarSettings = { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [], icons: [], lines: [] }
 const DEFAULT_LOAD_BALANCER: LoadBalancerAddress = { port: 443, secure: true }
-const DEFAULT_TERMINALS: TerminalSettings = { history: 8 * 1024 * 1024, scrollback: 10_000 }
+const DEFAULT_TERMINALS: TerminalSettings = { history: 8 * 1024 * 1024, scrollback: 10_000, colors: 'palette' }
 
 class ConfigStore {
   /** The identifier of the devtool, such as the name of its MCP server, kept while disconnected. */
@@ -38,15 +38,21 @@ class ConfigStore {
   /** The AI agents the interface starts, in the order of the configuration. */
   agents = ref<AgentDefinition[]>([])
 
-  /** How much output of the terminals is kept. */
+  /** How much output of the terminals is kept, and where their colors come from, the colors staying while disconnected. */
   terminals = ref<TerminalSettings>({ ...DEFAULT_TERMINALS })
+
+  /** Where the colors of the editor come from, kept while disconnected. */
+  editor = ref<EditorSettings>({ colors: 'palette' })
+
+  /** The palettes offered, kept while disconnected so the colors shown stay. */
+  appearance = ref<AppearanceSettings>(defaultAppearance())
 
   commandStreams = ref<CommandStreamStore[]>([])
 
   commandStreamsOutput: Record<string, CommandStreamOutputStore> = {}
 
   /**
-   * Takes the configuration sent by the server, or forgets it.
+   * Takes the configuration sent by the server, or forgets it but for the colors shown.
    * @param config The configuration, null to go back to the state before any is received.
    */
   loadConfig (config: WsConfigPayload | null): void {
@@ -59,7 +65,7 @@ class ConfigStore {
       this.sidebar.value = { ...HIDDEN_SIDEBAR }
       this.mcp.value = null
       this.agents.value = []
-      this.terminals.value = { ...DEFAULT_TERMINALS }
+      this.terminals.value = { ...DEFAULT_TERMINALS, colors: this.terminals.value.colors }
       return
     }
 
@@ -75,6 +81,8 @@ class ConfigStore {
     this.mcp.value = config.mcp
     this.agents.value = config.agents
     this.terminals.value = config.terminals
+    this.editor.value = config.editor
+    this.appearance.value = config.appearance
   }
 
   /**

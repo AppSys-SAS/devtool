@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
-import { useColorMode } from '@vueuse/core'
+import { onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
 import * as monaco from '@/lib/monaco'
 
 const props = defineProps<{
@@ -10,8 +9,6 @@ const props = defineProps<{
 }>()
 
 const container = useTemplateRef<HTMLDivElement>('container')
-const colorMode = useColorMode({ storageKey: 'devtool-color-mode' })
-const theme = computed(() => (colorMode.state.value === 'dark' ? 'vs-dark' : 'vs'))
 let editor: monaco.editor.IStandaloneDiffEditor | null = null
 
 onMounted(() => {
@@ -19,7 +16,6 @@ onMounted(() => {
     return
   }
   editor = monaco.editor.createDiffEditor(container.value, {
-    theme: theme.value,
     readOnly: true,
     automaticLayout: true,
     minimap: { enabled: false },
@@ -31,8 +27,6 @@ onMounted(() => {
     modified: monaco.editor.createModel(props.after, undefined, monaco.Uri.file(`/after/${props.path}`))
   })
 })
-
-watch(theme, value => monaco.editor.setTheme(value))
 
 onBeforeUnmount(() => {
   const model = editor?.getModel()
