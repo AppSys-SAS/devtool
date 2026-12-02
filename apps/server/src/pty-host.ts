@@ -13,6 +13,7 @@ const SCRUB_IDLE_MS = 50
 const ANSWER_WINDOW = 4096
 const SHUTDOWN_TIMEOUT_MS = 2_000
 const LISTING_TIMEOUT_MS = 1_000
+const SAME_START_MS = 2_000
 const LOOKUP_LIMIT_MS = 10_000
 
 const execFileAsync = promisify(execFile)
@@ -118,21 +119,32 @@ export class PtyHost {
   }
 
   /**
-   * Stops every terminal and its descendants, found before any of them stops, killing those still running after a
-   * while.
+   * Stops every terminal: its process group, and its descendants that left that group, found before any of them
+   * stops, each told once; then kills those still running after a while, a descendant only when it is still the
+   * process found before, or still exists when the processes cannot be listed again.
    * @returns A promise resolved once every process ended or was killed.
    */
   async shutdown (): Promise<void> {
-    const running = [...this._terminals.values()].filter(terminal => !terminal.ended)
-    const pids = await processTrees(running.map(terminal => terminal.pty.pid), Date.now() + LISTING_TIMEOUT_MS)
+    const roots = [...this._terminals.values()].filter(terminal => !terminal.ended && terminal.pty.pid > 0).map(terminal => terminal.pty.pid)
+    if (!roots.length) {
+      return
+    }
+    const groups = roots.map(pid => -pid)
+    const strays = descendants(roots, await listProcesses(Date.now() + LISTING_TIMEOUT_MS)).filter(entry => !roots.includes(entry.group))
+    const targets = [...groups, ...strays.map(entry => entry.pid)]
     const deadline = Date.now() + SHUTDOWN_TIMEOUT_MS
-    signalAll(pids, 'SIGTERM')
-    while (pids.some(isAlive) && Date.now() < deadline) {
+    signalAll(targets, 'SIGTERM')
+    while (targets.some(isAlive) && Date.now() < deadline) {
       await new Promise(resolve => {
         setTimeout(resolve, 50)
       })
     }
-    signalAll(pids.filter(isAlive), 'SIGKILL')
+    if (!targets.some(isAlive)) {
+      return
+    }
+    const listed = strays.length ? await listProcesses(Date.now() + LISTING_TIMEOUT_MS) : []
+    const survivors = strays.filter(entry => (listed.length ? listed.some(current => sameProcess(entry, current)) : isAlive(entry.pid)))
+    signalAll([...groups.filter(isAlive), ...survivors.map(entry => entry.pid)], 'SIGKILL')
   }
 
   /**
@@ -459,37 +471,77 @@ export class PtyHost {
   }
 }
 
+/** A process of the system, told apart from a later one given the same number by when it started. */
+interface ListedProcess {
+  pid: number
+  parent: number
+  group: number
+  /** When it started, in milliseconds since the epoch, to the second. */
+  started: number
+}
+
 /**
- * Lists processes and all their descendants, the processes alone when the system cannot list them before a deadline.
- * @param pids The processes.
+ * Lists the processes of the system with their parent, their group and when they started.
  * @param deadline When to stop waiting for the listing, in milliseconds since the epoch.
- * @returns The processes and their descendants.
+ * @returns The processes, none when the system could not list them in time.
  */
-async function processTrees (pids: number[], deadline: number): Promise<number[]> {
-  if (!pids.length) {
-    return []
-  }
+async function listProcesses (deadline: number): Promise<ListedProcess[]> {
   let listing: string
   try {
-    const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=,ppid='], { timeout: Math.max(1, deadline - Date.now()), killSignal: 'SIGKILL' })
+    const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart='], {
+      env: { ...process.env, LC_ALL: 'C' },
+      timeout: Math.max(1, deadline - Date.now()),
+      killSignal: 'SIGKILL'
+    })
     listing = stdout
   } catch {
-    return pids
+    return []
   }
-  const children = new Map<number, number[]>()
+  const processes: ListedProcess[] = []
   for (const row of listing.split('\n')) {
-    const [pid, parent] = row.trim().split(/\s+/).map(Number)
-    if (pid > 0 && parent > 0) {
-      children.set(parent, [...(children.get(parent) ?? []), pid])
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(row)
+    if (match) {
+      processes.push({ pid: Number(match[1]), parent: Number(match[2]), group: Number(match[3]), started: Date.parse(match[4]) })
     }
   }
-  const found = new Set(pids)
+  return processes
+}
+
+/**
+ * Tells whether two listings of a process number show the same process, their start times compared within the
+ * precision a listing gives, their groups when a start time cannot be read.
+ * @param before The process listed first.
+ * @param after The process listed later.
+ * @returns Whether it is the same process.
+ */
+function sameProcess (before: ListedProcess, after: ListedProcess): boolean {
+  if (before.pid !== after.pid) {
+    return false
+  }
+  if (Number.isNaN(before.started) || Number.isNaN(after.started)) {
+    return before.group === after.group
+  }
+  return Math.abs(before.started - after.started) <= SAME_START_MS
+}
+
+/**
+ * Finds the descendants of processes in a listing of the system.
+ * @param roots The processes.
+ * @param processes The listing.
+ * @returns The processes and their descendants found in the listing.
+ */
+function descendants (roots: number[], processes: ListedProcess[]): ListedProcess[] {
+  const children = new Map<number, number[]>()
+  for (const entry of processes) {
+    children.set(entry.parent, [...(children.get(entry.parent) ?? []), entry.pid])
+  }
+  const found = new Set(roots)
   for (const pid of found) {
     for (const child of children.get(pid) ?? []) {
       found.add(child)
     }
   }
-  return [...found]
+  return processes.filter(entry => found.has(entry.pid))
 }
 
 /**

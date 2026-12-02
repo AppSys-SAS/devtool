@@ -304,15 +304,67 @@ describe('PtyHost', () => {
     expect(sizes).toEqual(['before@80x24', 'after@120x40'])
   })
 
-  it('kills on shutdown a descendant of a command that ignores the request to stop', async () => {
+  it('kills on shutdown a descendant of a command that ignores the request to stop', { timeout: 10_000 }, async () => {
     const recorded = recordedHost()
-    recorded.host.handle(request(1, '(trap "" TERM HUP; exec sleep 30) & echo child=$!; wait'))
+    recorded.host.handle(request(1, 'sh -c \'trap "" TERM HUP; echo child=$$; exec sleep 30\' & wait'))
     await recorded.waitFor(event => event.type === 'output' && /child=\d+/.test(event.data))
     const child = Number(/child=(\d+)/.exec(outputOf(recorded.messages, 1))?.[1])
     try {
       await recorded.host.shutdown()
       await vi.waitFor(() => expect(running(child)).toBe(false))
     } finally {
+      if (running(child)) {
+        process.kill(child, 'SIGKILL')
+      }
+    }
+  })
+
+  it('asks the processes of a command to stop once, through its process group', { timeout: 10_000 }, async () => {
+    const recorded = recordedHost()
+    recorded.host.handle(request(1, 'sh -c \'trap "" TERM HUP; echo child=$$; exec sleep 30\' & wait'))
+    await recorded.waitFor(event => event.type === 'output' && /child=\d+/.test(event.data))
+    const shell = recorded.messages.flat().find(event => event.type === 'spawned')
+    const child = Number(/child=(\d+)/.exec(outputOf(recorded.messages, 1))?.[1])
+    const kill = vi.spyOn(process, 'kill')
+    try {
+      await recorded.host.shutdown()
+      expect(kill.mock.calls.filter(([, name]) => name === 'SIGTERM').map(([pid]) => pid)).toEqual([shell?.type === 'spawned' ? -shell.pid : 0])
+    } finally {
+      kill.mockRestore()
+      if (running(child)) {
+        process.kill(child, 'SIGKILL')
+      }
+    }
+  })
+
+  it('kills on shutdown a descendant that left the process group of its command and ignores the request to stop', { timeout: 10_000 }, async () => {
+    const recorded = recordedHost()
+    recorded.host.handle(request(1, 'perl -e \'use POSIX qw(setsid); setsid(); $SIG{TERM} = $SIG{HUP} = "IGNORE"; $| = 1; print "child=$$\\n"; sleep 30\' & wait'))
+    await recorded.waitFor(event => event.type === 'output' && /child=\d+/.test(event.data))
+    const child = Number(/child=(\d+)/.exec(outputOf(recorded.messages, 1))?.[1])
+    try {
+      await recorded.host.shutdown()
+      await vi.waitFor(() => expect(running(child)).toBe(false))
+    } finally {
+      if (running(child)) {
+        process.kill(child, 'SIGKILL')
+      }
+    }
+  })
+
+  it('kills on shutdown a descendant of a command in its process group when the processes cannot be listed', { timeout: 10_000 }, async () => {
+    const recorded = recordedHost()
+    recorded.host.handle(request(1, 'sh -c \'trap "" TERM HUP; echo child=$$; exec sleep 30\' & wait'))
+    await recorded.waitFor(event => event.type === 'output' && /child=\d+/.test(event.data))
+    const child = Number(/child=(\d+)/.exec(outputOf(recorded.messages, 1))?.[1])
+    const path = process.env.PATH
+    try {
+      process.env.PATH = '/nonexistent'
+      await recorded.host.shutdown()
+      process.env.PATH = path
+      await vi.waitFor(() => expect(running(child)).toBe(false))
+    } finally {
+      process.env.PATH = path
       if (running(child)) {
         process.kill(child, 'SIGKILL')
       }

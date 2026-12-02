@@ -48,9 +48,17 @@ describe('PortConflictWatcher', () => {
     expect(await watcher.feed(`Error: listen EADDRINUSE :${port}\n`)).toBeNull()
   })
 
-  it('finds a port in use reported with colors between its words', async () => {
+  it('finds a port in use reported with escape sequences between or inside its words', async () => {
     const port = await listen()
-    const watcher = new PortConflictWatcher([port])
-    expect((await watcher.feed('Error: address already \u001b[31min\u001b[0m use\n'))?.port).toBe(port)
+    for (const report of [
+      'Error: address already \u001b[31min\u001b[0m use\n',
+      'Error: address already i\u001b[31mn\u001b[0m use\n',
+      'Error: address already in\u001b(B use\n',
+      'Error: address already i\u001b]0;title\u0007n use\n',
+      'Error: address already i\u009b1mn use\n'
+    ]) {
+      expect((await new PortConflictWatcher([port]).feed(report))?.port).toBe(port)
+    }
+    expect((await new PortConflictWatcher([]).feed(`Error: listen EADDR\u001b[1mINUSE\u001b[0m :${port}\n`))?.port).toBe(port)
   })
 })
