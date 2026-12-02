@@ -43,7 +43,7 @@ const shown = computed(() => entries.value.filter(filters.value.find(filter => f
           v-for="item in tabs"
           :key="item.value"
           :value="item.value"
-          class="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-accent data-[state=active]:text-foreground"
+          class="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-accent data-[state=active]:text-accent-foreground"
         >
           {{ item.label }}
           <span class="rounded-full bg-muted px-1.5 text-[11px] tabular-nums text-muted-foreground">{{ item.count }}</span>

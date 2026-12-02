@@ -240,7 +240,7 @@ const allRevealed = computed(() => sensitiveIds.value.length > 0 && sensitiveIds
           >{{ row.name }}</span>
           <button
             type="button"
-            :class="cn('min-w-0 truncate rounded px-2 py-0.5 text-left transition-colors', branchSide(row) === 'local' ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:bg-accent')"
+            :class="cn('min-w-0 truncate rounded px-2 py-0.5 text-left transition-colors', branchSide(row) === 'local' ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')"
             :title="branchSide(row) === 'mixed' ? 'Mixed' : branchSide(row) === 'local' ? 'All local' : 'Take local'"
             @click="choose(row.leaves, 'local')"
           >
@@ -248,7 +248,7 @@ const allRevealed = computed(() => sensitiveIds.value.length > 0 && sensitiveIds
           </button>
           <button
             type="button"
-            :class="cn('min-w-0 truncate rounded px-2 py-0.5 text-left transition-colors', branchSide(row) === 'remote' ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:bg-accent')"
+            :class="cn('min-w-0 truncate rounded px-2 py-0.5 text-left transition-colors', branchSide(row) === 'remote' ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground')"
             :title="branchSide(row) === 'mixed' ? 'Mixed' : branchSide(row) === 'remote' ? `All ${remoteName}` : `Take ${remoteName}`"
             @click="choose(row.leaves, 'remote')"
           >
@@ -295,7 +295,7 @@ const allRevealed = computed(() => sensitiveIds.value.length > 0 && sensitiveIds
             type="button"
             :class="cn(
               'min-w-0 truncate rounded border px-2 py-0.5 text-left font-mono transition-colors',
-              sideOf(row.id) === side ? 'border-primary bg-primary/15 text-foreground' : 'border-transparent text-muted-foreground hover:bg-accent',
+              sideOf(row.id) === side ? 'border-primary bg-primary/15 text-foreground' : 'border-transparent text-muted-foreground hover:bg-accent hover:text-accent-foreground',
               !row.entry[side].present && 'italic',
             )"
             :title="isSensitive(row) && !revealed[row.id] ? undefined : formatValue(row.entry[side]).full"

@@ -1007,7 +1007,7 @@ onMounted(() => {
                     v-if="item.kind === 'file'"
                     :to="{ name: 'configs', query: { path: item.path } }"
                     title="Edit the local copy"
-                    class="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                    class="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
                     @click.stop
                   >
                     <Pencil class="size-3.5" />
@@ -1153,7 +1153,7 @@ onMounted(() => {
                     type="button"
                     :class="cn(
                       'max-w-full truncate rounded-full border px-2.5 py-0.5 font-mono text-xs transition-colors',
-                      selected[item.path].tables!.includes(table) ? 'border-primary bg-primary text-primary-foreground' : 'hover:bg-accent',
+                      selected[item.path].tables!.includes(table) ? 'border-primary bg-primary text-primary-foreground' : 'hover:bg-accent hover:text-accent-foreground',
                     )"
                     :title="table"
                     :aria-pressed="selected[item.path].tables!.includes(table)"

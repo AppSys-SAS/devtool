@@ -218,7 +218,7 @@ function selectSkill (path: string): void {
           <button
             type="button"
             title="New file"
-            class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
             @click="emit('create', node.path, 'file')"
           >
             <FilePlus class="size-3.5" />
@@ -226,7 +226,7 @@ function selectSkill (path: string): void {
           <button
             type="button"
             title="New folder"
-            class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
             @click="emit('create', node.path, 'directory')"
           >
             <FolderPlus class="size-3.5" />
@@ -235,7 +235,7 @@ function selectSkill (path: string): void {
         <button
           type="button"
           title="Rename or move"
-          class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+          class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
           @click="emit('rename', node.path)"
         >
           <Pencil class="size-3.5" />
