@@ -21,7 +21,7 @@ adt:
 
 ## How an agent runs
 
-1. You turn on the buttons of an integration with `agentReview`, `agentAnalyze` or `agentFix` (see
+1. You turn on the buttons of an integration with `agentActions` (see
    [Integrations](/configuration/integrations#coding-agents-on-pull-requests-and-issues)).
 2. You click one of them on a pull request or an issue. The devtool writes the [prompt](#prompts) with the
    details of the item: its address, number, title, branches.
@@ -58,8 +58,8 @@ adt:
 projects:
   web:
     integrations:
-      pulls: { name: Pull requests, type: pullRequests, token: "{{ $(gh auth token) }}", agentReview: true }
-      issues: { name: Issues, type: issues, token: "{{ $(gh auth token) }}", agentAnalyze: true, agentFix: true }
+      pulls: { name: Pull requests, type: pullRequests, token: "{{ $(gh auth token) }}", agentActions: true }
+      issues: { name: Issues, type: issues, token: "{{ $(gh auth token) }}", agentActions: true }
     lines: [ integration:pulls, integration:issues ]
 ```
 
@@ -361,29 +361,48 @@ A web address (`https://...`) opens in a new tab.
 
 ## Prompts
 
-Each button has a built-in prompt. You can replace it at two levels, the most precise one winning:
+Each button is an action with its own prompt. The devtool comes with a default set of actions for each kind
+of integration, offered by `agentActions: true`:
 
-1. `agentPrompts` on the integration (`review`, or `analyze` and `fix`);
-2. `adt.agentPrompts.pullRequests.review`, `adt.agentPrompts.issues.analyze` and
-   `adt.agentPrompts.issues.fix`, for every integration;
-3. the built-in prompt.
+| Kind | Action | What the built-in prompt asks |
+|---|---|---|
+| `pullRequests` | `review` (Review) | Read the changes without checking out the branch, list the problems by file and line. |
+| `pullRequests` | `fix` (Fix) | Check out the branch, fix what the unresolved threads and comments ask, run the tests, review the changes, summarize them by thread, and ask before committing. |
+| `issues` | `analyze` (Analyze) | Find the code involved and propose a plan, changing no file. |
+| `issues` | `fix` (Fix) | Fix the issue on a branch named after it and summarize what changed. |
+
+You can change them at two levels, the most precise one winning:
+
+1. `agentActions` on the integration: the slug of a default action takes it, the fields you give replacing
+   its own, and any other slug adds an action of your own;
+2. `adt.agentActions.pullRequests` and `adt.agentActions.issues`: the default set of that kind for every
+   integration, replacing the one of the devtool, with the same rules;
+3. the actions of the devtool.
 
 ```yaml [config.yml]
 adt:
-  agentPrompts:
-    issues: { analyze: "Analyze %{ADT:ISSUE_URL} and list the files involved." }
-    pullRequests: { review: "Review %{ADT:PR_URL} (%{ADT:PR_BRANCH} into %{ADT:PR_BASE}) and comment on risky changes." }
+  agentActions:
+    pullRequests:
+      review: { prompt: "Review %{ADT:PR_URL} (%{ADT:PR_BRANCH} into %{ADT:PR_BASE}) and comment on risky changes." }
+      fix: true
+    issues:
+      analyze: { prompt: "Analyze %{ADT:ISSUE_URL} and list the files involved." }
 projects:
   web:
     integrations:
+      pulls: { name: Pull requests, type: pullRequests, token: "{{ $(gh auth token) }}", agentActions: true }
       issues:
         name: Issues
         type: issues
         token: "{{ $(gh auth token) }}"
-        agentFix: true
-        agentPrompts:
-          fix: "Fix %{ADT:ISSUE_URL} on a branch named issue-%{ADT:ISSUE_NUMBER}, then run the tests."
+        agentActions:
+          analyze: true
+          fix: { prompt: "Fix %{ADT:ISSUE_URL} on a branch named issue-%{ADT:ISSUE_NUMBER}, then run the tests.", assignee: true }
 ```
+
+An action also takes the criteria of a [filter](/configuration/integrations#tabs-and-the-sidebar-count) as
+conditions: here **Fix** only shows on the issues assigned to you. Without conditions, an action shows on
+every open item.
 
 | Variable | Stands for |
 |---|---|
@@ -397,9 +416,6 @@ projects:
 | `%{ADT:ISSUE_NUMBER}` | its number |
 | `%{ADT:ISSUE_TITLE}` | its title |
 | `%{ADT:ISSUE_AUTHOR}` | its author |
-
-The built-in prompts ask the review to read the changes without checking out the branch, the analysis to
-change no file, and the fix to work on a branch named after the issue.
 
 ::: warning Keep the approvals on
 Options such as `--dangerously-skip-permissions`, `--yolo`, `--permission-mode bypassPermissions` or
@@ -423,26 +439,31 @@ its own. Keep the approvals of your agent on.
 | `env` | map or list of maps | none | Environment of `args`, value blocks read. |
 | `opAccount`, `unless`, `answers` | | | As in [commands](/configuration/automation). |
 
-### Prompts
+### Actions
 
 | Key | Type | Description |
 |---|---|---|
-| `adt.agentPrompts.pullRequests.review` | string | Prompt of the Review button. |
-| `adt.agentPrompts.issues.analyze` | string | Prompt of the analyze button. |
-| `adt.agentPrompts.issues.fix` | string | Prompt of the fix button. |
-| `<integration>.agentPrompts.review`, `.analyze`, `.fix` | string | Prompts of one integration. |
+| `adt.agentActions.pullRequests.<slug>` | `true` or action | Default actions of the pull requests, replacing Review and Fix. |
+| `adt.agentActions.issues.<slug>` | `true` or action | Default actions of the issues, replacing Analyze and Fix. |
+| `<integration>.agentActions` | `true`, `false` or map | Actions of one integration, none by default. |
+
+An action is a `name`, an `icon`, a `prompt` and conditions: see
+[Action of agents](/configuration/integrations#action-of-agents).
 
 ### Warnings
 
-The Server page shows these warnings, and the agent or prompt is left out:
+The Server page shows these warnings, and the agent or action is left out:
 
 - `adt.agents: must be a map of agents`
 - `adt.agents.<slug>: is not a slug (a-z0-9-/_.)`, `adt.agents.<slug>.name: is not a string`
 - `adt.agents.<slug>: needs either args, run in a terminal, or url, opened by the interface`
 - `adt.agents.<slug>.args: must be a non-empty array of strings or numbers`
-- `adt.agentPrompts: must be a map of prompts by kind of integration`
-- `adt.agentPrompts.<kind>: is not a kind of integration, expected pullRequests or issues`
-- `<prompts>: must be a map of prompts by action`
-- `<prompts>.<action>: is not an action of <kind>, which offer <actions>`
+- `adt.agentActions: must be a map of actions by kind of integration`
+- `adt.agentActions.<kind>: is not a kind of integration, expected pullRequests or issues`
+- `adt.agentActions.<kind>: must be a map of actions`
+- `adt.agentPrompts: is replaced by adt.agentActions`
+
+The warnings of one action are those of the
+[integrations](/configuration/integrations#warnings).
 
 ::::

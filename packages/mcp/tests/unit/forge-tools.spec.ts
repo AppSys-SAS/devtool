@@ -1,4 +1,4 @@
-import type { IntegrationDefinition, McpLevel, McpRules } from '@appsys-sas/devtool-shared'
+import type { ForgeItemsPayload, ForgeItemState, IntegrationDefinition, McpLevel, McpRules, PullRequestPayload } from '@appsys-sas/devtool-shared'
 import { describe, expect, it, vi } from 'vitest'
 import type { McpPermission } from '../../src/approvals.js'
 import { environmentTools } from '../../src/environment.js'
@@ -29,8 +29,8 @@ function pulls (slug: string, level: McpLevel): IntegrationDefinition {
     url: `https://github.com/example/${slug}`,
     embed: false,
     provider: { name: 'github', label: 'GitHub' },
+    filters: [],
     agentActions: [],
-    agentPrompts: {},
     badge: true,
     refresh: 5,
     mcp: rulesAt(level),
@@ -41,12 +41,13 @@ function pulls (slug: string, level: McpLevel): IntegrationDefinition {
 /**
  * Lists the pull requests of a section holding integrations.
  * @param integrations The integrations of the section.
- * @returns The integrations listed and the permissions asked.
+ * @param states The items of the integrations, as last read.
+ * @returns The integrations listed, the numbers of their pull requests and the permissions asked.
  */
-async function listPullRequests (integrations: IntegrationDefinition[]): Promise<{ listed: string[], asked: McpPermission[] }> {
+async function listPullRequests (integrations: IntegrationDefinition[], states: ForgeItemsPayload[] = []): Promise<{ listed: string[], numbers: number[][], asked: McpPermission[] }> {
   const host = {
     config: { projects: { main: { slug: 'main', integrations, directories: {} } } },
-    forgeItems: { state: () => [] }
+    forgeItems: { state: () => states }
   } as unknown as McpHost
   const asked: McpPermission[] = []
   const call: McpCall = {
@@ -59,13 +60,13 @@ async function listPullRequests (integrations: IntegrationDefinition[]): Promise
     describe: () => undefined
   } as unknown as McpCall
   const tool = environmentTools(host).find(candidate => candidate.name === 'list_pull_requests')
-  const result = (await tool?.run({}, call)) as { integration: string }[]
-  return { listed: result.map(item => item.integration), asked }
+  const result = (await tool?.run({}, call)) as { integration: string, pullRequests: PullRequestPayload[] }[]
+  return { listed: result.map(item => item.integration), numbers: result.map(item => item.pullRequests.map(pullRequest => pullRequest.number)), asked }
 }
 
 describe('list_pull_requests', () => {
   it('lists the integrations agents may read, without asking', async () => {
-    expect(await listPullRequests([pulls('api', 'allow'), pulls('web', 'allow')])).toEqual({ listed: ['api', 'web'], asked: [] })
+    expect(await listPullRequests([pulls('api', 'allow'), pulls('web', 'allow')])).toEqual({ listed: ['api', 'web'], numbers: [[], []], asked: [] })
   })
 
   it('leaves out the integrations kept from agents', async () => {
@@ -77,5 +78,30 @@ describe('list_pull_requests', () => {
 
     expect(listed).toEqual(['api', 'web', 'ops'])
     expect(asked).toEqual([expect.objectContaining({ action: 'read', title: 'See the pull requests of Pulls api, Pulls web', grantKey: 'read:pullRequests' })])
+  })
+
+  it('lists the open pull requests only, those of other states read for the filters left out', async () => {
+    const read = (number: number, state: ForgeItemState): PullRequestPayload => ({
+      number,
+      title: `#${number}`,
+      url: `https://github.com/example/api/pull/${number}`,
+      author: 'ada',
+      body: '',
+      labels: [],
+      updatedAt: '2026-12-01T10:00:00Z',
+      state,
+      mine: false,
+      assignees: [],
+      assigned: false,
+      branch: 'feature',
+      base: 'main',
+      draft: false,
+      checks: null,
+      review: null,
+      reviewRequested: false
+    })
+    const states: ForgeItemsPayload[] = [{ key: 'main/api', kind: 'pullRequests', viewer: 'ada', updatedAt: null, loading: false, error: null, items: [read(1, 'open'), read(2, 'merged'), read(3, 'closed'), read(4, 'open')] }]
+
+    expect((await listPullRequests([pulls('api', 'allow')], states)).numbers).toEqual([[1, 4]])
   })
 })

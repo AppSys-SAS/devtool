@@ -2,7 +2,7 @@ import { ref } from 'vue'
 import type { ForgeItemsPayload, ForgeTimelinePayload } from '@appsys-sas/devtool-shared'
 
 /**
- * Open pull requests and issues of the integrations, as the server last read them, and the timelines
+ * Pull requests and issues of the integrations, as the server last read them, and the timelines
  * of the items opened.
  */
 class ForgeItemsStore {

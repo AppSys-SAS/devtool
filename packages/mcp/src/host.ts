@@ -138,7 +138,7 @@ export interface McpCertificates {
   renew(name: string, tag: string | null): Promise<void>
 }
 
-/** The open pull requests and issues of the integrations of the sections and projects. */
+/** The pull requests and issues read for the integrations of the sections and projects, open and in the states their filters and actions name. */
 export interface McpForgeItems {
   state(): ForgeItemsPayload[]
 }

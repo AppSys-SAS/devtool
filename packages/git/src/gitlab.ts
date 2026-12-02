@@ -1,10 +1,25 @@
-import type { ForgeEventKind, ForgeLabel, ForgeReviewThread, ForgeTimelineEvent, PullRequestReview } from '@appsys-sas/devtool-shared'
-import { type ForgeItems, type GitForge, requestJson } from './forge.js'
+import type { ForgeEventKind, ForgeItemBase, ForgeItemState, ForgeLabel, ForgeTimelineEvent, PullRequestReview } from '@appsys-sas/devtool-shared'
+import { type ForgeItems, type GitForge, joinStates, LIST_SIZE, requestJson } from './forge.js'
 import type { ForgeRepository } from './repository.js'
 
 const REVIEWS: Record<string, PullRequestReview> = { requested_changes: 'changesRequested', not_approved: 'required' }
 
-const LIST_QUERY = 'state=opened&per_page=50&order_by=updated_at&sort=desc&with_labels_details=true'
+/** The state of GitLab listing the items of each state. */
+const STATES: Record<ForgeItemState, string> = { open: 'opened', closed: 'closed', merged: 'merged' }
+
+const LIST_QUERY = `per_page=${LIST_SIZE}&order_by=updated_at&sort=desc&with_labels_details=true`
+
+/** The header of a hunk of a unified diff, giving the first old and new line numbers it holds. */
+const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
+
+/** The mark starting the title of a draft merge request and the spaces after it, as GitLab recognizes and removes them. */
+const DRAFT_TITLE = /^(?:\[draft\]|\(draft\)|draft:)[ \t\r\n\f\v]*/i
+
+/** A character reference of HTML: a named one, or a decimal or hexadecimal code point. */
+const HTML_REFERENCE = /&(?:#(\d+)|#x([\da-f]+)|([a-z]+));/gi
+
+/** The characters of the named references of HTML a system note holds. */
+const HTML_NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: String.fromCodePoint(0xa0) }
 
 interface GitlabItem {
   iid: number
@@ -14,6 +29,7 @@ interface GitlabItem {
   updated_at: string
   author: { username: string } | null
   labels: { name: string, color: string | null }[] | null
+  assignees: { username: string }[] | null
 }
 
 interface GitlabMergeRequest extends GitlabItem {
@@ -25,8 +41,18 @@ interface GitlabMergeRequest extends GitlabItem {
 }
 
 interface GitlabIssue extends GitlabItem {
-  assignees: { username: string }[] | null
   user_notes_count: number
+}
+
+/** Where a note about the code points: the changes it was written on and its lines. */
+interface GitlabPosition {
+  base_sha: string | null
+  start_sha: string | null
+  head_sha: string | null
+  new_path: string | null
+  old_path: string | null
+  new_line: number | null
+  old_line: number | null
 }
 
 interface GitlabNote {
@@ -36,12 +62,36 @@ interface GitlabNote {
   system: boolean
   /** `DiffNote` for a note about lines of the code. */
   type: string | null
-  position?: { new_path: string | null, old_path: string | null, new_line: number | null, old_line: number | null } | null
+  position?: GitlabPosition | null
+  /** Whether the thread it opens is resolved, also told by its discussion. */
   resolved?: boolean
 }
 
 interface GitlabDiscussion {
+  /** Whether it is a single note rather than a thread that can be answered. */
+  individual_note?: boolean
+  /** Whether a thread that can be resolved is. */
+  resolved?: boolean
   notes: GitlabNote[]
+}
+
+/** A version of the changes of a merge request, one per push. */
+interface GitlabVersion {
+  id: number
+  head_commit_sha: string
+  base_commit_sha: string
+  start_commit_sha: string
+}
+
+/** The changes of a version of a merge request, file by file, each diff empty when too large to show. */
+interface GitlabVersionChanges {
+  diffs: { old_path: string, new_path: string, diff: string }[]
+}
+
+/** An event of a timeline and, for a discussion about the code, where its first note points. */
+interface PlacedEvent {
+  event: ForgeTimelineEvent
+  position: GitlabPosition | null
 }
 
 /** The most pages of 100 discussions of a timeline read. */
@@ -62,6 +112,21 @@ const SYSTEM_NOTE_KINDS: [RegExp, ForgeEventKind][] = [
 ]
 
 /**
+ * Gives the text of HTML: its tags removed and its character references replaced by their characters.
+ * @param html The HTML.
+ * @returns The text, an unknown or invalid reference kept as written.
+ */
+function htmlText (html: string): string {
+  return html.replace(/<[^>]+>/g, '').replace(HTML_REFERENCE, (reference, decimal: string | undefined, hexadecimal: string | undefined, name: string | undefined) => {
+    if (name !== undefined) {
+      return HTML_NAMED[name.toLowerCase()] ?? reference
+    }
+    const code = decimal !== undefined ? Number(decimal) : Number.parseInt(hexadecimal ?? '', 16)
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : reference
+  })
+}
+
+/**
  * Turns a note of GitLab into an event of a timeline: a comment, or the change a system note tells.
  * @param note The note.
  * @returns The event.
@@ -71,31 +136,133 @@ function noteEvent (note: GitlabNote): ForgeTimelineEvent {
   if (!note.system) {
     return { type: 'comment', author, createdAt: note.created_at, body: note.body }
   }
-  const text = (note.body.split('\n')[0] ?? '').replace(/<[^>]+>/g, '').replaceAll('**', '').trim()
+  const text = htmlText(note.body.split('\n')[0] ?? '').replaceAll('**', '').trim()
   const kind = SYSTEM_NOTE_KINDS.find(([pattern]) => pattern.test(text))?.[1] ?? 'other'
   return { type: 'event', author, createdAt: note.created_at, kind, text, label: null }
 }
 
 /**
  * Turns a discussion of GitLab into events of a timeline: a discussion about the code becomes a review
- * holding its thread, any other one its notes in order.
+ * holding its thread, placed where its first note points when it points to a line, any other thread one
+ * thread event, single notes their own events.
  * @param discussion The discussion.
- * @returns The events.
+ * @returns The events, in order.
  */
-function discussionEvents (discussion: GitlabDiscussion): ForgeTimelineEvent[] {
+function discussionEvents (discussion: GitlabDiscussion): PlacedEvent[] {
   const [first] = discussion.notes
-  if (first?.type !== 'DiffNote') {
-    return discussion.notes.map(noteEvent)
+  const comments = discussion.notes.map(note => ({ author: note.author?.username ?? null, body: note.body, createdAt: note.created_at }))
+  const resolved = (discussion.resolved ?? first?.resolved) === true
+  if (first?.type === 'DiffNote') {
+    const position = first.position ?? null
+    const line = position?.new_line ?? position?.old_line ?? null
+    const thread = {
+      path: position?.new_path ?? position?.old_path ?? '',
+      line,
+      diffHunk: null,
+      resolved,
+      outdated: false,
+      comments
+    }
+    return [{ event: { type: 'review', author: first.author?.username ?? null, createdAt: first.created_at, state: 'commented', body: '', threads: [thread] }, position: line === null ? null : position }]
   }
-  const thread: ForgeReviewThread = {
-    path: first.position?.new_path ?? first.position?.old_path ?? '',
-    line: first.position?.new_line ?? first.position?.old_line ?? null,
-    diffHunk: null,
-    resolved: first.resolved === true,
-    outdated: false,
-    comments: discussion.notes.map(note => ({ author: note.author?.username ?? null, body: note.body, createdAt: note.created_at }))
+  if (first && discussion.individual_note === false) {
+    return [{ event: { type: 'thread', author: first.author?.username ?? null, createdAt: first.created_at, resolved, comments }, position: null }]
   }
-  return [{ type: 'review', author: first.author?.username ?? null, createdAt: first.created_at, state: 'commented', body: '', threads: [thread] }]
+  return discussion.notes.map(note => ({ event: noteEvent(note), position: null }))
+}
+
+/**
+ * Cuts the lines of a unified diff from the start of the hunk holding a line to that line, the excerpt
+ * a comment about that line is shown under.
+ * @param diff The unified diff of a file, empty when too large to show.
+ * @param oldLine The line in the old version, for a line removed or unchanged.
+ * @param newLine The line in the new version, for a line added or unchanged, preferred over the old one.
+ * @returns The header of the hunk and its lines up to the line, null when no hunk holds it.
+ */
+function diffExcerpt (diff: string, oldLine: number | null, newLine: number | null): string | null {
+  let hunk: string[] = []
+  let oldNumber = 0
+  let newNumber = 0
+  for (const line of diff.split('\n')) {
+    const header = HUNK_HEADER.exec(line)
+    if (header) {
+      hunk = [line]
+      oldNumber = Number(header[1])
+      newNumber = Number(header[2])
+      continue
+    }
+    const mark = line[0]
+    if (!hunk.length || (mark !== ' ' && mark !== '+' && mark !== '-')) {
+      continue
+    }
+    hunk.push(line)
+    if (newLine !== null ? mark !== '-' && newNumber === newLine : mark !== '+' && oldNumber === oldLine) {
+      return hunk.join('\n')
+    }
+    oldNumber += mark === '+' ? 0 : 1
+    newNumber += mark === '-' ? 0 : 1
+  }
+  return null
+}
+
+/**
+ * Finds the version of a merge request a note about the code was written on.
+ * @param versions The versions of the merge request.
+ * @param position Where the note points.
+ * @returns The version, undefined when none holds the changes the note was written on.
+ */
+function versionOf (versions: GitlabVersion[], position: GitlabPosition): GitlabVersion | undefined {
+  return versions.find(version => version.head_commit_sha === position.head_sha && version.base_commit_sha === position.base_sha && version.start_commit_sha === position.start_sha)
+}
+
+/**
+ * Reads the changes discussions about the code point to: one read of the versions of the merge request, then
+ * one read of each version they point to, at the same time.
+ * @param item The address of the merge request in the API.
+ * @param init The request options.
+ * @param positions Where the discussions point.
+ * @returns What gives the excerpt of a position, null when its version or its file is not read or not understood.
+ * @throws {ForgeError} When the versions cannot be read.
+ */
+async function readExcerpts (item: string, init: RequestInit, positions: GitlabPosition[]): Promise<(position: GitlabPosition) => string | null> {
+  const versions = await requestJson<GitlabVersion[]>('GitLab', `${item}/versions?per_page=100`, init)
+  const ids = new Set(positions.flatMap(position => versionOf(versions, position)?.id ?? []))
+  const changes = new Map(
+    await Promise.all([...ids].map(async id => [id, await requestJson<GitlabVersionChanges>('GitLab', `${item}/versions/${id}`, init).catch(() => null)] as const))
+  )
+  return position => {
+    try {
+      const version = versionOf(versions, position)
+      const file = version ? changes.get(version.id)?.diffs.find(entry => entry.new_path === position.new_path && entry.old_path === position.old_path) : undefined
+      return file ? diffExcerpt(file.diff, position.old_line, position.new_line) : null
+    } catch {
+      return null
+    }
+  }
+}
+
+/**
+ * Gives the discussions about the code among events the excerpt of the changes they are about. The excerpt
+ * only completes a discussion: one that cannot be read, whatever the answer of the forge, stays null and never
+ * fails the events.
+ * @param item The address of the merge request in the API.
+ * @param init The request options.
+ * @param placed The events and where their discussions about the code point.
+ * @returns The events, in order.
+ */
+async function withExcerpts (item: string, init: RequestInit, placed: PlacedEvent[]): Promise<ForgeTimelineEvent[]> {
+  const positions = placed.flatMap(({ position }) => position ?? [])
+  if (!positions.length) {
+    return placed.map(({ event }) => event)
+  }
+  const excerpt = await readExcerpts(item, init, positions).catch(() => null)
+  return placed.map(({ event, position }) => {
+    if (!position || event.type !== 'review') {
+      return event
+    }
+    const diffHunk = excerpt?.(position) ?? null
+    return { ...event, threads: event.threads.map(thread => ({ ...thread, diffHunk })) }
+  })
 }
 
 /**
@@ -110,30 +277,40 @@ function projectApi (repository: ForgeRepository, token: string | null): { api: 
 }
 
 /**
- * Reads open items of a project with the username the token belongs to.
+ * Reads the last changed items of a project in each state asked for, with the username the token belongs to.
  * @param repository The repository.
  * @param token The access token, null to read as an anonymous person.
  * @param list The list of the project, `merge_requests` or `issues`.
- * @param read Turns an item of GitLab into an item of the devtool.
- * @returns The username and the items.
+ * @param states The states read.
+ * @param read Turns an item of GitLab read in a state into an item of the devtool.
+ * @returns The username and the items, the last changed first.
  */
-async function readItems<T, R extends GitlabItem> (repository: ForgeRepository, token: string | null, list: string, read: (item: R, viewer: string | null) => T): Promise<ForgeItems<T>> {
+async function readItems<T extends ForgeItemBase, R extends GitlabItem> (
+  repository: ForgeRepository,
+  token: string | null,
+  list: string,
+  states: readonly ForgeItemState[],
+  read: (item: R, viewer: string | null, state: ForgeItemState) => T
+): Promise<ForgeItems<T>> {
   const { api, project, init } = projectApi(repository, token)
-  const [user, items] = await Promise.all([
+  const [user, lists] = await Promise.all([
     token ? requestJson<{ username: string }>('GitLab', `${api}/user`, init) : Promise.resolve(null),
-    requestJson<R[]>('GitLab', `${project}/${list}?${LIST_QUERY}`, init)
+    Promise.all(states.map(async state => ({ state, items: await requestJson<R[]>('GitLab', `${project}/${list}?state=${STATES[state]}&${LIST_QUERY}`, init) })))
   ])
   const viewer = user?.username ?? null
-  return { viewer, items: items.map(item => read(item, viewer)) }
+  return { viewer, items: joinStates(lists.map(({ state, items }) => items.map(item => read(item, viewer, state)))) }
 }
 
 /**
  * Reads what every item of GitLab has.
  * @param item The merge request or the issue.
  * @param viewer The username of the token, null without token.
- * @returns Its number, title, link, author, description, labels, last change and whether the person wrote it.
+ * @param state The state it was read in.
+ * @returns Its number, title, link, author, description, labels, last change, state, assignees and whether
+ * the person wrote it or is assigned to it.
  */
-function baseOf (item: GitlabItem, viewer: string | null) {
+function baseOf (item: GitlabItem, viewer: string | null, state: ForgeItemState) {
+  const assignees = (item.assignees ?? []).map(assignee => assignee.username)
   return {
     number: item.iid,
     title: item.title,
@@ -142,7 +319,10 @@ function baseOf (item: GitlabItem, viewer: string | null) {
     body: item.description ?? '',
     labels: (item.labels ?? []).map((label): ForgeLabel => ({ name: label.name, color: label.color })),
     updatedAt: item.updated_at,
-    mine: viewer !== null && item.author?.username === viewer
+    state,
+    mine: viewer !== null && item.author?.username === viewer,
+    assignees,
+    assigned: viewer !== null && assignees.includes(viewer)
   }
 }
 
@@ -156,38 +336,37 @@ export const gitlab: GitForge = {
     return host === 'gitlab.com' || host.startsWith('gitlab.')
   },
 
-  pullRequests (repository, token) {
-    return readItems(repository, token, 'merge_requests', (mergeRequest: GitlabMergeRequest, viewer) => ({
-      ...baseOf(mergeRequest, viewer),
+  pullRequests (repository, token, states) {
+    return readItems(repository, token, 'merge_requests', states, (mergeRequest: GitlabMergeRequest, viewer, state) => ({
+      ...baseOf(mergeRequest, viewer, state),
+      title: mergeRequest.draft ? mergeRequest.title.replace(DRAFT_TITLE, '') : mergeRequest.title,
       branch: mergeRequest.source_branch,
       base: mergeRequest.target_branch,
       draft: mergeRequest.draft,
       checks: mergeRequest.detailed_merge_status === 'ci_still_running' ? 'pending' : null,
       review: REVIEWS[mergeRequest.detailed_merge_status ?? ''] ?? null,
-      reviewRequested: viewer !== null && (mergeRequest.reviewers ?? []).some(reviewer => reviewer.username === viewer)
+      reviewRequested: state === 'open' && viewer !== null && (mergeRequest.reviewers ?? []).some(reviewer => reviewer.username === viewer)
     }))
   },
 
-  issues (repository, token) {
-    return readItems(repository, token, 'issues', (issue: GitlabIssue, viewer) => {
-      const assignees = (issue.assignees ?? []).map(assignee => assignee.username)
-      return { ...baseOf(issue, viewer), assignees, comments: issue.user_notes_count, assigned: viewer !== null && assignees.includes(viewer) }
-    })
+  issues (repository, token, states) {
+    return readItems(repository, token, 'issues', states, (issue: GitlabIssue, viewer, state) => ({ ...baseOf(issue, viewer, state), comments: issue.user_notes_count }))
   },
 
   async timeline (repository, token, kind, number, page) {
     const { project, init } = projectApi(repository, token)
+    const item = `${project}/${kind === 'pullRequests' ? 'merge_requests' : 'issues'}/${number}`
     const discussions: GitlabDiscussion[] = []
     for (let read = 1; read <= TIMELINE_PAGES; read += 1) {
-      const answer = await requestJson<GitlabDiscussion[]>('GitLab', `${project}/${kind === 'pullRequests' ? 'merge_requests' : 'issues'}/${number}/discussions?per_page=100&page=${read}`, init)
+      const answer = await requestJson<GitlabDiscussion[]>('GitLab', `${item}/discussions?per_page=100&page=${read}`, init)
       discussions.push(...answer)
       if (answer.length < 100) {
         break
       }
     }
-    const events = discussions.flatMap(discussionEvents)
-    const end = 'before' in page ? Math.min(Number(page.before) || 0, events.length) : events.length
+    const placed = discussions.flatMap(discussionEvents)
+    const end = 'before' in page ? Math.min(Number(page.before) || 0, placed.length) : placed.length
     const start = 'last' in page ? Math.max(end - page.last, 0) : 0
-    return { events: events.slice(start, end), before: start > 0 ? String(start) : null, remaining: start }
+    return { events: await withExcerpts(item, init, placed.slice(start, end)), before: start > 0 ? String(start) : null, remaining: start }
   }
 }

@@ -61,8 +61,8 @@ An encrypted file may need a password the user types in the interface: a sync th
 - `list_certificates`: expiry, issuer, errors and renewal of the certificates of the load balancer;
   `renew_certificate { name }` renews one in a terminal.
 - `list_pull_requests` and `list_issues`: the open pull requests and issues of the repositories of the
-  sections and projects, as last read from their forge (author, description, labels, branches, checks and
-  review, or assignees and comments; review requested from or assigned to the user, written by the user).
+  sections and projects, as last read from their forge (author, description, labels, assignees, branches,
+  checks and review, or comments; review requested from or assigned to the user, written by the user).
   Integrations the user keeps from agents are left out; a call may wait for the user to accept it.
 - `reload_config` reloads the devtool configuration after its files changed; agents never write the
   devtool configuration itself.

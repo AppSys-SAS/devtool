@@ -10,7 +10,7 @@ import ForgeItemSummary from '@/components/forge/ForgeItemSummary.vue'
 import ForgeTimeline from '@/components/forge/ForgeTimeline.vue'
 import { Button } from '@/components/ui/button'
 import type { AgentPlace } from '@/lib/agents'
-import { FORGE_ICONS, startForgeAction } from '@/lib/forge'
+import { forgeItemIcon, startForgeAction } from '@/lib/forge'
 import { integrationRoute } from '@/lib/shortcuts'
 import forgeItemsStore from '@/stores/forge-items'
 import wsStore from '@/stores/ws'
@@ -26,6 +26,7 @@ const props = defineProps<{
 }>()
 
 const entry = computed(() => forgeEntries(props.state).find(item => item.item.number === props.number) ?? null)
+const icon = computed(() => (entry.value ? forgeItemIcon(entry.value) : null))
 const key = computed(() => integrationKey(props.place.projectSlug, props.place.directorySlug, props.integration.slug))
 const timeline = computed(() => forgeItemsStore.timelineOf(key.value, props.number))
 const listRoute = computed(() => integrationRoute(props.integration, props.place.projectSlug, props.place.directorySlug ?? undefined))
@@ -69,25 +70,31 @@ function loadPrevious (): void {
         v-if="!entry"
         class="rounded-md border border-dashed p-4 text-sm text-muted-foreground"
       >
-        #{{ number }} is not among the open items read last.
+        #{{ number }} is not among the items read last.
       </p>
       <template v-else>
         <header class="flex items-start gap-3">
           <component
-            :is="FORGE_ICONS[entry.kind]"
-            class="mt-1 size-5 shrink-0 text-emerald-600"
+            :is="icon.icon"
+            v-if="icon"
+            class="mt-1 size-5 shrink-0"
+            :class="icon.class"
           />
           <div class="min-w-0 flex-1 space-y-1.5">
             <h1 class="text-lg font-semibold leading-snug">
-              {{ entry.item.title }}
+              <span
+                v-if="entry.kind === 'pullRequests' && entry.item.draft"
+                class="text-muted-foreground"
+              >Draft: </span>{{ entry.item.title }}
             </h1>
             <ForgeItemSummary :entry="entry" />
           </div>
           <ForgeItemActions
-            :url="entry.item.url"
+            :entry="entry"
             :forge="integration.provider?.label ?? 'the forge'"
             :actions="integration.agentActions"
-            @start="(action, agent) => entry && startForgeAction(integration, place, entry, action, agent)"
+            :compact="false"
+            @start="(action, agent) => entry && startForgeAction(place, entry, action, agent)"
           />
         </header>
         <section class="rounded-lg border">

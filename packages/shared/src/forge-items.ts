@@ -1,27 +1,97 @@
 import { replaceVariables } from './command-args.js'
-import type { AgentAction, AgentDefinition, ForgeItemBase, ForgeItemsPayload, ForgeKind, IssuePayload, PullRequestPayload } from './types.js'
+import type { AgentDefinition, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeKind, IssuePayload, PullRequestPayload } from './types.js'
 
-/** What agents may do with the items of each kind, in the order offered. */
-export const AGENT_ACTIONS: Record<ForgeKind, readonly AgentAction[]> = {
-  pullRequests: ['review'],
-  issues: ['analyze', 'fix']
+/** The states the items of each kind may be in. */
+export const FORGE_ITEM_STATES: Record<ForgeKind, readonly ForgeItemState[]> = {
+  pullRequests: ['open', 'closed', 'merged'],
+  issues: ['open', 'closed']
 }
 
-/** The prompt of each action of agents when neither the integration nor the devtool settings give one. */
-export const DEFAULT_AGENT_PROMPTS: Record<AgentAction, string> = {
-  review:
-    'Review the pull request %{ADT:PR_URL} (#%{ADT:PR_NUMBER} "%{ADT:PR_TITLE}", %{ADT:PR_BRANCH} into %{ADT:PR_BASE}). '
-    + 'Read its changes without checking out its branch, then list the problems you find by file and line, the most severe first.',
-  analyze:
-    'Analyze the issue %{ADT:ISSUE_URL} (#%{ADT:ISSUE_NUMBER} "%{ADT:ISSUE_TITLE}"). Read it and its comments, find the code involved, '
-    + 'then explain the cause and propose a plan to solve it. Do not change any file.',
-  fix:
-    'Fix the issue %{ADT:ISSUE_URL} (#%{ADT:ISSUE_NUMBER} "%{ADT:ISSUE_TITLE}"). Read it and its comments, create a branch named after it, '
-    + 'implement and test the fix, then summarize what changed.'
+/** The criteria every open item matches, those a filter or an action declaring none has. */
+export const OPEN_ITEMS: ForgeCriteria = { states: ['open'], labels: [], author: null, reviewer: null, assignee: null, draft: null }
+
+/** The tabs of the list of the items of each kind when the integration declares none. */
+export const DEFAULT_FORGE_FILTERS: Record<ForgeKind, readonly ForgeFilter[]> = {
+  pullRequests: [
+    { slug: 'open', name: 'Open', badge: false, criteria: OPEN_ITEMS },
+    { slug: 'review-requested', name: 'Review requested', badge: true, criteria: { ...OPEN_ITEMS, reviewer: true } },
+    { slug: 'mine', name: 'Mine', badge: false, criteria: { ...OPEN_ITEMS, author: true } },
+    { slug: 'draft', name: 'Draft', badge: false, criteria: { ...OPEN_ITEMS, draft: true } }
+  ],
+  issues: [
+    { slug: 'open', name: 'Open', badge: false, criteria: OPEN_ITEMS },
+    { slug: 'assigned', name: 'Assigned', badge: true, criteria: { ...OPEN_ITEMS, assignee: true } },
+    { slug: 'mine', name: 'Mine', badge: false, criteria: { ...OPEN_ITEMS, author: true } }
+  ]
+}
+
+/** The actions of agents on the items of each kind when the devtool settings declare none. */
+export const DEFAULT_AGENT_ACTIONS: Record<ForgeKind, readonly ForgeAgentAction[]> = {
+  pullRequests: [
+    {
+      slug: 'review',
+      name: 'Review',
+      icon: 'lucide:sparkles',
+      prompt:
+        'Review the pull request %{ADT:PR_URL} (#%{ADT:PR_NUMBER} "%{ADT:PR_TITLE}", %{ADT:PR_BRANCH} into %{ADT:PR_BASE}). '
+        + 'Read its changes without checking out its branch, then list the problems you find by file and line, the most severe first.',
+      criteria: OPEN_ITEMS
+    },
+    {
+      slug: 'fix',
+      name: 'Fix',
+      icon: 'lucide:wrench',
+      prompt:
+        'Fix the pull request %{ADT:PR_URL} (#%{ADT:PR_NUMBER} "%{ADT:PR_TITLE}", %{ADT:PR_BRANCH} into %{ADT:PR_BASE}). '
+        + 'Check out its branch, read its unresolved review threads and comments, fix what they ask, run the tests and review your changes, '
+        + 'then summarize what changed for each thread. Do not commit: ask whether to commit.',
+      criteria: OPEN_ITEMS
+    }
+  ],
+  issues: [
+    {
+      slug: 'analyze',
+      name: 'Analyze',
+      icon: 'lucide:search',
+      prompt:
+        'Analyze the issue %{ADT:ISSUE_URL} (#%{ADT:ISSUE_NUMBER} "%{ADT:ISSUE_TITLE}"). Read it and its comments, find the code involved, '
+        + 'then explain the cause and propose a plan to solve it. Do not change any file.',
+      criteria: OPEN_ITEMS
+    },
+    {
+      slug: 'fix',
+      name: 'Fix',
+      icon: 'lucide:wrench',
+      prompt:
+        'Fix the issue %{ADT:ISSUE_URL} (#%{ADT:ISSUE_NUMBER} "%{ADT:ISSUE_TITLE}"). Read it and its comments, create a branch named after it, '
+        + 'implement and test the fix, then summarize what changed.',
+      criteria: OPEN_ITEMS
+    }
+  ]
 }
 
 /** An item of a forge with its kind. */
 export type ForgeEntry = { kind: 'pullRequests', item: PullRequestPayload } | { kind: 'issues', item: IssuePayload }
+
+/**
+ * Tells whether an item matches criteria: its state, all its labels, and the person as its author,
+ * reviewer or assignee and its draft when they are asked for.
+ * @param criteria The criteria.
+ * @param entry The item.
+ * @returns Whether it matches every criterion.
+ */
+export function forgeCriteriaKeep (criteria: ForgeCriteria, entry: ForgeEntry): boolean {
+  const { item } = entry
+  const pullRequest = entry.kind === 'pullRequests' ? entry.item : null
+  return (
+    criteria.states.includes(item.state)
+    && criteria.labels.every(name => item.labels.some(label => label.name === name))
+    && (criteria.author === null || criteria.author === item.mine)
+    && (criteria.reviewer === null || criteria.reviewer === (pullRequest?.reviewRequested ?? false))
+    && (criteria.assignee === null || criteria.assignee === item.assigned)
+    && (criteria.draft === null || criteria.draft === (pullRequest?.draft ?? false))
+  )
+}
 
 /**
  * Lists the items of an integration with their kind.
