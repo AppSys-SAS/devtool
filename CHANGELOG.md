@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.1.4](https://github.com/AppSys-SAS/devtool/compare/v1.1.3...v1.1.4) (2026-12-02)
+
+
+### Bug Fixes
+
+* **server/mcp:** close, kill, port and history edge cases of the terminal host ([a4cf9ae](https://github.com/AppSys-SAS/devtool/commit/a4cf9aec5cf3a34c1e3eaeb40056bfa6f1deb763))
+* **server/mcp:** escape sequences in port reports, waits on dropped output, shutdown signals ([066947b](https://github.com/AppSys-SAS/devtool/commit/066947b63e882cd017853020d573db9e517cd3df))
+* **server/mcp:** exact process identity on shutdown, no start while stopping, wait timers ([72dc9af](https://github.com/AppSys-SAS/devtool/commit/72dc9af0a62952eeff64c51f9b495f1d2da7b7b3))
+* **server/mcp:** long port report lines, cursor and long matches in output waits ([d399a41](https://github.com/AppSys-SAS/devtool/commit/d399a41c70cd83aebebae594d87b771275b0519a))
+* **server/ui:** keep a flooding terminal from freezing the devtool ([61e711c](https://github.com/AppSys-SAS/devtool/commit/61e711ce4115ae2f24d6222adf45d900d726dffb))
+
+
+### Miscellaneous Chores
+
+* release 1.1.4 ([631a618](https://github.com/AppSys-SAS/devtool/commit/631a618cffcedbf16f286a9a3ad526eb91bfdddc))
+
 ## [1.1.3](https://github.com/AppSys-SAS/devtool/compare/v1.1.2...v1.1.3) (2026-12-01)
 
 
