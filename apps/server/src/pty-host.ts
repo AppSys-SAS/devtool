@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import type { IPty, IPtyForkOptions } from '@lydell/node-pty'
 import { AnswerMatcher, CommandSecrets, type OutputScrubber } from './command-automation.js'
@@ -13,7 +14,7 @@ const SCRUB_IDLE_MS = 50
 const ANSWER_WINDOW = 4096
 const SHUTDOWN_TIMEOUT_MS = 2_000
 const LISTING_TIMEOUT_MS = 1_000
-const SAME_START_MS = 2_000
+const PROC_START_FIELD = 19
 const LOOKUP_LIMIT_MS = 10_000
 
 const execFileAsync = promisify(execFile)
@@ -73,6 +74,9 @@ export class PtyHost {
 
   private _timer: ReturnType<typeof setTimeout> | null = null
 
+  /** Whether the host is stopping, starting no command anymore. */
+  private _stopping = false
+
   /**
    * @param _spawn Starts a process in a pseudo terminal.
    * @param _send Hands a message to the server.
@@ -120,17 +124,19 @@ export class PtyHost {
 
   /**
    * Stops every terminal: its process group, and its descendants that left that group, found before any of them
-   * stops, each told once; then kills those still running after a while, a descendant only when a new listing shows
-   * it is still the process found before.
+   * stops, each told once; then kills those still running after a while, a descendant only when it is still the
+   * process found before, started at exactly the same time.
    * @returns A promise resolved once every process ended or was killed.
    */
   async shutdown (): Promise<void> {
+    this._stopping = true
     const roots = [...this._terminals.values()].filter(terminal => !terminal.ended && terminal.pty.pid > 0).map(terminal => terminal.pty.pid)
     if (!roots.length) {
       return
     }
     const groups = roots.map(pid => -pid)
     const strays = descendants(roots, await listProcesses(Date.now() + LISTING_TIMEOUT_MS)).filter(entry => !roots.includes(entry.group))
+    const starts = await Promise.all(strays.map(startOf))
     const targets = [...groups, ...strays.map(entry => entry.pid)]
     const deadline = Date.now() + SHUTDOWN_TIMEOUT_MS
     signalAll(targets, 'SIGTERM')
@@ -143,16 +149,27 @@ export class PtyHost {
       return
     }
     const listed = strays.length ? await listProcesses(Date.now() + LISTING_TIMEOUT_MS) : []
-    const survivors = strays.filter(entry => listed.some(current => sameProcess(entry, current)))
-    signalAll([...groups.filter(isAlive), ...survivors.map(entry => entry.pid)], 'SIGKILL')
+    const survivors: number[] = []
+    for (const [index, entry] of strays.entries()) {
+      const current = listed.find(candidate => candidate.pid === entry.pid)
+      if (starts[index] !== null && current && (await startOf(current)) === starts[index]) {
+        survivors.push(entry.pid)
+      }
+    }
+    signalAll([...groups.filter(isAlive), ...survivors], 'SIGKILL')
   }
 
   /**
-   * Starts a command with the first shell that can, telling the server its process or why none could.
+   * Starts a command with the first shell that can, telling the server its process or why none could, none started
+   * once the host is stopping.
    * @param request The command.
    */
   private spawn (request: PtySpawnRequest): void {
     const errors: string[] = []
+    if (this._stopping) {
+      this.enqueue({ type: 'failed', id: request.id, errors: ['the terminal host is stopping'] })
+      return
+    }
     for (const attempt of request.attempts) {
       let pty: IPty
       try {
@@ -476,8 +493,8 @@ interface ListedProcess {
   pid: number
   parent: number
   group: number
-  /** When it started, in milliseconds since the epoch, to the second. */
-  started: number
+  /** When it started, as the listing shows it. */
+  started: string
 }
 
 /**
@@ -501,27 +518,28 @@ async function listProcesses (deadline: number): Promise<ListedProcess[]> {
   for (const row of listing.split('\n')) {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(row)
     if (match) {
-      processes.push({ pid: Number(match[1]), parent: Number(match[2]), group: Number(match[3]), started: Date.parse(match[4]) })
+      processes.push({ pid: Number(match[1]), parent: Number(match[2]), group: Number(match[3]), started: match[4] })
     }
   }
   return processes
 }
 
 /**
- * Tells whether two listings of a process number show the same process, their start times compared within the
- * precision a listing gives, their groups when a start time cannot be read.
- * @param before The process listed first.
- * @param after The process listed later.
- * @returns Whether it is the same process.
+ * Gives when a listed process started, exactly as the system keeps it: in clock ticks since boot on Linux, where the
+ * listed start time can shift by a second between listings, as listed elsewhere.
+ * @param entry The process.
+ * @returns When it started, null when it cannot be read.
  */
-function sameProcess (before: ListedProcess, after: ListedProcess): boolean {
-  if (before.pid !== after.pid) {
-    return false
+async function startOf (entry: ListedProcess): Promise<string | null> {
+  if (process.platform !== 'linux') {
+    return entry.started || null
   }
-  if (Number.isNaN(before.started) || Number.isNaN(after.started)) {
-    return before.group === after.group
+  try {
+    const stat = await readFile(`/proc/${entry.pid}/stat`, 'utf8')
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[PROC_START_FIELD] ?? null
+  } catch {
+    return null
   }
-  return Math.abs(before.started - after.started) <= SAME_START_MS
 }
 
 /**

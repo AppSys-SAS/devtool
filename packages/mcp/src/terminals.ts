@@ -330,6 +330,7 @@ function waitForOutput (stream: McpTerminal, options: { pattern?: string, exit?:
      * multiple of the time this one took.
      */
     const lookKept = (): void => {
+      clearTimeout(kept ?? undefined)
       kept = null
       const began = Date.now()
       if (regex && !done && regex.test(terminalLog(stream, since, Number.MAX_SAFE_INTEGER, undefined, false).text)) {
