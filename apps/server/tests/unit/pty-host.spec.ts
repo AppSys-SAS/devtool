@@ -378,4 +378,26 @@ describe('PtyHost', () => {
     await recorded.host.shutdown()
     await recorded.waitFor(event => event.type === 'exit')
   })
+
+  it('starts no command once it is stopping', async () => {
+    const started: IPty[] = []
+    const events: PtyHostEvent[] = []
+    const host = new PtyHost((...args: Parameters<typeof spawn>) => {
+      const pty = spawn(...args)
+      started.push(pty)
+      return pty
+    }, (message, sent) => {
+      events.push(...message.events)
+      setImmediate(sent)
+    })
+    try {
+      const stopping = host.shutdown()
+      host.handle(request(1, 'sleep 30'))
+      await stopping
+      expect(started).toHaveLength(0)
+      await vi.waitFor(() => expect(events).toEqual([{ type: 'failed', id: 1, errors: ['the terminal host is stopping'] }]))
+    } finally {
+      started.forEach(pty => pty.kill('SIGKILL'))
+    }
+  })
 })

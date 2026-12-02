@@ -125,6 +125,23 @@ describe('wait_for_output', () => {
     expect((await waiting).status).toBe('timeout')
   })
 
+  it('leaves no timer behind once a wait without a match times out or its terminal closes', async () => {
+    const timedOut = await waitOn({ pattern: 'ready', timeout: 1 })
+    await vi.advanceTimersByTimeAsync(990)
+    timedOut.write('busy\n')
+    await vi.advanceTimersByTimeAsync(20)
+    expect((await timedOut.waiting).status).toBe('timeout')
+    expect(vi.getTimerCount()).toBe(0)
+
+    const closed = await waitOn({ pattern: 'ready', timeout: 1 })
+    closed.write('busy\n')
+    await vi.advanceTimersByTimeAsync(0)
+    closed.write('still busy\n')
+    closed.stream.events.emit('close')
+    expect((await closed.waiting).status).toBe('closed')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('reports a match spanning more output than a piece and its window as matched', async () => {
     const { write, waiting } = await waitOn({ pattern: 'BEGIN[\\s\\S]*END', timeout: 3 })
     for (const content of ['BEGIN\n', `${'x'.repeat(5000)}\n`, 'END\n']) {
