@@ -99,7 +99,7 @@ function pick (index: number, field: CommandInput, choice: string): void {
             type="button"
             :class="cn(
               'rounded-md border px-2 py-0.5 font-mono text-xs transition-colors',
-              inputs[index] === choice.value ? 'border-primary bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+              inputs[index] === choice.value ? 'border-primary bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
             )"
             :title="choice.label === choice.value ? undefined : choice.value"
             @click="pick(index, field, choice.value)"

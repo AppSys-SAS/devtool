@@ -422,7 +422,7 @@ watch(
             :aria-pressed="searchFlags[option.key]"
             :class="cn(
               'flex size-6 items-center justify-center rounded transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-              searchFlags[option.key] ? 'bg-primary/15 text-foreground ring-1 ring-primary/40' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+              searchFlags[option.key] ? 'bg-primary/15 text-foreground ring-1 ring-primary/40' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
             )"
             @mousedown.prevent
             @click="toggleSearchFlag(option.key)"
