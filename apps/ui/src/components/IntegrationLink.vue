@@ -3,21 +3,28 @@ import { Icon } from '@iconify/vue'
 import { RouterLink } from 'vue-router'
 import type { IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { hasIntegrationPage, integrationRoute } from '@/lib/shortcuts'
+import { cn } from '@/lib/utils'
 
-defineProps<{
+withDefaults(defineProps<{
   integration: IntegrationDefinition
   /** The project declaring it, or holding the directory declaring it, if any. */
   projectSlug?: string
   /** The directory declaring it, if any. */
   directorySlug?: string
-}>()
+  /** Whether the link draws its own frame, false in a list that frames its rows. */
+  framed?: boolean
+}>(), {
+  projectSlug: undefined,
+  directorySlug: undefined,
+  framed: true
+})
 </script>
 
 <template>
   <component
     :is="hasIntegrationPage(integration) ? RouterLink : 'a'"
     v-bind="hasIntegrationPage(integration) ? { to: integrationRoute(integration, projectSlug, directorySlug) } : { href: integration.url, target: '_blank', rel: 'noopener' }"
-    class="flex w-full items-start gap-2 rounded-md border px-3 py-2 text-left text-sm transition-colors hover:bg-accent/60"
+    :class="cn('flex w-full items-start gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent/60', framed && 'rounded-md border bg-card')"
   >
     <Icon
       :icon="integration.icon"
