@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import type { ForgeItemsPayload, IntegrationDefinition } from '@appsys-sas/devtool-shared'
@@ -33,26 +33,41 @@ const rows = computed(() => {
   const filter = filters.value.find(candidate => candidate.slug === tab.value)
   return (filter ? entries.value.filter(entry => forgeCriteriaKeep(filter.criteria, entry)) : entries.value).map(entry => ({ entry, icon: forgeItemIcon(entry) }))
 })
+
+const container = useTemplateRef<HTMLDivElement>('container')
+
+/**
+ * Scrolls the row of tabs so that the selected tab is in view.
+ */
+function revealSelectedTab (): void {
+  container.value?.querySelector('[role="tablist"] [data-state="active"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+
+onMounted(revealSelectedTab)
+watch([tab, () => tabs.value.length], revealSelectedTab, { flush: 'post' })
 </script>
 
 <template>
-  <div class="min-h-0 flex-1 overflow-auto">
+  <div
+    ref="container"
+    class="min-h-0 flex-1 overflow-auto"
+  >
     <TabsRoot
       v-model="tab"
       class="flex items-center gap-3 px-4 pt-2"
     >
-      <TabsList class="flex gap-1">
+      <TabsList class="flex min-w-0 flex-1 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <TabsTrigger
           v-for="item in tabs"
           :key="item.slug"
           :value="item.slug"
-          class="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-accent data-[state=active]:text-accent-foreground"
+          class="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-sm text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-accent data-[state=active]:text-accent-foreground"
         >
           {{ item.name }}
           <span class="rounded-full bg-muted px-1.5 text-[11px] tabular-nums text-muted-foreground">{{ item.count }}</span>
         </TabsTrigger>
       </TabsList>
-      <span class="ml-auto text-xs text-muted-foreground">
+      <span class="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
         <template v-if="state.loading">Reading…</template>
         <template v-else-if="state.updatedAt">Read {{ formatRelativeDate(state.updatedAt) }}</template>
       </span>
