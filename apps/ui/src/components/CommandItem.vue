@@ -46,7 +46,7 @@ function start (): void {
 </script>
 
 <template>
-  <div :class="cn('rounded-md border', opened && 'bg-accent/30')">
+  <div :class="cn(opened && 'bg-accent/30')">
     <div class="flex items-start transition-colors hover:bg-accent/60">
       <button
         type="button"

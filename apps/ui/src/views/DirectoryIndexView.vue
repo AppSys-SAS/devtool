@@ -8,7 +8,6 @@ import IntegrationLink from '@/components/IntegrationLink.vue'
 import SidebarFrame from '@/components/SidebarFrame.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { directoryServices } from '@/lib/services'
 import bookmarkStore from '@/stores/bookmark'
@@ -19,6 +18,8 @@ const props = defineProps<{
   projectSlug: string
   directorySlug: string
 }>()
+
+const GROUPED_LIST = 'divide-y divide-foreground/10 overflow-hidden rounded-md border border-foreground/15 bg-muted/70 [&_.text-muted-foreground]:text-foreground/70'
 
 const directoryDefinition = computed(() => configStore.getDirectory(props.projectSlug, props.directorySlug))
 const directory = computed(() => directoryDefinition.value?.directory ?? null)
@@ -51,49 +52,50 @@ function toggleBookmark (): void {
       tag="aside"
       class="w-80 flex-col border-l bg-card"
     >
-      <ScrollArea class="min-h-0 flex-1 p-3">
-        <Card class="gap-3">
-          <CardHeader>
-            <div class="mb-2 flex items-center justify-between gap-2">
-              <Badge variant="outline">
-                {{ projectName }}
-              </Badge>
-              <Button
-                size="icon"
-                variant="ghost"
-                class="size-8"
-                @click="toggleBookmark"
-              >
-                <Bookmark
-                  class="size-4"
-                  :class="{ 'fill-current': isBookmarked }"
-                />
-              </Button>
-            </div>
-            <CardTitle>{{ directoryName }}</CardTitle>
-            <CardDescription v-if="directoryDescription">
-              {{ directoryDescription }}
-            </CardDescription>
-          </CardHeader>
-        </Card>
+      <ScrollArea class="min-h-0 flex-1 p-4">
+        <header class="space-y-1.5">
+          <div class="mb-2 flex items-center justify-between gap-2">
+            <Badge variant="outline">
+              {{ projectName }}
+            </Badge>
+            <Button
+              size="icon"
+              variant="ghost"
+              class="size-8"
+              @click="toggleBookmark"
+            >
+              <Bookmark
+                class="size-4"
+                :class="{ 'fill-current': isBookmarked }"
+              />
+            </Button>
+          </div>
+          <h2 class="leading-none font-semibold">
+            {{ directoryName }}
+          </h2>
+          <p
+            v-if="directoryDescription"
+            class="text-sm text-muted-foreground"
+          >
+            {{ directoryDescription }}
+          </p>
+        </header>
 
-        <Card
+        <section
           v-if="services.length"
-          class="mt-3 gap-3"
+          class="mt-6"
         >
-          <CardHeader>
-            <CardTitle class="text-sm">
-              Services
-            </CardTitle>
-          </CardHeader>
-          <CardContent class="space-y-2">
+          <h3 class="mb-2 text-sm font-semibold">
+            Services
+          </h3>
+          <div :class="GROUPED_LIST">
             <a
               v-for="service in services"
               :key="service.host"
               :href="service.url"
               target="_blank"
               rel="noopener"
-              class="flex w-full items-start gap-2 rounded-md border px-3 py-2 text-left text-sm transition-colors hover:bg-accent/60"
+              class="flex w-full items-start gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent/60"
             >
               <Icon
                 :icon="service.icon"
@@ -104,19 +106,17 @@ function toggleBookmark (): void {
                 <span class="block truncate text-xs text-muted-foreground">{{ service.url }}</span>
               </span>
             </a>
-          </CardContent>
-        </Card>
+          </div>
+        </section>
 
-        <Card
+        <section
           v-if="directory && commands.length"
-          class="mt-3 gap-3"
+          class="mt-6"
         >
-          <CardHeader>
-            <CardTitle class="text-sm">
-              Commands
-            </CardTitle>
-          </CardHeader>
-          <CardContent class="space-y-2">
+          <h3 class="mb-2 text-sm font-semibold">
+            Commands
+          </h3>
+          <div :class="GROUPED_LIST">
             <CommandItem
               v-for="command in commands"
               :key="`${projectSlug}/${directorySlug}/${command.slug}`"
@@ -124,24 +124,22 @@ function toggleBookmark (): void {
               :directory="directory"
               :command="command"
             />
-          </CardContent>
-        </Card>
+          </div>
+        </section>
 
-        <Card
+        <section
           v-if="directory && Object.keys(directory.files).length"
-          class="mt-3 gap-3"
+          class="mt-6"
         >
-          <CardHeader>
-            <CardTitle class="text-sm">
-              Files
-            </CardTitle>
-          </CardHeader>
-          <CardContent class="space-y-2">
+          <h3 class="mb-2 text-sm font-semibold">
+            Files
+          </h3>
+          <div :class="GROUPED_LIST">
             <RouterLink
               v-for="files in directory.files"
               :key="files.slug"
               :to="{ name: 'directory-files', params: { projectSlug, directorySlug, fileSpace: files.slug } }"
-              class="flex w-full items-start gap-2 rounded-md border px-3 py-2 text-left text-sm transition-colors hover:bg-accent/60"
+              class="flex w-full items-start gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent/60"
             >
               <component
                 :is="files.type === 'agentSkills' ? Sparkles : FolderTree"
@@ -152,39 +150,36 @@ function toggleBookmark (): void {
                 <span class="block truncate text-xs text-muted-foreground">{{ files.path }}</span>
               </span>
             </RouterLink>
-          </CardContent>
-        </Card>
+          </div>
+        </section>
 
-        <Card
+        <section
           v-if="directory?.integrations.length"
-          class="mt-3 gap-3"
+          class="mt-6"
         >
-          <CardHeader>
-            <CardTitle class="text-sm">
-              Integrations
-            </CardTitle>
-          </CardHeader>
-          <CardContent class="space-y-2">
+          <h3 class="mb-2 text-sm font-semibold">
+            Integrations
+          </h3>
+          <div :class="GROUPED_LIST">
             <IntegrationLink
               v-for="integration in directory.integrations"
               :key="integration.slug"
               :integration="integration"
+              :framed="false"
               :project-slug="projectSlug"
               :directory-slug="directorySlug"
             />
-          </CardContent>
-        </Card>
+          </div>
+        </section>
 
-        <Card
+        <section
           v-if="directory && scripts.length"
-          class="mt-3 gap-3"
+          class="mt-6"
         >
-          <CardHeader>
-            <CardTitle class="text-sm">
-              Scripts
-            </CardTitle>
-          </CardHeader>
-          <CardContent class="space-y-1">
+          <h3 class="mb-2 text-sm font-semibold">
+            Scripts
+          </h3>
+          <div :class="GROUPED_LIST">
             <CommandItem
               v-for="script in scripts"
               :key="`${projectSlug}/${directorySlug}/${script.slug}`"
@@ -192,8 +187,8 @@ function toggleBookmark (): void {
               :directory="directory"
               :command="script"
             />
-          </CardContent>
-        </Card>
+          </div>
+        </section>
       </ScrollArea>
     </SidebarFrame>
   </div>
