@@ -4,6 +4,10 @@
   "private": true,
   "description": "A minimal server of the devtool files API, storing the files on disk.",
   "license": "Apache-2.0",
+  "author": {
+    "name": "AppSys",
+    "url": "https://appsys.digital"
+  },
   "type": "module",
   "engines": {
     "node": ">=24"

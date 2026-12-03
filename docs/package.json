@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
+  "author": {
+    "name": "AppSys",
+    "url": "https://appsys.digital"
+  },
   "scripts": {
     "docs:dev": "vitepress dev",
     "docs:build": "vitepress build",
