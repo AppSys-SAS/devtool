@@ -124,9 +124,14 @@ configured server of the interface, else `http://127.0.0.1:<serverPort>`.
 
 `http://127.0.0.1:<serverPort>/devtool.json` answers every key but `serverPort`, as they are at the time of
 the request: an application checks there that the devtool still runs and is the one of the file, its `pid`
-and `startedAt` being the same, then opens the `uiUrl` and `localUrl` it answers, which follow the
-configuration even when the file could not be written again. A new `format` means the file changed in a way
-older applications cannot read.
+and `startedAt` being the same, and takes the `uiUrl` and `localUrl` it answers, which follow the
+configuration even when the file could not be written again. Before opening the `uiUrl`, an application checks
+it the same way at `/devtool.json` of its origin, which the load balancer always sends to the devtool itself,
+and falls back to the `localUrl`, checked likewise, when it answers another `pid` or `startedAt`, or nothing:
+the address it opens then serves this devtool, whatever happened to the load balancer, its port or the host
+since. An interface served by another server (`uiPath`) forwards `/devtool.json` to the devtool for its
+`localUrl` to pass, as the development server of the interface does. A new `format` means the file changed in a
+way older applications cannot read.
 
 `exposeToDesktop: false` keeps a devtool out of the list: it removes its file when the configuration is
 changed while it runs, and `/devtool.json` answers 404.

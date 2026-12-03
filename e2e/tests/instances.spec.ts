@@ -44,4 +44,18 @@ test.describe('listing for desktop applications', () => {
     await expect.poll(listed).toEqual([])
     expect((await request.get('/devtool.json')).status()).toBe(404)
   })
+
+  test('answers its identity at the address of its interface through the load balancer', async ({ page, request }) => {
+    await writeFile(configPath, original.replace(/^adt:\n/m, 'adt:\n  host: devtool.example.test\n'))
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
+    await expect.poll(async () => (await listed())[0]?.uiUrl).toBe('http://devtool.example.test:16731')
+
+    const identity = await (await request.get('/devtool.json')).json() as Record<string, unknown>
+
+    await expect.poll(async () => {
+      const throughInterface = await request.get('http://127.0.0.1:16731/devtool.json', { headers: { host: 'devtool.example.test' } }).catch(() => null)
+      return throughInterface?.ok() ? throughInterface.json() as Promise<Record<string, unknown>> : null
+    }).toEqual(identity)
+  })
 })

@@ -7,6 +7,7 @@ import type { Socket } from 'node:net'
 import type { HostAccess, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { allows, clientAddressOf } from './access.js'
 import { serviceKey } from './configure.js'
+import { IDENTITY_PATH } from './instance-registry.js'
 import { exposesServiceHeaders, type ServiceHeaders, type ServiceHeadersReader } from './service-headers.js'
 
 const httpAgent = new http.Agent({ keepAlive: true })
@@ -181,8 +182,8 @@ export class DevtoolProxy {
 
   /**
    * Builds the routes of the configuration: the services of the directories and the interface of the
-   * devtool, each with who may reach it and what reads the headers and cookies it adds, and the hosts the
-   * devtool frames.
+   * devtool, its identity always answered by the devtool itself wherever the interface is served, each with
+   * who may reach it and what reads the headers and cookies it adds, and the hosts the devtool frames.
    * @param config The configuration.
    * @param serviceHeaders Reads the headers and cookies the services add to the requests they forward, by service key.
    */
@@ -219,8 +220,8 @@ export class DevtoolProxy {
     }
 
     if (config.adt.host) {
-      const uiProxyTarget = readUiProxyTarget(config.adt.uiPath)
-      const targets = [uiProxyTarget ?? { url: `http://127.0.0.1:${config.adt.ports.server}`, tls: true }]
+      const devtoolServer = { url: `http://127.0.0.1:${config.adt.ports.server}`, tls: true }
+      const targets = [readUiProxyTarget(config.adt.uiPath) ?? devtoolServer]
       nextServers.push({
         slug: 'DEVTOOL:HTTP',
         hosts: [config.adt.host.toLowerCase()],
@@ -231,6 +232,17 @@ export class DevtoolProxy {
         preserveHost: false,
         access: config.adt.access,
         roundRobinTargetIndex: targets.length - 1,
+        headersSource: null
+      }, {
+        slug: 'DEVTOOL:IDENTITY',
+        hosts: [config.adt.host.toLowerCase()],
+        targets: [devtoolServer],
+        path: IDENTITY_PATH,
+        prefix: null,
+        pathNot: null,
+        preserveHost: false,
+        access: config.adt.access,
+        roundRobinTargetIndex: 0,
         headersSource: null
       })
     }

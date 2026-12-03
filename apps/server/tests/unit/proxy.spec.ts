@@ -428,3 +428,31 @@ describe('headers and cookies of a service', () => {
     }, { timeout: 5000 })
   })
 })
+
+describe('interface of the devtool', () => {
+  it('has the devtool answer its identity at the address of an interface served elsewhere', async () => {
+    const answering = (body: string): http.Server => http.createServer((_request, response) => {
+      response.end(body)
+    })
+    const devtoolPort = await listen(answering('identity'))
+    const interfacePort = await listen(answering('interface'))
+    const configure = new DevtoolConfigure({})
+    await configure.reconfigure()
+    const served = configure.runtimeConfig
+    const proxy = new DevtoolProxy()
+    proxy.reload({ ...served, adt: { ...served.adt, host: 'devtool.example.test', uiPath: `http://127.0.0.1:${interfacePort}`, ports: { ...served.adt.ports, server: devtoolPort } } })
+    const port = await listen(http.createServer((request, response) => {
+      proxy.proxyRequest(request, response)
+    }))
+    const read = async (requestPath: string): Promise<string> => new Promise((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port, path: requestPath, headers: { host: 'devtool.example.test' } }, response => {
+        let body = ''
+        response.on('data', (chunk: Buffer) => (body += chunk.toString()))
+        response.on('end', () => resolve(body))
+      }).on('error', reject)
+    })
+
+    expect(await read('/devtool.json')).toBe('identity')
+    expect(await read('/')).toBe('interface')
+  })
+})
