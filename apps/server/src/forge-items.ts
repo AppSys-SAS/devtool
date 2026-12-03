@@ -73,7 +73,8 @@ export class DevtoolForgeItems {
   constructor (private readonly _host: ForgeItemsHost) {}
 
   /**
-   * Takes the integrations of the configuration, reading their items again once started.
+   * Takes the integrations of the configuration, reading their items again once started; the items kept until
+   * then are those in the states each integration still reads, and a read started before is left to end unseen.
    * @param config The runtime configuration.
    * @param automations The automations of the configuration.
    * @param tokens The tokens of the integrations, by key.
@@ -90,16 +91,20 @@ export class DevtoolForgeItems {
         }
       }
     }
-    for (const key of this._states.keys()) {
-      if (this._sources.get(key)?.kind !== this._states.get(key)?.kind) {
-        this._states.delete(key)
-      }
-    }
+    const states = new Map<string, ForgeItemsPayload>()
     for (const [key, source] of this._sources) {
-      if (!this._states.has(key)) {
-        this._states.set(key, { key, kind: source.kind, items: [], viewer: null, updatedAt: null, loading: false, error: null })
+      const kept = this._states.get(key)
+      const read = readStates(source.integration)
+      if (kept?.kind === 'pullRequests' && source.kind === 'pullRequests') {
+        states.set(key, { ...kept, loading: false, items: kept.items.filter(item => read.includes(item.state)) })
+      } else if (kept?.kind === 'issues' && source.kind === 'issues') {
+        states.set(key, { ...kept, loading: false, items: kept.items.filter(item => read.includes(item.state)) })
+      } else {
+        states.set(key, { key, kind: source.kind, items: [], viewer: null, updatedAt: null, loading: false, error: null })
       }
     }
+    this._states.clear()
+    states.forEach((state, key) => this._states.set(key, state))
     this._tokens.clear()
     if (this._started) {
       this._started = false
