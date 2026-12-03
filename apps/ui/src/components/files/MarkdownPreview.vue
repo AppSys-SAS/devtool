@@ -4,11 +4,12 @@ import { computedAsync } from '@vueuse/core'
 import DOMPurify from 'dompurify'
 import MarkdownIt, { type StateCore } from 'markdown-it'
 import { splitFrontMatter } from '@appsys-sas/devtool-shared'
+import { replaceEmojiShortcodes } from '@/lib/emoji'
 import type { EditorTheme } from '@/lib/palettes'
 import appearanceStore from '@/stores/appearance'
 
 const props = defineProps<{
-  /** The Markdown text, its HTML kept once sanitized, its task lists shown as checkboxes, its alerts as callouts and its YAML front matter left out. */
+  /** The Markdown text, its HTML kept once sanitized, its task lists shown as checkboxes, its alerts as callouts, its emoji shortcodes as emoji and its YAML front matter left out. */
   source: string
 }>()
 
@@ -75,16 +76,39 @@ purify.addHook('afterSanitizeAttributes', node => {
 const COLORIZED_AS: Record<string, string> = { json: 'javascript' }
 
 /**
- * Colors the fenced code blocks of an HTML document with the editor tokenizer of their language, leaving the unknown languages as plain text.
- * @param html The HTML document.
- * @param theme The editor theme the colors come from.
- * @returns The HTML document with its code blocks colored.
+ * Tells whether a text node shows code or a URL, whose shortcodes are kept as written.
+ * @param node The text node.
+ * @returns Whether its shortcodes are kept.
  */
-async function highlight (html: string, theme: EditorTheme): Promise<string> {
-  const template = document.createElement('template')
-  template.innerHTML = html
-  const blocks = [...template.content.querySelectorAll<HTMLElement>('pre > code[class*="language-"]')]
-  if (blocks.length === 0) return html
+function keepsShortcodes (node: Node): boolean {
+  const parent = node.parentElement
+  const link = parent?.closest('a')
+  return Boolean(parent?.closest('code, pre, kbd, samp, tt')) || (link != null && link.textContent === markdown.normalizeLinkText(link.getAttribute('href') ?? ''))
+}
+
+/**
+ * Replaces the emoji shortcodes of the text of an HTML document, inside its raw HTML too, outside its code and its URLs.
+ * @param root The parsed HTML document.
+ */
+function replaceEmojis (root: DocumentFragment): void {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.textContent ?? ''
+    const replaced = replaceEmojiShortcodes(text)
+    if (replaced !== text && !keepsShortcodes(node)) {
+      node.textContent = replaced
+    }
+  }
+}
+
+/**
+ * Colors the fenced code blocks of an HTML document with the editor tokenizer of their language, leaving the unknown languages as plain text.
+ * @param root The parsed HTML document.
+ * @param theme The editor theme the colors come from.
+ */
+async function highlight (root: DocumentFragment, theme: EditorTheme): Promise<void> {
+  const blocks = [...root.querySelectorAll<HTMLElement>('pre > code[class*="language-"]')]
+  if (blocks.length === 0) return
   const monaco = await import('@/lib/monaco')
   monaco.applyEditorTheme(theme)
   await Promise.all(blocks.map(async block => {
@@ -93,6 +117,19 @@ async function highlight (html: string, theme: EditorTheme): Promise<string> {
       block.innerHTML = await monaco.editor.colorize(block.textContent.replace(/\n$/, ''), COLORIZED_AS[language] ?? language, {})
     }
   }))
+}
+
+/**
+ * Renders a Markdown text to HTML with its emoji shortcodes replaced and its code blocks colored, before sanitizing.
+ * @param source The Markdown text.
+ * @param theme The editor theme the code colors come from.
+ * @returns The rendered HTML, not sanitized yet.
+ */
+async function render (source: string, theme: EditorTheme): Promise<string> {
+  const template = document.createElement('template')
+  template.innerHTML = markdown.render(splitFrontMatter(source).body)
+  replaceEmojis(template.content)
+  await highlight(template.content, theme)
   return template.innerHTML
 }
 
@@ -102,7 +139,7 @@ const codeColors = computed(() => {
 })
 
 const rendered = computedAsync(
-  async () => purify.sanitize(await highlight(markdown.render(splitFrontMatter(props.source).body), appearanceStore.editorTheme.value)),
+  async () => purify.sanitize(await render(props.source, appearanceStore.editorTheme.value)),
   ''
 )
 </script>
@@ -118,8 +155,8 @@ const rendered = computedAsync(
 </template>
 
 <style scoped>
-.markdown-preview :deep(:is(h1, h2, h3, h4)) {
-  margin: 1.25em 0 0.5em;
+.markdown-preview :deep(:is(h1, h2, h3, h4, h5, h6)) {
+  margin: 1.25em 0 0.75em;
   font-weight: 600;
   line-height: 1.3;
 }
@@ -132,8 +169,21 @@ const rendered = computedAsync(
 .markdown-preview :deep(h3) {
   font-size: 1.1em;
 }
-.markdown-preview :deep(:is(p, ul, ol, pre, table, blockquote)) {
-  margin: 0.75em 0;
+.markdown-preview :deep(h5) {
+  font-size: 0.875em;
+}
+.markdown-preview :deep(h6) {
+  font-size: 0.85em;
+  color: var(--muted-foreground);
+}
+.markdown-preview :deep(:is(p, ul, ol, dl, pre, table, blockquote, details)) {
+  margin: 0 0 0.75em;
+}
+.markdown-preview :deep(:is(ul, ol) :is(ul, ol)) {
+  margin: 0;
+}
+.markdown-preview :deep(dd) {
+  padding: 0 1em;
 }
 .markdown-preview :deep(:is(ul, ol)) {
   padding-left: 1.5em;
@@ -175,7 +225,6 @@ const rendered = computedAsync(
   color: inherit;
 }
 .markdown-preview :deep(.markdown-alert-title) {
-  margin: 0 0 0.25em;
   color: var(--alert, #4493f8);
   font-weight: 600;
 }
@@ -203,10 +252,11 @@ const rendered = computedAsync(
   margin-top: 0;
 }
 .markdown-preview :deep(img) {
+  display: inline;
   max-width: 100%;
 }
-.markdown-preview :deep(details) {
-  margin: 0.5em 0;
+.markdown-preview :deep(img:not([align])) {
+  vertical-align: baseline;
 }
 .markdown-preview :deep(summary) {
   cursor: pointer;
