@@ -191,7 +191,7 @@ export class DevtoolLB {
   /**
    * Creates the servers of the load balancer: with certificates, the TLS front reading the server
    * name of each connection and the HTTP/2 and HTTP/1.1 server it relays them to, listening on this
-   * machine; without, a plain HTTP server.
+   * machine with the certificate current once it listens; without, a plain HTTP server.
    */
   private async createServer (): Promise<void> {
     this.isSecure = this.defaultCertificate !== null
@@ -208,6 +208,9 @@ export class DevtoolLB {
     const secureServer = http2.createSecureServer({ ...this.defaultCertificate, allowHTTP1: true, SNICallback: this.sniCallback.bind(this) }, (req, res) => this.onRequest(req, res))
     secureServer.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => this.onUpgrade(req, socket, head))
     await startListening(secureServer, 0, LOOPBACK_ADDRESS)
+    if (this.defaultCertificate) {
+      secureServer.setSecureContext(this.defaultCertificate)
+    }
     this.secureServer = secureServer
     this.server = trackConnections(net.createServer(this.onConnection.bind(this)))
   }

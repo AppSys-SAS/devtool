@@ -6,12 +6,27 @@ import os from 'node:os'
 import path from 'node:path'
 import tls from 'node:tls'
 import { promisify } from 'node:util'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { DevtoolConfigure } from '../../src/configure.js'
 import { DevtoolLB } from '../../src/lb.js'
 import type { LoadBalancerContext } from '../../src/types.js'
+import type * as Utils from '../../src/utils.js'
 import { connects, freePorts } from './network.js'
+
+/** Holds the servers back once they listen, while the test keeps the gate closed. */
+const listening = vi.hoisted(() => ({ gate: null as Promise<void> | null }))
+
+vi.mock('../../src/utils.js', async importOriginal => {
+  const actual = await importOriginal<typeof Utils>()
+  return {
+    ...actual,
+    startListening: async (...args: Parameters<typeof actual.startListening>) => {
+      await actual.startListening(...args)
+      await listening.gate
+    }
+  }
+})
 
 const execFileAsync = promisify(execFile)
 const UPGRADE_REQUEST = 'GET /socket HTTP/1.1\r\nHost: api.example.dev\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
@@ -34,6 +49,8 @@ interface LoadBalancerInternals {
   server: Server | null
   /** The secure server, closed after each test. */
   secureServer: { close: () => void } | null
+  /** Whether the servers being created serve TLS. */
+  isSecure: boolean
 }
 
 /** A WebSocket target, and the connections it upgraded. */
@@ -49,8 +66,8 @@ interface WebSocketTarget {
  * @returns The paths of the certificate and of its key.
  */
 async function createCertificate (commonName: string): Promise<{ crt: string, key: string }> {
-  const crt = path.join(folder, 'example.crt')
-  const key = path.join(folder, 'example.key')
+  const crt = path.join(folder, `${commonName}.crt`)
+  const key = path.join(folder, `${commonName}.key`)
   await execFileAsync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-days', '1', '-subj', `/CN=${commonName}`])
   return { crt, key }
 }
@@ -166,6 +183,22 @@ async function closed (socket: Socket): Promise<void> {
 }
 
 /**
+ * Gives the name of the certificate the load balancer shows a client naming no server.
+ * @param port The port of the load balancer.
+ * @returns The common name of the certificate.
+ */
+async function defaultCertificateName (port: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = tls.connect({ host: '127.0.0.1', port, rejectUnauthorized: false }, () => {
+      const name = String(socket.getPeerCertificate().subject.CN)
+      socket.destroy()
+      resolve(name)
+    })
+    socket.once('error', reject)
+  })
+}
+
+/**
  * Waits for a condition to hold, checking it every 10 ms.
  * @param condition The condition.
  * @returns Resolves once it holds.
@@ -183,6 +216,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  listening.gate = null
   const internals = lb as unknown as LoadBalancerInternals | null
   internals?.secureServer?.close()
   internals?.server?.close()
@@ -273,6 +307,29 @@ describe('DevtoolLB', () => {
 
     expect(listeningPort()).toBe(applied)
     expect(await connects(refused)).toBe(false)
+  })
+
+  it('shows a client naming no server the certificate of a configuration applied while its secure server starts', async () => {
+    const target = await startWebSocketTarget(true)
+    await startLoadBalancer(target.port, false)
+    const first = await createCertificate('first.example.dev')
+    const second = await createCertificate('second.example.dev')
+    const internals = lb as unknown as LoadBalancerInternals
+    const withCertificate = (certificate: { crt: string, key: string }): RuntimeConfig => ({ ...context.config, loadBalancers: { '.example.dev': certificate } }) as unknown as RuntimeConfig
+    let open = (): void => undefined
+    listening.gate = new Promise<void>(resolve => {
+      open = resolve
+    })
+
+    expect(await lb!.reload(withCertificate(first), {})).toBe(true)
+    const recreation = lb!.recreate()
+    await until(() => internals.isSecure)
+    await lb!.reload(withCertificate(second), {})
+    listening.gate = null
+    open()
+    await recreation
+
+    expect(await defaultCertificateName(listeningPort())).toBe('second.example.dev')
   })
 
   it('fails to listen again on a port in use, then listens on the port of a later configuration', async () => {
