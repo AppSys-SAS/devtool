@@ -1,6 +1,10 @@
 {
   "name": "devtool-demo-web",
   "private": true,
+  "author": {
+    "name": "AppSys",
+    "url": "https://appsys.digital"
+  },
   "type": "module",
   "scripts": {
     "start": "node server.js"

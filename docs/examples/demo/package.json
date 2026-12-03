@@ -3,6 +3,10 @@
   "private": true,
   "description": "A demo workspace showing every feature of the devtool, running entirely in its own folder.",
   "license": "Apache-2.0",
+  "author": {
+    "name": "AppSys",
+    "url": "https://appsys.digital"
+  },
   "type": "module",
   "engines": {
     "node": ">=24"

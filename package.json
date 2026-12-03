@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
+  "author": {
+    "name": "AppSys",
+    "url": "https://appsys.digital"
+  },
   "packageManager": "pnpm@12.11.2",
   "workspaces": [
     "apps/*",
