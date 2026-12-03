@@ -149,6 +149,11 @@ describe('localUiUrlOf', () => {
     expect(localUiUrlOf('/opt/devtool/ui', 6740)).toBe('http://127.0.0.1:6740')
     expect(localUiUrlOf(undefined, 6740)).toBe('http://127.0.0.1:6740')
   })
+
+  it('keeps the origin and the path of the interface server only', () => {
+    expect(localUiUrlOf('http://user:secret@127.0.0.1:6731/ui/?token=abc#top', 6730)).toBe('http://127.0.0.1:6731/ui/')
+    expect(localUiUrlOf('http://[not-an-address', 6740)).toBe('http://127.0.0.1:6740')
+  })
 })
 
 describe('uiUrlOf', () => {
@@ -326,6 +331,91 @@ describe('InstanceRegistry', () => {
 })
 
 describe('listing of a running server', () => {
+  it('keeps the addresses of the latest configuration applied when an older application ends last', async () => {
+    const adt = { name: 'acme-devtool', displayName: 'Acme Devtool', exposeToDesktop: true, uiPath: undefined, host: 'first.example.dev', ports: { server: 6730, loadBalancer: 6731, public: null } }
+    const first = { adt, loadBalancers: {} }
+    const second = { adt: { ...adt, host: 'second.example.dev' }, loadBalancers: {} }
+    let releaseFirst = (): void => undefined
+    const registry = new InstanceRegistry(folder, 4242)
+    const server = Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, {
+      config: first,
+      version: '1.2.0',
+      http: { port: () => 6730, sendToWsConnections: async () => undefined },
+      lb: {
+        reload: async (config: typeof first) => {
+          if (config === first) {
+            await new Promise<void>(resolve => {
+              releaseFirst = resolve
+            })
+          }
+          return false
+        },
+        recreate: async () => undefined
+      },
+      serviceHeaders: {},
+      configWrapper: { getForClient: () => ({}) },
+      authSession: { publish: async () => undefined },
+      _instances: registry,
+      _startedAt: '2026-12-03T09:12:44.031Z',
+      _servedConfig: first,
+      _applies: 0
+    })
+    const apply = (server as unknown as { applyConfig: () => Promise<void> }).applyConfig.bind(server)
+    const identity = (): DevtoolIdentity | null => (server as unknown as { identity: () => DevtoolIdentity | null }).identity()
+
+    const older = apply()
+    Object.assign(server, { config: second })
+    await apply()
+    expect(identity()).toMatchObject({ uiUrl: 'http://second.example.dev:6731' })
+    releaseFirst()
+    await older
+    expect(identity()).toMatchObject({ uiUrl: 'http://second.example.dev:6731' })
+    await registry.publish(null)
+  })
+
+  it('lists the interface addresses the load balancer serves, the previous ones while it fails to apply a configuration', async () => {
+    const adt = { name: 'acme-devtool', displayName: 'Acme Devtool', exposeToDesktop: true, uiPath: undefined, host: 'old.example.dev', ports: { server: 6730, loadBalancer: 6731, public: null } }
+    const served = { adt, loadBalancers: {} }
+    let failing = true
+    const server = Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, {
+      config: { adt: { ...adt, host: 'new.example.dev' }, loadBalancers: {} },
+      version: '1.2.0',
+      http: { port: () => 6730, sendToWsConnections: async () => undefined },
+      lb: {
+        reload: async () => {
+          if (failing) {
+            throw new Error('certificate not readable')
+          }
+          return false
+        },
+        recreate: async () => undefined
+      },
+      serviceHeaders: {},
+      configWrapper: { getForClient: () => ({}) },
+      authSession: { publish: async () => undefined },
+      _instances: new InstanceRegistry(folder, 4242),
+      _startedAt: '2026-12-03T09:12:44.031Z',
+      _servedConfig: served,
+      _applies: 0
+    })
+    const apply = (server as unknown as { applyConfig: () => Promise<void> }).applyConfig.bind(server)
+    const identity = (): DevtoolIdentity | null => (server as unknown as { identity: () => DevtoolIdentity | null }).identity()
+    const listed = async (): Promise<unknown> => JSON.parse(await fs.readFile(path.join(folder, '4242.json'), 'utf8'))
+
+    await expect(apply()).rejects.toThrow('certificate not readable')
+    expect(identity()).toMatchObject({ uiUrl: 'http://old.example.dev:6731', localUrl: 'http://127.0.0.1:6730' })
+    await vi.waitFor(async () => {
+      expect(await listed()).toMatchObject({ uiUrl: 'http://old.example.dev:6731' })
+    })
+
+    failing = false
+    await apply()
+    expect(identity()).toMatchObject({ uiUrl: 'http://new.example.dev:6731' })
+    await vi.waitFor(async () => {
+      expect(await listed()).toMatchObject({ uiUrl: 'http://new.example.dev:6731' })
+    })
+  })
+
   it('follows exposeToDesktop and the port of the server, opening the interface server when it has one', async () => {
     const config = {
       adt: { name: 'acme-devtool', displayName: 'Acme Devtool', exposeToDesktop: true, uiPath: 'http://127.0.0.1:6731', host: null, ports: { server: 6730, loadBalancer: 6731, public: null } },

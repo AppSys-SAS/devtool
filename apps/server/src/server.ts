@@ -86,6 +86,12 @@ export class DevtoolServer implements McpServerHost {
 
   private readonly _startedAt = new Date().toISOString()
 
+  /** The configuration the load balancer serves, which gives the interface addresses listed; null before it starts. */
+  private _servedConfig: RuntimeConfig | null = null
+
+  /** Counts the applications of a configuration, so that only the latest one changes the configuration served. */
+  private _applies = 0
+
   /** The last change of files of a person or an agent, or read of the configuration, the next one waiting for it. */
   private _fileChanges: Promise<void> = Promise.resolve()
 
@@ -265,6 +271,7 @@ export class DevtoolServer implements McpServerHost {
       await instance.createLB()
     }
     await instance.listen()
+    instance._servedConfig = instance.config
     instance._instances.closeOnExit()
     void instance._instances.prune()
     void instance.publishInstance()
@@ -731,21 +738,28 @@ export class DevtoolServer implements McpServerHost {
 
   /**
    * Lists the devtool as the configuration read last says, without waiting for the file to be written, applies
-   * it to the load balancer when it runs in this process and sends it to the interfaces, outside of the turn of
-   * the changes of files as the load balancer may wait for its connections to end.
+   * it to the load balancer when it runs in this process, lists the interface addresses it serves once applied,
+   * unless a later application started meanwhile, and sends the configuration to the interfaces, outside of the
+   * turn of the changes of files as the load balancer may wait for its connections to end.
    */
   private async applyConfig (): Promise<void> {
+    const config = this.config
+    const apply = ++this._applies
     void this.publishInstance()
-    if (this.lb && (await this.lb.reload(this.config, this.serviceHeaders))) {
+    if (this.lb && (await this.lb.reload(config, this.serviceHeaders))) {
       await this.lb.recreate()
+    }
+    if (apply === this._applies) {
+      this._servedConfig = config
+      void this.publishInstance()
     }
     await this.http.sendToWsConnections('config', this.configWrapper.getForClient(this.version))
     await this.authSession.publish()
   }
 
   /**
-   * Tells who the devtool is and where its interface opens, unless `adt.exposeToDesktop` keeps it out of the
-   * devtools listed on the machine.
+   * Tells who the devtool is and where its interface opens, as the load balancer serves it, unless
+   * `adt.exposeToDesktop` keeps it out of the devtools listed on the machine.
    * @returns Its process, names, version, start time and interface addresses, null when it is not listed or does
    * not listen yet.
    */
@@ -754,6 +768,7 @@ export class DevtoolServer implements McpServerHost {
     if (!this.config.adt.exposeToDesktop || serverPort === null) {
       return null
     }
+    const served = this._servedConfig ?? this.config
     return {
       format: INSTANCE_FORMAT,
       pid: process.pid,
@@ -761,8 +776,8 @@ export class DevtoolServer implements McpServerHost {
       displayName: this.config.adt.displayName,
       version: this.version,
       startedAt: this._startedAt,
-      uiUrl: uiUrlOf(this.config, serverPort),
-      localUrl: localUiUrlOf(this.config.adt.uiPath, serverPort)
+      uiUrl: uiUrlOf(served, serverPort),
+      localUrl: localUiUrlOf(served.adt.uiPath, serverPort)
     }
   }
 

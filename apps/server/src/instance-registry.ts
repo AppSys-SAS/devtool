@@ -58,11 +58,15 @@ export function instancesFolder (env: NodeJS.ProcessEnv = process.env, home: str
  * Gives the address opening the interface of a devtool on this machine without the load balancer.
  * @param uiPath The interface: a folder served by the server, or the URL of a server of its own.
  * @param serverPort The port of the server.
- * @returns The URL of the interface server, else the address of the server.
+ * @returns The URL of the interface server, its origin and path only, else the address of the server.
  */
 export function localUiUrlOf (uiPath: string | undefined, serverPort: number): string {
   const url = uiPath?.trim()
-  return url && /^https?:\/\//i.test(url) ? url : `http://${LISTEN_ADDRESS}:${serverPort}`
+  if (url && /^https?:\/\//i.test(url) && URL.canParse(url)) {
+    const { origin, pathname } = new URL(url)
+    return pathname === '/' ? origin : `${origin}${pathname}`
+  }
+  return `http://${LISTEN_ADDRESS}:${serverPort}`
 }
 
 /**
