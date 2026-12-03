@@ -111,6 +111,32 @@ test.describe('palettes', () => {
     expect(await variable(page, '--terminal-background')).toBe('')
   })
 
+  test('gives the page the color its sidebar shows as theme color, following the palette', async ({ page }) => {
+    await page.goto('/')
+    await expect(page.locator('aside').first()).toBeVisible()
+    const colors = async (): Promise<{ meta: string | null, sidebar: string }> => page.evaluate(() => {
+      const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+      for (const element of [document.body, document.querySelector('aside')!]) {
+        context.fillStyle = getComputedStyle(element).backgroundColor
+        context.fillRect(0, 0, 1, 1)
+      }
+      const [red, green, blue] = context.getImageData(0, 0, 1, 1).data
+      return {
+        meta: document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content ?? null,
+        sidebar: `#${[red, green, blue].map(channel => channel.toString(16).padStart(2, '0')).join('')}`
+      }
+    })
+
+    const shown = await colors()
+    expect(shown.meta).toBe(shown.sidebar)
+    await choosePalette(page, 'Nord')
+    await expect.poll(async () => (await colors()).meta).not.toBe(shown.meta)
+    const nord = await colors()
+    expect(nord.meta).toBe(nord.sidebar)
+    await choosePalette(page, 'Default')
+    await expect.poll(async () => (await colors()).meta).toBe(shown.meta)
+  })
+
   test('highlights the matches of a search again when the terminal turns light', async ({ page }) => {
     await openTerminal(page)
     await page.getByRole('main').getByRole('button', { name: 'Search', exact: true }).click()
