@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.2.0](https://github.com/AppSys-SAS/devtool/compare/v1.1.5...v1.2.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **git/shared/server/ui/mcp:** `agentReview`, `agentAnalyze`, `agentFix`, `agentPrompts` and `adt.agentPrompts` are replaced by `agentActions` and `adt.agentActions`; the old keys only raise a warning.
+
+### Features
+
+* **git/shared/server/ui/mcp:** configurable forge filters and agent actions, GitLab review excerpts ([1b22cd9](https://github.com/AppSys-SAS/devtool/commit/1b22cd9db76a81abf625136dc53ebeb73e2871dd))
+* **ui:** links about the devtool in the console and on the server page ([6e8b27a](https://github.com/AppSys-SAS/devtool/commit/6e8b27a7fb1abc21fcb305c6440e15e2857adedf))
+
+
+### Bug Fixes
+
+* **server/ui:** open items read apart from the other states, stable timeline entries ([15162df](https://github.com/AppSys-SAS/devtool/commit/15162df30d36d54b70c1c0a666c1a32e91ed634e))
+* **server/ui:** reload pages whose files belong to a previous version ([dc69b7a](https://github.com/AppSys-SAS/devtool/commit/dc69b7ae5f1a1a992b79ee030f6837317afe1a8e))
+* **server:** declare Vary: Accept on answers chosen by the accepted types ([8f71d44](https://github.com/AppSys-SAS/devtool/commit/8f71d44d86c28c41343e509e439a0dbb769d01d2))
+* **server:** items kept after a reload limited to the states still read, no read left blocked ([8d4ea60](https://github.com/AppSys-SAS/devtool/commit/8d4ea603be54d1ddf7239fcafd8ea740dfae0e6b))
+* **server:** items kept after a reload only when the integration reads them the same way ([31473c0](https://github.com/AppSys-SAS/devtool/commit/31473c019170fb06d9b602875c23c642aa37b646))
+* **ui:** scrollable forge tabs with the read time kept in view ([1baa7f5](https://github.com/AppSys-SAS/devtool/commit/1baa7f587ceb7303c94e809f580a45225ddfc401))
+* **ui:** track the pending navigation by identity, reload once per version ([340f153](https://github.com/AppSys-SAS/devtool/commit/340f153a45b6b99891d8ad82d74e2a4d31b216ec))
+
+
+### Miscellaneous Chores
+
+* release 1.2.0 ([8901a16](https://github.com/AppSys-SAS/devtool/commit/8901a16caf56793731de768fd2a0e4534dd7dbea))
+
 ## [1.1.5](https://github.com/AppSys-SAS/devtool/compare/v1.1.4...v1.1.5) (2026-12-02)
 
 
