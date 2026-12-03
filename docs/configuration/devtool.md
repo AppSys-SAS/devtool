@@ -197,6 +197,10 @@ A palette colors the whole interface: the page, the terminals and the file edito
 the devtool, with black terminals and the light or dark editor of Monaco. Some palettes exist in one mode only,
 marked in the menu: while one of them is shown, it imposes its mode and the mode button is disabled.
 
+The page gives the color of its sidebar, in the palette and mode shown, as its theme color (`<meta
+name="theme-color">`), so that a browser or a desktop application showing the devtool can color its own frame
+alike.
+
 | Family | Palettes |
 |---|---|
 | Devtool | `default`, `coffee`, `appsys` |

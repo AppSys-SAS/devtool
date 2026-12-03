@@ -1,7 +1,7 @@
 import { computed, type ComputedRef, watch } from 'vue'
 import { useColorMode, useStorage } from '@vueuse/core'
 import { PALETTE_UI_KEYS, type PaletteModeName } from '@appsys-sas/devtool-shared'
-import { BLACK_TERMINAL, canvasColorReader, editorThemeOf, imposedMode, offeredPalettes, paletteNamed, shownColors, shownPalette, terminalColorsOf, xtermTheme } from '@/lib/palettes'
+import { BLACK_TERMINAL, canvasColorReader, editorThemeOf, imposedMode, offeredPalettes, paletteNamed, shownColors, shownPalette, terminalColorsOf, themeColorOf, xtermTheme } from '@/lib/palettes'
 import configStore from './config'
 
 /** The light or dark mode chosen in a browser, `auto` following the system. */
@@ -72,8 +72,8 @@ class AppearanceStore {
 
   /**
    * Shows the mode and the colors of the interface on the page as they change: the colors of the palette as the
-   * variables of the page, none for the default palette, and the background of the terminals, unless the page and
-   * the terminals keep their default colors.
+   * variables of the page, none for the default palette, the background of the terminals, unless the page and the
+   * terminals keep their default colors, and the color around the interface as the theme color of the page.
    */
   constructor () {
     watch(this.mode, mode => document.documentElement.classList.toggle('dark', mode === 'dark'), { immediate: true })
@@ -94,6 +94,20 @@ class AppearanceStore {
       } else {
         document.documentElement.style.removeProperty(TERMINAL_BACKGROUND)
       }
+    }, { immediate: true })
+    watch([this._colors, this.mode], ([colors, mode]) => {
+      const color = themeColorOf(colors?.ui ?? null, mode, this._read)
+      let meta = document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+      if (!color) {
+        meta?.remove()
+        return
+      }
+      if (!meta) {
+        meta = document.createElement('meta')
+        meta.name = 'theme-color'
+        document.head.append(meta)
+      }
+      meta.content = color
     }, { immediate: true })
   }
 
