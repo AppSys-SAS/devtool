@@ -17,6 +17,7 @@ import { DevtoolEnvironment } from './environment.js'
 import { applyAgentChange, changeUnlessConfigChanges, sameConfigFiles, UndoError } from './config-guard.js'
 import { DevtoolFileSpaces, type FileSpace } from './file-spaces.js'
 import { DevtoolHttp } from './http.js'
+import { type DevtoolIdentity, INSTANCE_FORMAT, InstanceRegistry, uiUrlOf } from './instance-registry.js'
 import { DevtoolLB } from './lb.js'
 import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange, type McpServerHost, type McpUiMessage } from '@appsys-sas/devtool-mcp'
 import { listPortOwners } from './ports.js'
@@ -80,6 +81,10 @@ export class DevtoolServer implements McpServerHost {
   private readonly mcp: DevtoolMcp
 
   private _scriptWatchers: FSWatcher[] = []
+
+  private readonly _instances = new InstanceRegistry()
+
+  private readonly _startedAt = new Date().toISOString()
 
   /** The last change of files of a person or an agent, or read of the configuration, the next one waiting for it. */
   private _fileChanges: Promise<void> = Promise.resolve()
@@ -245,7 +250,8 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Loads the configuration and starts the server.
+   * Loads the configuration, starts the server and lists it among the devtools running on the machine until
+   * the process exits.
    * @param configProvider Loads the configuration.
    * @param version Version of the devtool.
    * @param loadBalancer Whether the load balancer runs in this process.
@@ -259,6 +265,9 @@ export class DevtoolServer implements McpServerHost {
       await instance.createLB()
     }
     await instance.listen()
+    process.once('exit', () => instance._instances.close())
+    void instance._instances.prune()
+    void instance.publishInstance()
     instance.certificates.start()
     instance.environment
       .refresh()
@@ -721,16 +730,49 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Applies the configuration read last to the load balancer when it runs in this process and sends it to the
-   * interfaces, outside of the turn of the changes of files as the load balancer may wait for its connections
-   * to end.
+   * Lists the devtool as the configuration read last says, applies it to the load balancer when it runs in
+   * this process and sends it to the interfaces, outside of the turn of the changes of files as the load
+   * balancer may wait for its connections to end.
    */
   private async applyConfig (): Promise<void> {
+    await this.publishInstance()
     if (this.lb && (await this.lb.reload(this.config, this.serviceHeaders))) {
       await this.lb.recreate()
     }
     await this.http.sendToWsConnections('config', this.configWrapper.getForClient(this.version))
     await this.authSession.publish()
+  }
+
+  /**
+   * Tells who the devtool is.
+   * @returns Its process, names and version.
+   */
+  identity (): DevtoolIdentity {
+    return {
+      format: INSTANCE_FORMAT,
+      pid: process.pid,
+      name: this.config.adt.name,
+      displayName: this.config.adt.displayName,
+      version: this.version
+    }
+  }
+
+  /**
+   * Lists the devtool among the devtools running on the machine, or stops listing it, as `adt.exposeToDesktop` says.
+   * @returns Resolves once written, never rejecting.
+   */
+  private async publishInstance (): Promise<void> {
+    const serverPort = this.http.port()
+    if (!this.config.adt.exposeToDesktop || serverPort === null) {
+      await this._instances.publish(null)
+      return
+    }
+    await this._instances.publish({
+      ...this.identity(),
+      serverPort,
+      uiUrl: uiUrlOf(this.config.adt.uiPath, serverPort),
+      startedAt: this._startedAt
+    })
   }
 
   /**

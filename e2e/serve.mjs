@@ -17,7 +17,7 @@ await cp(path.join(root, 'fixtures'), folder, { recursive: true })
 const server = spawn(
   process.execPath,
   [devtool, '--config-folder', path.join(folder, 'devtool'), 'server'],
-  { stdio: 'inherit' }
+  { stdio: 'inherit', env: { ...process.env, XDG_STATE_HOME: path.join(folder, 'state') } }
 )
 
 for (const signal of ['SIGINT', 'SIGTERM']) {

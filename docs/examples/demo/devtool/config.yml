@@ -13,6 +13,7 @@ adt:
   cacheDir: ../data/cache
   host: devtool.localhost
   access: local
+  exposeToDesktop: true
   ports:
     server: 17730
     loadBalancer: 17731

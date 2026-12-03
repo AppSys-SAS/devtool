@@ -1,5 +1,5 @@
 ---
-description: Settings of the devtool itself under adt - name, icon, ports, cache, shell, notifications, colors and the sidebar.
+description: Settings of the devtool itself under adt - name, icon, ports, cache, desktop applications, shell, notifications, colors and the sidebar.
 ---
 
 # The devtool (`adt`)
@@ -99,6 +99,31 @@ unless you need it.
 
 Every command receives the folder as `APPSYS_DEVTOOL_CACHE_DIR`, so a `docker-compose.yml` of your
 environment can keep its volumes there.
+
+## Desktop applications
+
+Several devtools can run on one machine, each with its own configuration and ports. So that a desktop
+application can find them, a running devtool lists itself in a file of
+`$XDG_STATE_HOME/appsys/devtool/instances` (`~/.local/state/appsys/devtool/instances` by default), named
+after its process: `<pid>.json`, one line of JSON. It writes the file once it listens, again when its
+configuration changes, and removes it when it exits. A devtool killed before it could remove its file leaves
+it behind: the next devtool started removes the files of the processes that no longer run.
+
+```json [~/.local/state/appsys/devtool/instances/48213.json]
+{"format":1,"pid":48213,"name":"acme-devtool","displayName":"Acme Devtool","version":"1.2.0","serverPort":6730,"uiUrl":"http://127.0.0.1:6730","startedAt":"2026-12-03T09:12:44.031Z"}
+```
+
+`uiUrl` opens the interface. `http://127.0.0.1:<serverPort>/devtool.json` answers the first five keys:
+an application checks there that the devtool still runs and is the one of the file, its `pid` being the
+same. A new `format` means the file changed in a way older applications cannot read.
+
+`exposeToDesktop: false` keeps a devtool out of the list, and removes its file when the configuration is
+changed while it runs.
+
+```yaml [config.yml]
+adt:
+  exposeToDesktop: false
+```
 
 ## Shell and notifications
 
@@ -314,6 +339,7 @@ drag the items, then save.
 | `ports.public` | port | `ports.loadBalancer` | Port browsers reach the load balancer on; the interface opens services on it. |
 | `shell` | path | `$SHELL` | Default shell of the commands. |
 | `notifications` | boolean | `true` | Notify when a command ends. |
+| `exposeToDesktop` | boolean | `true` | List the running devtool for the desktop applications of the machine. |
 | `terminals.history` | whole number of megabytes, from 1 to 32 | `8` | Output kept for each terminal, read by agents and shown again on opening it within `scrollback`. |
 | `terminals.scrollback` | whole number of lines | `10000` | Lines a terminal of the interface keeps above its screen. |
 | `terminals.colors` | `palette`, `black`, `white` or `palette:<slug>` | `palette` | Colors of the terminals. |
@@ -392,6 +418,7 @@ The colors of a mode:
 - `adt.icon: must be a .svg, .png, .jpg, .jpeg, .icns file`, or `<path> does not exist`
 - `adt.access: must be local or network, local is used`
 - `adt.shell: is not a string`
+- `adt.exposeToDesktop: must be true or false, true is used`
 - `adt.terminals: must be a map`
 - `adt.terminals.history: must be a whole number of megabytes from 1 to 32, 8 is used`
 - `adt.terminals.scrollback: must be a whole number of lines, 10000 is used`
