@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted } from 'vue'
 import { RouterView } from 'vue-router'
 import { useFavicon, useTitle } from '@vueuse/core'
 import AppSidebar from '@/components/AppSidebar.vue'
@@ -29,30 +29,10 @@ useTitle(
 useFavicon(computed(() => `/app-icon?loaded=${configStore.loadedAt.value}`))
 useClippedTitles()
 
-/** How long the interface waits without a connection before showing the connection card. */
-const CONNECTION_CARD_DELAY_MS = 3000
-
-const connectionCardShown = ref(false)
-let connectionCardTimer: ReturnType<typeof setTimeout> | undefined
-
-watch(() => wsStore.connected.value, connected => {
-  clearTimeout(connectionCardTimer)
-  connectionCardShown.value = false
-  if (!connected) {
-    connectionCardTimer = setTimeout(() => {
-      connectionCardShown.value = true
-    }, CONNECTION_CARD_DELAY_MS)
-  }
-}, { immediate: true })
-
 onMounted(() => {
   if (!wsStore.connected.value && !wsStore.loading.value) {
     wsStore.connect()
   }
-})
-
-onUnmounted(() => {
-  clearTimeout(connectionCardTimer)
 })
 </script>
 
@@ -61,10 +41,7 @@ onUnmounted(() => {
     v-if="!wsStore.connected.value"
     class="flex h-full w-full items-center justify-center p-6"
   >
-    <Card
-      v-if="connectionCardShown"
-      class="w-full max-w-lg"
-    >
+    <Card class="w-full max-w-lg">
       <CardHeader>
         <CardTitle>Server</CardTitle>
         <CardDescription v-if="wsStore.loading.value">
