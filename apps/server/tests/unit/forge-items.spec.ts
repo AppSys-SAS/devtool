@@ -221,6 +221,63 @@ describe('a read of the items in other states than open', () => {
     expect(tokenKept).toBe(false)
   })
 
+  it('keeps after a reload of the configuration only the items in the states the integration still reads', async () => {
+    const merged = { slug: 'merged', name: 'Merged', badge: false, criteria: { ...OPEN_ITEMS, states: ['merged' as const] } }
+    const integration = (filters: unknown[]): IntegrationDefinition => ({ slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters, agentActions: [], refresh: 0 }) as unknown as IntegrationDefinition
+    const config = (filters: unknown[]): RuntimeConfig => ({ projects: { main: { slug: 'main', path: folder, integrations: [integration(filters)], directories: {} } } }) as unknown as RuntimeConfig
+    let published: ForgeItemsPayload[] = []
+    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '' })
+    items.configure(config([merged]), {}, {})
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: { pullRequests: async (_repository: unknown, _token: unknown, states: string[]) => ({ viewer: 'ada', items: states.includes('open') ? [pullRequest(1, 'open', '2026-12-01T09:00:00Z')] : [pullRequest(2, 'merged', '2026-12-01T10:00:00Z')] }) }
+    })
+    await items.refresh('main/pulls')
+    expect(published[0]?.items.map(item => item.number)).toEqual([2, 1])
+
+    items.configure(config([]), {}, {})
+
+    expect(published[0]).toMatchObject({ viewer: 'ada', loading: false })
+    expect(published[0]?.items.map(item => item.number)).toEqual([1])
+  })
+
+  it('reads again after a reload of the configuration that came while a read was running', async () => {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    const config = { projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
+    let published: ForgeItemsPayload[] = []
+    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '' })
+    items.configure(config, {}, {})
+    let release: () => void = () => undefined
+    const reads: string[] = []
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: {
+        pullRequests: async () => {
+          reads.push(reads.length ? 'second' : 'first')
+          if (reads.length === 1) {
+            await new Promise<void>(resolve => {
+              release = resolve
+            })
+            return { viewer: 'old', items: [pullRequest(9, 'open', '2026-12-01T08:00:00Z')] }
+          }
+          return { viewer: 'ada', items: [pullRequest(1, 'open', '2026-12-01T09:00:00Z')] }
+        }
+      }
+    })
+
+    const first = items.refresh('main/pulls')
+    await vi.waitFor(() => expect(reads).toEqual(['first']))
+    items.configure(config, {}, {})
+    expect(published[0]?.loading).toBe(false)
+    await items.refresh('main/pulls')
+    release()
+    await first
+
+    expect(reads).toEqual(['first', 'second'])
+    expect(published[0]).toMatchObject({ viewer: 'ada', loading: false })
+    expect(published[0]?.items.map(item => item.number)).toEqual([1])
+  })
+
   it('publishes nothing new when the open items cannot be read, whatever the other states give', async () => {
     const { state: other } = await readWith(async states => {
       if (states.includes('open')) {
