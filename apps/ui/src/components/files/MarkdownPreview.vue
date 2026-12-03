@@ -76,14 +76,13 @@ purify.addHook('afterSanitizeAttributes', node => {
 const COLORIZED_AS: Record<string, string> = { json: 'javascript' }
 
 /**
- * Tells whether a text node shows code or a URL, whose shortcodes are kept as written.
- * @param node The text node.
- * @returns Whether its shortcodes are kept.
+ * Tells whether an element shows code or a URL, whose shortcodes are kept as written.
+ * @param element The element.
+ * @returns Whether the shortcodes of its text are kept.
  */
-function keepsShortcodes (node: Node): boolean {
-  const parent = node.parentElement
-  const link = parent?.closest('a')
-  return Boolean(parent?.closest('code, pre, kbd, samp, tt')) || (link != null && link.textContent === markdown.normalizeLinkText(link.getAttribute('href') ?? ''))
+function keepsShortcodes (element: Element): boolean {
+  return element.matches('code, pre, kbd, samp, tt')
+    || (element.matches('a') && element.textContent === markdown.normalizeLinkText(element.getAttribute('href') ?? ''))
 }
 
 /**
@@ -91,12 +90,16 @@ function keepsShortcodes (node: Node): boolean {
  * @param root The parsed HTML document.
  */
 function replaceEmojis (root: DocumentFragment): void {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode: node => node instanceof Element && keepsShortcodes(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+  })
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const text = node.textContent ?? ''
-    const replaced = replaceEmojiShortcodes(text)
-    if (replaced !== text && !keepsShortcodes(node)) {
-      node.textContent = replaced
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.textContent ?? ''
+      const replaced = replaceEmojiShortcodes(text)
+      if (replaced !== text) {
+        node.textContent = replaced
+      }
     }
   }
 }
