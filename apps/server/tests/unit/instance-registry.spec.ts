@@ -9,6 +9,14 @@ import { type DevtoolIdentity, type DevtoolInstance, InstanceRegistry, instances
 import { DevtoolServer } from '../../src/server.js'
 import type { ServerContextLike } from '../../src/types.js'
 
+const { rmSync } = vi.hoisted(() => ({ rmSync: vi.fn() }))
+
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  rmSync.mockImplementation(actual.rmSync)
+  return { ...actual, rmSync, default: { ...actual, rmSync } }
+})
+
 const SERVER_ROOT = fileURLToPath(new URL('../..', import.meta.url))
 
 let folder: string
@@ -178,9 +186,60 @@ describe('InstanceRegistry', () => {
   it('never fails when its file cannot be removed as the process exits', async () => {
     await fs.mkdir(path.join(folder, '4242.json'), { recursive: true })
     await fs.writeFile(path.join(folder, '4242.json', 'inside'), '')
+    const registry = new InstanceRegistry(folder, 4242)
+    await registry.publish(instanceOf(4242))
+    rmSync.mockClear()
     expect(() => {
-      new InstanceRegistry(folder, 4242).close()
+      registry.close()
     }).not.toThrow()
+    expect(rmSync).toHaveBeenCalled()
+  })
+
+  it('removes a file renamed into place after it closed', async () => {
+    const registry = new InstanceRegistry(folder, 4242)
+    const rename = fs.rename.bind(fs)
+    const renaming = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      registry.close()
+      await fs.writeFile(from, 'written meanwhile')
+      await rename(from, to)
+    })
+    try {
+      await registry.publish(instanceOf(4242))
+      expect(await files()).toEqual([])
+    } finally {
+      renaming.mockRestore()
+    }
+  })
+
+  it('removes a temporary file left behind when it stops listing the process', async () => {
+    const registry = new InstanceRegistry(folder, 4242)
+    await registry.publish(instanceOf(4242))
+    await fs.writeFile(path.join(folder, '4242.json.tmp'), 'left behind')
+    await registry.publish(null)
+    expect(await files()).toEqual([])
+  })
+
+  it('leaves no temporary file when its file cannot be renamed into place', async () => {
+    const registry = new InstanceRegistry(folder, 4242)
+    const renaming = vi.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY' }))
+    try {
+      await registry.publish(instanceOf(4242))
+      expect(await files()).toEqual([])
+    } finally {
+      renaming.mockRestore()
+    }
+  })
+
+  it('touches no file as it closes when no file of the process may exist', async () => {
+    rmSync.mockClear()
+    new InstanceRegistry(folder, 4242).close()
+    expect(rmSync).not.toHaveBeenCalled()
+    const unlisted = new InstanceRegistry(folder, 4242)
+    await unlisted.publish(instanceOf(4242))
+    await unlisted.publish(null)
+    rmSync.mockClear()
+    unlisted.close()
+    expect(rmSync).not.toHaveBeenCalled()
   })
 
   it('removes the files of the processes that no longer run, and keeps the others', async () => {

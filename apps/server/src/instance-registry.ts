@@ -102,6 +102,9 @@ export class InstanceRegistry {
 
   private _closed = false
 
+  /** Whether a file of the process may exist, written or being written. */
+  private _listed = false
+
   /**
    * Lists one process in a folder.
    * @param folder The instances folder.
@@ -142,9 +145,12 @@ export class InstanceRegistry {
           return
         }
         if (instance) {
+          this._listed = true
           await this.write(instance)
         } else {
           await removeFile(this._file)
+          await removeFile(`${this._file}.tmp`)
+          this._listed = false
         }
       })
       .catch((error: unknown) => {
@@ -154,9 +160,9 @@ export class InstanceRegistry {
   }
 
   /**
-   * Stops listing the process when it exits, and as soon as a stop signal reaches it, before the other listeners
-   * of the signal: the process then exits with the code of the signal, running its exit listeners, unless
-   * something else handles the signal.
+   * Stops listing the process for good when it exits, and as soon as a stop signal reaches it, before the other
+   * listeners of the signal: the process then exits with the code of the signal, running its exit listeners,
+   * unless something else handles the signal.
    */
   closeOnExit (): void {
     process.once('exit', () => {
@@ -164,7 +170,7 @@ export class InstanceRegistry {
     })
     for (const signal of STOP_SIGNALS) {
       process.prependOnceListener(signal, () => {
-        this.removeNow()
+        this.close()
         if (process.listenerCount(signal) === 0) {
           process.exit(SIGNAL_EXIT_BASE + os.constants.signals[signal])
         }
@@ -181,9 +187,12 @@ export class InstanceRegistry {
   }
 
   /**
-   * Removes the file of the process at once, never throwing.
+   * Removes the file of the process at once, never throwing, touching nothing when no file of it may exist.
    */
   private removeNow (): void {
+    if (!this._listed) {
+      return
+    }
     for (const file of [this._file, `${this._file}.tmp`]) {
       try {
         rmSync(file, { force: true })
@@ -194,13 +203,23 @@ export class InstanceRegistry {
   }
 
   /**
-   * Writes the file of the process through a temporary file renamed over it.
+   * Writes the file of the process through a temporary file renamed over it, the temporary file removed when
+   * a step fails, and the file removed again when the registry closed meanwhile.
    * @param instance The devtool.
    */
   private async write (instance: DevtoolInstance): Promise<void> {
     const temporary = `${this._file}.tmp`
-    await fs.mkdir(this._folder, { recursive: true })
-    await fs.writeFile(temporary, `${JSON.stringify(instance)}\n`)
-    await fs.rename(temporary, this._file)
+    try {
+      await fs.mkdir(this._folder, { recursive: true })
+      await fs.writeFile(temporary, `${JSON.stringify(instance)}\n`)
+      await fs.rename(temporary, this._file)
+    } catch (error) {
+      await removeFile(temporary)
+      throw error
+    } finally {
+      if (this._closed) {
+        this.removeNow()
+      }
+    }
   }
 }
