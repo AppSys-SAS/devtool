@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { DevtoolConfigure } from '../../src/configure.js'
 import { DevtoolLB } from '../../src/lb.js'
+import type { LoadBalancerContext } from '../../src/types.js'
+import { connects, freePorts } from './network.js'
 
 const execFileAsync = promisify(execFile)
 const UPGRADE_REQUEST = 'GET /socket HTTP/1.1\r\nHost: api.example.dev\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
@@ -17,6 +19,7 @@ const UPGRADE_RESPONSE = 'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrad
 
 let folder: string
 let lb: DevtoolLB | null = null
+let context: LoadBalancerContext
 const servers: Server[] = []
 
 /** What the tests read of a load balancer. */
@@ -87,9 +90,27 @@ async function startLoadBalancer (targetPort: number, secure: boolean): Promise<
   await configure.reconfigure()
   expect(configure.warnings).toEqual([])
   const served = configure.runtimeConfig
-  const config = { ...served, adt: { ...served.adt, ports: { ...served.adt.ports, loadBalancer: 0 } } }
-  lb = await DevtoolLB.create({ config, serviceHeaders: {} })
+  context = { config: served, serviceHeaders: {} }
+  setLoadBalancerPort(0)
+  lb = await DevtoolLB.create(context)
   await lb.listen()
+  return listeningPort()
+}
+
+/**
+ * Sets the port of the load balancer in its current configuration.
+ * @param port The port.
+ */
+function setLoadBalancerPort (port: number): void {
+  const config = context.config
+  context.config = { ...config, adt: { ...config.adt, ports: { ...config.adt.ports, loadBalancer: port } } }
+}
+
+/**
+ * Gives the port the load balancer listens on.
+ * @returns The port.
+ */
+function listeningPort (): number {
   return ((lb as unknown as LoadBalancerInternals).server!.address() as AddressInfo).port
 }
 
@@ -123,7 +144,7 @@ async function settlesWithin (promise: Promise<unknown>, ms: number): Promise<bo
     timer = setTimeout(() => resolve(false), ms)
   })
   try {
-    return await Promise.race([promise.then(() => true, () => true), timeout])
+    return await Promise.race([promise.then(() => true), timeout])
   } finally {
     clearTimeout(timer)
   }
@@ -219,6 +240,41 @@ describe('DevtoolLB', () => {
 
     expect(await settlesWithin(closed(client), 2000)).toBe(true)
     expect(await settlesWithin(closed(target.upgraded[0]), 2000)).toBe(true)
+  })
+
+  it('listens on the port of the latest configuration when it is asked twice at once to listen again', async () => {
+    const target = await startWebSocketTarget(true)
+    await startLoadBalancer(target.port, false)
+    const [first, second] = await freePorts(2)
+
+    setLoadBalancerPort(first)
+    const recreations = [lb!.recreate()]
+    setLoadBalancerPort(second)
+    recreations.push(lb!.recreate())
+    await Promise.all(recreations)
+
+    expect(listeningPort()).toBe(second)
+    expect(await connects(second)).toBe(true)
+    expect(await connects(first)).toBe(false)
+  })
+
+  it('fails to listen again on a port in use, then listens on the port of a later configuration', async () => {
+    const target = await startWebSocketTarget(true)
+    await startLoadBalancer(target.port, false)
+    const busy = net.createServer()
+    servers.push(busy)
+    await new Promise<void>(resolve => {
+      busy.listen(0, '0.0.0.0', resolve)
+    })
+    const [free] = await freePorts(1)
+
+    setLoadBalancerPort((busy.address() as AddressInfo).port)
+    expect(await settlesWithin(expect(lb!.recreate()).rejects.toThrow(/EADDRINUSE/), 2000)).toBe(true)
+    setLoadBalancerPort(free)
+    expect(await settlesWithin(lb!.recreate(), 2000)).toBe(true)
+
+    expect(listeningPort()).toBe(free)
+    expect(await connects(free)).toBe(true)
   })
 
   it('drops the connection to the target of a WebSocket whose client ends its own connection during its upgrade', async () => {

@@ -426,14 +426,20 @@ describe('listing of a running server', () => {
     await registry.publish(null)
   })
 
-  it('lists the interface addresses the load balancer serves, the previous ones while it fails to apply a configuration', async () => {
+  it('lists the interface addresses the load balancer serves, the previous ones while it fails to apply a configuration the interfaces still get', async () => {
     const adt = { name: 'acme-devtool', displayName: 'Acme Devtool', exposeToDesktop: true, uiPath: undefined, host: 'old.example.dev', ports: { server: 6730, loadBalancer: 6731, public: null } }
     const served = { adt, loadBalancers: {} }
     let failing = true
+    const sent: string[] = []
     const server = Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, {
       config: { adt: { ...adt, host: 'new.example.dev' }, loadBalancers: {} },
       version: '1.2.0',
-      http: { port: () => 6730, sendToWsConnections: async () => undefined },
+      http: {
+        port: () => 6730,
+        sendToWsConnections: async (type: string) => {
+          sent.push(type)
+        }
+      },
       lb: {
         reload: async () => {
           if (failing) {
@@ -457,6 +463,7 @@ describe('listing of a running server', () => {
     const listed = async (): Promise<unknown> => JSON.parse(await fs.readFile(path.join(folder, '4242.json'), 'utf8'))
 
     await expect(apply()).rejects.toThrow('certificate not readable')
+    expect(sent).toEqual(['config'])
     expect(identity()).toMatchObject({ uiUrl: 'http://old.example.dev:6731', localUrl: 'http://127.0.0.1:6730' })
     await vi.waitFor(async () => {
       expect(await listed()).toMatchObject({ uiUrl: 'http://old.example.dev:6731' })

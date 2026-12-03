@@ -743,22 +743,32 @@ export class DevtoolServer implements McpServerHost {
    * Lists the devtool as the configuration read last says, without waiting for the file to be written, applies
    * it to the load balancer when it runs in this process, lists the interface addresses it serves once applied,
    * unless a later application was applied already, and sends the configuration to the interfaces, outside of the
-   * turn of the changes of files as the load balancer may wait for its connections to end.
+   * turn of the changes of files as the load balancer may wait for its connections to end. The interfaces get the
+   * configuration even when the load balancer cannot take it.
+   * @returns Resolves once applied, rejects with the failure of the load balancer, if any.
    */
   private async applyConfig (): Promise<void> {
     const config = this.config
     const apply = ++this._applies
     void this.publishInstance()
-    if (this.lb && (await this.lb.reload(config, this.serviceHeaders))) {
-      await this.lb.recreate()
+    let loadBalancerFailure: { error: unknown } | null = null
+    try {
+      if (this.lb && (await this.lb.reload(config, this.serviceHeaders))) {
+        await this.lb.recreate()
+      }
+    } catch (error) {
+      loadBalancerFailure = { error }
     }
-    if (apply > this._servedApply) {
+    if (!loadBalancerFailure && apply > this._servedApply) {
       this._servedApply = apply
       this._servedConfig = config
       void this.publishInstance()
     }
     await this.http.sendToWsConnections('config', this.configWrapper.getForClient(this.version))
     await this.authSession.publish()
+    if (loadBalancerFailure) {
+      throw loadBalancerFailure.error
+    }
   }
 
   /**

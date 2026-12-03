@@ -13,7 +13,7 @@ import { DevtoolDns } from './dns.js'
 import { DevtoolProxy, type ProxyRequest, type ProxyResponse, requestHost } from './proxy.js'
 import { readServerName } from './sni.js'
 import type { LoadBalancerContext } from './types.js'
-import { closeAtOnce, trackConnections } from './utils.js'
+import { closeAtOnce, startListening, trackConnections } from './utils.js'
 
 /** The load balancer listens on every interface, who reaches each host being decided per host. */
 const LB_LISTEN_ADDRESS = '0.0.0.0'
@@ -41,6 +41,12 @@ export class DevtoolLB {
 
   /** The local DNS, started and reloaded with the load balancer. */
   private readonly dns = new DevtoolDns()
+
+  /** The changes of the listening servers, run one after the other. */
+  private _transitions: Promise<void> = Promise.resolve()
+
+  /** Whether the load balancer was asked to listen, so that recreating its servers listens again. */
+  private _listens = false
 
   /**
    * @param serverContext Holds the current configuration.
@@ -104,38 +110,64 @@ export class DevtoolLB {
   }
 
   /**
-   * Creates the servers again for a new port or security, listening again when they were, the connections still
-   * open on the former servers ended.
+   * Creates the servers again for the port and security of the current configuration, once the changes asked
+   * before are done, the connections still open on the former servers ended, and listens again when it was asked
+   * to listen, even when an earlier attempt failed. Servers already listening on that port with that security are
+   * left as they are.
+   * @returns Resolves once done, rejects when the servers cannot listen on that port.
    */
   async recreate (): Promise<void> {
-    if (!this.server) {
-      return
-    }
-    const wasListening = this.server.listening
-    const port = this.serverContext.config.adt.ports.loadBalancer
-    if (wasListening) {
-      await closeAtOnce(this.server)
-    }
-    this.secureServer?.close()
-    this.secureServer = null
-    await this.createServer()
-    if (wasListening) {
-      await this.listen(port)
-    }
+    await this.inTurn(async () => {
+      if (!this.server) {
+        return
+      }
+      const port = this.serverContext.config.adt.ports.loadBalancer
+      if (this.server.listening && this.isSecure === (this.defaultCertificate !== null) && this.getListeningPort() === port) {
+        return
+      }
+      if (this.server.listening) {
+        await closeAtOnce(this.server)
+      }
+      this.secureServer?.close()
+      this.secureServer = null
+      await this.createServer()
+      if (this._listens) {
+        await this.listenNow(port)
+      }
+    })
   }
 
   /**
-   * Starts listening on every interface, then starts the local DNS.
+   * Starts listening on every interface, on the port of the configuration current once the changes asked before are
+   * done, then starts the local DNS.
+   * @returns Resolves once listening, rejects when the port cannot be used.
+   */
+  async listen (): Promise<void> {
+    this._listens = true
+    await this.inTurn(async () => this.listenNow(this.serverContext.config.adt.ports.loadBalancer))
+  }
+
+  /**
+   * Runs a change of the listening servers once the changes asked before it are done.
+   * @param change The change.
+   * @returns Resolves, or rejects, as the change does.
+   */
+  private async inTurn (change: () => Promise<void>): Promise<void> {
+    const run = this._transitions.then(change)
+    this._transitions = run.catch(() => undefined)
+    await run
+  }
+
+  /**
+   * Starts listening on every interface, then starts the local DNS, unless the server listens already.
    * @param port The port of the load balancer.
    */
-  async listen (port = this.serverContext.config.adt.ports.loadBalancer): Promise<void> {
-    if (!this.server) {
+  private async listenNow (port: number): Promise<void> {
+    if (!this.server || this.server.listening) {
       return
     }
 
-    await new Promise<void>(resolve => {
-      this.server?.listen(port, LB_LISTEN_ADDRESS, () => resolve())
-    })
+    await startListening(this.server, port, LB_LISTEN_ADDRESS)
 
     logger.info('LoadBalancer', this.isSecure ? 'HTTPS' : 'HTTP', `Started on port ${port}`)
     await this.dns.apply(this.serverContext.config.dns)
@@ -173,9 +205,7 @@ export class DevtoolLB {
 
     const secureServer = http2.createSecureServer({ ...this.defaultCertificate, allowHTTP1: true, SNICallback: this.sniCallback.bind(this) }, (req, res) => this.onRequest(req, res))
     secureServer.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => this.onUpgrade(req, socket, head))
-    await new Promise<void>(resolve => {
-      secureServer.listen(0, LOOPBACK_ADDRESS, resolve)
-    })
+    await startListening(secureServer, 0, LOOPBACK_ADDRESS)
     this.secureServer = secureServer
     this.server = trackConnections(net.createServer(this.onConnection.bind(this)))
   }

@@ -3,6 +3,7 @@ import net, { type AddressInfo } from 'node:net'
 import packet, { type DecodedPacket } from 'dns-packet'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DevtoolDns } from '../../src/dns.js'
+import { connects, freePorts } from './network.js'
 
 let upstream: dgram.Socket
 let upstreamPort: number
@@ -51,6 +52,19 @@ describe('DevtoolDns', () => {
 
     expect(addressesOf(await dns.answer(query('app.example.dev')))).toEqual(['192.168.1.20'])
     expect(addressesOf(await dns.answer(query('other.example.dev')))).toEqual(['10.0.0.9'])
+  })
+
+  it('listens on the port of the latest configuration when two are applied at once', async () => {
+    const [first, second] = await freePorts(2)
+    const upstreamServer = { host: '127.0.0.1', port: upstreamPort }
+
+    await Promise.all([
+      dns.apply({ port: first, access: 'local', records: [], upstream: upstreamServer }),
+      dns.apply({ port: second, access: 'local', records: [], upstream: upstreamServer })
+    ])
+
+    expect(await connects(second)).toBe(true)
+    expect(await connects(first)).toBe(false)
   })
 
   it('stops at once, ending the TCP connections its clients keep open', async () => {

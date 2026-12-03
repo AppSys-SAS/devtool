@@ -99,19 +99,33 @@ export class DevtoolDns {
 
   private _port: number | null = null
 
+  /** The changes of the servers, run one after the other. */
+  private _changes: Promise<void> = Promise.resolve()
+
   /**
-   * Takes a configuration, starting, restarting or stopping the servers as needed.
+   * Takes a configuration, then, once the changes asked before are done, starts, restarts or stops the servers
+   * for the port of the latest configuration.
    * @param config The DNS, null to stop it.
    */
   async apply (config: DnsDefinition | null): Promise<void> {
     this._config = config
-    if (this._port === (config?.port ?? null)) {
+    const change = this._changes.then(async () => this.listenOn(this._config?.port ?? null))
+    this._changes = change.catch(() => undefined)
+    await change
+  }
+
+  /**
+   * Listens on a port, restarting the servers when they listen on another one.
+   * @param port The port, null to stop listening.
+   */
+  private async listenOn (port: number | null): Promise<void> {
+    if (this._port === port) {
       return
     }
 
     await this.stop()
-    if (config) {
-      await this.start(config.port)
+    if (port !== null) {
+      await this.start(port)
     }
   }
 

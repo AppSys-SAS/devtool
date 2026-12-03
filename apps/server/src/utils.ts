@@ -3,6 +3,28 @@ import type { Server, Socket } from 'node:net'
 /** Address the server listens on, so only this machine reaches it. */
 export const LISTEN_ADDRESS = '127.0.0.1'
 
+/**
+ * Starts a server listening on a port of an address.
+ * @param server The server.
+ * @param port The port.
+ * @param host The address.
+ * @returns Resolves once the server listens, rejects when it cannot.
+ */
+export async function startListening (server: Server, port: number, host: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    try {
+      server.listen(port, host, () => {
+        server.off('error', reject)
+        resolve()
+      })
+    } catch (error) {
+      server.off('error', reject)
+      throw error
+    }
+  })
+}
+
 /** The connections still open on each server given to {@link trackConnections}. */
 const openConnections = new WeakMap<Server, Set<Socket>>()
 
