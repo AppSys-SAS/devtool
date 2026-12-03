@@ -5,6 +5,7 @@ import { ForgeError } from '@appsys-sas/devtool-git'
 import type { ForgeItemsPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CommandAutomation } from '../../src/command-automation.js'
 import { integrationAutomationKey } from '../../src/configure.js'
 import { DevtoolForgeItems } from '../../src/forge-items.js'
 
@@ -237,6 +238,38 @@ describe('a read of the items in other states than open', () => {
 
     items.configure(config([]), {}, {})
 
+    expect(published[0]).toMatchObject({ viewer: 'ada', loading: false })
+    expect(published[0]?.items.map(item => item.number)).toEqual([1])
+  })
+
+  it('keeps nothing after a reload of the configuration that reads the integration elsewhere or as someone else', async () => {
+    const integration = (url: string, provider: string): IntegrationDefinition => ({ slug: 'pulls', name: 'Pulls', type: 'pullRequests', url, provider: { name: provider, label: provider }, filters: [], agentActions: [], refresh: 0 }) as unknown as IntegrationDefinition
+    const config = (url: string, provider: string, path: string): RuntimeConfig => ({ projects: { main: { slug: 'main', path, integrations: [integration(url, provider)], directories: {} } } }) as unknown as RuntimeConfig
+    const automations = (account: string | null): Record<string, CommandAutomation> => ({ [integrationAutomationKey('main/pulls')]: { unless: null, opAccount: account, answers: [] } })
+    const read = { url: 'https://github.com/example/api', provider: 'github', token: 'token-a', account: null as string | null, path: folder }
+    const reconfigure = (items: DevtoolForgeItems, changes: Partial<typeof read> = {}): void => {
+      const next = { ...read, ...changes }
+      items.configure(config(next.url, next.provider, next.path), automations(next.account), { 'main/pulls': next.token })
+    }
+    let published: ForgeItemsPayload[] = []
+    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '' })
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: { pullRequests: async () => ({ viewer: 'ada', items: [pullRequest(1, 'open', '2026-12-01T09:00:00Z')] }) }
+    })
+
+    for (const changes of [{ url: 'https://github.com/example/web' }, { provider: 'gitlab' }, { token: 'token-b' }, { account: 'team.1password.com' }, { path: path.join(folder, 'other') }]) {
+      reconfigure(items)
+      await items.refresh('main/pulls')
+      expect(published[0]?.items.map(item => item.number)).toEqual([1])
+
+      reconfigure(items, changes)
+
+      expect(published[0]).toMatchObject({ viewer: null, updatedAt: null, error: null, loading: false, items: [] })
+    }
+    reconfigure(items)
+    await items.refresh('main/pulls')
+    reconfigure(items)
     expect(published[0]).toMatchObject({ viewer: 'ada', loading: false })
     expect(published[0]?.items.map(item => item.number)).toEqual([1])
   })

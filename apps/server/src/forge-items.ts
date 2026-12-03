@@ -56,6 +56,21 @@ interface ForgeSource {
 }
 
 /**
+ * Tells whether two integrations read the same items: the same repository on the same forge, with the same
+ * token setting read in the same folder under the same account.
+ * @param before The integration before, undefined when there was none.
+ * @param source The integration now.
+ * @returns Whether the items read for the one are those of the other.
+ */
+function readsAlike (before: ForgeSource | undefined, source: ForgeSource): boolean {
+  return before?.integration.url === source.integration.url
+    && before.integration.provider?.name === source.integration.provider?.name
+    && before.token === source.token
+    && before.folder === source.folder
+    && (before.automation?.opAccount ?? null) === (source.automation?.opAccount ?? null)
+}
+
+/**
  * The pull requests and issues of the integrations listing them, open and in the states their filters and
  * actions name, read on demand and every `refresh` minutes once an interface asked for them, and the timeline
  * of an item when asked for, each token read once until the configuration changes or the forge refuses it.
@@ -74,12 +89,14 @@ export class DevtoolForgeItems {
 
   /**
    * Takes the integrations of the configuration, reading their items again once started; the items kept until
-   * then are those in the states each integration still reads, and a read started before is left to end unseen.
+   * then are those of an integration still reading the same repository on the same forge with the same token
+   * setting, folder and account, in the states it still reads, and a read started before is left to end unseen.
    * @param config The runtime configuration.
    * @param automations The automations of the configuration.
    * @param tokens The tokens of the integrations, by key.
    */
   configure (config: RuntimeConfig, automations: Record<string, CommandAutomation>, tokens: Record<string, string>): void {
+    const previous = this._sources
     this._sources = new Map()
     for (const section of Object.values(config.projects)) {
       for (const owner of [{ project: null, path: section.path, integrations: section.integrations }, ...Object.values(section.directories).map(directory => ({ project: directory.slug, path: directory.path, integrations: directory.integrations }))]) {
@@ -93,7 +110,7 @@ export class DevtoolForgeItems {
     }
     const states = new Map<string, ForgeItemsPayload>()
     for (const [key, source] of this._sources) {
-      const kept = this._states.get(key)
+      const kept = readsAlike(previous.get(key), source) ? this._states.get(key) : undefined
       const read = readStates(source.integration)
       if (kept?.kind === 'pullRequests' && source.kind === 'pullRequests') {
         states.set(key, { ...kept, loading: false, items: kept.items.filter(item => read.includes(item.state)) })
