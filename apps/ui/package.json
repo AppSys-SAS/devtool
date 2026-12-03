@@ -4,6 +4,11 @@
   "private": true,
   "description": "The built web interface of the devtool, served by its server.",
   "license": "Apache-2.0",
+  "homepage": "https://appsys-sas.github.io/devtool/",
+  "author": {
+    "name": "AppSys",
+    "url": "https://appsys.digital"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/AppSys-SAS/devtool.git",

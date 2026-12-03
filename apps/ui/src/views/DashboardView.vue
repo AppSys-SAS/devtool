@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { Icon } from '@iconify/vue'
 import { TriangleAlert } from '@lucide/vue'
 import CertificatesCard from '@/components/CertificatesCard.vue'
 import IntegrationLink from '@/components/IntegrationLink.vue'
 import SidebarOrderCard from '@/components/sidebar-order/SidebarOrderCard.vue'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { ABOUT_LINKS } from '@/lib/about'
 import configStore from '@/stores/config'
 import wsStore from '@/stores/ws'
 
@@ -27,6 +29,27 @@ const version = window.devtool?.version ?? '0.0.0'
       <CardHeader>
         <CardTitle>Server <sup>{{ version }}</sup></CardTitle>
         <CardDescription>Configuration status and validation warnings.</CardDescription>
+        <CardAction class="flex items-center gap-1">
+          <Button
+            v-for="link in ABOUT_LINKS"
+            :key="link.url"
+            as-child
+            size="icon"
+            variant="ghost"
+          >
+            <a
+              :href="link.url"
+              target="_blank"
+              rel="noopener"
+              :title="link.label"
+            >
+              <Icon
+                :icon="link.icon"
+                class="size-4"
+              />
+            </a>
+          </Button>
+        </CardAction>
       </CardHeader>
       <CardContent class="space-y-4">
         <Button
