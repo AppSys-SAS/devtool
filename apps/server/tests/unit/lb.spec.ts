@@ -1,7 +1,10 @@
 import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
+import http from 'node:http'
+import net, { type AddressInfo, type Server, type Socket } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import tls from 'node:tls'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { RuntimeConfig } from '@appsys-sas/devtool-shared'
@@ -9,9 +12,12 @@ import { DevtoolConfigure } from '../../src/configure.js'
 import { DevtoolLB } from '../../src/lb.js'
 
 const execFileAsync = promisify(execFile)
+const UPGRADE_REQUEST = 'GET /socket HTTP/1.1\r\nHost: api.example.dev\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
+const UPGRADE_RESPONSE = 'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
 
 let folder: string
 let lb: DevtoolLB | null = null
+const servers: Server[] = []
 
 /** What the tests read of a load balancer. */
 interface LoadBalancerInternals {
@@ -21,8 +27,133 @@ interface LoadBalancerInternals {
   certificates: Record<string, unknown>
   /** The certificate of the secure server. */
   defaultCertificate: unknown
+  /** The listening server, closed after each test. */
+  server: Server | null
   /** The secure server, closed after each test. */
   secureServer: { close: () => void } | null
+}
+
+/** A WebSocket target, and the connections it upgraded. */
+interface WebSocketTarget {
+  port: number
+  /** The connections upgraded, in the order they came. */
+  upgraded: Socket[]
+}
+
+/**
+ * Creates a certificate and its key in the temporary folder.
+ * @param commonName The name the certificate serves.
+ * @returns The paths of the certificate and of its key.
+ */
+async function createCertificate (commonName: string): Promise<{ crt: string, key: string }> {
+  const crt = path.join(folder, 'example.crt')
+  const key = path.join(folder, 'example.key')
+  await execFileAsync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-days', '1', '-subj', `/CN=${commonName}`])
+  return { crt, key }
+}
+
+/**
+ * Starts a target taking every WebSocket upgrade and keeping its connections open until their client ends them.
+ * @param answers Whether it answers an upgrade at once, else never.
+ * @returns The target.
+ */
+async function startWebSocketTarget (answers: boolean): Promise<WebSocketTarget> {
+  const upgraded: Socket[] = []
+  const target = http.createServer()
+  target.on('upgrade', (_request: http.IncomingMessage, socket: Socket) => {
+    upgraded.push(socket)
+    socket.on('error', () => undefined)
+    socket.on('end', () => socket.end())
+    if (answers) {
+      socket.write(UPGRADE_RESPONSE)
+    }
+  })
+  servers.push(target)
+  await new Promise<void>(resolve => {
+    target.listen(0, '127.0.0.1', resolve)
+  })
+  return { port: (target.address() as AddressInfo).port, upgraded }
+}
+
+/**
+ * Starts a load balancer on a free port, routing `api.example.dev` to a target.
+ * @param targetPort The port of the target.
+ * @param secure Whether it serves TLS.
+ * @returns Its port.
+ */
+async function startLoadBalancer (targetPort: number, secure: boolean): Promise<number> {
+  const loadBalancers = secure ? { 'example.dev': await createCertificate('api.example.dev') } : {}
+  const configure = new DevtoolConfigure({ loadBalancers, projects: { main: { name: 'Main', path: folder, directories: { app: { name: 'App', path: '.', loadBalancer: { api: { host: 'api.example.dev', target: targetPort } } } } } } })
+  await configure.reconfigure()
+  expect(configure.warnings).toEqual([])
+  const served = configure.runtimeConfig
+  const config = { ...served, adt: { ...served.adt, ports: { ...served.adt.ports, loadBalancer: 0 } } }
+  lb = await DevtoolLB.create({ config, serviceHeaders: {} })
+  await lb.listen()
+  return ((lb as unknown as LoadBalancerInternals).server!.address() as AddressInfo).port
+}
+
+/**
+ * Opens a connection to the load balancer and asks it for a WebSocket upgrade.
+ * @param port The port of the load balancer.
+ * @param secure Whether it serves TLS.
+ * @returns The connection.
+ */
+async function askUpgrade (port: number, secure: boolean): Promise<Socket> {
+  const client = secure
+    ? tls.connect({ host: '127.0.0.1', port, servername: 'api.example.dev', rejectUnauthorized: false })
+    : net.connect({ host: '127.0.0.1', port })
+  client.on('error', () => undefined)
+  await new Promise<void>(resolve => {
+    client.once(secure ? 'secureConnect' : 'connect', () => resolve())
+  })
+  client.write(UPGRADE_REQUEST)
+  return client
+}
+
+/**
+ * Tells whether a promise settles within a delay.
+ * @param promise The promise.
+ * @param ms The delay, in milliseconds.
+ * @returns True when it settled in time.
+ */
+async function settlesWithin (promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined
+  const timeout = new Promise<false>(resolve => {
+    timer = setTimeout(() => resolve(false), ms)
+  })
+  try {
+    return await Promise.race([promise.then(() => true, () => true), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Waits for a connection to close.
+ * @param socket The connection.
+ * @returns Resolves once it is closed.
+ */
+async function closed (socket: Socket): Promise<void> {
+  if (socket.closed) {
+    return
+  }
+  await new Promise<void>(resolve => {
+    socket.once('close', () => resolve())
+  })
+}
+
+/**
+ * Waits for a condition to hold, checking it every 10 ms.
+ * @param condition The condition.
+ * @returns Resolves once it holds.
+ */
+async function until (condition: () => boolean): Promise<void> {
+  while (!condition()) {
+    await new Promise(resolve => {
+      setTimeout(resolve, 10)
+    })
+  }
 }
 
 beforeEach(async () => {
@@ -30,16 +161,20 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  ;(lb as unknown as LoadBalancerInternals | null)?.secureServer?.close()
+  const internals = lb as unknown as LoadBalancerInternals | null
+  internals?.secureServer?.close()
+  internals?.server?.close()
   lb = null
+  for (const server of servers.splice(0)) {
+    server.close()
+    ;(server as http.Server).closeAllConnections?.()
+  }
   await fs.rm(folder, { recursive: true, force: true })
 })
 
 describe('DevtoolLB', () => {
   it('keeps the routes and certificates it serves when a certificate of a new configuration cannot be read', async () => {
-    const crt = path.join(folder, 'example.crt')
-    const key = path.join(folder, 'example.key')
-    await execFileAsync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-days', '1', '-subj', '/CN=old.example.dev'])
+    const { crt, key } = await createCertificate('old.example.dev')
     const configure = new DevtoolConfigure({ adt: { host: 'old.example.dev' }, loadBalancers: { 'example.dev': { crt, key } } })
     await configure.reconfigure()
     const served = configure.runtimeConfig
@@ -56,5 +191,43 @@ describe('DevtoolLB', () => {
     expect(internals.proxy.accessOf('new.example.dev')).toBeNull()
     expect(internals.certificates).toBe(certificates)
     expect(internals.defaultCertificate).toBe(defaultCertificate)
+  })
+
+  it.each([
+    { scheme: 'HTTP', secure: false },
+    { scheme: 'HTTPS', secure: true }
+  ])('ends the WebSockets still open over $scheme when it listens again, and their connections to the target', async ({ secure }) => {
+    const target = await startWebSocketTarget(true)
+    const client = await askUpgrade(await startLoadBalancer(target.port, secure), secure)
+    let answer = ''
+    client.on('data', (chunk: Buffer) => (answer += chunk.toString()))
+    await until(() => answer.startsWith('HTTP/1.1 101'))
+
+    expect(await settlesWithin(lb!.recreate(), 2000)).toBe(true)
+
+    expect(await settlesWithin(closed(client), 2000)).toBe(true)
+    expect(await settlesWithin(closed(target.upgraded[0]), 2000)).toBe(true)
+  })
+
+  it('drops the connection to the target of a WebSocket whose client is ended during its upgrade', async () => {
+    const target = await startWebSocketTarget(false)
+    const client = await askUpgrade(await startLoadBalancer(target.port, false), false)
+    await until(() => target.upgraded.length === 1)
+
+    expect(await settlesWithin(lb!.recreate(), 2000)).toBe(true)
+    target.upgraded[0].write(UPGRADE_RESPONSE)
+
+    expect(await settlesWithin(closed(client), 2000)).toBe(true)
+    expect(await settlesWithin(closed(target.upgraded[0]), 2000)).toBe(true)
+  })
+
+  it('drops the connection to the target of a WebSocket whose client ends its own connection during its upgrade', async () => {
+    const target = await startWebSocketTarget(false)
+    const client = await askUpgrade(await startLoadBalancer(target.port, false), false)
+    await until(() => target.upgraded.length === 1)
+
+    client.end()
+
+    expect(await settlesWithin(closed(target.upgraded[0]), 2000)).toBe(true)
   })
 })

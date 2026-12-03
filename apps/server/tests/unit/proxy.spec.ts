@@ -356,4 +356,75 @@ describe('headers and cookies of a service', () => {
     expect(await runs()).toBe(1)
     expect(upgrades).toBe(0)
   })
+
+  it('keeps every byte a client sends while its server takes time to accept the upgrade, past 64 KiB', async () => {
+    let received = 0
+    const accepts: (() => void)[] = []
+    const target = http.createServer()
+    target.on('upgrade', (_request, socket: Socket, head: Buffer) => {
+      received += head.length
+      socket.on('data', (chunk: Buffer) => (received += chunk.length))
+      socket.on('end', () => socket.end())
+      accepts.push(() => socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'))
+    })
+    const { port } = await startProxy({ host: 'api.example.dev', target: await listen(target) })
+
+    const client = net.connect({ host: '127.0.0.1', port })
+    client.on('error', () => undefined)
+    await new Promise<void>(resolve => {
+      client.once('connect', () => resolve())
+    })
+    client.write('GET /socket HTTP/1.1\r\nHost: api.example.dev\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n')
+    await vi.waitFor(() => {
+      expect(accepts).toHaveLength(1)
+    })
+    client.write(Buffer.alloc(100 * 1024))
+    await new Promise(resolve => {
+      setTimeout(resolve, 200)
+    })
+    accepts[0]()
+
+    await vi.waitFor(() => {
+      expect(received).toBe(100 * 1024)
+    }, { timeout: 5000 })
+    expect(client.destroyed).toBe(false)
+    client.destroy()
+  })
+
+  it('closes the connection of a client past 64 KiB once its server answers the upgrade with a plain response', async () => {
+    const answers: (() => void)[] = []
+    const target = http.createServer()
+    target.on('upgrade', (_request, socket: Socket) => {
+      socket.on('data', () => undefined)
+      answers.push(() => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok'))
+    })
+    const { port } = await startProxy({ host: 'api.example.dev', target: await listen(target) })
+    const front = servers[servers.length - 1]
+
+    const client = net.connect({ host: '127.0.0.1', port })
+    client.on('error', () => undefined)
+    let answer = ''
+    client.on('data', (chunk: Buffer) => (answer += chunk.toString()))
+    await new Promise<void>(resolve => {
+      client.once('connect', () => resolve())
+    })
+    client.write('GET /socket HTTP/1.1\r\nHost: api.example.dev\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n')
+    await vi.waitFor(() => {
+      expect(answers).toHaveLength(1)
+    })
+    client.write(Buffer.alloc(200 * 1024))
+    await new Promise(resolve => {
+      setTimeout(resolve, 200)
+    })
+    answers[0]()
+
+    await vi.waitFor(() => {
+      expect(answer.endsWith('ok')).toBe(true)
+    }, { timeout: 5000 })
+    await vi.waitFor(async () => {
+      expect(await new Promise(resolve => {
+        front.getConnections((_error, count) => resolve(count))
+      })).toBe(0)
+    }, { timeout: 5000 })
+  })
 })

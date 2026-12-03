@@ -6,6 +6,7 @@ import os from 'node:os'
 import packet, { type Answer, type DecodedPacket, type Question } from 'dns-packet'
 import { logger, type DnsDefinition, type DnsServerAddress } from '@appsys-sas/devtool-shared'
 import { allows, matchesHost } from './access.js'
+import { closeAtOnce, trackConnections } from './utils.js'
 
 /** The DNS listens on every interface, who may query it being decided by its configuration. */
 const DNS_LISTEN_ADDRESS = '0.0.0.0'
@@ -174,7 +175,7 @@ export class DevtoolDns {
       void this.answer(message).then(answer => answer && udp.send(answer, client.port, client.address))
     })
 
-    const tcp = net.createServer(socket => this.serveTcp(socket))
+    const tcp = trackConnections(net.createServer(socket => this.serveTcp(socket)))
     try {
       await new Promise<void>((resolve, reject) => {
         udp.once('error', reject)
@@ -227,17 +228,13 @@ export class DevtoolDns {
   }
 
   /**
-   * Stops listening.
+   * Stops listening, ending the TCP connections still open.
    */
   private async stop (): Promise<void> {
     this._udp?.close()
-    await new Promise<void>(resolve => {
-      if (this._tcp) {
-        this._tcp.close(() => resolve())
-      } else {
-        resolve()
-      }
-    })
+    if (this._tcp) {
+      await closeAtOnce(this._tcp)
+    }
     this._udp = null
     this._tcp = null
     this._port = null

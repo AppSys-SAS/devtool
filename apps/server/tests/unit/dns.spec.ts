@@ -1,4 +1,5 @@
 import dgram from 'node:dgram'
+import net, { type AddressInfo } from 'node:net'
 import packet, { type DecodedPacket } from 'dns-packet'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DevtoolDns } from '../../src/dns.js'
@@ -50,5 +51,37 @@ describe('DevtoolDns', () => {
 
     expect(addressesOf(await dns.answer(query('app.example.dev')))).toEqual(['192.168.1.20'])
     expect(addressesOf(await dns.answer(query('other.example.dev')))).toEqual(['10.0.0.9'])
+  })
+
+  it('stops at once, ending the TCP connections its clients keep open', async () => {
+    await dns.apply({ port: 0, access: 'local', records: [{ names: ['app.example.dev'], address: '192.168.1.20' }], upstream: { host: '127.0.0.1', port: upstreamPort } })
+    const tcp = (dns as unknown as { _tcp: net.Server })._tcp
+    const client = net.connect({ host: '127.0.0.1', port: (tcp.address() as AddressInfo).port })
+    client.on('error', () => undefined)
+    const asked = query('app.example.dev')
+    const length = Buffer.alloc(2)
+    length.writeUInt16BE(asked.length)
+    client.write(Buffer.concat([length, asked]))
+    await new Promise<void>(resolve => {
+      client.once('data', () => resolve())
+    })
+
+    let timer: NodeJS.Timeout | undefined
+    const stopped = await Promise.race([
+      dns.apply(null).then(() => true),
+      new Promise<false>(resolve => {
+        timer = setTimeout(() => resolve(false), 2000)
+      })
+    ])
+    clearTimeout(timer)
+
+    expect(stopped).toBe(true)
+    await new Promise<void>(resolve => {
+      if (client.closed) {
+        resolve()
+      } else {
+        client.once('close', () => resolve())
+      }
+    })
   })
 })

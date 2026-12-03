@@ -96,6 +96,17 @@ function writeHead (socket: Socket, response: IncomingMessage): void {
 }
 
 /**
+ * Closes one side of a relayed connection whose other side closed, unless it was ended already: an ended side
+ * still sends what it holds, then closes on its own.
+ * @param socket The side to close.
+ */
+function closeUnlessEnded (socket: Socket): void {
+  if (!socket.writableEnded) {
+    socket.destroy()
+  }
+}
+
+/**
  * Merges cookies into the `Cookie` header of a request: each cookie of the request is kept, the value of
  * one named here being replaced, and the cookies it lacks are added after its own.
  * @param header The `Cookie` header of the request, absent when it sends none.
@@ -322,6 +333,9 @@ export class DevtoolProxy {
    * Proxies a WebSocket upgrade to the server matching its host and path once the headers and cookies the
    * server adds are read, unless the client ended or closed its connection meanwhile; closes the connection
    * when the client may not reach that server, or sends more than {@link MAX_EARLY_UPGRADE_BYTES} bytes meanwhile.
+   * The request to the server is dropped when the client ends or closes its connection before the server answers;
+   * a client sending more than that limit before the answer is read no further until then, its end or close being
+   * seen once the server answers. Once upgraded, a side closing without ending closes the other.
    * @param req Incoming upgrade request.
    * @param socket Connection of the client.
    * @param head First bytes of the upgraded stream.
@@ -343,48 +357,81 @@ export class DevtoolProxy {
     const early: Buffer[] = []
     let earlyBytes = head.length
     let ended = false
+    let outgoing: http.ClientRequest | null = null
+    /**
+     * Keeps what the client sends before the upgrade is accepted: past the limit, closes the connection while the
+     * values are read, else stops reading the client until the server answers, its end or close being seen then.
+     * @param chunk The bytes received.
+     */
     const keepEarly = (chunk: Buffer): void => {
       earlyBytes += chunk.length
-      if (earlyBytes > MAX_EARLY_UPGRADE_BYTES) {
+      if (earlyBytes > MAX_EARLY_UPGRADE_BYTES && !outgoing) {
         socket.destroy()
         return
       }
       early.push(chunk)
+      if (earlyBytes > MAX_EARLY_UPGRADE_BYTES) {
+        socket.pause()
+      }
     }
+    /**
+     * Records that the client ended its connection, dropping the request to the server.
+     */
     const markEnded = (): void => {
       ended = true
+      outgoing?.destroy()
+    }
+    /**
+     * Drops the request to the server once the client connection is closed.
+     */
+    const abandon = (): void => {
+      outgoing?.destroy()
     }
     socket.on('error', () => socket.destroy())
     socket.on('data', keepEarly)
     socket.once('end', markEnded)
+    socket.once('close', abandon)
     this.whenHeadersRead(
       server,
       added => {
-        socket.off('data', keepEarly)
-        socket.off('end', markEnded)
-        socket.pause()
         if (ended || socket.destroyed) {
           socket.destroy()
           return
         }
-        if (early.length) {
-          socket.unshift(Buffer.concat(early))
-        }
-        const outgoing = this.openRequest(req, server, this.nextTarget(server), client, true, added)
+        outgoing = this.openRequest(req, server, this.nextTarget(server), client, true, added)
         outgoing.on('upgrade', (response, upstream, upstreamHead) => {
+          socket.off('data', keepEarly)
+          socket.off('end', markEnded)
+          socket.off('close', abandon)
+          if (socket.destroyed) {
+            upstream.destroy()
+            socket.destroy()
+            return
+          }
+          socket.pause()
+          if (early.length) {
+            socket.unshift(Buffer.concat(early))
+          }
           writeHead(socket, response)
           socket.write(upstreamHead)
           upstream.write(head)
           upstream.on('error', () => socket.destroy())
           socket.on('error', () => upstream.destroy())
+          upstream.once('close', () => closeUnlessEnded(socket))
+          socket.once('close', () => closeUnlessEnded(upstream))
           upstream.pipe(socket).pipe(upstream)
         })
         outgoing.on('response', response => {
+          socket.off('data', keepEarly)
+          socket.off('end', markEnded)
+          socket.resume()
           writeHead(socket, response)
           response.pipe(socket)
         })
         outgoing.on('error', error => {
-          logger.warn('Proxy', server.slug, error.message)
+          if (!ended && !socket.destroyed) {
+            logger.warn('Proxy', server.slug, error.message)
+          }
           socket.destroy()
         })
         outgoing.end()

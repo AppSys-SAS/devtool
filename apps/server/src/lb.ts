@@ -13,6 +13,7 @@ import { DevtoolDns } from './dns.js'
 import { DevtoolProxy, type ProxyRequest, type ProxyResponse, requestHost } from './proxy.js'
 import { readServerName } from './sni.js'
 import type { LoadBalancerContext } from './types.js'
+import { closeAtOnce, trackConnections } from './utils.js'
 
 /** The load balancer listens on every interface, who reaches each host being decided per host. */
 const LB_LISTEN_ADDRESS = '0.0.0.0'
@@ -103,7 +104,8 @@ export class DevtoolLB {
   }
 
   /**
-   * Creates the servers again for a new port or security, listening again when they were.
+   * Creates the servers again for a new port or security, listening again when they were, the connections still
+   * open on the former servers ended.
    */
   async recreate (): Promise<void> {
     if (!this.server) {
@@ -112,9 +114,7 @@ export class DevtoolLB {
     const wasListening = this.server.listening
     const port = this.serverContext.config.adt.ports.loadBalancer
     if (wasListening) {
-      await new Promise<void>(resolve => {
-        this.server?.close(() => resolve())
-      })
+      await closeAtOnce(this.server)
     }
     this.secureServer?.close()
     this.secureServer = null
@@ -165,7 +165,7 @@ export class DevtoolLB {
       if (this.serverContext.config.passthrough.length) {
         logger.warn('LoadBalancer', 'Passthrough', 'Ignored without certificates: it needs TLS')
       }
-      const server = http.createServer((req, res) => this.onRequest(req, res))
+      const server = trackConnections(http.createServer((req, res) => this.onRequest(req, res)))
       server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => this.onUpgrade(req, socket, head))
       this.server = server
       return
@@ -177,7 +177,7 @@ export class DevtoolLB {
       secureServer.listen(0, LOOPBACK_ADDRESS, resolve)
     })
     this.secureServer = secureServer
-    this.server = net.createServer(this.onConnection.bind(this))
+    this.server = trackConnections(net.createServer(this.onConnection.bind(this)))
   }
 
   /**
