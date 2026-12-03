@@ -4,6 +4,10 @@
   "description": "A local development environment: one server running your projects, their terminals and their shared environment, with a web interface.",
   "license": "Apache-2.0",
   "homepage": "https://appsys-sas.github.io/devtool/",
+  "author": {
+    "name": "AppSys",
+    "url": "https://appsys.digital"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/AppSys-SAS/devtool.git",
