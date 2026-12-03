@@ -142,11 +142,101 @@ describe('the states read', () => {
     expect(await statesRead({ type: 'issues', filters: [...DEFAULT_FORGE_FILTERS.issues], agentActions: [...DEFAULT_AGENT_ACTIONS.issues] })).toEqual([['open']])
   })
 
-  it('reads once each state the filters and the actions of agents name, open first', async () => {
+  it('reads the open items apart from once each other state the filters and the actions of agents name', async () => {
     const merged = { slug: 'merged', name: 'Merged', badge: false, criteria: { ...OPEN_ITEMS, states: ['merged' as const] } }
     const explain = { ...DEFAULT_AGENT_ACTIONS.pullRequests[0], criteria: { ...OPEN_ITEMS, states: ['closed' as const, 'merged' as const] } }
-    expect(await statesRead({ filters: [merged, ...DEFAULT_FORGE_FILTERS.pullRequests], agentActions: [explain] })).toEqual([['open', 'merged', 'closed']])
+    expect(await statesRead({ filters: [merged, ...DEFAULT_FORGE_FILTERS.pullRequests], agentActions: [explain] })).toEqual([['open'], ['merged', 'closed']])
     const closed = { slug: 'closed', name: 'Closed', badge: false, criteria: { ...OPEN_ITEMS, states: ['closed' as const] } }
-    expect(await statesRead({ type: 'issues', filters: [closed] })).toEqual([['open', 'closed']])
+    expect(await statesRead({ type: 'issues', filters: [closed] })).toEqual([['open'], ['closed']])
+  })
+})
+
+describe('a read of the items in other states than open', () => {
+  /**
+   * Builds a pull request read in a state.
+   * @param number Its number.
+   * @param state Its state.
+   * @param updatedAt Its last change.
+   * @returns The pull request.
+   */
+  function pullRequest (number: number, state: 'open' | 'merged', updatedAt: string): Record<string, unknown> {
+    return { number, state, updatedAt, title: `#${number}`, labels: [], mine: false, assigned: false, assignees: [] }
+  }
+
+  /**
+   * Reads the pull requests of an integration with a merged filter from a forge answering each read.
+   * @param answer Answers a read of some states.
+   * @returns The state published.
+   */
+  async function readWith (answer: (states: string[]) => Promise<unknown>): Promise<{ state: ForgeItemsPayload | undefined, tokenKept: boolean }> {
+    const merged = { slug: 'merged', name: 'Merged', badge: false, criteria: { ...OPEN_ITEMS, states: ['merged' as const] } }
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [merged], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    const config = { projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
+    let published: ForgeItemsPayload[] = []
+    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '' })
+    items.configure(config, {}, {})
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: { pullRequests: async (_repository: unknown, _token: unknown, states: string[]) => answer(states) }
+    })
+
+    await items.refresh('main/pulls')
+
+    return { state: published.find(state => state.key === 'main/pulls'), tokenKept: (items as unknown as { _tokens: Map<string, unknown> })._tokens.has('main/pulls') }
+  }
+
+  it('joins the open items and the others, the last changed first', async () => {
+    const { state } = await readWith(async states => ({
+      viewer: 'ada',
+      items: states.includes('open') ? [pullRequest(1, 'open', '2026-12-01T09:00:00Z')] : [pullRequest(2, 'merged', '2026-12-01T10:00:00Z')]
+    }))
+
+    expect(state).toMatchObject({ viewer: 'ada', error: null, loading: false })
+    expect(state?.items.map(item => [item.number, item.state])).toEqual([[2, 'merged'], [1, 'open']])
+  })
+
+  it('publishes the open items with why the other states cannot be read when only they fail', async () => {
+    const { state, tokenKept } = await readWith(async states => {
+      if (!states.includes('open')) {
+        throw new ForgeError(502, 'GitHub 502: Bad Gateway')
+      }
+      return { viewer: 'ada', items: [pullRequest(1, 'open', '2026-12-01T09:00:00Z')] }
+    })
+
+    expect(state).toMatchObject({ viewer: 'ada', loading: false, error: 'the merged items cannot be read: GitHub 502: Bad Gateway' })
+    expect(state?.updatedAt).not.toBeNull()
+    expect(state?.items.map(item => item.number)).toEqual([1])
+    expect(tokenKept).toBe(true)
+  })
+
+  it('reads the token again after the forge refuses it for the other states only', async () => {
+    const { state, tokenKept } = await readWith(async states => {
+      if (!states.includes('open')) {
+        throw new ForgeError(401, 'GitHub 401: Bad credentials')
+      }
+      return { viewer: 'ada', items: [pullRequest(1, 'open', '2026-12-01T09:00:00Z')] }
+    })
+
+    expect(state).toMatchObject({ error: 'the merged items cannot be read: GitHub 401: Bad credentials' })
+    expect(tokenKept).toBe(false)
+  })
+
+  it('publishes nothing new when the open items cannot be read, whatever the other states give', async () => {
+    const { state: other } = await readWith(async states => {
+      if (states.includes('open')) {
+        throw new ForgeError(502, 'GitHub 502: Bad Gateway')
+      }
+      throw new ForgeError(503, 'GitHub 503: Unavailable')
+    })
+    expect(other).toMatchObject({ updatedAt: null, loading: false, error: 'GitHub 502: Bad Gateway', items: [] })
+
+    const { state } = await readWith(async states => {
+      if (states.includes('open')) {
+        throw new ForgeError(502, 'GitHub 502: Bad Gateway')
+      }
+      return { viewer: 'ada', items: [pullRequest(2, 'merged', '2026-12-01T10:00:00Z')] }
+    })
+
+    expect(state).toMatchObject({ updatedAt: null, loading: false, error: 'GitHub 502: Bad Gateway', items: [] })
   })
 })
