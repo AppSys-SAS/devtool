@@ -22,7 +22,8 @@ const MAX_CLIENT_HELLO_BYTES = 64 * 1024
 const CLIENT_HELLO_TIMEOUT_MS = 10_000
 
 export class DevtoolLB {
-  private readonly serverContext: LoadBalancerContext
+  /** The configuration applied last, whose routes, certificates, ports and DNS the load balancer serves. */
+  private _config: RuntimeConfig
 
   private readonly proxy: DevtoolProxy
 
@@ -49,10 +50,10 @@ export class DevtoolLB {
   private _listens = false
 
   /**
-   * @param serverContext Holds the current configuration.
+   * @param config The configuration first applied.
    */
-  private constructor (serverContext: LoadBalancerContext) {
-    this.serverContext = serverContext
+  private constructor (config: RuntimeConfig) {
+    this._config = config
     this.proxy = new DevtoolProxy()
     this.certificates = {}
     this.defaultCertificate = null
@@ -67,16 +68,16 @@ export class DevtoolLB {
    * @returns The load balancer.
    */
   static async create (serverContext: LoadBalancerContext): Promise<DevtoolLB> {
-    const instance = new DevtoolLB(serverContext)
+    const instance = new DevtoolLB(serverContext.config)
     await instance.reload(serverContext.config, serverContext.serviceHeaders)
     await instance.createServer()
     return instance
   }
 
   /**
-   * Takes a new configuration: routes and certificates at once, in the order the reloads are called, then, once
-   * listening, the local DNS. Every certificate is read before anything changes, so that a certificate that cannot
-   * be read leaves the routes and certificates served as they were.
+   * Takes a new configuration: routes, certificates and the configuration the next changes of the listening servers
+   * use, at once, in the order the reloads are called, then, once listening, the local DNS. Every certificate is read
+   * before anything changes, so that a certificate that cannot be read leaves all of them as they were.
    * @param config The configuration.
    * @param serviceHeaders Reads the headers and cookies the services add to the requests they forward, by service key.
    * @returns True when the listening server must be recreated, its port or its security having changed.
@@ -97,6 +98,7 @@ export class DevtoolLB {
     }
 
     this.proxy.reload(config, serviceHeaders)
+    this._config = config
     this.certificates = certificates
     this.defaultCertificate = defaultCertificate
     if (defaultCertificate) {
@@ -110,7 +112,7 @@ export class DevtoolLB {
   }
 
   /**
-   * Creates the servers again for the port and security of the current configuration, once the changes asked
+   * Creates the servers again for the port and security of the configuration applied last, once the changes asked
    * before are done, the connections still open on the former servers ended, and listens again when it was asked
    * to listen, even when an earlier attempt failed. Servers already listening on that port with that security are
    * left as they are.
@@ -121,7 +123,7 @@ export class DevtoolLB {
       if (!this.server) {
         return
       }
-      const port = this.serverContext.config.adt.ports.loadBalancer
+      const port = this._config.adt.ports.loadBalancer
       if (this.server.listening && this.isSecure === (this.defaultCertificate !== null) && this.getListeningPort() === port) {
         return
       }
@@ -138,13 +140,13 @@ export class DevtoolLB {
   }
 
   /**
-   * Starts listening on every interface, on the port of the configuration current once the changes asked before are
-   * done, then starts the local DNS.
+   * Starts listening on every interface, on the port of the configuration applied last once the changes asked before
+   * are done, then starts the local DNS.
    * @returns Resolves once listening, rejects when the port cannot be used.
    */
   async listen (): Promise<void> {
     this._listens = true
-    await this.inTurn(async () => this.listenNow(this.serverContext.config.adt.ports.loadBalancer))
+    await this.inTurn(async () => this.listenNow(this._config.adt.ports.loadBalancer))
   }
 
   /**
@@ -170,7 +172,7 @@ export class DevtoolLB {
     await startListening(this.server, port, LB_LISTEN_ADDRESS)
 
     logger.info('LoadBalancer', this.isSecure ? 'HTTPS' : 'HTTP', `Started on port ${port}`)
-    await this.dns.apply(this.serverContext.config.dns)
+    await this.dns.apply(this._config.dns)
   }
 
   private getListeningPort (): number | null {
@@ -194,7 +196,7 @@ export class DevtoolLB {
   private async createServer (): Promise<void> {
     this.isSecure = this.defaultCertificate !== null
     if (!this.defaultCertificate) {
-      if (this.serverContext.config.passthrough.length) {
+      if (this._config.passthrough.length) {
         logger.warn('LoadBalancer', 'Passthrough', 'Ignored without certificates: it needs TLS')
       }
       const server = trackConnections(http.createServer((req, res) => this.onRequest(req, res)))
@@ -242,7 +244,7 @@ export class DevtoolLB {
    * @param serverName The server name of its ClientHello, null when it named none.
    */
   private dispatch (socket: Socket, received: Buffer, serverName: string | null): void {
-    const passthrough = serverName ? this.serverContext.config.passthrough.find(rule => rule.hosts.some(pattern => matchesHost(pattern, serverName))) : undefined
+    const passthrough = serverName ? this._config.passthrough.find(rule => rule.hosts.some(pattern => matchesHost(pattern, serverName))) : undefined
     if (passthrough) {
       if (!allows(passthrough.access, socket.remoteAddress)) {
         logger.warn('LoadBalancer', serverName ?? '-', `Passthrough refused for ${socket.remoteAddress}`)

@@ -98,12 +98,13 @@ async function startLoadBalancer (targetPort: number, secure: boolean): Promise<
 }
 
 /**
- * Sets the port of the load balancer in its current configuration.
+ * Sets the port of the load balancer in its current configuration and applies that configuration to it, once it runs.
  * @param port The port.
  */
 function setLoadBalancerPort (port: number): void {
   const config = context.config
   context.config = { ...config, adt: { ...config.adt, ports: { ...config.adt.ports, loadBalancer: port } } }
+  void lb?.reload(context.config, {})
 }
 
 /**
@@ -256,6 +257,22 @@ describe('DevtoolLB', () => {
     expect(listeningPort()).toBe(second)
     expect(await connects(second)).toBe(true)
     expect(await connects(first)).toBe(false)
+  })
+
+  it('listens again on the port of the configuration it applied, not on that of a later one it refused', async () => {
+    const target = await startWebSocketTarget(true)
+    await startLoadBalancer(target.port, false)
+    const [applied, refused] = await freePorts(2)
+
+    setLoadBalancerPort(applied)
+    const recreation = lb!.recreate()
+    const config = context.config
+    context.config = { ...config, adt: { ...config.adt, ports: { ...config.adt.ports, loadBalancer: refused } }, loadBalancers: { '.example.dev': { crt: 'not a certificate', key: 'not a key' } } } as unknown as RuntimeConfig
+    await expect(lb!.reload(context.config, {})).rejects.toThrow()
+    await recreation
+
+    expect(listeningPort()).toBe(applied)
+    expect(await connects(refused)).toBe(false)
   })
 
   it('fails to listen again on a port in use, then listens on the port of a later configuration', async () => {
