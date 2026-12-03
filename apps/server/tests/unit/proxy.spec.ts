@@ -455,4 +455,30 @@ describe('interface of the devtool', () => {
     expect(await read('/devtool.json')).toBe('identity')
     expect(await read('/')).toBe('interface')
   })
+
+  it('has the devtool answer its identity at the address of its interface even when a service claims that path', async () => {
+    const answering = (body: string): http.Server => http.createServer((_request, response) => {
+      response.end(body)
+    })
+    const devtoolPort = await listen(answering('identity'))
+    const servicePort = await listen(answering('service'))
+    const configure = new DevtoolConfigure({ projects: { main: { name: 'Main', path: folder, directories: { app: { name: 'App', path: '.', loadBalancer: { api: { host: 'devtool.example.test', path: '/devtool.json', target: servicePort } } } } } } })
+    await configure.reconfigure()
+    const served = configure.runtimeConfig
+    const proxy = new DevtoolProxy()
+    proxy.reload({ ...served, adt: { ...served.adt, host: 'devtool.example.test', ports: { ...served.adt.ports, server: devtoolPort } } })
+    const port = await listen(http.createServer((request, response) => {
+      proxy.proxyRequest(request, response)
+    }))
+
+    const body = await new Promise<string>((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port, path: '/devtool.json', headers: { host: 'devtool.example.test' } }, response => {
+        let text = ''
+        response.on('data', (chunk: Buffer) => (text += chunk.toString()))
+        response.on('end', () => resolve(text))
+      }).on('error', reject)
+    })
+
+    expect(body).toBe('identity')
+  })
 })

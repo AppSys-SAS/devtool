@@ -181,9 +181,10 @@ export class DevtoolProxy {
   }
 
   /**
-   * Builds the routes of the configuration: the services of the directories and the interface of the
-   * devtool, its identity always answered by the devtool itself wherever the interface is served, each with
-   * who may reach it and what reads the headers and cookies it adds, and the hosts the devtool frames.
+   * Builds the routes of the configuration: the services of the directories and the interface of the devtool,
+   * each with who may reach it and what reads the headers and cookies it adds, and the hosts the devtool frames.
+   * The identity of the devtool is always answered by the devtool itself, wherever the interface is served and
+   * whatever service is declared on its host.
    * @param config The configuration.
    * @param serviceHeaders Reads the headers and cookies the services add to the requests they forward, by service key.
    */
@@ -233,7 +234,8 @@ export class DevtoolProxy {
         access: config.adt.access,
         roundRobinTargetIndex: targets.length - 1,
         headersSource: null
-      }, {
+      })
+      nextServers.unshift({
         slug: 'DEVTOOL:IDENTITY',
         hosts: [config.adt.host.toLowerCase()],
         targets: [devtoolServer],

@@ -128,8 +128,8 @@ and `startedAt` being the same, and takes the `uiUrl` and `localUrl` it answers,
 configuration even when the file could not be written again. Before opening the `uiUrl`, an application checks
 it the same way at `/devtool.json` of its origin, which the load balancer always sends to the devtool itself,
 and falls back to the `localUrl`, checked likewise, when it answers another `pid` or `startedAt`, or nothing:
-the address it opens then serves this devtool, whatever happened to the load balancer, its port or the host
-since. An interface served by another server (`uiPath`) forwards `/devtool.json` to the devtool for its
+an address that no longer serves this devtool, whatever happened to the load balancer, its port or the host, is
+then never opened. The check tells what the address serves when it is made, not what a later request reaches. An interface served by another server (`uiPath`) forwards `/devtool.json` to the devtool for its
 `localUrl` to pass, as the development server of the interface does. A new `format` means the file changed in a
 way older applications cannot read.
 
