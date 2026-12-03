@@ -331,38 +331,79 @@ describe('InstanceRegistry', () => {
 })
 
 describe('listing of a running server', () => {
-  it('keeps the addresses of the latest configuration applied when an older application ends last', async () => {
-    const adt = { name: 'acme-devtool', displayName: 'Acme Devtool', exposeToDesktop: true, uiPath: undefined, host: 'first.example.dev', ports: { server: 6730, loadBalancer: 6731, public: null } }
-    const first = { adt, loadBalancers: {} }
+  /** A server applying configurations to a load balancer, as a test drives it. */
+  interface OverlappingServer {
+    /** The second configuration the server takes. */
+    second: object
+    /** The server. */
+    server: DevtoolServer
+    /** Applies the configuration the server holds. */
+    apply: () => Promise<void>
+    /** Reads the identity of the server. */
+    identity: () => DevtoolIdentity | null
+    /** Lets the recreation of the load balancer for the first configuration end. */
+    releaseFirst: () => void
+    /** The registry listing the server. */
+    registry: InstanceRegistry
+  }
+
+  /**
+   * Builds a server applying configurations to a load balancer that recreates its server slowly for the first one
+   * and fails to reload the second one when asked.
+   * @param failSecond Whether the load balancer fails to take the second configuration.
+   * @returns The server and what drives it.
+   */
+  function overlappingServer (failSecond: boolean): OverlappingServer {
+    const adt = { name: 'acme-devtool', displayName: 'Acme Devtool', exposeToDesktop: true, uiPath: undefined, host: 'initial.example.dev', ports: { server: 6730, loadBalancer: 6731, public: null } }
+    const initial = { adt, loadBalancers: {} }
+    const first = { adt: { ...adt, host: 'first.example.dev' }, loadBalancers: {} }
     const second = { adt: { ...adt, host: 'second.example.dev' }, loadBalancers: {} }
     let releaseFirst = (): void => undefined
+    const firstRecreated = new Promise<void>(resolve => {
+      releaseFirst = resolve
+    })
+    let firstToRecreate = false
     const registry = new InstanceRegistry(folder, 4242)
     const server = Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, {
       config: first,
       version: '1.2.0',
       http: { port: () => 6730, sendToWsConnections: async () => undefined },
       lb: {
-        reload: async (config: typeof first) => {
-          if (config === first) {
-            await new Promise<void>(resolve => {
-              releaseFirst = resolve
-            })
+        reload: async (config: object) => {
+          if (config === second && failSecond) {
+            throw new Error('certificate not readable')
           }
-          return false
+          firstToRecreate ||= config === first
+          return config === first
         },
-        recreate: async () => undefined
+        recreate: async () => {
+          if (firstToRecreate) {
+            firstToRecreate = false
+            await firstRecreated
+          }
+        }
       },
       serviceHeaders: {},
       configWrapper: { getForClient: () => ({}) },
       authSession: { publish: async () => undefined },
       _instances: registry,
       _startedAt: '2026-12-03T09:12:44.031Z',
-      _servedConfig: first,
-      _applies: 0
+      _servedConfig: initial,
+      _applies: 0,
+      _servedApply: 0
     })
-    const apply = (server as unknown as { applyConfig: () => Promise<void> }).applyConfig.bind(server)
-    const identity = (): DevtoolIdentity | null => (server as unknown as { identity: () => DevtoolIdentity | null }).identity()
+    return {
+      second,
+      server,
+      apply: (server as unknown as { applyConfig: () => Promise<void> }).applyConfig.bind(server),
+      identity: () => (server as unknown as { identity: () => DevtoolIdentity | null }).identity(),
+      releaseFirst,
+      registry
+    }
+  }
 
+  it('keeps the addresses of the latest configuration applied when an older application ends last', async () => {
+    const { second, server, apply, identity, releaseFirst, registry } = overlappingServer(false)
     const older = apply()
     Object.assign(server, { config: second })
     await apply()
@@ -370,6 +411,18 @@ describe('listing of a running server', () => {
     releaseFirst()
     await older
     expect(identity()).toMatchObject({ uiUrl: 'http://second.example.dev:6731' })
+    await registry.publish(null)
+  })
+
+  it('lists an older configuration applied after a newer one failed', async () => {
+    const { second, server, apply, identity, releaseFirst, registry } = overlappingServer(true)
+    const older = apply()
+    Object.assign(server, { config: second })
+    await expect(apply()).rejects.toThrow('certificate not readable')
+    expect(identity()).toMatchObject({ uiUrl: 'http://initial.example.dev:6731' })
+    releaseFirst()
+    await older
+    expect(identity()).toMatchObject({ uiUrl: 'http://first.example.dev:6731' })
     await registry.publish(null)
   })
 
@@ -396,7 +449,8 @@ describe('listing of a running server', () => {
       _instances: new InstanceRegistry(folder, 4242),
       _startedAt: '2026-12-03T09:12:44.031Z',
       _servedConfig: served,
-      _applies: 0
+      _applies: 0,
+      _servedApply: 0
     })
     const apply = (server as unknown as { applyConfig: () => Promise<void> }).applyConfig.bind(server)
     const identity = (): DevtoolIdentity | null => (server as unknown as { identity: () => DevtoolIdentity | null }).identity()

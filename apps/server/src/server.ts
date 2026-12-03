@@ -89,8 +89,11 @@ export class DevtoolServer implements McpServerHost {
   /** The configuration the load balancer serves, which gives the interface addresses listed; null before it starts. */
   private _servedConfig: RuntimeConfig | null = null
 
-  /** Counts the applications of a configuration, so that only the latest one changes the configuration served. */
+  /** Counts the applications of a configuration, numbering each one. */
   private _applies = 0
+
+  /** The number of the application whose configuration is served, an older one never replacing it. */
+  private _servedApply = 0
 
   /** The last change of files of a person or an agent, or read of the configuration, the next one waiting for it. */
   private _fileChanges: Promise<void> = Promise.resolve()
@@ -739,7 +742,7 @@ export class DevtoolServer implements McpServerHost {
   /**
    * Lists the devtool as the configuration read last says, without waiting for the file to be written, applies
    * it to the load balancer when it runs in this process, lists the interface addresses it serves once applied,
-   * unless a later application started meanwhile, and sends the configuration to the interfaces, outside of the
+   * unless a later application was applied already, and sends the configuration to the interfaces, outside of the
    * turn of the changes of files as the load balancer may wait for its connections to end.
    */
   private async applyConfig (): Promise<void> {
@@ -749,7 +752,8 @@ export class DevtoolServer implements McpServerHost {
     if (this.lb && (await this.lb.reload(config, this.serviceHeaders))) {
       await this.lb.recreate()
     }
-    if (apply === this._applies) {
+    if (apply > this._servedApply) {
+      this._servedApply = apply
       this._servedConfig = config
       void this.publishInstance()
     }

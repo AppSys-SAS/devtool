@@ -141,6 +141,8 @@ describe('the files the configuration of the devtool includes', () => {
       lb: null,
       authSession: { publish: vi.fn(async () => undefined) },
       _instances: { publish: vi.fn(async () => undefined) },
+      _applies: 0,
+      _servedApply: 0,
       _fileChanges: Promise.resolve(),
       _readConfigFiles: await fileSpaces.configSnapshot()
     })

@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises'
+import { readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
 import http2 from 'node:http2'
 import net from 'node:net'
@@ -67,7 +67,9 @@ export class DevtoolLB {
   }
 
   /**
-   * Takes a new configuration: routes, certificates and, once listening, the local DNS.
+   * Takes a new configuration: routes and certificates at once, in the order the reloads are called, then, once
+   * listening, the local DNS. Every certificate is read before anything changes, so that a certificate that cannot
+   * be read leaves the routes and certificates served as they were.
    * @param config The configuration.
    * @param serviceHeaders Reads the headers and cookies the services add to the requests they forward, by service key.
    * @returns True when the listening server must be recreated, its port or its security having changed.
@@ -77,22 +79,24 @@ export class DevtoolLB {
     const currentPort = this.getListeningPort()
     const shouldRecreate = this.server !== null && (this.isSecure !== nextSecure || currentPort !== config.adt.ports.loadBalancer)
 
+    const certificates: Record<string, tls.SecureContext> = {}
+    let defaultCertificate: { cert: string, key: string } | null = null
+    for (const [serverName, options] of Object.entries(config.loadBalancers)) {
+      const cert = this.resolveCertificateInput(options.crt)
+      const key = this.resolveCertificateInput(options.key)
+
+      certificates[serverName] = tls.createSecureContext({ cert, key })
+      defaultCertificate ??= { cert, key }
+    }
+
     this.proxy.reload(config, serviceHeaders)
+    this.certificates = certificates
+    this.defaultCertificate = defaultCertificate
+    if (defaultCertificate) {
+      this.secureServer?.setSecureContext(defaultCertificate)
+    }
     if (this.server?.listening) {
       await this.dns.apply(config.dns)
-    }
-    this.certificates = {}
-    this.defaultCertificate = null
-
-    for (const [serverName, options] of Object.entries(config.loadBalancers)) {
-      const cert = await this.resolveCertificateInput(options.crt)
-      const key = await this.resolveCertificateInput(options.key)
-
-      this.certificates[serverName] = tls.createSecureContext({ cert, key })
-      this.defaultCertificate ??= { cert, key }
-    }
-    if (this.defaultCertificate) {
-      this.secureServer?.setSecureContext(this.defaultCertificate)
     }
 
     return shouldRecreate
@@ -259,13 +263,15 @@ export class DevtoolLB {
     socket.on('close', () => upstream.destroy())
   }
 
-  private async resolveCertificateInput (input: string): Promise<string> {
+  /**
+   * Reads a certificate or a key given as a file, at once, so that a reload takes its configuration without
+   * another reload interleaving.
+   * @param input The path of the file, or the content itself.
+   * @returns The content of the file, else the input as given.
+   */
+  private resolveCertificateInput (input: string): string {
     try {
-      const stat = await fs.stat(input)
-      if (stat.isFile()) {
-        return await fs.readFile(input, 'utf-8')
-      }
-      return input
+      return statSync(input).isFile() ? readFileSync(input, 'utf-8') : input
     } catch {
       return input
     }
