@@ -15,6 +15,36 @@ interface WsConnection extends WebSocket {
   isAlive?: boolean
 }
 
+/**
+ * Finds the file of the interface a request path names, or the index page of the folder it names.
+ * @param uiPath The folder of the interface.
+ * @param urlPath The path of the request, without its query.
+ * @returns The path of the file, null when the path names no file inside the folder.
+ */
+async function findUiFile (uiPath: string, urlPath: string): Promise<string | null> {
+  const root = path.resolve(uiPath)
+  const resolved = path.resolve(root, `.${path.normalize(urlPath)}`)
+  if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
+    return null
+  }
+  for (const candidate of [resolved, path.join(resolved, 'index.html')]) {
+    const stat = await fs.stat(candidate).catch(() => null)
+    if (stat?.isFile()) {
+      return candidate
+    }
+  }
+  return null
+}
+
+/**
+ * Tells whether a request is a browser loading a page, as opposed to a script, style or data request.
+ * @param req The request.
+ * @returns True when the request accepts an HTML document.
+ */
+function isPageNavigation (req: http.IncomingMessage): boolean {
+  return req.headers.accept?.includes('text/html') ?? false
+}
+
 export class DevtoolHttp {
   private readonly context: ServerContextLike
 
@@ -135,7 +165,8 @@ export class DevtoolHttp {
 
   /**
    * Answers an HTTP request: the MCP server, icons from the installed icon sets, the icon of the devtool,
-   * else the files of the interface, falling back to its index page.
+   * else the files of the interface. A page navigation to a path that is not a file gets the index page,
+   * any other request for a missing file a 404, both answers varying with the accepted types.
    * @param req The request.
    * @param res Its response.
    */
@@ -157,29 +188,19 @@ export class DevtoolHttp {
         return
       }
 
-      const requestUrl = req.url ?? '/'
-      const parsedPath = requestUrl.split('?')[0] ?? '/'
-      const normalized = path.normalize(parsedPath)
-      const resolved = path.resolve(uiPath, `.${normalized}`)
-
-      let filePath = resolved
-      if (!filePath.startsWith(path.resolve(uiPath))) {
-        filePath = path.resolve(uiPath, 'index.html')
-      } else {
-        try {
-          const stat = await fs.stat(filePath)
-          if (stat.isDirectory()) {
-            filePath = path.join(filePath, 'index.html')
-          }
-        } catch {
-          filePath = path.resolve(uiPath, 'index.html')
-        }
+      const requested = await findUiFile(uiPath, (req.url ?? '/').split('?')[0] ?? '/')
+      const vary = requested === null ? { vary: 'Accept' } : {}
+      const filePath = requested ?? (isPageNavigation(req) ? path.resolve(uiPath, 'index.html') : null)
+      if (!filePath) {
+        res.writeHead(404, { 'content-type': 'text/plain', ...vary })
+        res.end('Not found')
+        return
       }
 
       const content = await fs.readFile(filePath)
       const contentType = mime.lookup(path.extname(filePath)) || 'text/plain'
 
-      res.writeHead(200, { 'content-type': contentType })
+      res.writeHead(200, { 'content-type': contentType, ...vary })
       res.end(content)
     } catch (error) {
       logger.error('HTTP', 'Request', error instanceof Error ? error.message : 'Unknown HTTP error')
