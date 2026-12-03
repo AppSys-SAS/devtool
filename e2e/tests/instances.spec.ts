@@ -29,11 +29,11 @@ test.describe('listing for desktop applications', () => {
     await expect.poll(async () => (await listed()).length).toBe(1)
   })
 
-  test('lists the running devtool, answers its identity and stops listing it when exposeToDesktop turns off', async ({ page, request }) => {
+  test('lists the running devtool, answers its identity and stops listing and answering when exposeToDesktop turns off', async ({ page, request }) => {
     await expect.poll(async () => (await listed()).length).toBe(1)
     const [instance] = await listed()
     const identity = await (await request.get('/devtool.json')).json() as Record<string, unknown>
-    expect(identity).toEqual({ format: 1, pid: instance.pid, name: instance.name, displayName: instance.displayName, version: instance.version })
+    expect(identity).toEqual({ format: 1, pid: instance.pid, name: instance.name, displayName: instance.displayName, version: instance.version, startedAt: instance.startedAt })
     expect(instance).toMatchObject({ serverPort: 16730, uiUrl: 'http://127.0.0.1:16730' })
 
     await writeFile(configPath, original.replace(/^adt:\n/m, 'adt:\n  exposeToDesktop: false\n'))
@@ -41,5 +41,6 @@ test.describe('listing for desktop applications', () => {
     await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
 
     await expect.poll(listed).toEqual([])
+    expect((await request.get('/devtool.json')).status()).toBe(404)
   })
 })

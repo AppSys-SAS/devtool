@@ -106,19 +106,21 @@ Several devtools can run on one machine, each with its own configuration and por
 application can find them, a running devtool lists itself in a file of
 `$XDG_STATE_HOME/appsys/devtool/instances` (`~/.local/state/appsys/devtool/instances` by default), named
 after its process: `<pid>.json`, one line of JSON. It writes the file once it listens, again when its
-configuration changes, and removes it when it exits. A devtool killed before it could remove its file leaves
-it behind: the next devtool started removes the files of the processes that no longer run.
+configuration changes, and removes it when it exits or is stopped by `SIGINT`, `SIGTERM` or `SIGHUP` (it then
+exits with code 130, 143 or 129). A
+devtool killed before it could remove its file (`SIGKILL`, a crash) leaves it behind: the next devtool started
+removes the files of the processes that no longer run.
 
 ```json [~/.local/state/appsys/devtool/instances/48213.json]
-{"format":1,"pid":48213,"name":"acme-devtool","displayName":"Acme Devtool","version":"1.2.0","serverPort":6730,"uiUrl":"http://127.0.0.1:6730","startedAt":"2026-12-03T09:12:44.031Z"}
+{"format":1,"pid":48213,"name":"acme-devtool","displayName":"Acme Devtool","version":"1.2.0","startedAt":"2026-12-03T09:12:44.031Z","serverPort":6730,"uiUrl":"http://127.0.0.1:6730"}
 ```
 
-`uiUrl` opens the interface. `http://127.0.0.1:<serverPort>/devtool.json` answers the first five keys:
-an application checks there that the devtool still runs and is the one of the file, its `pid` being the
-same. A new `format` means the file changed in a way older applications cannot read.
+`uiUrl` opens the interface. `http://127.0.0.1:<serverPort>/devtool.json` answers the first six keys:
+an application checks there that the devtool still runs and is the one of the file, its `pid` and
+`startedAt` being the same. A new `format` means the file changed in a way older applications cannot read.
 
-`exposeToDesktop: false` keeps a devtool out of the list, and removes its file when the configuration is
-changed while it runs.
+`exposeToDesktop: false` keeps a devtool out of the list: it removes its file when the configuration is
+changed while it runs, and `/devtool.json` answers 404.
 
 ```yaml [config.yml]
 adt:

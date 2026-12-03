@@ -258,7 +258,7 @@ export type ConnectionMessage
 
 export interface ServerContextLike {
   config: RuntimeConfig
-  identity(): DevtoolIdentity
+  identity(): DevtoolIdentity | null
   onNewConnection(ws: WebSocket): Promise<void>
   onConnectionMessage(type: string, data: unknown, ws: WebSocket): Promise<void>
   onConnectionClose(ws: WebSocket): void

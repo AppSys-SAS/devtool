@@ -2,11 +2,14 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DevtoolHttp } from '../../src/http.js'
-import { type DevtoolInstance, InstanceRegistry, instancesFolder, uiUrlOf } from '../../src/instance-registry.js'
+import { type DevtoolIdentity, type DevtoolInstance, InstanceRegistry, instancesFolder, uiUrlOf } from '../../src/instance-registry.js'
 import { DevtoolServer } from '../../src/server.js'
 import type { ServerContextLike } from '../../src/types.js'
+
+const SERVER_ROOT = fileURLToPath(new URL('../..', import.meta.url))
 
 let folder: string
 let running: ChildProcess | null = null
@@ -49,6 +52,64 @@ async function endedPid (): Promise<number> {
     child.once('exit', resolve)
   })
   return child.pid ?? 0
+}
+
+/** How a process listing itself behaves once listed. */
+type ListedMode = 'wait' | 'exit' | 'handled' | 'scripts'
+
+/**
+ * Runs a process listing itself and closing its listing as it exits. Once listed, it exits with code 3 in mode
+ * `exit`, else waits: in mode `handled` with a SIGTERM listener of its own printing `handled` then exiting with
+ * code 7, in mode `scripts` with a command of a scripts backend ignoring stop signals whose child pid is written
+ * to `<folder>/../sleeper`.
+ * @param mode How the process behaves.
+ * @returns The process, once waiting, how it ends and what it printed.
+ */
+async function runListed (mode: ListedMode): Promise<{ child: ChildProcess, ended: Promise<{ code: number | null, signal: NodeJS.Signals | null }>, output: () => string }> {
+  const script = path.join(path.dirname(folder), 'listed.mts')
+  const ignoring = ['bash', '-c', 'trap "" TERM INT HUP; sleep 30 & echo $! > "$0.tmp"; mv "$0.tmp" "$0"; wait', path.join(path.dirname(folder), 'sleeper')]
+  await fs.writeFile(script, [
+    `import { existsSync } from 'node:fs'`,
+    `import { InstanceRegistry } from ${JSON.stringify(pathToFileURL(path.join(SERVER_ROOT, 'src', 'instance-registry.ts')).href)}`,
+    `import { scripts } from ${JSON.stringify(pathToFileURL(path.join(SERVER_ROOT, '..', '..', 'packages', 'environment', 'src', 'backends', 'scripts.ts')).href)}`,
+    'const [folder, mode] = process.argv.slice(2)',
+    `if (mode === 'handled') process.once('SIGTERM', () => { process.stdout.write('handled\\n'); setTimeout(() => process.exit(7), 200) })`,
+    'const registry = new InstanceRegistry(folder)',
+    'registry.closeOnExit()',
+    `await registry.publish(${JSON.stringify(instanceOf(0))})`,
+    `if (mode === 'exit') process.exit(3)`,
+    `if (mode === 'scripts') {`,
+    `  const { options } = scripts.readOptions({ list: ['true'], download: ${JSON.stringify(ignoring)}, upload: ['true'], remove: ['true'] }, { type: 'scripts', slug: 'shared', default: true, encryption: null, groups: { pull: null, push: null } }, 'shared')`,
+    `  void scripts.create(options, { resolve: async text => text, askSecret: async () => '', cacheDir: ${JSON.stringify(path.dirname(folder))}, configFolder: ${JSON.stringify(path.dirname(folder))}, auth: null }).download('a.gz', { signal: new AbortController().signal }).catch(() => undefined)`,
+    `  while (!existsSync(${JSON.stringify(ignoring[3])})) await new Promise(resolve => setTimeout(resolve, 50))`,
+    '}',
+    'setInterval(() => {}, 1000)',
+    `process.stdout.write('ready\\n')`
+  ].join('\n'))
+  const child = spawn(process.execPath, ['--conditions=development', '--import', 'tsx', script, folder, mode], { cwd: SERVER_ROOT })
+  running = child
+  let printed = ''
+  const ended = new Promise<{ code: number | null, signal: NodeJS.Signals | null }>(resolve => {
+    child.once('exit', (code, signal) => {
+      resolve({ code, signal })
+    })
+  })
+  await new Promise<void>((resolve, reject) => {
+    child.stdout?.on('data', (data: Buffer) => {
+      printed += data.toString()
+      if (printed.includes('ready')) {
+        resolve()
+      }
+    })
+    child.once('exit', () => {
+      if (mode === 'exit') {
+        resolve()
+      } else {
+        reject(new Error('the listed process ended before it was ready'))
+      }
+    })
+  })
+  return { child, ended, output: () => printed }
 }
 
 describe('instancesFolder', () => {
@@ -136,6 +197,39 @@ describe('InstanceRegistry', () => {
     expect(await files()).toEqual([`${alive}.json`, '4242.json', 'notes.txt'].sort())
   })
 
+  it.each([['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]] as const)('stops listing a process ended by %s, which exits with code %i', async (signal, code) => {
+    const { child, ended } = await runListed('wait')
+    expect(await files()).toEqual([`${child.pid}.json`])
+    child.kill(signal)
+    expect(await ended).toEqual({ code, signal: null })
+    expect(await files()).toEqual([])
+  })
+
+  it('leaves a stop signal to the listener the process already has, once', async () => {
+    const { child, ended, output } = await runListed('handled')
+    child.kill('SIGTERM')
+    expect(await ended).toEqual({ code: 7, signal: null })
+    expect(output().match(/handled/g)).toHaveLength(1)
+    expect(await files()).toEqual([])
+  })
+
+  it('lets the commands of a scripts backend ignoring stop signals be killed as the process stops', async () => {
+    const { child, ended } = await runListed('scripts')
+    const sleeper = Number(await fs.readFile(path.join(path.dirname(folder), 'sleeper'), 'utf8'))
+    child.kill('SIGTERM')
+    expect(await ended).toEqual({ code: 143, signal: null })
+    await vi.waitFor(() => {
+      expect(() => process.kill(sleeper, 0)).toThrow()
+    })
+    expect(await files()).toEqual([])
+  }, 10_000)
+
+  it('stops listing a process that exits, keeping its exit code', async () => {
+    const { ended } = await runListed('exit')
+    expect(await ended).toEqual({ code: 3, signal: null })
+    expect(await files()).toEqual([])
+  })
+
   it('prunes a missing folder without failing', async () => {
     await expect(new InstanceRegistry(folder, 4242).prune()).resolves.toBeUndefined()
   })
@@ -173,8 +267,9 @@ describe('listing of a running server', () => {
 })
 
 describe('identity of a running devtool', () => {
-  it('answers who the devtool is on /devtool.json', async () => {
-    const identity = { format: 1 as const, pid: 4242, name: 'acme-devtool', displayName: 'Acme Devtool', version: '1.2.0' }
+  it('answers who the devtool is on /devtool.json, and nothing while it is not listed', async () => {
+    let identity: DevtoolIdentity | null = { format: 1, pid: 4242, name: 'acme-devtool', displayName: 'Acme Devtool', version: '1.2.0', startedAt: '2026-12-03T09:12:44.031Z' }
+    const listed = identity
     const context = { config: { adt: { ports: { server: 0 } } }, identity: () => identity } as unknown as ServerContextLike
     const http = DevtoolHttp.create(context)
     await http.listen()
@@ -182,7 +277,11 @@ describe('identity of a running devtool', () => {
       const response = await fetch(`http://127.0.0.1:${http.port()}/devtool.json?since=1`)
       expect(response.status).toBe(200)
       expect(response.headers.get('content-type')).toBe('application/json')
-      expect(await response.json()).toEqual(identity)
+      expect(await response.json()).toEqual(listed)
+
+      identity = null
+      const unlisted = await fetch(`http://127.0.0.1:${http.port()}/devtool.json`, { headers: { accept: 'text/html' } })
+      expect(unlisted.status).toBe(404)
     } finally {
       await new Promise(resolve => {
         http.server.close(resolve)

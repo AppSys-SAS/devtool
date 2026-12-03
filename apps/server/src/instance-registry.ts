@@ -15,6 +15,10 @@ const INSTANCE_FILE = /^(\d+)\.json(?:\.tmp)?$/
 
 const NOTHING_TO_REMOVE = new Set(['ENOENT', 'ENOTDIR'])
 
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
+
+const SIGNAL_EXIT_BASE = 128
+
 /** Who a running devtool is. */
 export interface DevtoolIdentity {
   format: typeof INSTANCE_FORMAT
@@ -23,6 +27,8 @@ export interface DevtoolIdentity {
   name: string
   displayName: string
   version: string
+  /** When the server started, ISO 8601, telling apart two processes given the same pid. */
+  startedAt: string
 }
 
 /** A running devtool, as listed for the applications of this machine. */
@@ -31,8 +37,6 @@ export interface DevtoolInstance extends DevtoolIdentity {
   serverPort: number
   /** The address opening the interface. */
   uiUrl: string
-  /** When the server started, ISO 8601. */
-  startedAt: string
 }
 
 /**
@@ -150,10 +154,36 @@ export class InstanceRegistry {
   }
 
   /**
+   * Stops listing the process when it exits, and as soon as a stop signal reaches it, before the other listeners
+   * of the signal: the process then exits with the code of the signal, running its exit listeners, unless
+   * something else handles the signal.
+   */
+  closeOnExit (): void {
+    process.once('exit', () => {
+      this.close()
+    })
+    for (const signal of STOP_SIGNALS) {
+      process.prependOnceListener(signal, () => {
+        this.removeNow()
+        if (process.listenerCount(signal) === 0) {
+          process.exit(SIGNAL_EXIT_BASE + os.constants.signals[signal])
+        }
+      })
+    }
+  }
+
+  /**
    * Stops listing the process for good, at once, as when it exits, never throwing.
    */
   close (): void {
     this._closed = true
+    this.removeNow()
+  }
+
+  /**
+   * Removes the file of the process at once, never throwing.
+   */
+  private removeNow (): void {
     for (const file of [this._file, `${this._file}.tmp`]) {
       try {
         rmSync(file, { force: true })

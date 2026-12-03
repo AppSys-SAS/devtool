@@ -174,7 +174,7 @@ export class DevtoolHttp {
   }
 
   /**
-   * Answers an HTTP request: the MCP server, the identity of the devtool, icons from the installed icon sets,
+   * Answers an HTTP request: the MCP server, the identity of the devtool when it is listed, icons from the installed icon sets,
    * the icon of the devtool, else the files of the interface. A page navigation to a path that is not a file gets the index page,
    * any other request for a missing file a 404, both answers varying with the accepted types.
    * @param req The request.
@@ -189,8 +189,9 @@ export class DevtoolHttp {
       }
 
       if (urlPath === IDENTITY_PATH) {
-        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-        res.end(JSON.stringify(this.context.identity()))
+        const identity = this.context.identity()
+        res.writeHead(identity ? 200 : 404, { 'content-type': identity ? 'application/json' : 'text/plain', 'cache-control': 'no-store' })
+        res.end(identity ? JSON.stringify(identity) : 'Not found')
         return
       }
 

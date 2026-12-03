@@ -251,7 +251,7 @@ export class DevtoolServer implements McpServerHost {
 
   /**
    * Loads the configuration, starts the server and lists it among the devtools running on the machine until
-   * the process exits.
+   * the process exits or a stop signal ends it.
    * @param configProvider Loads the configuration.
    * @param version Version of the devtool.
    * @param loadBalancer Whether the load balancer runs in this process.
@@ -265,7 +265,7 @@ export class DevtoolServer implements McpServerHost {
       await instance.createLB()
     }
     await instance.listen()
-    process.once('exit', () => instance._instances.close())
+    instance._instances.closeOnExit()
     void instance._instances.prune()
     void instance.publishInstance()
     instance.certificates.start()
@@ -730,12 +730,12 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Lists the devtool as the configuration read last says, applies it to the load balancer when it runs in
-   * this process and sends it to the interfaces, outside of the turn of the changes of files as the load
-   * balancer may wait for its connections to end.
+   * Lists the devtool as the configuration read last says, without waiting for the file to be written, applies
+   * it to the load balancer when it runs in this process and sends it to the interfaces, outside of the turn of
+   * the changes of files as the load balancer may wait for its connections to end.
    */
   private async applyConfig (): Promise<void> {
-    await this.publishInstance()
+    void this.publishInstance()
     if (this.lb && (await this.lb.reload(this.config, this.serviceHeaders))) {
       await this.lb.recreate()
     }
@@ -744,16 +744,20 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Tells who the devtool is.
-   * @returns Its process, names and version.
+   * Tells who the devtool is, unless `adt.exposeToDesktop` keeps it out of the devtools listed on the machine.
+   * @returns Its process, names, version and start time, null when it is not listed.
    */
-  identity (): DevtoolIdentity {
+  identity (): DevtoolIdentity | null {
+    if (!this.config.adt.exposeToDesktop) {
+      return null
+    }
     return {
       format: INSTANCE_FORMAT,
       pid: process.pid,
       name: this.config.adt.name,
       displayName: this.config.adt.displayName,
-      version: this.version
+      version: this.version,
+      startedAt: this._startedAt
     }
   }
 
@@ -761,18 +765,12 @@ export class DevtoolServer implements McpServerHost {
    * Lists the devtool among the devtools running on the machine, or stops listing it, as `adt.exposeToDesktop` says.
    * @returns Resolves once written, never rejecting.
    */
-  private async publishInstance (): Promise<void> {
+  private publishInstance (): Promise<void> {
+    const identity = this.identity()
     const serverPort = this.http.port()
-    if (!this.config.adt.exposeToDesktop || serverPort === null) {
-      await this._instances.publish(null)
-      return
-    }
-    await this._instances.publish({
-      ...this.identity(),
-      serverPort,
-      uiUrl: uiUrlOf(this.config.adt.uiPath, serverPort),
-      startedAt: this._startedAt
-    })
+    return this._instances.publish(identity && serverPort !== null
+      ? { ...identity, serverPort, uiUrl: uiUrlOf(this.config.adt.uiPath, serverPort) }
+      : null)
   }
 
   /**
