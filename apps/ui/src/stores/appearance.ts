@@ -1,7 +1,7 @@
 import { computed, type ComputedRef, watch } from 'vue'
 import { useColorMode, useStorage } from '@vueuse/core'
 import { PALETTE_UI_KEYS, type PaletteModeName } from '@appsys-sas/devtool-shared'
-import { BLACK_TERMINAL, canvasColorReader, editorThemeOf, imposedMode, offeredPalettes, paletteNamed, shownColors, shownPalette, terminalColorsOf, themeColorOf, xtermTheme } from '@/lib/palettes'
+import { backgroundColorOf, BLACK_TERMINAL, canvasColorReader, editorThemeOf, imposedMode, offeredPalettes, paletteNamed, shownColors, shownPalette, terminalColorsOf, themeColorOf, xtermTheme } from '@/lib/palettes'
 import configStore from './config'
 
 /** The light or dark mode chosen in a browser, `auto` following the system. */
@@ -12,6 +12,9 @@ const NEXT_PREFERENCE: Record<ColorModePreference, ColorModePreference> = { auto
 
 /** The CSS variable holding the background of the terminals. */
 const TERMINAL_BACKGROUND = '--terminal-background'
+
+/** The browser storage key of the page background last shown in each mode, read by the page before it loads. */
+const PAGE_BACKGROUND_KEY = 'devtool-page-background'
 
 /**
  * Builds a computed value that keeps its previous object while it computes an equal one, so that what follows it
@@ -58,6 +61,9 @@ class AppearanceStore {
     return this.imposedMode.value ?? (chosen === 'auto' ? this.preference.system.value : chosen)
   })
 
+  /** The page background last shown in each mode, kept in this browser. */
+  private readonly _pageBackgrounds = useStorage<Record<PaletteModeName, string>>(PAGE_BACKGROUND_KEY, { light: '', dark: '' })
+
   /** Every color of the palette shown, null for the default palette. */
   private readonly _colors = stableComputed(() => shownColors(configStore.appearance.value, this.palette.value, this.mode.value, this._read))
 
@@ -73,7 +79,8 @@ class AppearanceStore {
   /**
    * Shows the mode and the colors of the interface on the page as they change: the colors of the palette as the
    * variables of the page, none for the default palette, the background of the terminals, unless the page and the
-   * terminals keep their default colors, and the color around the interface as the theme color of the page.
+   * terminals keep their default colors, the color around the interface as the theme color of the page, and, once a
+   * configuration is received, the background of the palette as that of the page, kept per mode for the next load.
    */
   constructor () {
     watch(this.mode, mode => document.documentElement.classList.toggle('dark', mode === 'dark'), { immediate: true })
@@ -108,6 +115,14 @@ class AppearanceStore {
         document.head.append(meta)
       }
       meta.content = color
+    }, { immediate: true })
+    watch([this._colors, this.mode, configStore.loadedAt], ([colors, mode, loadedAt]) => {
+      const color = loadedAt ? backgroundColorOf(colors?.ui ?? null, mode, this._read) : null
+      if (!color) {
+        return
+      }
+      document.documentElement.style.backgroundColor = color
+      this._pageBackgrounds.value = { ...this._pageBackgrounds.value, [mode]: color }
     }, { immediate: true })
   }
 
