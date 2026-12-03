@@ -3,7 +3,7 @@ import http from 'node:http'
 import http2 from 'node:http2'
 import net from 'node:net'
 import tls from 'node:tls'
-import { logger } from '@appsys-sas/devtool-shared'
+import { certificateDomainOf, logger } from '@appsys-sas/devtool-shared'
 import type { IncomingMessage } from 'node:http'
 import type { Socket } from 'node:net'
 import type { RuntimeConfig } from '@appsys-sas/devtool-shared'
@@ -302,16 +302,17 @@ export class DevtoolLB {
     socket.destroy()
   }
 
+  /**
+   * Gives the certificate serving the host a TLS client asks for.
+   * @param serverName The host the client asks for.
+   * @param callback Receives the certificate, or an error when none serves the host.
+   * @returns The certificate when no callback is given.
+   */
   private sniCallback (serverName: string, callback?: (error: Error | null, context?: tls.SecureContext) => void): tls.SecureContext | void {
-    const host = `.${serverName.split(':')[0]}`
-    let context: tls.SecureContext | undefined
-
-    for (const [certificateHost, certificateContext] of Object.entries(this.certificates)) {
-      if (host.endsWith(certificateHost)) {
-        context = certificateContext
-        break
-      }
-    }
+    const name = serverName.split(':')[0] ?? ''
+    const host = `.${name}`
+    const domain = certificateDomainOf(name, Object.keys(this.certificates))
+    const context = domain === null ? undefined : this.certificates[domain]
 
     if (!context) {
       logger.error('LoadBalancer', serverName, `SSL certificate not found for host ${host}`)

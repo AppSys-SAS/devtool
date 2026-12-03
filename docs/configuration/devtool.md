@@ -112,12 +112,21 @@ devtool killed before it could remove its file (`SIGKILL`, a crash) leaves it be
 removes the files of the processes that no longer run.
 
 ```json [~/.local/state/appsys/devtool/instances/48213.json]
-{"format":1,"pid":48213,"name":"acme-devtool","displayName":"Acme Devtool","version":"1.2.0","startedAt":"2026-12-03T09:12:44.031Z","serverPort":6730,"uiUrl":"http://127.0.0.1:6730"}
+{"format":1,"pid":48213,"name":"acme-devtool","displayName":"Acme Devtool","version":"1.2.0","startedAt":"2026-12-03T09:12:44.031Z","uiUrl":"https://devtool.example.dev","localUrl":"http://127.0.0.1:6730","serverPort":6730}
 ```
 
-`uiUrl` opens the interface. `http://127.0.0.1:<serverPort>/devtool.json` answers the first six keys:
-an application checks there that the devtool still runs and is the one of the file, its `pid` and
-`startedAt` being the same. A new `format` means the file changed in a way older applications cannot read.
+`uiUrl` opens the interface as a browser does, so that the integrations it embeds accept it: the address of
+`host` through the load balancer, built like the addresses of the services (`https` once a certificate is
+declared, `ports.public` else `ports.loadBalancer`), when the devtool has a `host` one of its certificates
+serves, or that needs none. Otherwise it is `localUrl`. `localUrl` opens the interface on this machine without
+the load balancer, for when `uiUrl` does not load (the host not resolved, the load balancer stopped): the
+configured server of the interface, else `http://127.0.0.1:<serverPort>`.
+
+`http://127.0.0.1:<serverPort>/devtool.json` answers every key but `serverPort`, as they are at the time of
+the request: an application checks there that the devtool still runs and is the one of the file, its `pid`
+and `startedAt` being the same, then opens the `uiUrl` and `localUrl` it answers, which follow the
+configuration even when the file could not be written again. A new `format` means the file changed in a way
+older applications cannot read.
 
 `exposeToDesktop: false` keeps a devtool out of the list: it removes its file when the configuration is
 changed while it runs, and `/devtool.json` answers 404.

@@ -2,7 +2,7 @@ import { rmSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { logger } from '@appsys-sas/devtool-shared'
+import { certificateDomainOf, loadBalancerAddress, logger, type RuntimeConfig, serviceUrl } from '@appsys-sas/devtool-shared'
 import { LISTEN_ADDRESS } from './utils.js'
 
 /** Version of the format of the instance files and of the identity of a running devtool. */
@@ -19,7 +19,7 @@ const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
 
 const SIGNAL_EXIT_BASE = 128
 
-/** Who a running devtool is. */
+/** Who a running devtool is, and where its interface opens now. */
 export interface DevtoolIdentity {
   format: typeof INSTANCE_FORMAT
   /** The process serving the devtool. */
@@ -29,14 +29,16 @@ export interface DevtoolIdentity {
   version: string
   /** When the server started, ISO 8601, telling apart two processes given the same pid. */
   startedAt: string
+  /** The address opening the interface as a browser does, through the host of the devtool when it has one. */
+  uiUrl: string
+  /** The address opening the interface on this machine without the load balancer, when `uiUrl` does not load. */
+  localUrl: string
 }
 
 /** A running devtool, as listed for the applications of this machine. */
 export interface DevtoolInstance extends DevtoolIdentity {
   /** The port of the server, on `127.0.0.1`, answering `IDENTITY_PATH`. */
   serverPort: number
-  /** The address opening the interface. */
-  uiUrl: string
 }
 
 /**
@@ -53,14 +55,30 @@ export function instancesFolder (env: NodeJS.ProcessEnv = process.env, home: str
 }
 
 /**
- * Gives the address opening the interface of a devtool.
+ * Gives the address opening the interface of a devtool on this machine without the load balancer.
  * @param uiPath The interface: a folder served by the server, or the URL of a server of its own.
  * @param serverPort The port of the server.
  * @returns The URL of the interface server, else the address of the server.
  */
-export function uiUrlOf (uiPath: string | undefined, serverPort: number): string {
+export function localUiUrlOf (uiPath: string | undefined, serverPort: number): string {
   const url = uiPath?.trim()
   return url && /^https?:\/\//i.test(url) ? url : `http://${LISTEN_ADDRESS}:${serverPort}`
+}
+
+/**
+ * Gives the address opening the interface of a devtool as a browser does: the host of the devtool through the
+ * load balancer, when the devtool has a host its load balancer serves, else the address on this machine.
+ * @param config The configuration the devtool runs with.
+ * @param serverPort The port of the server.
+ * @returns The URL of the interface.
+ */
+export function uiUrlOf (config: Pick<RuntimeConfig, 'adt' | 'loadBalancers'>, serverPort: number): string {
+  const host = config.adt.host?.toLowerCase()
+  const loadBalancer = loadBalancerAddress(config)
+  if (host && (!loadBalancer.secure || certificateDomainOf(host, Object.keys(config.loadBalancers)) !== null)) {
+    return serviceUrl(host, loadBalancer)
+  }
+  return localUiUrlOf(config.adt.uiPath, serverPort)
 }
 
 /**

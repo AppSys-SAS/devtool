@@ -5,9 +5,10 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DevtoolHttp } from '../../src/http.js'
-import { type DevtoolIdentity, type DevtoolInstance, InstanceRegistry, instancesFolder, uiUrlOf } from '../../src/instance-registry.js'
+import { type DevtoolIdentity, type DevtoolInstance, InstanceRegistry, instancesFolder, localUiUrlOf, uiUrlOf } from '../../src/instance-registry.js'
 import { DevtoolServer } from '../../src/server.js'
 import type { ServerContextLike } from '../../src/types.js'
+import type { RuntimeConfig } from '@appsys-sas/devtool-shared'
 
 const { rmSync } = vi.hoisted(() => ({ rmSync: vi.fn() }))
 
@@ -39,7 +40,20 @@ afterEach(async () => {
  * @returns The instance.
  */
 function instanceOf (pid: number, displayName = 'Acme Devtool'): DevtoolInstance {
-  return { format: 1, pid, name: 'acme-devtool', displayName, version: '1.2.0', serverPort: 6730, uiUrl: 'http://127.0.0.1:6730', startedAt: '2026-12-03T09:12:44.031Z' }
+  return { format: 1, pid, name: 'acme-devtool', displayName, version: '1.2.0', startedAt: '2026-12-03T09:12:44.031Z', serverPort: 6730, uiUrl: 'https://devtool.example.dev', localUrl: 'http://127.0.0.1:6730' }
+}
+
+/**
+ * Gives the configuration a devtool runs with, as far as its interface address goes.
+ * @param adt The settings of the devtool given.
+ * @param certificates The domains of the certificates of the load balancer.
+ * @returns The configuration.
+ */
+function configOf (adt: Record<string, unknown>, certificates: string[] = []): Pick<RuntimeConfig, 'adt' | 'loadBalancers'> {
+  return {
+    adt: { host: null, ports: { server: 6730, loadBalancer: 6731, public: null }, ...adt },
+    loadBalancers: Object.fromEntries(certificates.map(domain => [domain, {}]))
+  } as unknown as Pick<RuntimeConfig, 'adt' | 'loadBalancers'>
 }
 
 /**
@@ -128,12 +142,29 @@ describe('instancesFolder', () => {
   })
 })
 
-describe('uiUrlOf', () => {
+describe('localUiUrlOf', () => {
   it('opens the interface server when it has one, else the devtool server', () => {
-    expect(uiUrlOf('http://127.0.0.1:6731', 6730)).toBe('http://127.0.0.1:6731')
-    expect(uiUrlOf('  http://127.0.0.1:6731 ', 6730)).toBe('http://127.0.0.1:6731')
-    expect(uiUrlOf('/opt/devtool/ui', 6740)).toBe('http://127.0.0.1:6740')
-    expect(uiUrlOf(undefined, 6740)).toBe('http://127.0.0.1:6740')
+    expect(localUiUrlOf('http://127.0.0.1:6731', 6730)).toBe('http://127.0.0.1:6731')
+    expect(localUiUrlOf('  http://127.0.0.1:6731 ', 6730)).toBe('http://127.0.0.1:6731')
+    expect(localUiUrlOf('/opt/devtool/ui', 6740)).toBe('http://127.0.0.1:6740')
+    expect(localUiUrlOf(undefined, 6740)).toBe('http://127.0.0.1:6740')
+  })
+})
+
+describe('uiUrlOf', () => {
+  const host = { host: 'Devtool.Example.dev', uiPath: 'http://127.0.0.1:6731', ports: { server: 6730, loadBalancer: 6731, public: null } }
+
+  it('opens the host of the devtool through the load balancer, as a browser does', () => {
+    expect(uiUrlOf(configOf(host), 6730)).toBe('http://devtool.example.dev:6731')
+    expect(uiUrlOf(configOf({ ...host, ports: { ...host.ports, loadBalancer: 80 } }), 6730)).toBe('http://devtool.example.dev')
+    expect(uiUrlOf(configOf(host, ['.example.dev']), 6730)).toBe('https://devtool.example.dev:6731')
+    expect(uiUrlOf(configOf({ ...host, ports: { ...host.ports, public: 443 } }, ['.other.dev', '.example.dev']), 6730)).toBe('https://devtool.example.dev')
+  })
+
+  it('opens the interface on this machine without a host, or with a host no certificate serves', () => {
+    expect(uiUrlOf(configOf({ uiPath: 'http://127.0.0.1:6731' }), 6730)).toBe('http://127.0.0.1:6731')
+    expect(uiUrlOf(configOf({}, ['.example.dev']), 6740)).toBe('http://127.0.0.1:6740')
+    expect(uiUrlOf(configOf(host, ['.other.dev']), 6730)).toBe('http://127.0.0.1:6731')
   })
 })
 
@@ -296,7 +327,10 @@ describe('InstanceRegistry', () => {
 
 describe('listing of a running server', () => {
   it('follows exposeToDesktop and the port of the server, opening the interface server when it has one', async () => {
-    const config = { adt: { name: 'acme-devtool', displayName: 'Acme Devtool', exposeToDesktop: true, uiPath: 'http://127.0.0.1:6731' } }
+    const config = {
+      adt: { name: 'acme-devtool', displayName: 'Acme Devtool', exposeToDesktop: true, uiPath: 'http://127.0.0.1:6731', host: null, ports: { server: 6730, loadBalancer: 6731, public: null } },
+      loadBalancers: {}
+    }
     let port: number | null = 6730
     const server = Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, {
       config,
@@ -309,7 +343,11 @@ describe('listing of a running server', () => {
     const listed = async (): Promise<unknown> => JSON.parse(await fs.readFile(path.join(folder, '4242.json'), 'utf8'))
 
     await publish()
-    expect(await listed()).toEqual({ format: 1, pid: process.pid, name: 'acme-devtool', displayName: 'Acme Devtool', version: '1.2.0', serverPort: 6730, uiUrl: 'http://127.0.0.1:6731', startedAt: '2026-12-03T09:12:44.031Z' })
+    expect(await listed()).toEqual({ format: 1, pid: process.pid, name: 'acme-devtool', displayName: 'Acme Devtool', version: '1.2.0', startedAt: '2026-12-03T09:12:44.031Z', serverPort: 6730, uiUrl: 'http://127.0.0.1:6731', localUrl: 'http://127.0.0.1:6731' })
+
+    Object.assign(config.adt, { host: 'devtool.example.dev' })
+    expect((server as unknown as { identity: () => DevtoolIdentity | null }).identity()).toMatchObject({ uiUrl: 'http://devtool.example.dev:6731', localUrl: 'http://127.0.0.1:6731' })
+    Object.assign(config.adt, { host: null })
 
     config.adt.exposeToDesktop = false
     await publish()
@@ -327,7 +365,7 @@ describe('listing of a running server', () => {
 
 describe('identity of a running devtool', () => {
   it('answers who the devtool is on /devtool.json, and nothing while it is not listed', async () => {
-    let identity: DevtoolIdentity | null = { format: 1, pid: 4242, name: 'acme-devtool', displayName: 'Acme Devtool', version: '1.2.0', startedAt: '2026-12-03T09:12:44.031Z' }
+    let identity: DevtoolIdentity | null = { format: 1, pid: 4242, name: 'acme-devtool', displayName: 'Acme Devtool', version: '1.2.0', startedAt: '2026-12-03T09:12:44.031Z', uiUrl: 'https://devtool.example.dev', localUrl: 'http://127.0.0.1:6730' }
     const listed = identity
     const context = { config: { adt: { ports: { server: 0 } } }, identity: () => identity } as unknown as ServerContextLike
     const http = DevtoolHttp.create(context)

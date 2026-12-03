@@ -33,8 +33,9 @@ test.describe('listing for desktop applications', () => {
     await expect.poll(async () => (await listed()).length).toBe(1)
     const [instance] = await listed()
     const identity = await (await request.get('/devtool.json')).json() as Record<string, unknown>
-    expect(identity).toEqual({ format: 1, pid: instance.pid, name: instance.name, displayName: instance.displayName, version: instance.version, startedAt: instance.startedAt })
-    expect(instance).toMatchObject({ serverPort: 16730, uiUrl: 'http://127.0.0.1:16730' })
+    const { serverPort: _serverPort, ...listedIdentity } = instance
+    expect(identity).toEqual(listedIdentity)
+    expect(instance).toMatchObject({ serverPort: 16730, uiUrl: 'http://127.0.0.1:16730', localUrl: 'http://127.0.0.1:16730' })
 
     await writeFile(configPath, original.replace(/^adt:\n/m, 'adt:\n  exposeToDesktop: false\n'))
     await page.goto('/')

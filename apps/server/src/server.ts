@@ -17,7 +17,7 @@ import { DevtoolEnvironment } from './environment.js'
 import { applyAgentChange, changeUnlessConfigChanges, sameConfigFiles, UndoError } from './config-guard.js'
 import { DevtoolFileSpaces, type FileSpace } from './file-spaces.js'
 import { DevtoolHttp } from './http.js'
-import { type DevtoolIdentity, INSTANCE_FORMAT, InstanceRegistry, uiUrlOf } from './instance-registry.js'
+import { type DevtoolIdentity, INSTANCE_FORMAT, InstanceRegistry, localUiUrlOf, uiUrlOf } from './instance-registry.js'
 import { DevtoolLB } from './lb.js'
 import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange, type McpServerHost, type McpUiMessage } from '@appsys-sas/devtool-mcp'
 import { listPortOwners } from './ports.js'
@@ -744,11 +744,14 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Tells who the devtool is, unless `adt.exposeToDesktop` keeps it out of the devtools listed on the machine.
-   * @returns Its process, names, version and start time, null when it is not listed.
+   * Tells who the devtool is and where its interface opens, unless `adt.exposeToDesktop` keeps it out of the
+   * devtools listed on the machine.
+   * @returns Its process, names, version, start time and interface addresses, null when it is not listed or does
+   * not listen yet.
    */
   identity (): DevtoolIdentity | null {
-    if (!this.config.adt.exposeToDesktop) {
+    const serverPort = this.http.port()
+    if (!this.config.adt.exposeToDesktop || serverPort === null) {
       return null
     }
     return {
@@ -757,7 +760,9 @@ export class DevtoolServer implements McpServerHost {
       name: this.config.adt.name,
       displayName: this.config.adt.displayName,
       version: this.version,
-      startedAt: this._startedAt
+      startedAt: this._startedAt,
+      uiUrl: uiUrlOf(this.config, serverPort),
+      localUrl: localUiUrlOf(this.config.adt.uiPath, serverPort)
     }
   }
 
@@ -768,9 +773,7 @@ export class DevtoolServer implements McpServerHost {
   private publishInstance (): Promise<void> {
     const identity = this.identity()
     const serverPort = this.http.port()
-    return this._instances.publish(identity && serverPort !== null
-      ? { ...identity, serverPort, uiUrl: uiUrlOf(this.config.adt.uiPath, serverPort) }
-      : null)
+    return this._instances.publish(identity && serverPort !== null ? { ...identity, serverPort } : null)
   }
 
   /**

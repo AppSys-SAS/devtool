@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { loadBalancerAddress, serviceUrl } from '../../src/network.js'
+import { certificateDomainOf, loadBalancerAddress, serviceUrl } from '../../src/network.js'
 import type { AdtDefinition, LoadBalancerCertificate } from '../../src/types.js'
 
 /**
@@ -27,6 +27,19 @@ describe('loadBalancerAddress', () => {
 
   it('gives the public port browsers reach it on, when set', () => {
     expect(loadBalancerAddress(configOf(6731, ['.example.dev'], 443))).toEqual({ port: 443, secure: true })
+  })
+})
+
+describe('certificateDomainOf', () => {
+  it('gives the first domain of a certificate the host belongs to', () => {
+    expect(certificateDomainOf('adt.example.dev', ['.other.dev', '.example.dev', '.dev'])).toBe('.example.dev')
+    expect(certificateDomainOf('example.dev', ['.example.dev'])).toBe('.example.dev')
+  })
+
+  it('finds no certificate for a host outside every domain', () => {
+    expect(certificateDomainOf('adt.example.dev', ['.other.dev'])).toBeNull()
+    expect(certificateDomainOf('badexample.dev', ['.example.dev'])).toBeNull()
+    expect(certificateDomainOf('adt.example.dev', [])).toBeNull()
   })
 })
 
