@@ -24,7 +24,10 @@ const emit = defineEmits<{
 
 type Commit = Extract<ForgeTimelineEvent, { type: 'commit' }>
 
-/** An entry of the timeline: an event, or commits pushed one after the other, the most recent first. */
+/**
+ * An entry of the timeline: an event, or commits pushed one after the other, the most recent first, keyed by its
+ * place from the most recent event so that loading older events keeps the entries shown.
+ */
 type Entry = { key: string, event: Exclude<ForgeTimelineEvent, Commit>, commits?: undefined } | { key: string, event?: undefined, commits: Commit[] }
 
 const EVENT_ICONS: Record<ForgeEventKind, Component> = {
@@ -52,11 +55,11 @@ const entries = computed(() =>
   [...props.events].reverse().reduce<Entry[]>((list, event, index) => {
     const last = list.at(-1)
     if (event.type !== 'commit') {
-      list.push({ key: `${props.events.length - index}`, event })
+      list.push({ key: `${index}`, event })
     } else if (last?.commits) {
       last.commits.push(event)
     } else {
-      list.push({ key: `${props.events.length - index}`, commits: [event] })
+      list.push({ key: `${index}`, commits: [event] })
     }
     return list
   }, [])

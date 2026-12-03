@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { ForgeItemsPayload, ForgeItemState, ForgeTimelinePayload, ForgeKind, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeTimelinePayload, ForgeKind, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { integrationKey, logger } from '@appsys-sas/devtool-shared'
-import { findForge, ForgeError, type GitForge, type IssueState, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
+import { findForge, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
 import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
 import { integrationAutomationKey } from './configure.js'
 
@@ -18,6 +18,22 @@ const TIMELINE_LAST = 30
  */
 function readStates (integration: IntegrationDefinition): ForgeItemState[] {
   return [...new Set<ForgeItemState>(['open', ...[...integration.filters, ...integration.agentActions].flatMap(entry => entry.criteria.states)])]
+}
+
+/**
+ * Reads the open items of an integration and, at the same time, those in its other states, the open items
+ * kept when the others cannot be read.
+ * @param read Reads the items in some states.
+ * @param others The states other than open to read, none to read the open items alone.
+ * @returns The username of the token, the items, the last changed first, and why the other states could not be read.
+ * @throws {Error} When the open items cannot be read.
+ */
+async function readOpenFirst<T extends ForgeItemBase> (read: (states: readonly ForgeItemState[]) => Promise<ForgeItems<T>>, others: ForgeItemState[]): Promise<ForgeItems<T> & { failure: { error: unknown } | null }> {
+  const [open, more] = await Promise.all([
+    read(['open']),
+    others.length ? read(others).then(value => ({ value, failure: null }), (error: unknown) => ({ value: null, failure: { error } })) : { value: null, failure: null }
+  ])
+  return { viewer: open.viewer, items: joinStates([open.items, more.value?.items ?? []]), failure: more.failure }
 }
 
 /** What the items of the forges need from the server. */
@@ -138,11 +154,12 @@ export class DevtoolForgeItems {
       const { repository, forge } = this.forgeOf(source)
       used = this.token(key, source)
       const token = await used
-      const common = { key, updatedAt: new Date().toISOString(), loading: false, error: null }
-      const states = readStates(source.integration)
-      next = source.kind === 'pullRequests'
-        ? { ...common, kind: 'pullRequests', ...(await forge.pullRequests(repository, token, states)) }
-        : { ...common, kind: 'issues', ...(await forge.issues(repository, token, states.filter((state): state is IssueState => state !== 'merged'))) }
+      const others = readStates(source.integration).filter(state => state !== 'open')
+      const { failure, ...read } = source.kind === 'pullRequests'
+        ? { kind: 'pullRequests' as const, ...(await readOpenFirst(states => forge.pullRequests(repository, token, states), others)) }
+        : { kind: 'issues' as const, ...(await readOpenFirst(states => forge.issues(repository, token, states.filter((state): state is IssueState => state !== 'merged')), others)) }
+      const error = failure ? `the ${others.join(' and ')} items cannot be read: ${this.failure(key, failure.error, used)}` : null
+      next = { key, updatedAt: new Date().toISOString(), loading: false, error, ...read }
     } catch (error) {
       next = { ...state, loading: false, error: this.failure(key, error, used) }
     }

@@ -143,8 +143,9 @@ The criteria all have to match:
 - `draft`: `true` for the draft pull requests, `false` for the others.
 
 Only the open items are read by default. The 50 last changed closed or merged items are read too as soon as
-a filter or an [action of agents](#coding-agents-on-pull-requests-and-issues) names that state, in the same
-request on GitHub and in one more request per state on GitLab.
+a filter or an [action of agents](#coding-agents-on-pull-requests-and-issues) names that state, in one more
+request on GitHub and in one more request per state on GitLab. When only those other states cannot be read,
+the open items are still shown, with why the others are missing.
 
 Declaring `filters` replaces the default tabs. To keep them, copy them before yours:
 
