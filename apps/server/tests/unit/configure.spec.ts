@@ -165,6 +165,7 @@ describe('defaults', () => {
       shell: null,
       ports: { server: 6730, loadBalancer: 6731, public: null },
       notifications: true,
+      exposeToDesktop: true,
       access: 'local',
       sidebar: { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [], icons: [], lines: [] },
       agents: []
@@ -241,6 +242,18 @@ describe('adt', () => {
       access: 'network',
       shell: '/bin/zsh'
     })
+  })
+
+  it('lists the devtool for desktop applications unless told not to', async () => {
+    const { adt, warnings } = await load({ adt: { exposeToDesktop: false } })
+    expect(warnings).toEqual([])
+    expect(adt.exposeToDesktop).toBe(false)
+  })
+
+  it('warns about an exposeToDesktop that is not a boolean and keeps listing the devtool', async () => {
+    const { adt, warnings } = await load({ adt: { exposeToDesktop: 'no' } })
+    expect(warnings).toEqual(['adt.exposeToDesktop: must be true or false, true is used.'])
+    expect(adt.exposeToDesktop).toBe(true)
   })
 
   it('keeps 8 megabytes and 10000 lines of each terminal by default, and the declared amounts otherwise', async () => {

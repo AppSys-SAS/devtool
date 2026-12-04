@@ -39,7 +39,7 @@ onMounted(() => {
 <template>
   <div
     v-if="!wsStore.connected.value"
-    class="flex h-full w-full items-center justify-center bg-muted/30 p-6"
+    class="flex h-full w-full items-center justify-center p-6"
   >
     <Card class="w-full max-w-lg">
       <CardHeader>

@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, PortConflictAction, SidebarOrderChange } from '@appsys-sas/devtool-shared'
 import configStore from './config'
 import { connectStreamOutput } from './command-stream-output'
@@ -9,6 +10,9 @@ import environmentStore from './environment'
 import mcpStore from './mcp'
 import secretsStore from './secrets'
 import sessionStore from './session'
+
+/** How long a connection lost while the page is being left waits before being shown as lost. */
+const LEAVING_GRACE_MS = 3000
 
 class WsStore {
   connected = ref(false)
@@ -21,6 +25,21 @@ class WsStore {
   error = ref<string | null>(null)
 
   private socket: WebSocket | null = null
+
+  /** Whether the page started to be left since the last connection loss. */
+  private _leaving = false
+
+  /** The connection loss waiting for the page to go away, null when none waits. */
+  private _pendingLoss: ReturnType<typeof setTimeout> | null = null
+
+  /**
+   * Notes when the page starts to be left, a browser closing the connection of a page it unloads.
+   */
+  constructor () {
+    useEventListener('beforeunload', () => {
+      this._leaving = true
+    })
+  }
 
   /**
    * Opens the connection to the server, leaving the handshake timeout to the browser; once closed, the
@@ -122,19 +141,39 @@ class WsStore {
       }
     }
 
-    this.socket.onclose = event => {
-      if (!this.error.value) {
-        this.error.value = event.reason || 'The connection has been lost.'
-      }
-      this.disconnect(true)
+    const socket = this.socket
+    socket.onclose = event => {
+      this.lose(socket, event.reason || 'The connection has been lost.', true)
     }
 
-    this.socket.onerror = () => {
-      if (!this.error.value) {
-        this.error.value = 'A connection error has occurred.'
-      }
-      this.disconnect()
+    socket.onerror = () => {
+      this.lose(socket, 'A connection error has occurred.', false)
     }
+  }
+
+  /**
+   * Shows a connection as lost, once: while the page is being left, only after {@link LEAVING_GRACE_MS}, so that a
+   * page that goes away keeps showing the interface until it is replaced.
+   * @param socket The connection lost.
+   * @param message Why it was lost.
+   * @param alreadyClosed Whether the connection is closed already.
+   */
+  private lose (socket: WebSocket, message: string, alreadyClosed: boolean): void {
+    if (socket !== this.socket || this._pendingLoss) {
+      return
+    }
+    if (this._leaving) {
+      this._leaving = false
+      this._pendingLoss = setTimeout(() => {
+        this._pendingLoss = null
+        this.lose(socket, message, alreadyClosed)
+      }, LEAVING_GRACE_MS)
+      return
+    }
+    if (!this.error.value) {
+      this.error.value = message
+    }
+    this.disconnect(alreadyClosed)
   }
 
   send (type: string, data: unknown): void {

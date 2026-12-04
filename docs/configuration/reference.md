@@ -49,6 +49,7 @@ The schema is also published with the npm package, as `@appsys-sas/devtool/dist/
 | `adt.ports.public` | integer | `adt.ports.loadBalancer` | [The devtool](/configuration/devtool) |
 | `adt.shell` | string | `$SHELL` | [The devtool](/configuration/devtool) |
 | `adt.notifications` | boolean | `true` | [The devtool](/configuration/devtool) |
+| `adt.exposeToDesktop` | boolean | `true` | [The devtool](/configuration/devtool#desktop-applications) |
 | `adt.sidebar.environment` | boolean | `false` | [The devtool](/configuration/devtool) |
 | `adt.sidebar.configs` | boolean | `false` | [The devtool](/configuration/devtool) |
 | `adt.sidebar.login` | boolean | `false` | [The devtool](/configuration/devtool) |

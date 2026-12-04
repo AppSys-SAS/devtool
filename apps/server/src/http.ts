@@ -5,6 +5,7 @@ import mime from 'mime-types'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { logger } from '@appsys-sas/devtool-shared'
 import { serveAppIcon, serveIcons } from './icons.js'
+import { IDENTITY_PATH } from './instance-registry.js'
 import type { ServerContextLike } from './types.js'
 import { LISTEN_ADDRESS } from './utils.js'
 
@@ -127,6 +128,15 @@ export class DevtoolHttp {
   }
 
   /**
+   * Gives the port the server listens on.
+   * @returns The port, null while not listening.
+   */
+  port (): number | null {
+    const address = this.server.address()
+    return typeof address === 'object' && address ? address.port : null
+  }
+
+  /**
    * Sends a payload to one interface, or to every open interface.
    * @param type The type of the payload.
    * @param data The payload.
@@ -164,16 +174,24 @@ export class DevtoolHttp {
   }
 
   /**
-   * Answers an HTTP request: the MCP server, icons from the installed icon sets, the icon of the devtool,
-   * else the files of the interface. A page navigation to a path that is not a file gets the index page,
+   * Answers an HTTP request: the MCP server, the identity of the devtool when it is listed, icons from the installed icon sets,
+   * the icon of the devtool, else the files of the interface. A page navigation to a path that is not a file gets the index page,
    * any other request for a missing file a 404, both answers varying with the accepted types.
    * @param req The request.
    * @param res Its response.
    */
   private async onRequest (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     try {
-      if ((req.url ?? '/').split('?')[0] === MCP_PATH) {
+      const urlPath = (req.url ?? '/').split('?')[0]
+      if (urlPath === MCP_PATH) {
         await this.context.onMcpRequest(req, res)
+        return
+      }
+
+      if (urlPath === IDENTITY_PATH) {
+        const identity = this.context.identity()
+        res.writeHead(identity ? 200 : 404, { 'content-type': identity ? 'application/json' : 'text/plain', 'cache-control': 'no-store' })
+        res.end(identity ? JSON.stringify(identity) : 'Not found')
         return
       }
 
@@ -188,7 +206,7 @@ export class DevtoolHttp {
         return
       }
 
-      const requested = await findUiFile(uiPath, (req.url ?? '/').split('?')[0] ?? '/')
+      const requested = await findUiFile(uiPath, urlPath ?? '/')
       const vary = requested === null ? { vary: 'Accept' } : {}
       const filePath = requested ?? (isPageNavigation(req) ? path.resolve(uiPath, 'index.html') : null)
       if (!filePath) {

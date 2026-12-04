@@ -1,5 +1,5 @@
 ---
-description: Settings of the devtool itself under adt - name, icon, ports, cache, shell, notifications, colors and the sidebar.
+description: Settings of the devtool itself under adt - name, icon, ports, cache, desktop applications, shell, notifications, colors and the sidebar.
 ---
 
 # The devtool (`adt`)
@@ -100,6 +100,47 @@ unless you need it.
 Every command receives the folder as `APPSYS_DEVTOOL_CACHE_DIR`, so a `docker-compose.yml` of your
 environment can keep its volumes there.
 
+## Desktop applications
+
+Several devtools can run on one machine, each with its own configuration and ports. So that a desktop
+application can find them, a running devtool lists itself in a file of
+`$XDG_STATE_HOME/appsys/devtool/instances` (`~/.local/state/appsys/devtool/instances` by default), named
+after its process: `<pid>.json`, one line of JSON. It writes the file once it listens, again when its
+configuration changes, and removes it when it exits or is stopped by `SIGINT`, `SIGTERM` or `SIGHUP` (it then
+exits with code 130, 143 or 129). A
+devtool killed before it could remove its file (`SIGKILL`, a crash) leaves it behind: the next devtool started
+removes the files of the processes that no longer run.
+
+```json [~/.local/state/appsys/devtool/instances/48213.json]
+{"format":1,"pid":48213,"name":"acme-devtool","displayName":"Acme Devtool","version":"1.2.0","startedAt":"2026-12-03T09:12:44.031Z","uiUrl":"https://devtool.example.dev","localUrl":"http://127.0.0.1:6730","serverPort":6730}
+```
+
+`uiUrl` opens the interface as a browser does, so that the integrations it embeds accept it: the address of
+`host` through the load balancer, built like the addresses of the services (`https` once a certificate is
+declared, `ports.public` else `ports.loadBalancer`), when the devtool has a `host` one of its certificates
+serves, or that needs none. Otherwise it is `localUrl`. `localUrl` opens the interface on this machine without
+the load balancer, for when `uiUrl` does not load (the host not resolved, the load balancer stopped): the
+configured server of the interface, else `http://127.0.0.1:<serverPort>`.
+
+`http://127.0.0.1:<serverPort>/devtool.json` answers every key but `serverPort`, as they are at the time of
+the request: an application checks there that the devtool still runs and is the one of the file, its `pid`
+and `startedAt` being the same, and takes the `uiUrl` and `localUrl` it answers, which follow the
+configuration even when the file could not be written again. Before opening the `uiUrl`, an application checks
+it the same way at `/devtool.json` of its origin, which the load balancer always sends to the devtool itself,
+and falls back to the `localUrl`, checked likewise, when it answers another `pid` or `startedAt`, or nothing:
+an address that no longer serves this devtool, whatever happened to the load balancer, its port or the host, is
+then never opened. The check tells what the address serves when it is made, not what a later request reaches. An interface served by another server (`uiPath`) forwards `/devtool.json` to the devtool for its
+`localUrl` to pass, as the development server of the interface does. A new `format` means the file changed in a
+way older applications cannot read.
+
+`exposeToDesktop: false` keeps a devtool out of the list: it removes its file when the configuration is
+changed while it runs, and `/devtool.json` answers 404.
+
+```yaml [config.yml]
+adt:
+  exposeToDesktop: false
+```
+
 ## Shell and notifications
 
 Commands run in a shell: `adt.shell`, else your `$SHELL`, else the first of `/bin/zsh`, `/bin/bash`
@@ -160,6 +201,10 @@ family. Each browser keeps its own mode and palette, so everyone on a shared dev
 A palette colors the whole interface: the page, the terminals and the file editor. `Default` keeps the colors of
 the devtool, with black terminals and the light or dark editor of Monaco. Some palettes exist in one mode only,
 marked in the menu: while one of them is shown, it imposes its mode and the mode button is disabled.
+
+The page gives the color of its sidebar, in the palette and mode shown, as its theme color (`<meta
+name="theme-color">`), so that a browser or a desktop application showing the devtool can color its own frame
+alike.
 
 | Family | Palettes |
 |---|---|
@@ -314,6 +359,7 @@ drag the items, then save.
 | `ports.public` | port | `ports.loadBalancer` | Port browsers reach the load balancer on; the interface opens services on it. |
 | `shell` | path | `$SHELL` | Default shell of the commands. |
 | `notifications` | boolean | `true` | Notify when a command ends. |
+| `exposeToDesktop` | boolean | `true` | List the running devtool for the desktop applications of the machine. |
 | `terminals.history` | whole number of megabytes, from 1 to 32 | `8` | Output kept for each terminal, read by agents and shown again on opening it within `scrollback`. |
 | `terminals.scrollback` | whole number of lines | `10000` | Lines a terminal of the interface keeps above its screen. |
 | `terminals.colors` | `palette`, `black`, `white` or `palette:<slug>` | `palette` | Colors of the terminals. |
@@ -392,6 +438,7 @@ The colors of a mode:
 - `adt.icon: must be a .svg, .png, .jpg, .jpeg, .icns file`, or `<path> does not exist`
 - `adt.access: must be local or network, local is used`
 - `adt.shell: is not a string`
+- `adt.exposeToDesktop: must be true or false, true is used`
 - `adt.terminals: must be a map`
 - `adt.terminals.history: must be a whole number of megabytes from 1 to 32, 8 is used`
 - `adt.terminals.scrollback: must be a whole number of lines, 10000 is used`

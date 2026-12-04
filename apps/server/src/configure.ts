@@ -101,6 +101,7 @@ function defaultAdt (): AdtDefinition {
       public: null
     },
     notifications: true,
+    exposeToDesktop: true,
     access: 'local',
     sidebar: { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [], icons: [], lines: [] },
     mcp: defaultMcpSettings(true),
@@ -405,7 +406,7 @@ export class DevtoolConfigure {
 
   /**
    * Reads the settings of the devtool itself, `adt`: its host, interface, cache, names, icon, shell, ports,
-   * access, the optional parts of its sidebar and its agents.
+   * notifications, listing for desktop applications, access, the optional parts of its sidebar and its agents.
    */
   private async reconfigureAdt (): Promise<void> {
     const adt = toRecord(this.initialConfig.adt)
@@ -456,6 +457,12 @@ export class DevtoolConfigure {
 
     if (adt.notifications === true || adt.notifications === false) {
       this.adt.notifications = adt.notifications
+    }
+
+    if (typeof adt.exposeToDesktop === 'boolean') {
+      this.adt.exposeToDesktop = adt.exposeToDesktop
+    } else if (adt.exposeToDesktop !== undefined) {
+      this.addWarning('adt.exposeToDesktop', 'must be true or false, true is used')
     }
 
     const { appearance, problems: appearanceProblems } = readAppearance(adt)

@@ -298,6 +298,36 @@ function toHex (read: ColorReader, color: string | undefined): string | undefine
 }
 
 /**
+ * Gives the color a browser or an application shows around the interface: that of its sidebar, the card color of
+ * the palette drawn over its background.
+ * @param colors The interface colors of the palette shown, null for the default palette.
+ * @param mode The mode shown.
+ * @param read The reader of the colors.
+ * @returns The `#rrggbb` color, null when it cannot be read.
+ */
+export function themeColorOf (colors: UiColors | null, mode: PaletteModeName, read: ColorReader): string | null {
+  const ui = colors ?? DEFAULT_UI_COLORS[mode]
+  const card = toHex(read, ui.card)
+  if (!card) {
+    return null
+  }
+  const background = toHex(read, ui.background)
+  return opaque(card, background === undefined ? undefined : opaque(background))
+}
+
+/**
+ * Gives the background color of the interface, opaque.
+ * @param colors The interface colors of the palette shown, null for the default palette.
+ * @param mode The mode shown.
+ * @param read The reader of the colors.
+ * @returns The `#rrggbb` color, null when it cannot be read.
+ */
+export function backgroundColorOf (colors: UiColors | null, mode: PaletteModeName, read: ColorReader): string | null {
+  const background = toHex(read, (colors ?? DEFAULT_UI_COLORS[mode]).background)
+  return background ? opaque(background) : null
+}
+
+/**
  * Writes a CSS mix of the text color into a surface color.
  * @param surface The surface color.
  * @param text The text color.

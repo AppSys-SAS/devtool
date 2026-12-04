@@ -24,6 +24,7 @@ export const DEVTOOL_FIELDS: FieldDefinition[] = [
   { path: ['adt', 'ports', 'loadBalancer'], label: 'Load balancer port', type: 'number', defaultValue: 6731 },
   { path: ['adt', 'sidebar', 'sort'], label: 'Sort the sidebar by', type: 'select', options: ['config', 'name', 'manual'], defaultValue: 'config' },
   { path: ['adt', 'notifications'], label: 'Notifications', type: 'checkbox', defaultValue: true },
+  { path: ['adt', 'exposeToDesktop'], label: 'Show in desktop applications', type: 'checkbox', defaultValue: true },
   { path: ['adt', 'sidebar', 'environment'], label: 'Environment link', type: 'checkbox' },
   { path: ['adt', 'sidebar', 'configs'], label: 'Configs link', type: 'checkbox' },
   { path: ['adt', 'sidebar', 'login'], label: 'Sign-in state', type: 'checkbox' }

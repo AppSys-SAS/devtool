@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { type AppearanceSettings, BUILTIN_PALETTES, PALETTE_UI_KEYS, type PaletteDefinition } from '@appsys-sas/devtool-shared'
 import {
   BLACK_TERMINAL, type ColorReader, DARK_ANSI, DEFAULT_UI_COLORS, editorThemeOf, LIGHT_ANSI, mix, monacoTheme, offeredPalettes, PALETTE_EDITOR_THEME, resolvePaletteMode, shownColors, shownPalette,
-  terminalColorsOf, WHITE_TERMINAL, xtermTheme
+  terminalColorsOf, themeColorOf, WHITE_TERMINAL, xtermTheme
 } from '@/lib/palettes'
 
 /**
@@ -186,6 +186,20 @@ describe('palette choice', () => {
   it('falls back to the palette shown when the palette of the terminals is gone', () => {
     const appearance = appearanceOf({ palettes: { simple: SIMPLE } })
     expect(terminalColorsOf('palette:gone', appearance, 'simple', 'dark', read).background).toBe('#101418')
+  })
+})
+
+describe('themeColorOf', () => {
+  it('gives the card color of the palette shown, drawn over its background', () => {
+    const ui = { ...DEFAULT_UI_COLORS.dark, card: '#20242a', background: '#101418' }
+    expect(themeColorOf(ui, 'dark', read)).toBe('#20242a')
+    expect(themeColorOf({ ...ui, card: '#ffffff80' }, 'dark', read)).toBe('#888a8c')
+  })
+
+  it('reads the default palette of the mode shown, and gives nothing for a color it cannot read', () => {
+    const light: ColorReader = color => (color === DEFAULT_UI_COLORS.light.card ? [255, 255, 255, 255] : null)
+    expect(themeColorOf(null, 'light', light)).toBe('#ffffff')
+    expect(themeColorOf(null, 'dark', light)).toBeNull()
   })
 })
 
