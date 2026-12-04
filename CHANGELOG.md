@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.2.1](https://github.com/AppSys-SAS/devtool/compare/v1.2.0...v1.2.1) (2026-12-04)
+
+
+### Features
+
+* **server/shared/config:** list running devtools for desktop applications ([#37](https://github.com/AppSys-SAS/devtool/issues/37)) ([82394df](https://github.com/AppSys-SAS/devtool/commit/82394df3e26ba20a116e1b422ad02d0e2c1c7730))
+
+
+### Bug Fixes
+
+* **ui:** render Markdown images, spacing and emoji shortcodes like GitHub and GitLab ([40afb97](https://github.com/AppSys-SAS/devtool/commit/40afb97f4f08601951c3d72e281d60fa1d097291))
+* **ui:** visit each node once when replacing emoji shortcodes ([7927b32](https://github.com/AppSys-SAS/devtool/commit/7927b32fabf44a91dbf6b195b7ef0f21e8e5504b))
+
+
+### Miscellaneous Chores
+
+* release 1.2.1 ([a7eeb8a](https://github.com/AppSys-SAS/devtool/commit/a7eeb8a217eee30a65ba882d61c68b6d0e1b13ad))
+
 ## [1.2.0](https://github.com/AppSys-SAS/devtool/compare/v1.1.5...v1.2.0) (2026-12-03)
 
 
