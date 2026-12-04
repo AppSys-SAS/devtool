@@ -17,6 +17,13 @@
         } catch {}
         const dark = mode === "dark" || (mode !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
         document.documentElement.classList.toggle("dark", dark);
+        let background = null;
+        try {
+          background = JSON.parse(localStorage.getItem("devtool-page-background"))?.[dark ? "dark" : "light"];
+        } catch {}
+        if (background && /^#[0-9a-f]{6}$/i.test(background)) {
+          document.documentElement.style.backgroundColor = background;
+        }
       }
     </script>
   </head>

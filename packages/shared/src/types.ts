@@ -23,6 +23,8 @@ export interface AdtDefinition {
     public: number | null
   }
   notifications: boolean
+  /** Whether the devtool lists itself among the devtools running on the machine, for desktop applications. */
+  exposeToDesktop: boolean
   /** Who reaches the interface of the devtool. */
   access: HostAccess
   sidebar: SidebarSettings

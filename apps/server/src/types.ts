@@ -5,6 +5,7 @@ import type { CommandInputValue, EnvironmentAction, FileEntryPayload, PortConfli
 import type { WebSocket } from 'ws'
 import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
+import type { DevtoolIdentity } from './instance-registry.js'
 
 export interface ServerBootstrapOptions {
   serverPort?: number
@@ -257,6 +258,7 @@ export type ConnectionMessage
 
 export interface ServerContextLike {
   config: RuntimeConfig
+  identity(): DevtoolIdentity | null
   onNewConnection(ws: WebSocket): Promise<void>
   onConnectionMessage(type: string, data: unknown, ws: WebSocket): Promise<void>
   onConnectionClose(ws: WebSocket): void

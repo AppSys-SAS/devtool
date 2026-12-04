@@ -1,9 +1,9 @@
-import fs from 'node:fs/promises'
+import { readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
 import http2 from 'node:http2'
 import net from 'node:net'
 import tls from 'node:tls'
-import { logger } from '@appsys-sas/devtool-shared'
+import { certificateDomainOf, logger } from '@appsys-sas/devtool-shared'
 import type { IncomingMessage } from 'node:http'
 import type { Socket } from 'node:net'
 import type { RuntimeConfig } from '@appsys-sas/devtool-shared'
@@ -13,6 +13,7 @@ import { DevtoolDns } from './dns.js'
 import { DevtoolProxy, type ProxyRequest, type ProxyResponse, requestHost } from './proxy.js'
 import { readServerName } from './sni.js'
 import type { LoadBalancerContext } from './types.js'
+import { closeAtOnce, startListening, trackConnections } from './utils.js'
 
 /** The load balancer listens on every interface, who reaches each host being decided per host. */
 const LB_LISTEN_ADDRESS = '0.0.0.0'
@@ -21,7 +22,8 @@ const MAX_CLIENT_HELLO_BYTES = 64 * 1024
 const CLIENT_HELLO_TIMEOUT_MS = 10_000
 
 export class DevtoolLB {
-  private readonly serverContext: LoadBalancerContext
+  /** The configuration applied last, whose routes, certificates, ports and DNS the load balancer serves. */
+  private _config: RuntimeConfig
 
   private readonly proxy: DevtoolProxy
 
@@ -41,11 +43,17 @@ export class DevtoolLB {
   /** The local DNS, started and reloaded with the load balancer. */
   private readonly dns = new DevtoolDns()
 
+  /** The changes of the listening servers, run one after the other. */
+  private _transitions: Promise<void> = Promise.resolve()
+
+  /** Whether the load balancer was asked to listen, so that recreating its servers listens again. */
+  private _listens = false
+
   /**
-   * @param serverContext Holds the current configuration.
+   * @param config The configuration first applied.
    */
-  private constructor (serverContext: LoadBalancerContext) {
-    this.serverContext = serverContext
+  private constructor (config: RuntimeConfig) {
+    this._config = config
     this.proxy = new DevtoolProxy()
     this.certificates = {}
     this.defaultCertificate = null
@@ -60,14 +68,16 @@ export class DevtoolLB {
    * @returns The load balancer.
    */
   static async create (serverContext: LoadBalancerContext): Promise<DevtoolLB> {
-    const instance = new DevtoolLB(serverContext)
+    const instance = new DevtoolLB(serverContext.config)
     await instance.reload(serverContext.config, serverContext.serviceHeaders)
     await instance.createServer()
     return instance
   }
 
   /**
-   * Takes a new configuration: routes, certificates and, once listening, the local DNS.
+   * Takes a new configuration: routes, certificates and the configuration the next changes of the listening servers
+   * use, at once, in the order the reloads are called, then, once listening, the local DNS. Every certificate is read
+   * before anything changes, so that a certificate that cannot be read leaves all of them as they were.
    * @param config The configuration.
    * @param serviceHeaders Reads the headers and cookies the services add to the requests they forward, by service key.
    * @returns True when the listening server must be recreated, its port or its security having changed.
@@ -77,64 +87,92 @@ export class DevtoolLB {
     const currentPort = this.getListeningPort()
     const shouldRecreate = this.server !== null && (this.isSecure !== nextSecure || currentPort !== config.adt.ports.loadBalancer)
 
+    const certificates: Record<string, tls.SecureContext> = {}
+    let defaultCertificate: { cert: string, key: string } | null = null
+    for (const [serverName, options] of Object.entries(config.loadBalancers)) {
+      const cert = this.resolveCertificateInput(options.crt)
+      const key = this.resolveCertificateInput(options.key)
+
+      certificates[serverName] = tls.createSecureContext({ cert, key })
+      defaultCertificate ??= { cert, key }
+    }
+
     this.proxy.reload(config, serviceHeaders)
+    this._config = config
+    this.certificates = certificates
+    this.defaultCertificate = defaultCertificate
+    if (defaultCertificate) {
+      this.secureServer?.setSecureContext(defaultCertificate)
+    }
     if (this.server?.listening) {
       await this.dns.apply(config.dns)
-    }
-    this.certificates = {}
-    this.defaultCertificate = null
-
-    for (const [serverName, options] of Object.entries(config.loadBalancers)) {
-      const cert = await this.resolveCertificateInput(options.crt)
-      const key = await this.resolveCertificateInput(options.key)
-
-      this.certificates[serverName] = tls.createSecureContext({ cert, key })
-      this.defaultCertificate ??= { cert, key }
-    }
-    if (this.defaultCertificate) {
-      this.secureServer?.setSecureContext(this.defaultCertificate)
     }
 
     return shouldRecreate
   }
 
   /**
-   * Creates the servers again for a new port or security, listening again when they were.
+   * Creates the servers again for the port and security of the configuration applied last, once the changes asked
+   * before are done, the connections still open on the former servers ended, and listens again when it was asked
+   * to listen, even when an earlier attempt failed. Servers already listening on that port with that security are
+   * left as they are.
+   * @returns Resolves once done, rejects when the servers cannot listen on that port.
    */
   async recreate (): Promise<void> {
-    if (!this.server) {
-      return
-    }
-    const wasListening = this.server.listening
-    const port = this.serverContext.config.adt.ports.loadBalancer
-    if (wasListening) {
-      await new Promise<void>(resolve => {
-        this.server?.close(() => resolve())
-      })
-    }
-    this.secureServer?.close()
-    this.secureServer = null
-    await this.createServer()
-    if (wasListening) {
-      await this.listen(port)
-    }
+    await this.inTurn(async () => {
+      if (!this.server) {
+        return
+      }
+      const port = this._config.adt.ports.loadBalancer
+      if (this.server.listening && this.isSecure === (this.defaultCertificate !== null) && this.getListeningPort() === port) {
+        return
+      }
+      if (this.server.listening) {
+        await closeAtOnce(this.server)
+      }
+      this.secureServer?.close()
+      this.secureServer = null
+      await this.createServer()
+      if (this._listens) {
+        await this.listenNow(port)
+      }
+    })
   }
 
   /**
-   * Starts listening on every interface, then starts the local DNS.
+   * Starts listening on every interface, on the port of the configuration applied last once the changes asked before
+   * are done, then starts the local DNS.
+   * @returns Resolves once listening, rejects when the port cannot be used.
+   */
+  async listen (): Promise<void> {
+    this._listens = true
+    await this.inTurn(async () => this.listenNow(this._config.adt.ports.loadBalancer))
+  }
+
+  /**
+   * Runs a change of the listening servers once the changes asked before it are done.
+   * @param change The change.
+   * @returns Resolves, or rejects, as the change does.
+   */
+  private async inTurn (change: () => Promise<void>): Promise<void> {
+    const run = this._transitions.then(change)
+    this._transitions = run.catch(() => undefined)
+    await run
+  }
+
+  /**
+   * Starts listening on every interface, then starts the local DNS, unless the server listens already.
    * @param port The port of the load balancer.
    */
-  async listen (port = this.serverContext.config.adt.ports.loadBalancer): Promise<void> {
-    if (!this.server) {
+  private async listenNow (port: number): Promise<void> {
+    if (!this.server || this.server.listening) {
       return
     }
 
-    await new Promise<void>(resolve => {
-      this.server?.listen(port, LB_LISTEN_ADDRESS, () => resolve())
-    })
+    await startListening(this.server, port, LB_LISTEN_ADDRESS)
 
     logger.info('LoadBalancer', this.isSecure ? 'HTTPS' : 'HTTP', `Started on port ${port}`)
-    await this.dns.apply(this.serverContext.config.dns)
+    await this.dns.apply(this._config.dns)
   }
 
   private getListeningPort (): number | null {
@@ -153,15 +191,15 @@ export class DevtoolLB {
   /**
    * Creates the servers of the load balancer: with certificates, the TLS front reading the server
    * name of each connection and the HTTP/2 and HTTP/1.1 server it relays them to, listening on this
-   * machine; without, a plain HTTP server.
+   * machine with the certificate current once it listens; without, a plain HTTP server.
    */
   private async createServer (): Promise<void> {
     this.isSecure = this.defaultCertificate !== null
     if (!this.defaultCertificate) {
-      if (this.serverContext.config.passthrough.length) {
+      if (this._config.passthrough.length) {
         logger.warn('LoadBalancer', 'Passthrough', 'Ignored without certificates: it needs TLS')
       }
-      const server = http.createServer((req, res) => this.onRequest(req, res))
+      const server = trackConnections(http.createServer((req, res) => this.onRequest(req, res)))
       server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => this.onUpgrade(req, socket, head))
       this.server = server
       return
@@ -169,11 +207,12 @@ export class DevtoolLB {
 
     const secureServer = http2.createSecureServer({ ...this.defaultCertificate, allowHTTP1: true, SNICallback: this.sniCallback.bind(this) }, (req, res) => this.onRequest(req, res))
     secureServer.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => this.onUpgrade(req, socket, head))
-    await new Promise<void>(resolve => {
-      secureServer.listen(0, LOOPBACK_ADDRESS, resolve)
-    })
+    await startListening(secureServer, 0, LOOPBACK_ADDRESS)
+    if (this.defaultCertificate) {
+      secureServer.setSecureContext(this.defaultCertificate)
+    }
     this.secureServer = secureServer
-    this.server = net.createServer(this.onConnection.bind(this))
+    this.server = trackConnections(net.createServer(this.onConnection.bind(this)))
   }
 
   /**
@@ -208,7 +247,7 @@ export class DevtoolLB {
    * @param serverName The server name of its ClientHello, null when it named none.
    */
   private dispatch (socket: Socket, received: Buffer, serverName: string | null): void {
-    const passthrough = serverName ? this.serverContext.config.passthrough.find(rule => rule.hosts.some(pattern => matchesHost(pattern, serverName))) : undefined
+    const passthrough = serverName ? this._config.passthrough.find(rule => rule.hosts.some(pattern => matchesHost(pattern, serverName))) : undefined
     if (passthrough) {
       if (!allows(passthrough.access, socket.remoteAddress)) {
         logger.warn('LoadBalancer', serverName ?? '-', `Passthrough refused for ${socket.remoteAddress}`)
@@ -259,13 +298,15 @@ export class DevtoolLB {
     socket.on('close', () => upstream.destroy())
   }
 
-  private async resolveCertificateInput (input: string): Promise<string> {
+  /**
+   * Reads a certificate or a key given as a file, at once, so that a reload takes its configuration without
+   * another reload interleaving.
+   * @param input The path of the file, or the content itself.
+   * @returns The content of the file, else the input as given.
+   */
+  private resolveCertificateInput (input: string): string {
     try {
-      const stat = await fs.stat(input)
-      if (stat.isFile()) {
-        return await fs.readFile(input, 'utf-8')
-      }
-      return input
+      return statSync(input).isFile() ? readFileSync(input, 'utf-8') : input
     } catch {
       return input
     }
@@ -302,16 +343,17 @@ export class DevtoolLB {
     socket.destroy()
   }
 
+  /**
+   * Gives the certificate serving the host a TLS client asks for.
+   * @param serverName The host the client asks for.
+   * @param callback Receives the certificate, or an error when none serves the host.
+   * @returns The certificate when no callback is given.
+   */
   private sniCallback (serverName: string, callback?: (error: Error | null, context?: tls.SecureContext) => void): tls.SecureContext | void {
-    const host = `.${serverName.split(':')[0]}`
-    let context: tls.SecureContext | undefined
-
-    for (const [certificateHost, certificateContext] of Object.entries(this.certificates)) {
-      if (host.endsWith(certificateHost)) {
-        context = certificateContext
-        break
-      }
-    }
+    const name = serverName.split(':')[0] ?? ''
+    const host = `.${name}`
+    const domain = certificateDomainOf(name, Object.keys(this.certificates))
+    const context = domain === null ? undefined : this.certificates[domain]
 
     if (!context) {
       logger.error('LoadBalancer', serverName, `SSL certificate not found for host ${host}`)

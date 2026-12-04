@@ -6,6 +6,7 @@ import os from 'node:os'
 import packet, { type Answer, type DecodedPacket, type Question } from 'dns-packet'
 import { logger, type DnsDefinition, type DnsServerAddress } from '@appsys-sas/devtool-shared'
 import { allows, matchesHost } from './access.js'
+import { closeAtOnce, trackConnections } from './utils.js'
 
 /** The DNS listens on every interface, who may query it being decided by its configuration. */
 const DNS_LISTEN_ADDRESS = '0.0.0.0'
@@ -98,19 +99,33 @@ export class DevtoolDns {
 
   private _port: number | null = null
 
+  /** The changes of the servers, run one after the other. */
+  private _changes: Promise<void> = Promise.resolve()
+
   /**
-   * Takes a configuration, starting, restarting or stopping the servers as needed.
+   * Takes a configuration, then, once the changes asked before are done, starts, restarts or stops the servers
+   * for the port of the latest configuration.
    * @param config The DNS, null to stop it.
    */
   async apply (config: DnsDefinition | null): Promise<void> {
     this._config = config
-    if (this._port === (config?.port ?? null)) {
+    const change = this._changes.then(async () => this.listenOn(this._config?.port ?? null))
+    this._changes = change.catch(() => undefined)
+    await change
+  }
+
+  /**
+   * Listens on a port, restarting the servers when they listen on another one.
+   * @param port The port, null to stop listening.
+   */
+  private async listenOn (port: number | null): Promise<void> {
+    if (this._port === port) {
       return
     }
 
     await this.stop()
-    if (config) {
-      await this.start(config.port)
+    if (port !== null) {
+      await this.start(port)
     }
   }
 
@@ -174,7 +189,7 @@ export class DevtoolDns {
       void this.answer(message).then(answer => answer && udp.send(answer, client.port, client.address))
     })
 
-    const tcp = net.createServer(socket => this.serveTcp(socket))
+    const tcp = trackConnections(net.createServer(socket => this.serveTcp(socket)))
     try {
       await new Promise<void>((resolve, reject) => {
         udp.once('error', reject)
@@ -227,17 +242,13 @@ export class DevtoolDns {
   }
 
   /**
-   * Stops listening.
+   * Stops listening, ending the TCP connections still open.
    */
   private async stop (): Promise<void> {
     this._udp?.close()
-    await new Promise<void>(resolve => {
-      if (this._tcp) {
-        this._tcp.close(() => resolve())
-      } else {
-        resolve()
-      }
-    })
+    if (this._tcp) {
+      await closeAtOnce(this._tcp)
+    }
     this._udp = null
     this._tcp = null
     this._port = null

@@ -1,5 +1,64 @@
+import type { Server, Socket } from 'node:net'
+
 /** Address the server listens on, so only this machine reaches it. */
 export const LISTEN_ADDRESS = '127.0.0.1'
+
+/**
+ * Starts a server listening on a port of an address.
+ * @param server The server.
+ * @param port The port.
+ * @param host The address.
+ * @returns Resolves once the server listens, rejects when it cannot.
+ */
+export async function startListening (server: Server, port: number, host: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    try {
+      server.listen(port, host, () => {
+        server.off('error', reject)
+        resolve()
+      })
+    } catch (error) {
+      server.off('error', reject)
+      throw error
+    }
+  })
+}
+
+/** The connections still open on each server given to {@link trackConnections}. */
+const openConnections = new WeakMap<Server, Set<Socket>>()
+
+/**
+ * Keeps the connections a server accepts, so that {@link closeAtOnce} can end them.
+ * @template T The type of the server.
+ * @param server The server.
+ * @returns The same server.
+ */
+export function trackConnections<T extends Server> (server: T): T {
+  const connections = new Set<Socket>()
+  openConnections.set(server, connections)
+  server.on('connection', (socket: Socket) => {
+    connections.add(socket)
+    socket.once('close', () => connections.delete(socket))
+  })
+  return server
+}
+
+/**
+ * Closes a server without waiting for its clients: it stops accepting connections and ends those still open
+ * that {@link trackConnections} kept.
+ * @param server The server.
+ * @returns Resolves once the server is closed.
+ */
+export async function closeAtOnce (server: Server): Promise<void> {
+  const closed = new Promise<void>(resolve => {
+    server.close(() => resolve())
+  })
+  for (const socket of openConnections.get(server) ?? []) {
+    socket.destroy()
+  }
+  await closed
+}
 
 export function isObject (value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

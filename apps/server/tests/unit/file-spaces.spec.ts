@@ -136,10 +136,13 @@ describe('the files the configuration of the devtool includes', () => {
       config: { adt: { mcp: { environment: allowed, environmentItems: [] } }, projects },
       configWrapper: configure,
       version: '1.0.0',
-      http: { sendToWsConnections: vi.fn(async () => undefined) },
+      http: { sendToWsConnections: vi.fn(async () => undefined), port: () => null },
       loadConfig,
       lb: null,
       authSession: { publish: vi.fn(async () => undefined) },
+      _instances: { publish: vi.fn(async () => undefined) },
+      _applies: 0,
+      _servedApply: 0,
       _fileChanges: Promise.resolve(),
       _readConfigFiles: await fileSpaces.configSnapshot()
     })

@@ -10,6 +10,22 @@ export function loadBalancerAddress (config: Pick<RuntimeConfig, 'adt' | 'loadBa
 }
 
 /**
+ * Finds the certificate of the load balancer serving a host: the first of its domains the host belongs to.
+ * @param host The host name, without its port.
+ * @param domains The domains of the certificates, each starting with a dot.
+ * @returns The domain, null when no certificate serves the host.
+ */
+export function certificateDomainOf (host: string, domains: Iterable<string>): string | null {
+  const name = `.${host}`
+  for (const domain of domains) {
+    if (name.endsWith(domain)) {
+      return domain
+    }
+  }
+  return null
+}
+
+/**
  * Gives the URL of a host served by the load balancer, its port left out when it is the default port of its scheme.
  * @param host The host.
  * @param loadBalancer How the load balancer is reached.

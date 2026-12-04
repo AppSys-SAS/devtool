@@ -216,6 +216,7 @@
         },
         "shell": { "type": "string", "description": "Default shell of the commands. Default: $SHELL." },
         "notifications": { "type": "boolean", "default": true, "description": "Notify when a command ends; the default of every section, project and command." },
+        "exposeToDesktop": { "type": "boolean", "default": true, "description": "List the running devtool for the desktop applications of the machine, in $XDG_STATE_HOME/appsys/devtool/instances (~/.local/state by default)." },
         "terminals": {
           "type": "object",
           "additionalProperties": false,
