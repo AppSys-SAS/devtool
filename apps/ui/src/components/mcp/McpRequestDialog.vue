@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import type { CommandInputValue, McpAnswer } from '@appsys-sas/devtool-shared'
 import McpRequestDetails from '@/components/mcp/McpRequestDetails.vue'
+import { DialogPortal } from '@/components/ui/dialog'
 import mcpStore from '@/stores/mcp'
 
 const route = useRoute()

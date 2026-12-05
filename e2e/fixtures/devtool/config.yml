@@ -5,6 +5,8 @@ adt:
   ports:
     server: 16730
     loadBalancer: 16731
+  mcp:
+    enabled: true
   sidebar:
     environment: true
     configs: true
@@ -47,6 +49,7 @@ projects:
       progress:
         name: Progress
         args: [ sh, -c, 'sleep 1; width=$(($(stty size | cut -d " " -f 2) - 10)); for frame in 1 2 3; do [ $frame = 1 ] || printf "\033[2A"; for name in alpha beta; do printf "%-${width}s%s\n" "progress-$name" "frame-$frame"; done; sleep 0.2; done; sleep 60' ]
+      ask: { name: Ask, prompt: true, args: [ sh, -c, 'printf "Name? "; read name; echo "hi-$name"' ] }
     lines: [ command:watch, files:docs ]
     files:
       docs: { name: Docs, path: docs }
