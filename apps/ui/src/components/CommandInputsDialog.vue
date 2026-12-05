@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import type { CommandInputValue } from '@appsys-sas/devtool-shared'
 import CommandInputsForm from '@/components/CommandInputsForm.vue'
+import { DialogPortal } from '@/components/ui/dialog'
 import { commandName } from '@/lib/directory-commands'
 import commandInputsStore from '@/stores/command-inputs'
 
