@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.2.2](https://github.com/AppSys-SAS/devtool/compare/v1.2.1...v1.2.2) (2026-12-05)
+
+
+### Features
+
+* **ui:** publish the actions waiting as the application badge ([#42](https://github.com/AppSys-SAS/devtool/issues/42)) ([48336fe](https://github.com/AppSys-SAS/devtool/commit/48336fe0cbf7a1beceda078bdd393ae53ea7c54a))
+
+
+### Bug Fixes
+
+* **ui:** show the dialog opened last over the others ([#41](https://github.com/AppSys-SAS/devtool/issues/41)) ([3a05c23](https://github.com/AppSys-SAS/devtool/commit/3a05c231c24c1724a11c774a24513e8bbd5d1181))
+
+
+### Miscellaneous Chores
+
+* release 1.2.2 ([267797b](https://github.com/AppSys-SAS/devtool/commit/267797bf6a881f83f82cc1438398ea95ebbd73bf))
+
 ## [1.2.1](https://github.com/AppSys-SAS/devtool/compare/v1.2.0...v1.2.1) (2026-12-04)
 
 
