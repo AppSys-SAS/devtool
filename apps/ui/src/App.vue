@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { RouterView } from 'vue-router'
 import { useFavicon, useTitle } from '@vueuse/core'
 import AppSidebar from '@/components/AppSidebar.vue'
@@ -16,16 +16,21 @@ import commandRunsStore from '@/stores/command-runs'
 import configStore from '@/stores/config'
 import layoutStore from '@/stores/layout'
 import mcpStore from '@/stores/mcp'
+import secretsStore from '@/stores/secrets'
 import wsStore from '@/stores/ws'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 
-useTitle(
-  computed(() => {
-    const waiting = mcpStore.state.value?.pending.length ?? 0
-    return waiting ? `(${waiting}) ${configStore.displayName.value}` : configStore.displayName.value
-  })
-)
+/** The actions waiting for the developer: the requests of agents and the secrets to type, none while disconnected. */
+const waiting = computed(() => wsStore.connected.value
+  ? (mcpStore.state.value?.pending.length ?? 0) + secretsStore.waiting.value.length
+  : 0)
+
+useTitle(computed(() => waiting.value ? `(${waiting.value}) ${configStore.displayName.value}` : configStore.displayName.value))
+watch(waiting, count => {
+  const published = count ? navigator.setAppBadge?.(count) : navigator.clearAppBadge?.()
+  void published?.catch(() => undefined)
+}, { immediate: true })
 useFavicon(computed(() => `/app-icon?loaded=${configStore.loadedAt.value}`))
 useClippedTitles()
 

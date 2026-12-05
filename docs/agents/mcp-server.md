@@ -92,4 +92,6 @@ The history (last 1000 calls), the grants and the clients accepted always are ke
 ::: tip Notifications
 With `adt.mcp.notifications` (on when `adt.notifications` is), a request that needs your answer also shows
 a system notification, so you see it even when the devtool tab is in the background.
+The title of the tab and the badge of the application icon (an installed web app or a desktop app) count the
+requests waiting for you, with the secrets the devtool asks you to type.
 :::
