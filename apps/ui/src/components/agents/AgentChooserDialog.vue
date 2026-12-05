@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import type { AgentDefinition } from '@appsys-sas/devtool-shared'
 import AgentOption from '@/components/agents/AgentOption.vue'
 import { buttonVariants } from '@/components/ui/button'
+import { DialogPortal } from '@/components/ui/dialog'
 
 defineProps<{
   agents: AgentDefinition[]

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
-import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { CircleCheck, CircleX, Loader2, Send, Square } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { DialogPortal } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { pendingPrompt, terminalText } from '@/lib/command-prompt'
 import { STREAM_STATUS } from '@/stores/command-stream'

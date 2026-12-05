@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { KeyRound } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { DialogPortal } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import secretsStore from '@/stores/secrets'
 
