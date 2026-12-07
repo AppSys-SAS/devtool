@@ -203,6 +203,7 @@ devtool holds.
 - `projects[<section>].worktrees: the worktrees of <folder> cannot be listed: <error>`
 - `git: cannot tell where folders sit in git, their worktrees, branch and root are left out: <error>`
 - `adt.worktrees.ports: must be <from>-<to>, ports between 1 and 65535, 20000-29999 is used`
-- `adt.worktrees: the ports of the worktrees cannot be given: <error>`
+- `adt.worktrees: the ports of the worktrees cannot be given, those given before are used: <error>`
+- `projects[<section>].directories[<project>]: no port is given yet for the worktree <name>, the project is left out of it`
 - `adt.worktrees: the hosts served by worktrees cannot be read: <error>`
 - `projects[<copy>].directories[<project>].services[<service>]: <host> is a host of another service of the sections, the worktree does not serve it and what calls it reaches that service`

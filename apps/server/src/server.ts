@@ -788,12 +788,10 @@ export class DevtoolServer implements McpServerHost {
       }
       const guarded = await this.serializeFileChange(async () => changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => {
         const report = await copyWorktreeFiles(place, only)
-        const created = (await Promise.all(report.copied.map(async file => {
-          const target = path.join(place.worktree, file)
-          const hash = await hashOf(target)
-          return hash === null ? [] : [{ path: target, hash }]
-        }))).flat()
-        return { result: report, keep: keepNothing, undo: async () => removeCreatedFiles(created) }
+        const copied = await Promise.all(report.copied.map(async file => ({ path: path.join(place.worktree, file), hash: await hashOf(path.join(place.worktree, file)) })))
+        const created = copied.flatMap(file => (file.hash === null ? [] : [{ path: file.path, hash: file.hash }]))
+        const unreadable = copied.filter(file => file.hash === null).map(file => `${file.path}: cannot be read, left as it is`)
+        return { result: report, keep: keepNothing, undo: async () => [...unreadable, ...(await removeCreatedFiles(created))] }
       }))
       if (guarded.refused) {
         return { ...empty, error: guarded.reason === 'config' ? 'the copy changed the files the configuration is read from: it is undone' : 'a file of the configuration cannot be read: nothing is copied' }

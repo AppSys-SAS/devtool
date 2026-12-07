@@ -2862,15 +2862,23 @@ describe('worktrees', () => {
     expect(configure.warnings).toEqual([])
   })
 
-  it('reads the configuration with a warning when the ports of the worktrees cannot be given, leaving out the projects needing one', async () => {
+  it('keeps the ports given before when no port can be given, with a warning, and leaves out the projects still needing one', async () => {
     const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'worktree-state-locked-'))
-    await fs.chmod(folder, 0o500)
+    const file = path.join(folder, 'worktrees.json')
     try {
-      const configure = await loadWithWorktrees(worktreeConfig(), new WorktreeState(path.join(folder, 'worktrees.json'), true, async () => true))
-      expect(hasWarning(configure, /^adt\.worktrees: the ports of the worktrees cannot be given: .*EACCES/)).toBe(true)
-      expect(configure.projects.main.directories.api.ports).toEqual({ http: 3000 })
-      expect(configure.projects['main@feature-login'].directories.api).toBeUndefined()
-      expect(configure.projects['main@feature-login'].directories.web).toBeDefined()
+      await loadWithWorktrees(worktreeConfig(), new WorktreeState(file, true, async () => true))
+      await fs.chmod(folder, 0o500)
+      const kept = await loadWithWorktrees(worktreeConfig(), new WorktreeState(file, true, async () => true))
+      expect(hasWarning(kept, /^adt\.worktrees: the ports of the worktrees cannot be given, those given before are used: .*EACCES/)).toBe(true)
+      expect(kept.projects['main@feature-login'].directories.api.ports).toEqual({ http: 20000 })
+
+      await fs.chmod(folder, 0o700)
+      await fs.rm(file)
+      await fs.chmod(folder, 0o500)
+      const unknown = await loadWithWorktrees(worktreeConfig(), new WorktreeState(file, true, async () => true))
+      expect(unknown.projects['main@feature-login'].directories.api).toBeUndefined()
+      expect(unknown.projects['main@feature-login'].directories.web).toBeDefined()
+      expect(hasWarning(unknown, /^projects\[main\]\.directories\[api\]: no port is given yet for the worktree feature-login/)).toBe(true)
     } finally {
       await fs.chmod(folder, 0o700)
       await fs.rm(folder, { recursive: true, force: true })
