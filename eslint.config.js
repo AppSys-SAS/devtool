@@ -25,7 +25,9 @@ export default [
       'packages/*/lib',
       'coverage',
       'test-results',
-      'playwright-report'
+      'playwright-report',
+      '.worktrees',
+      '.claude/worktrees'
     ]
   },
   js.configs.recommended,
