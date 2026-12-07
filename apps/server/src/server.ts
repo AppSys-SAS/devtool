@@ -25,6 +25,7 @@ import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange,
 import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
 import { SecretPrompts } from './secret-prompts.js'
+import { isInFolder } from './utils.js'
 import { copyWorktreeFiles, listWorktreeFiles, type WorktreeFilesPlace } from './worktree-files.js'
 import { type ServingWorktree, WorktreeState } from './worktree-state.js'
 import type {
@@ -52,17 +53,6 @@ const WORKTREES_FOLDER = 'worktrees'
  */
 function unknownSpaceFile (spaceId: string, filePath: string): FilePayload {
   return { space: spaceId, path: filePath, content: null, binary: false, updatedAt: null, saved: false, conflict: false, error: `${spaceId} is not a file space` }
-}
-
-/**
- * Tells whether a path is a folder or lies under it.
- * @param folder The folder.
- * @param target The path.
- * @returns True when the path is the folder or under it.
- */
-function isInFolder (folder: string, target: string): boolean {
-  const relative = path.relative(folder, target)
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
 }
 
 export class DevtoolServer implements McpServerHost {
