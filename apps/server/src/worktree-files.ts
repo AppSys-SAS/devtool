@@ -131,7 +131,7 @@ export async function copyWorktreeFiles (place: WorktreeFilesPlace, options: Wor
       const [content, { mode }] = await Promise.all([fs.readFile(source), fs.stat(source)])
       const part = asidePathOf(target)
       try {
-        await fs.writeFile(part, content, { flag: 'wx' })
+        await fs.writeFile(part, content, { flag: 'wx', mode: 0o600 })
         await fs.chmod(part, mode & 0o777)
         await fs.link(part, target)
       } finally {
