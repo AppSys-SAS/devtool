@@ -831,7 +831,7 @@ export function terminalTools (host: McpHost): McpTool[] {
           throw new McpToolError(`${section} is not the copy of a section in a worktree`)
         }
         call.describe(section)
-        const listed = await host.worktreeFiles(section, false)
+        const listed = await host.worktreeFiles(section, null)
         if (listed.error) {
           throw new McpToolError(listed.error)
         }
@@ -843,14 +843,14 @@ export function terminalTools (host: McpHost): McpTool[] {
           rule: target.restoreRule,
           title: `Copy ${listed.missing.length} local files to the worktree ${target.worktree.name}`,
           details: [
-            { label: 'From', value: target.worktree.source },
-            { label: 'To', value: target.worktree.path },
+            { label: 'From', value: listed.source },
+            { label: 'To', value: listed.worktree },
             { label: 'Files', value: listed.missing.join('\n') }
           ],
           grantKey: `run:worktree-files:${section}`,
           grantLabel: `Copy the local files of the worktree ${target.worktree.name}`
         })
-        const copied = await host.worktreeFiles(section, true, true, { files: listed.missing, source: target.worktree.source, worktree: target.worktree.path })
+        const copied = await host.worktreeFiles(section, { files: listed.missing, source: listed.source, worktree: listed.worktree }, true)
         if (copied.error) {
           throw new McpToolError(copied.error)
         }

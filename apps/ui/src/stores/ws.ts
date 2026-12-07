@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, PortConflictAction, SidebarOrderChange, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import configStore from './config'
 import { connectStreamOutput } from './command-stream-output'
 import filesStore from './files'
@@ -315,12 +315,12 @@ class WsStore {
   }
 
   /**
-   * Asks the server for the local files a worktree is missing, or to copy them.
+   * Asks the server for the local files a worktree is missing, or to copy those shown.
    * @param section The copy of a section in the worktree.
-   * @param copy Whether the files missing are copied, else only listed.
+   * @param approved The files shown and their folders, to copy them; null to list the files missing only.
    */
-  worktreeFiles (section: string, copy: boolean): void {
-    this.send('worktreeFiles', { section, copy })
+  worktreeFiles (section: string, approved: WorktreeFilesApproval | null): void {
+    this.send('worktreeFiles', { section, approved })
   }
 
   /**

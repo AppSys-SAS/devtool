@@ -402,7 +402,7 @@ export class DevtoolServer implements McpServerHost {
     }
 
     if (message.type === 'worktreeFiles') {
-      await this.http.sendToWsConnections('worktreeFiles', await this.worktreeFiles(message.data.section, message.data.copy === true), ws)
+      await this.http.sendToWsConnections('worktreeFiles', await this.worktreeFiles(message.data.section, message.data.approved ?? null), ws)
       return
     }
 
@@ -775,24 +775,22 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Lists the local files a worktree is missing, or copies them, from the working tree of the sections themselves,
-   * as the copy of a section in the worktree names them.
+   * Lists the local files a worktree is missing, from the working tree of the sections themselves, as the copy of a
+   * section in the worktree names them, or copies those approved, between the folders they were approved between.
    * @param section The copy of a section in the worktree.
-   * @param copy Whether the files missing are copied, else only listed.
+   * @param approved The files to copy and their folders, as listed when the copy was approved; null to list them only.
+   * The copy is refused once the copy of the section names other folders, the files it now lists given with the refusal,
+   * and copies no file outside the approved ones.
    * @param asAgent Whether an agent copies them: a copy changing the files the configuration is read from is then undone and refused.
-   * @param approved When given, the only files copied and the folders they were allowed between, the copy being refused
-   * once the copy of the section names other folders.
    * @returns The files, or why they could not be listed or copied.
    */
-  async worktreeFiles (section: string, copy: boolean, asAgent = false, approved?: WorktreeFilesApproval): Promise<WorktreeFilesPayload> {
-    const empty: WorktreeFilesPayload = { section, missing: [], present: [], copied: [], failed: [], error: null }
+  async worktreeFiles (section: string, approved: WorktreeFilesApproval | null, asAgent = false): Promise<WorktreeFilesPayload> {
     const worktree = this.config.projects[section]?.worktree
+    const empty: WorktreeFilesPayload = { section, source: worktree?.source ?? '', worktree: worktree?.path ?? '', missing: [], present: [], copied: [], failed: [], error: null }
     if (!worktree) {
       return { ...empty, error: `${section} is not the copy of a section in a worktree` }
     }
-    if (approved && (approved.source !== worktree.source || approved.worktree !== worktree.path)) {
-      return { ...empty, error: `${section} names other folders since the copy was allowed: ask again` }
-    }
+    const moved = approved !== null && (approved.source !== worktree.source || approved.worktree !== worktree.path)
     const place: WorktreeFilesPlace = {
       source: worktree.source,
       worktree: worktree.path,
@@ -800,15 +798,16 @@ export class DevtoolServer implements McpServerHost {
       skipped: [...new Set(Object.values(this.config.projects).flatMap(project => (project.worktree?.repository === worktree.repository ? [project.worktree.path] : [])))]
     }
     try {
-      if (!copy) {
-        return { ...empty, ...(await listWorktreeFiles(place)) }
+      if (!approved || moved) {
+        const listed = { ...empty, ...(await listWorktreeFiles(place)) }
+        return moved ? { ...listed, error: `${section} names other folders since the copy was allowed: ask again` } : listed
       }
       if (!asAgent) {
-        return { ...empty, ...(await copyWorktreeFiles(place)) }
+        return { ...empty, ...(await copyWorktreeFiles(place, { only: approved.files })) }
       }
       const guarded = await this.serializeFileChange(async () => changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => {
         const written = new Map<string, string>()
-        const report = await copyWorktreeFiles(place, { only: approved?.files, written })
+        const report = await copyWorktreeFiles(place, { only: approved.files, written })
         const created = [...written].map(([file, hash]) => ({ path: path.join(place.worktree, file), hash }))
         return { result: report, keep: keepNothing, undo: async () => removeCreatedFiles(created) }
       }))

@@ -170,15 +170,16 @@ export interface McpHost {
   notifyUser(message: McpMessagePayload): Promise<void>
   portOwners(port: number): Promise<PortOwner[]>
   /**
-   * Lists the local files a worktree is missing, or copies them, from the working tree of the sections themselves.
+   * Lists the local files a worktree is missing, from the working tree of the sections themselves, or copies those
+   * approved, between the folders they were approved between.
    * @param section The copy of a section in the worktree.
-   * @param copy Whether the files missing are copied, else only listed.
+   * @param approved The files to copy and their folders, as listed when the copy was approved; null to list them only.
+   * The copy is refused once the copy of the section names other folders, the files it now lists given with the refusal,
+   * and copies no file outside the approved ones.
    * @param asAgent Whether an agent copies them: a copy changing the files the configuration is read from is undone and refused.
-   * @param approved When given, the only files copied and the folders they were allowed between, the copy being refused
-   * once the copy of the section names other folders.
    * @returns The files, or why they could not be listed or copied.
    */
-  worktreeFiles(section: string, copy: boolean, asAgent?: boolean, approved?: WorktreeFilesApproval): Promise<WorktreeFilesPayload>
+  worktreeFiles(section: string, approved: WorktreeFilesApproval | null, asAgent?: boolean): Promise<WorktreeFilesPayload>
   /**
    * Makes the copy of a service in a worktree serve the hosts it shares with the service of the section itself, or
    * gives them back to the section.
