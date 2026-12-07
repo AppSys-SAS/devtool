@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { Icon } from '@iconify/vue'
-import { ArrowDownUp, Bookmark, Bot, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Download, FileCog, FolderTree, FolderX, GitBranch, Play, RefreshCw, RotateCcw, Square, Trash2, Waypoints } from '@lucide/vue'
+import { ArrowDownUp, Bookmark, Bot, ChevronsDownUp, ChevronsUpDown, Download, FileCog, FolderDot, FolderTree, FolderX, GitBranch, Play, RefreshCw, RotateCcw, Square, Trash2, Waypoints } from '@lucide/vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import AuthSession from '@/components/AuthSession.vue'
 import PaletteMenu from '@/components/PaletteMenu.vue'
@@ -333,6 +333,8 @@ function foldAll (fold: boolean): void {
 
 const foldable = computed(() => allProjects.value.some(project => project.collapsible))
 
+const everyFolded = computed(() => allProjects.value.filter(project => project.collapsible).every(project => layoutStore.collapsedSections.value[project.slug] === true))
+
 watch(
   () => configStore.projects.value,
   projects => {
@@ -516,32 +518,6 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
         </p>
 
         <div
-          v-if="foldable && projects.length"
-          class="-mb-3 flex justify-end gap-0.5"
-        >
-          <Button
-            size="icon"
-            variant="ghost"
-            class="size-6"
-            title="Fold every section"
-            aria-label="Fold every section"
-            @click="foldAll(true)"
-          >
-            <ChevronsDownUp class="size-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            class="size-6"
-            title="Unfold every section"
-            aria-label="Unfold every section"
-            @click="foldAll(false)"
-          >
-            <ChevronsUpDown class="size-3.5" />
-          </Button>
-        </div>
-
-        <div
           v-for="stream in globalStreams"
           :key="`global/${stream.slug}`"
           class="space-y-1"
@@ -589,22 +565,25 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
             <button
               v-if="project.collapsible"
               type="button"
-              class="-mx-1 flex size-4 shrink-0 items-center justify-center rounded hover:bg-accent hover:text-foreground"
+              class="-m-0.5 flex shrink-0 items-center justify-center rounded p-0.5 hover:bg-accent hover:text-foreground"
               :title="isFolded(project) ? 'Unfold the section' : 'Fold the section'"
               :aria-label="`${isFolded(project) ? 'Unfold' : 'Fold'} ${project.name}`"
               :aria-expanded="!isFolded(project)"
               @click.prevent.stop="toggleFolded(project.slug)"
             >
-              <ChevronRight
+              <FolderDot
                 v-if="isFolded(project)"
                 class="size-3.5"
               />
-              <ChevronDown
+              <FolderTree
                 v-else
                 class="size-3.5"
               />
             </button>
-            <FolderTree class="size-3.5 shrink-0" />
+            <FolderTree
+              v-else
+              class="size-3.5 shrink-0"
+            />
             <span class="min-w-0 flex-1 truncate">{{ project.name }}</span>
             <span
               v-if="isFolded(project) && project.running"
@@ -879,9 +858,28 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
       </RouterLink>
 
       <Button
+        v-if="foldable && projects.length"
         size="icon"
         variant="ghost"
         class="ml-auto size-8 shrink-0"
+        :title="everyFolded ? 'Unfold every section' : 'Fold every section'"
+        :aria-label="everyFolded ? 'Unfold every section' : 'Fold every section'"
+        @click="foldAll(!everyFolded)"
+      >
+        <ChevronsUpDown
+          v-if="everyFolded"
+          class="size-3.5"
+        />
+        <ChevronsDownUp
+          v-else
+          class="size-3.5"
+        />
+      </Button>
+      <Button
+        size="icon"
+        variant="ghost"
+        class="size-8 shrink-0"
+        :class="{ 'ml-auto': !foldable || !projects.length }"
         title="Bookmarks only"
         @click="bookmarkedOnly = !bookmarkedOnly"
       >

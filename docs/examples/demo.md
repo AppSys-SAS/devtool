@@ -91,6 +91,12 @@ of the demo, so any other copy loses the data of its containers.
 <demo-screenshot name="scripts" alt="The Scripts card of a project, each script described by its header" />
 <demo-screenshot name="terminal" alt="A terminal printing values read from the sign-in, masked" />
 
+### Worktrees
+
+<demo-screenshot name="worktrees" alt="The worktree menu of a section header, the folder of the section and its worktree feature-login" />
+<demo-screenshot name="worktree-project" alt="A project in the worktree feature-login, running on its own port and host, serving a shared host" />
+<demo-screenshot name="worktree-files" alt="The local files a worktree is missing, listed before they are copied" />
+
 ### Files and integrations
 
 <demo-screenshot name="markdown" alt="A folder of files, a Markdown file and its preview" />

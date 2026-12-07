@@ -229,7 +229,7 @@ projects:
     commands:
       serve:
         name: Storefront
-        args: [ node, -e, "require('node:http').createServer((request, response) => response.end(process.env.LABEL + '\\n')).listen(Number(process.env.PORT), '127.0.0.1')" ]
+        args: [ node, -e, "require('node:http').createServer((request, response) => response.end(process.env.LABEL + '\\n')).listen(Number(process.env.PORT), '127.0.0.1', () => console.log(process.env.LABEL + ', listening on http://127.0.0.1:' + process.env.PORT))" ]
         env: { PORT: "%{ADT:PORT:http}", LABEL: "storefront%{ADT:WORKTREE:-} on %{ADT:BRANCH} in %{ADT:DIR}", REPOSITORY: "%{ADT:ROOT}" }
     services:
       web: { host: "storefront%{ADT:WORKTREE:-}.localhost", target: "%{ADT:PORT:http}" }

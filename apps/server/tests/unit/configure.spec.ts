@@ -1295,6 +1295,14 @@ describe('sections', () => {
     expect(configure.getForClient('1.0.0').projects).toBe(configure.projects)
   })
 
+  it('folds a section only when it declares collapsible: true, warning about another value', async () => {
+    expect((await loadApi()).projects.main.collapsible).toBe(false)
+    expect((await loadApi({}, { collapsible: true })).projects.main.collapsible).toBe(true)
+    const invalid = await loadApi({}, { collapsible: 'yes' })
+    expect(invalid.projects.main.collapsible).toBe(false)
+    expect(invalid.warnings).toEqual(['projects[main].collapsible: must be true or false, false is used.'])
+  })
+
   it('names a section after its slug and has no description by default', async () => {
     const configure = await load({ projects: { main: { path: workspace, directories: { api: directory('api') } } } })
     expect(configure.warnings).toEqual([])

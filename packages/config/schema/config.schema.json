@@ -723,7 +723,7 @@
         "lines": { "type": "array", "items": { "type": "string", "pattern": "^integration:[^:]+$" }, "description": "Integrations shown as rows under the header of the section." },
         "sort": { "type": "string", "enum": ["config", "name", "manual"], "description": "Order of the content. Default: adt.sidebar.sort." },
         "order": { "type": "array", "items": { "type": "string" }, "description": "With sort: manual, project slugs and rows (integration:<slug>) shown first." },
-        "collapsible": { "type": "boolean", "default": true, "description": "Whether the section folds in the sidebar." },
+        "collapsible": { "type": "boolean", "default": false, "description": "Whether the section folds in the sidebar." },
         "worktrees": {
           "description": "Run copies of the projects of the section in the git worktrees of their repositories, each with its folder there, its own ports and the hosts %{ADT:WORKTREE} builds.",
           "oneOf": [
