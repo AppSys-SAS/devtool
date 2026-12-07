@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, type FSWatcher, realpathSync, watch } from 'node:fs'
+import { existsSync, type FSWatcher, watch } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
@@ -25,7 +25,7 @@ import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange,
 import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
 import { SecretPrompts } from './secret-prompts.js'
-import { isInFolder } from './utils.js'
+import { isInFolder, realPathOf } from './utils.js'
 import { copyWorktreeFiles, listWorktreeFiles, type WorktreeFilesPlace } from './worktree-files.js'
 import { type ServingWorktree, WorktreeState } from './worktree-state.js'
 import type {
@@ -53,19 +53,6 @@ const WORKTREES_FOLDER = 'worktrees'
  */
 function unknownSpaceFile (spaceId: string, filePath: string): FilePayload {
   return { space: spaceId, path: filePath, content: null, binary: false, updatedAt: null, saved: false, conflict: false, error: `${spaceId} is not a file space` }
-}
-
-/**
- * Gives the real path of a folder, the links leading to it followed, or the path itself when it cannot be read.
- * @param folder The folder.
- * @returns Its real path.
- */
-function realPathOf (folder: string): string {
-  try {
-    return realpathSync(folder)
-  } catch {
-    return folder
-  }
 }
 
 export class DevtoolServer implements McpServerHost {
@@ -425,8 +412,10 @@ export class DevtoolServer implements McpServerHost {
 
     if (message.type === 'worktreeServe') {
       const { section, directory, service, worktree } = message.data
-      await this.serveFromWorktree(section, directory, service, worktree).catch((error: unknown) => {
-        logger.warn('Server', 'Worktrees', error instanceof Error ? error.message : String(error))
+      await this.serveFromWorktree(section, directory, service, worktree).catch(async (error: unknown) => {
+        const failure = `Not served: ${error instanceof Error ? error.message : String(error)}`
+        logger.warn('Server', 'Worktrees', failure)
+        await this.notifyUser({ id: randomUUID(), client: 'devtool', message: failure, level: 'error', date: Date.now() })
       })
       return
     }
@@ -893,6 +882,9 @@ export class DevtoolServer implements McpServerHost {
         return { ...(await this.worktreeRemoval(section)), error: `Not removed, these commands could not be stopped: ${failures.join('; ')}` }
       }
       const stopped = await this.worktreeRemoval(section)
+      if (stopped.removable && stopped.path !== shown.path) {
+        return { ...stopped, error: `${section} names another folder since its removal was asked: check what is lost again` }
+      }
       if (!stopped.removable || stopped.running.length || stopped.fingerprint !== shown.fingerprint) {
         return { ...stopped, error: stopped.error ?? 'The worktree changed while its commands stopped: check what is lost again' }
       }
@@ -918,7 +910,8 @@ export class DevtoolServer implements McpServerHost {
   private streamsInWorktree (folder: string): DevtoolCommandStream[] {
     const real = realPathOf(folder)
     return this.commandStreams.filter(stream => (stream.projectSlug !== null && this.config.projects[stream.projectSlug]?.worktree?.path === folder)
-      || isInFolder(real, realPathOf(stream.cwd)))
+      || isInFolder(real, realPathOf(stream.cwd))
+      || (stream.launchedIn !== null && isInFolder(real, stream.launchedIn)))
   }
 
   /**
@@ -1095,6 +1088,14 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
+   * Gives the configuration the load balancer serves: the last one it took, else the configuration read.
+   * @returns The configuration.
+   */
+  servedConfig (): RuntimeConfig {
+    return this._servedConfig ?? this.config
+  }
+
+  /**
    * Tells who the devtool is and where its interface opens, as the load balancer serves it, unless
    * `adt.exposeToDesktop` keeps it out of the devtools listed on the machine.
    * @returns Its process, names, version, start time and interface addresses, null when it is not listed or does
@@ -1105,7 +1106,7 @@ export class DevtoolServer implements McpServerHost {
     if (!this.config.adt.exposeToDesktop || serverPort === null) {
       return null
     }
-    const served = this._servedConfig ?? this.config
+    const served = this.servedConfig()
     return {
       format: INSTANCE_FORMAT,
       pid: process.pid,

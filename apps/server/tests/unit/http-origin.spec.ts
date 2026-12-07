@@ -6,6 +6,7 @@ import type { ServerContextLike } from '../../src/types.js'
 
 let http: DevtoolHttp
 let context: ServerContextLike & { onNewConnection: ReturnType<typeof vi.fn> }
+let served: RuntimeConfig
 
 /**
  * Opens a WebSocket connection to the server as a client sending an origin, or none.
@@ -33,8 +34,10 @@ beforeEach(async () => {
     adt: { ports: { server: 0, loadBalancer: 6731, public: null }, host: 'devtool.example.dev', uiPath: 'http://127.0.0.1:6741' },
     loadBalancers: { '.example.dev': {} }
   } as unknown as RuntimeConfig
+  served = config
   context = {
     config,
+    servedConfig: () => served,
     identity: () => null,
     onNewConnection: vi.fn(async () => undefined),
     onConnectionMessage: async () => undefined,
@@ -76,5 +79,13 @@ describe('WebSocket connections of the interface', () => {
     expect(await connect('https://other.example.dev')).toBe('open')
     expect(await connect('https://devtool.example.dev')).toBe(403)
     expect(await connect(`http://127.0.0.1:${http.port()}`, '/other/')).toBe(400)
+  })
+
+  it('keeps opening for the host the load balancer still serves when a new configuration could not be applied to it', async () => {
+    served = structuredClone(context.config)
+    context.config = { ...context.config, adt: { ...context.config.adt, host: 'next.example.dev' } }
+    expect(await connect('https://devtool.example.dev')).toBe('open')
+    expect(await connect('https://next.example.dev')).toBe('open')
+    expect(await connect('https://other.example.dev')).toBe(403)
   })
 })

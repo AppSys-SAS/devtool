@@ -236,6 +236,16 @@ describe('serving the hosts of a service from a worktree', () => {
     }
   })
 
+  it('tells the interfaces why a service asked from an interface could not be served', async () => {
+    const state = new WorktreeState(null, true)
+    const reconfigure = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('the load balancer cannot listen')).mockResolvedValue(undefined)
+    const notifyUser = vi.fn(async () => undefined)
+    const server = Object.assign(serverWith(state, reconfigure), { notifyUser })
+    await server.onConnectionMessage('worktreeServe', { section: 'main', directory: 'app', service: 'web', worktree: 'feature' }, {} as never)
+    expect(notifyUser).toHaveBeenCalledWith(expect.objectContaining({ client: 'devtool', level: 'error', message: 'Not served: the load balancer cannot listen' }))
+    expect(await state.servedBy()).toEqual({})
+  })
+
   it('refuses a worktree whose name names another folder than the one allowed', async () => {
     const state = new WorktreeState(null, true)
     await expect(serverWith(state, vi.fn(async () => undefined)).serveFromWorktree('main', 'app', 'web', 'feature', '/wt/elsewhere')).rejects.toThrow('the worktree feature names another folder since it was allowed: ask again')

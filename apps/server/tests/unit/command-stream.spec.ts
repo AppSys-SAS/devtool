@@ -1,8 +1,11 @@
+import fs from 'node:fs/promises'
 import os from 'node:os'
+import path from 'node:path'
 import xtermHeadless from '@xterm/headless'
 import { describe, expect, it, vi } from 'vitest'
 import type { CommandAutomation } from '../../src/command-automation.js'
 import { type CommandStreamHooks, DevtoolCommandStream, infoContent } from '../../src/command-stream.js'
+import { ptyHost } from '../../src/pty-host-client.js'
 
 /** A stopped terminal whose output is written without running a command. */
 interface WrittenStream {
@@ -53,6 +56,30 @@ describe('DevtoolCommandStream start', () => {
     expect(server.startRefusal).toHaveBeenCalledTimes(2)
     expect(late.running).toBe(false)
     expect(late.exitCode).toBe(127)
+    expect(late.launchedIn).toBeNull()
+  })
+
+  it('keeps the real folder its process starts in, the links leading to it followed then', async () => {
+    const real = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'command-stream-launch-')))
+    const link = `${real}-link`
+    await fs.symlink(real, link)
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: {} },
+      http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+      removeCommandStream: () => undefined,
+      startRefusal: () => null
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
+    const spawn = vi.spyOn(ptyHost, 'spawn').mockReturnValue({ started: Promise.resolve(4242), errors: [], write: () => undefined, resize: () => undefined, remember: () => undefined, kill: () => undefined })
+    try {
+      const stream = await create(server, { projectSlug: null, args: ['true'], options: { cwd: link } })
+      expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ cwd: link }), expect.anything())
+      expect(stream.launchedIn).toBe(real)
+    } finally {
+      spawn.mockRestore()
+      await fs.rm(link, { force: true })
+      await fs.rm(real, { recursive: true, force: true })
+    }
   })
 })
 
