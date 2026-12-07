@@ -44,6 +44,8 @@ const SCRIPT_CHANGE_DELAY_MS = 300
 export const WORKTREE_STATE_FILE = 'worktrees.json'
 /** The folder of a git repository listing its worktrees. */
 const WORKTREES_FOLDER = 'worktrees'
+/** How long the terminals of a worktree get to stop and close: their stop, its kill and a margin. */
+const CLOSE_DEADLINE_MS = 30_000
 
 /**
  * Describes a file asked for in a file space that does not exist.
@@ -935,32 +937,40 @@ export class DevtoolServer implements McpServerHost {
 
   /**
    * Stops commands and closes their terminals, waiting for those already being closed rather than closing them again,
-   * a failure logged without stopping the others.
+   * a failure logged without stopping the others, and a terminal still running after {@link CLOSE_DEADLINE_MS}
+   * counted as failed, its close going on.
    * @param streams The terminals.
    * @returns Why each terminal that could not be stopped and closed could not, empty once all are.
    */
   private async closeStreams (streams: DevtoolCommandStream[]): Promise<string[]> {
     const closing = this._closingStreams ??= new Map<DevtoolCommandStream, Promise<string | null>>()
     const results = await Promise.all(streams.map(async stream => {
-      const pending = closing.get(stream)
-      if (pending) {
-        return pending
+      let close = closing.get(stream)
+      if (!close) {
+        close = (async (): Promise<string | null> => {
+          try {
+            await stream.update({ action: 'stop' })
+            await stream.update({ action: 'close' })
+            return null
+          } catch (error) {
+            const failure = `${stream.name}: ${error instanceof Error ? error.message : String(error)}`
+            logger.warn('Server', 'Worktrees', failure)
+            return failure
+          } finally {
+            closing.delete(stream)
+          }
+        })()
+        closing.set(stream, close)
       }
-      const close = (async (): Promise<string | null> => {
-        try {
-          await stream.update({ action: 'stop' })
-          await stream.update({ action: 'close' })
-          return null
-        } catch (error) {
-          const failure = `${stream.name}: ${error instanceof Error ? error.message : String(error)}`
-          logger.warn('Server', 'Worktrees', failure)
-          return failure
-        } finally {
-          closing.delete(stream)
-        }
-      })()
-      closing.set(stream, close)
-      return close
+      let timer: NodeJS.Timeout | undefined
+      const late = new Promise<string>(resolve => {
+        timer = setTimeout(() => resolve(`${stream.name}: still running ${CLOSE_DEADLINE_MS / 1000} s after it was asked to stop`), CLOSE_DEADLINE_MS)
+      })
+      try {
+        return await Promise.race([close, late])
+      } finally {
+        clearTimeout(timer)
+      }
     }))
     return results.filter(failure => failure !== null)
   }
