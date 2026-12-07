@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { listGitWorktrees, parseStatus, parseWorktreeList, readGitFolder, readWorktreeContent, removeGitWorktree, worktreeNames } from '../../src/worktrees.js'
+import { listGitWorktrees, parseStatus, parseWorktreeList, readGitFolder, readWorktreeContent, removeGitWorktree, unlessAbsent, worktreeNames } from '../../src/worktrees.js'
 
 let folder: string
 
@@ -231,6 +231,21 @@ describe('git folders and worktrees', () => {
     const committed = await readWorktreeContent(feature)
     expect(committed.changes).toEqual([])
     expect(committed.fingerprint).not.toBe(second.fingerprint)
+  })
+
+  it('reads a worktree with no commit yet or a detached HEAD, and fails when git fails otherwise', async () => {
+    const repository = await createRepository()
+    const orphan = path.join(folder, 'orphan')
+    git(repository, 'worktree', 'add', '-q', '--detach', orphan)
+    git(orphan, 'checkout', '-q', '--orphan', 'feat/orphan')
+    expect((await readWorktreeContent(orphan)).fingerprint).toMatch(/^[0-9a-f]{64}$/)
+    const detached = path.join(folder, 'detached')
+    git(repository, 'worktree', 'add', '-q', '--detach', detached)
+    expect(await readWorktreeContent(detached)).toMatchObject({ changes: [] })
+
+    expect(await unlessAbsent(Promise.reject(Object.assign(new Error('not found'), { code: 1 })))).toBe('')
+    await expect(unlessAbsent(Promise.reject(Object.assign(new Error('not a git repository'), { code: 128 })))).rejects.toThrow('not a git repository')
+    await expect(unlessAbsent(Promise.reject(Object.assign(new Error('timed out'), { code: null, killed: true })))).rejects.toThrow('timed out')
   })
 
   it('ignores the variables pointing git at another repository', async () => {
