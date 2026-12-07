@@ -80,6 +80,8 @@ export class DevtoolCertificates {
   private _items: CertificatePayload[] = []
   private readonly _renewals = new Map<string, NonNullable<CertificatePayload['renewal']>>()
   private readonly _errors = new Map<string, string>()
+  /** The certificates whose last renewal its `unless` check skipped. */
+  private readonly _skipped = new Set<string>()
   /** Date of the last automatic renewal of each certificate. */
   private readonly _automaticAttempts = new Map<string, number>()
   private _timer: NodeJS.Timeout | null = null
@@ -165,6 +167,7 @@ export class DevtoolCertificates {
 
     this._renewals.set(name, 'installing')
     this._errors.delete(name)
+    this._skipped.delete(name)
     await this.publish()
     try {
       const renewal = await prepareRenewal(name, certificate, this._cacheFolder, forced, line => logger.info('Certificates', name, line))
@@ -172,13 +175,27 @@ export class DevtoolCertificates {
       await this.publish()
       await this._host.run(
         { args: renewal.args, env: certificate.acme.env, name: `Renew ${name}`, notifications: true, options: { cwd: renewal.cwd, ...(tag ? { tag } : {}) } },
-        { automation: this._automations[certificateAutomationKey(name)] ?? null, onExit: exitCode => void this.finishRenewal(name, exitCode, renewal) }
+        {
+          automation: this._automations[certificateAutomationKey(name)] ?? null,
+          onExit: exitCode => void this.finishRenewal(name, exitCode, renewal),
+          onSkip: () => void this.skipRenewal(name)
+        }
       )
     } catch (error) {
       this._renewals.delete(name)
       this._errors.set(name, error instanceof Error ? error.message : String(error))
       await this.publish()
     }
+  }
+
+  /**
+   * Ends a renewal its `unless` check skipped, the certificate kept as it is: nothing is put in place nor reloaded.
+   * @param name The name of the certificate in the configuration.
+   */
+  private async skipRenewal (name: string): Promise<void> {
+    this._renewals.delete(name)
+    this._skipped.add(name)
+    await this.publish()
   }
 
   /**
@@ -190,6 +207,7 @@ export class DevtoolCertificates {
    */
   private async finishRenewal (name: string, exitCode: number, renewal: CertificateRenewal): Promise<void> {
     this._renewals.delete(name)
+    this._skipped.delete(name)
     if (exitCode !== 0) {
       this._errors.set(name, exitCode === -1 ? 'renewal stopped' : `renewal exited with code ${exitCode}`)
       await this.publish()
@@ -220,6 +238,7 @@ export class DevtoolCertificates {
         trigger: certificate.acme?.trigger ?? null,
         warnDays: certificate.acme && certificate.acme.trigger !== 'button' ? certificate.acme.before : certificate.warn,
         renewal: null,
+        skipped: false,
         push: certificate.acme ? this._host.synchronizedPaths([certificate.crt, certificate.key]) : []
       })
     }
@@ -228,13 +247,14 @@ export class DevtoolCertificates {
   }
 
   /**
-   * Sends the state, with the renewals running and the reasons of the failed ones, else why a
+   * Sends the state, with the renewals running, those skipped and the reasons of the failed ones, else why a
    * certificate cannot be read.
    */
   private async publish (): Promise<void> {
     this._items = this._items.map(item => ({
       ...item,
       renewal: this._renewals.get(item.name) ?? null,
+      skipped: this._skipped.has(item.name),
       error: this._errors.get(item.name) ?? (item.expiresAt ? null : 'no readable certificate')
     }))
     await this._host.publish(this._items)

@@ -99,7 +99,8 @@ loadBalancers:
 ```
 
 `%{ADT:CRT}` and `%{ADT:KEY}` stand for the paths of `crt` and `key`. `unless` and `answers` work as in
-[commands](/configuration/automation).
+[commands](/configuration/automation). When `unless` succeeds, the renewal is skipped: the certificate stays
+as it is, and the interface offers no push of its files.
 
 ::: warning ACME needs files
 Renewal writes files: `crt` and `key` must be files, not PEM texts. Otherwise the devtool warns
