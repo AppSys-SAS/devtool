@@ -198,10 +198,21 @@ describe('the demo example', () => {
       expect(await fs.readFile(path.join(feature, '.gitignore'), 'utf8')).toBe('.env\n.worktrees/\n')
       await expect(fs.stat(path.join(copy, 'data/shop-feature-login.made'))).resolves.toBeDefined()
 
+      const index = execFileSync('git', ['-C', feature, 'rev-parse', '--path-format=absolute', '--git-path', 'index'], { env, encoding: 'utf8' }).trim()
+      await fs.rename(index, `${index}.lock`)
+      await fs.rm(path.join(copy, 'data/shop-feature-login.made'))
+      expect(setup).toThrow()
+      await expect(fs.stat(`${index}.lock`)).resolves.toBeDefined()
+      await fs.rename(`${index}.lock`, index)
+
+      execFileSync('git', ['-C', feature, 'symbolic-ref', 'HEAD', 'refs/heads/missing'], { env })
+      expect(setup).toThrow()
+      expect(await fs.readFile(path.join(feature, 'notes.txt'), 'utf8')).toBe('mine\n')
+      execFileSync('git', ['-C', feature, 'symbolic-ref', 'HEAD', 'refs/heads/feat/login'], { env })
+
       execFileSync('git', ['-C', path.join(copy, 'data/shop'), 'worktree', 'remove', '--force', feature], { env })
       await fs.mkdir(feature, { recursive: true })
       await fs.writeFile(path.join(feature, 'notes.txt'), 'mine\n')
-      await fs.rm(path.join(copy, 'data/shop-feature-login.made'))
       expect(setup).toThrow()
       expect(await fs.readFile(path.join(feature, 'notes.txt'), 'utf8')).toBe('mine\n')
       await expect(fs.stat(path.join(copy, 'data/shop-feature-login.made'))).rejects.toThrow()

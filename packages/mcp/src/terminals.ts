@@ -871,17 +871,21 @@ export function terminalTools (host: McpHost): McpTool[] {
         if (!directory?.loadBalancer[slug] || service.split('/').length !== 3) {
           throw new McpToolError(`${service} names no service, expected <section>/<project>/<service>`)
         }
+        const folder = worktree === null ? null : Object.values(host.config.projects).find(candidate => candidate.worktree?.base === section && candidate.worktree.name === worktree)?.worktree?.path
+        if (folder === undefined) {
+          throw new McpToolError(`${section} has no copy in the worktree ${worktree}`)
+        }
         call.describe(service)
         await call.authorize({
           action: 'control',
           rule: directory.mcp.control,
           title: worktree ? `Serve the shared hosts of ${service} from the worktree ${worktree}` : `Serve the shared hosts of ${service} from ${section}`,
-          details: [{ label: 'Hosts', value: directory.loadBalancer[slug].hosts.join(', ') }],
-          grantKey: `control:serve:${service}:${worktree ?? ''}`,
+          details: [{ label: 'Hosts', value: directory.loadBalancer[slug].hosts.join(', ') }, ...folder === null ? [] : [{ label: 'Worktree', value: folder }]],
+          grantKey: `control:serve:${service}:${folder ?? ''}`,
           grantLabel: worktree ? `Serve the shared hosts of ${service} from the worktree ${worktree}` : `Give the shared hosts of ${service} back to ${section}`
         })
         try {
-          await host.serveFromWorktree(section, project, slug, worktree)
+          await host.serveFromWorktree(section, project, slug, worktree, folder ?? undefined)
         } catch (error) {
           throw new McpToolError(error instanceof Error ? error.message : String(error))
         }
