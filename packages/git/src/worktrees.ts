@@ -6,6 +6,8 @@ import { promisify } from 'node:util'
 const execFileAsync = promisify(execFile)
 
 const GIT_TIMEOUT_MS = 5000
+/** How long git may take to read or remove the files of a worktree, a large one included. */
+const WORKTREE_FILES_TIMEOUT_MS = 120_000
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 /** The variables git reads that carry configuration, kept as git keeps them in another repository. */
 const CONFIG_VARIABLES = new Set(['GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'])
@@ -23,6 +25,22 @@ export interface GitFolder {
   branch: string
 }
 
+/** A file of a worktree git does not hold as it is: changed, added, removed or not tracked. */
+export interface WorktreeChange {
+  /** Its status, the two letters `git status --porcelain` writes, such as ` M` or `??`. */
+  status: string
+  /** Its path in the worktree. */
+  path: string
+}
+
+/** What a worktree holds that its branch does not. */
+export interface WorktreeContent {
+  /** The files changed, added, removed or not tracked. */
+  changes: WorktreeChange[]
+  /** How many files or folders git ignores in it, such as local configuration files. */
+  ignored: number
+}
+
 /** A worktree of a repository, as git lists it. */
 export interface GitWorktree {
   /** Its folder. */
@@ -33,6 +51,8 @@ export interface GitWorktree {
   bare: boolean
   /** Whether git would prune it, its folder being gone. */
   prunable: boolean
+  /** Whether it is locked, git then refusing to remove it. */
+  locked: boolean
 }
 
 let foreignVariables: Promise<Set<string>> | null = null
@@ -55,13 +75,14 @@ async function gitEnvironment (): Promise<NodeJS.ProcessEnv> {
 }
 
 /**
- * Runs git in a folder, a run that does not end within a few seconds stopped.
+ * Runs git in a folder, a run that does not end in time stopped.
  * @param folder The folder.
  * @param args The arguments of git.
+ * @param timeout How long git may run, a few seconds by default.
  * @returns What git wrote.
  */
-async function git (folder: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['-C', folder, ...args], { env: await gitEnvironment(), timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT_BYTES })
+async function git (folder: string, args: string[], timeout = GIT_TIMEOUT_MS): Promise<string> {
+  const { stdout } = await execFileAsync('git', ['-C', folder, ...args], { env: await gitEnvironment(), timeout, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT_BYTES })
   return stdout
 }
 
@@ -116,6 +137,52 @@ export async function listGitWorktrees (folder: string): Promise<GitWorktree[]> 
 }
 
 /**
+ * Tells what a worktree holds that its branch does not: the files changed, added, removed or not tracked, and how
+ * many files or folders git ignores in it.
+ * @param folder The folder of the worktree.
+ * @returns What it holds.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+export async function readWorktreeContent (folder: string): Promise<WorktreeContent> {
+  const changes = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], WORKTREE_FILES_TIMEOUT_MS))
+  const ignored = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=traditional'], WORKTREE_FILES_TIMEOUT_MS))
+  return { changes, ignored: ignored.filter(change => change.status === '!!').length }
+}
+
+/**
+ * Removes a worktree of a repository with its files, the changes it holds included, keeping its branch.
+ * @param folder A folder of the repository.
+ * @param worktree The folder of the worktree.
+ * @throws When git cannot be run, refuses, such as for a locked worktree, or does not end in time.
+ */
+export async function removeGitWorktree (folder: string, worktree: string): Promise<void> {
+  await git(folder, ['worktree', 'remove', '--force', worktree], WORKTREE_FILES_TIMEOUT_MS)
+}
+
+/**
+ * Reads the files `git status --porcelain=v1 -z` writes: a status of two letters, a space and a path per field
+ * ended by a NUL, a renamed or copied file followed by a field holding its former path.
+ * @param output What git wrote.
+ * @returns The files.
+ */
+export function parseStatus (output: string): WorktreeChange[] {
+  const fields = output.split('\0')
+  const changes: WorktreeChange[] = []
+  for (let index = 0; index < fields.length; index++) {
+    const field = fields[index]
+    if (field.length < 4) {
+      continue
+    }
+    const status = field.slice(0, 2)
+    changes.push({ status, path: field.slice(3) })
+    if (status.startsWith('R') || status.startsWith('C')) {
+      index++
+    }
+  }
+  return changes
+}
+
+/**
  * Reads the worktrees `git worktree list --porcelain -z` writes: one attribute per field ended by a NUL, a
  * worktree ended by an empty field.
  * @param output What git wrote.
@@ -133,7 +200,8 @@ export function parseWorktreeList (output: string): GitWorktree[] {
       path: worktree.slice('worktree '.length),
       branch: branch.startsWith(BRANCH_PREFIX) ? branch.slice(BRANCH_PREFIX.length) : branch,
       bare: fields.includes('bare'),
-      prunable: fields.some(field => field === 'prunable' || field.startsWith('prunable '))
+      prunable: fields.some(field => field === 'prunable' || field.startsWith('prunable ')),
+      locked: fields.some(field => field === 'locked' || field.startsWith('locked '))
     }]
   })
 }

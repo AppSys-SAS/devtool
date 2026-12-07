@@ -746,6 +746,28 @@ export interface WorktreeFilesPayload {
   error: string | null
 }
 
+/** What removing a worktree would lose and stop, or what removing it did. */
+export interface WorktreeRemovalPayload {
+  /** The copy of a section in the worktree. */
+  section: string
+  /** The folder of the worktree. */
+  path: string
+  /** The branch kept once the worktree is removed, empty for a detached HEAD. */
+  branch: string
+  /** The files changed, added, removed or not tracked, lost once the worktree is removed. */
+  changes: { status: string, path: string }[]
+  /** How many files or folders git ignores in it, removed with it. */
+  ignored: number
+  /** The commands running in it, stopped before it is removed. */
+  running: string[]
+  /** Whether what it holds could be read and nothing keeps it, its removal then being confirmable as shown. */
+  removable: boolean
+  /** Whether the worktree was removed. */
+  removed: boolean
+  /** Why it could not be read or removed, null when it could. */
+  error: string | null
+}
+
 /** The local files someone allowed to copy to a worktree, with the folders shown when they were allowed. */
 export interface WorktreeFilesApproval {
   /** The files, relative to the root of the worktree. */
@@ -1096,6 +1118,7 @@ export interface WsPayloadMap {
   forgeItems: ForgeItemsPayload[]
   forgeTimeline: ForgeTimelinePayload
   worktreeFiles: WorktreeFilesPayload
+  worktreeRemoval: WorktreeRemovalPayload
   environmentTables: EnvironmentTablesPayload
   environmentKeys: EnvironmentKeysPayload
   streamUpdate: StreamUpdatePayload

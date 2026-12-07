@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, PortConflictAction, SidebarOrderChange } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, PortConflictAction, SidebarOrderChange, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import configStore from './config'
 import { connectStreamOutput } from './command-stream-output'
 import filesStore from './files'
@@ -100,6 +100,9 @@ class WsStore {
             break
           case 'worktreeFiles':
             worktreesStore.loadFiles(payload.data as never)
+            break
+          case 'worktreeRemoval':
+            worktreesStore.loadRemoval(payload.data as never)
             break
           case 'environmentKeys':
             environmentStore.loadKeys(payload.data as never)
@@ -318,6 +321,16 @@ class WsStore {
    */
   worktreeFiles (section: string, copy: boolean): void {
     this.send('worktreeFiles', { section, copy })
+  }
+
+  /**
+   * Asks the server what removing a worktree would lose and stop, or to remove it.
+   * @param section The copy of a section in the worktree.
+   * @param removal The folder and what the worktree held when shown, to remove it; omitted to only read what removing
+   * it would lose.
+   */
+  worktreeRemove (section: string, removal?: Pick<WorktreeRemovalPayload, 'path' | 'changes' | 'ignored'>): void {
+    this.send('worktreeRemove', removal ? { section, removal } : { section })
   }
 
   /**

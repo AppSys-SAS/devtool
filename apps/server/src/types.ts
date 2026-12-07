@@ -1,7 +1,7 @@
 import type { ConfigSources, RawConfig } from '@appsys-sas/devtool-config'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { McpUiMessage } from '@appsys-sas/devtool-mcp'
-import type { CommandInputValue, EnvironmentAction, FileEntryPayload, PortConflictAction, RuntimeConfig, SidebarOrderChange } from '@appsys-sas/devtool-shared'
+import type { CommandInputValue, EnvironmentAction, FileEntryPayload, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
@@ -170,6 +170,11 @@ export type ConnectionMessage
     /** `copy`: copies the files missing, else only lists them. */
     type: 'worktreeFiles'
     data: { section: string, copy: boolean }
+  }
+  | {
+    /** `removal`: the folder and what the worktree held when shown, the worktree being removed when given, else only read. */
+    type: 'worktreeRemove'
+    data: { section: string, removal?: Pick<WorktreeRemovalPayload, 'path' | 'changes' | 'ignored'> }
   }
   | {
     /** `section`: the copy of the section in the worktree serving the shared hosts of the service, null to give them back. */
