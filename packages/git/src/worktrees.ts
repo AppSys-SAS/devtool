@@ -151,11 +151,27 @@ export async function readWorktreeContent (folder: string): Promise<WorktreeCont
   const changes = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], WORKTREE_FILES_TIMEOUT_MS))
   const ignored = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=traditional'], WORKTREE_FILES_TIMEOUT_MS)).filter(change => change.status === '!!')
   const hash = createHash('sha256')
-  const commit = await git(folder, ['rev-parse', '-q', '--verify', 'HEAD']).catch(() => '')
-  const branch = await git(folder, ['symbolic-ref', '-q', 'HEAD']).catch(() => '')
+  const commit = await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD']))
+  const branch = await unlessAbsent(git(folder, ['symbolic-ref', '-q', 'HEAD']))
   hash.update(`${commit.trim()}\0${branch.trim()}\0`)
   await stampEntries(hash, folder, [...changes, ...ignored].map(change => `${change.status}${change.path}`))
   return { changes, ignored: ignored.length, fingerprint: hash.digest('hex') }
+}
+
+/**
+ * Gives what a quiet git query wrote, or nothing when it found nothing, as `rev-parse -q --verify` and
+ * `symbolic-ref -q` tell by exiting with 1.
+ * @param query The query.
+ * @returns What it wrote, empty when it found nothing.
+ * @throws When git fails otherwise, refuses or does not answer in time.
+ */
+export async function unlessAbsent (query: Promise<string>): Promise<string> {
+  return query.catch((error: unknown) => {
+    if ((error as { code?: unknown }).code === 1) {
+      return ''
+    }
+    throw error
+  })
 }
 
 /**
