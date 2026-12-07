@@ -64,10 +64,11 @@ describe('parseWorktreeList', () => {
 
 describe('parseStatus', () => {
   it('reads each file of git status --porcelain=v1 -z, a rename or a copy naming the new path', () => {
-    expect(parseStatus(' M a.txt\0R  new name.txt\0old.txt\0C  copy.txt\0src.txt\0?? x\0!! node_modules/\0')).toEqual([
+    expect(parseStatus(' M a.txt\0R  new name.txt\0old.txt\0C  copy.txt\0src.txt\0 R moved.txt\0R start.txt\0?? x\0!! node_modules/\0')).toEqual([
       { status: ' M', path: 'a.txt' },
       { status: 'R ', path: 'new name.txt' },
       { status: 'C ', path: 'copy.txt' },
+      { status: ' R', path: 'moved.txt' },
       { status: '??', path: 'x' },
       { status: '!!', path: 'node_modules/' }
     ])
@@ -163,16 +164,22 @@ describe('git folders and worktrees', () => {
     git(repository, '-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'files')
     const feature = path.join(folder, 'feature')
     git(repository, 'worktree', 'add', '-q', feature, '-b', 'feat/login')
-    expect(await readWorktreeContent(feature)).toEqual({ changes: [], ignored: 0 })
+    expect(await readWorktreeContent(feature)).toMatchObject({ changes: [], ignored: 0 })
 
     await fs.writeFile(path.join(feature, 'a.txt'), 'changed\n')
     git(feature, 'mv', 'b.txt', 'c d.txt')
     await fs.writeFile(path.join(feature, 'notes.txt'), 'mine\n')
     await fs.writeFile(path.join(feature, '.env'), 'SECRET=1\n')
-    expect(await readWorktreeContent(feature)).toEqual({
+    const content = await readWorktreeContent(feature)
+    expect(content).toMatchObject({
       changes: [{ status: ' M', path: 'a.txt' }, { status: 'R ', path: 'c d.txt' }, { status: '??', path: 'notes.txt' }],
       ignored: 1
     })
+    expect((await readWorktreeContent(feature)).fingerprint).toBe(content.fingerprint)
+    await fs.writeFile(path.join(feature, 'notes.txt'), 'mine, saved again\n')
+    const saved = await readWorktreeContent(feature)
+    expect(saved.changes).toEqual(content.changes)
+    expect(saved.fingerprint).not.toBe(content.fingerprint)
 
     await removeGitWorktree(repository, feature)
     await expect(fs.stat(feature)).rejects.toThrow()

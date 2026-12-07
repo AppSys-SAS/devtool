@@ -32,11 +32,11 @@ class WorktreesStore {
   /** The worktree chosen last for each repository, by repository. */
   private readonly _chosen = useStorage<Record<string, string>>('devtool-worktrees', {}, undefined, { mergeDefaults: true })
 
-  /** The local files of a worktree, as the server listed or copied them last. */
-  files = ref<WorktreeFilesPayload | null>(null)
+  /** The local files of each worktree, as the server listed or copied them last, by copy of a section in it. */
+  files = ref<Record<string, WorktreeFilesPayload>>({})
 
-  /** What removing a worktree would lose and stop, or what removing it did, as the server told it last. */
-  removal = ref<WorktreeRemovalPayload | null>(null)
+  /** What removing each worktree would lose and stop, or what removing it did, by copy of a section in it. */
+  removals = ref<Record<string, WorktreeRemovalPayload>>({})
 
   /** The worktrees of each repository, by repository, sorted by name. */
   readonly byRepository = computed(() => {
@@ -122,7 +122,7 @@ class WorktreesStore {
    * @param payload The files.
    */
   loadFiles (payload: WorktreeFilesPayload): void {
-    this.files.value = payload
+    this.files.value = { ...this.files.value, [payload.section]: payload }
   }
 
   /**
@@ -130,7 +130,18 @@ class WorktreesStore {
    * @param payload The removal.
    */
   loadRemoval (payload: WorktreeRemovalPayload): void {
-    this.removal.value = payload
+    this.removals.value = { ...this.removals.value, [payload.section]: payload }
+  }
+
+  /**
+   * Forgets what the server told last about the local files and the removal of a worktree, before asking again.
+   * @param section The copy of a section in the worktree.
+   */
+  forget (section: string): void {
+    const { [section]: _files, ...files } = this.files.value
+    const { [section]: _removal, ...removals } = this.removals.value
+    this.files.value = files
+    this.removals.value = removals
   }
 }
 

@@ -172,9 +172,9 @@ export type ConnectionMessage
     data: { section: string, copy: boolean }
   }
   | {
-    /** `removal`: the folder and what the worktree held when shown, the worktree being removed when given, else only read. */
+    /** `removal`: the folder, fingerprint and commands of the worktree when shown, the worktree being removed when given, else only read. */
     type: 'worktreeRemove'
-    data: { section: string, removal?: Pick<WorktreeRemovalPayload, 'path' | 'changes' | 'ignored'> }
+    data: { section: string, removal?: Pick<WorktreeRemovalPayload, 'path' | 'fingerprint' | 'running'> }
   }
   | {
     /** `section`: the copy of the section in the worktree serving the shared hosts of the service, null to give them back. */

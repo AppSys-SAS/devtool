@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ProjectDefinition } from '@appsys-sas/devtool-shared'
+import type { ProjectDefinition, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import router from '@/router'
 import configStore from '@/stores/config'
 import worktreesStore from '@/stores/worktrees'
@@ -50,6 +50,15 @@ describe('choosing a worktree', () => {
     await router.push('/p/shop@old/d/storefront/c/serve')
     worktreesStore.choose(REPOSITORY, 'feature')
     await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/p/shop'))
+  })
+
+  it('keeps what the server tells about each worktree apart, a late answer for one never replacing another', () => {
+    const removal = (section: string): WorktreeRemovalPayload => ({ section, path: `/work/${section}`, branch: '', changes: [], ignored: 0, fingerprint: section, running: [], removable: true, removed: false, error: null })
+    worktreesStore.loadRemoval(removal('shop@b'))
+    worktreesStore.loadRemoval(removal('shop@a'))
+    expect(worktreesStore.removals.value['shop@b'].fingerprint).toBe('shop@b')
+    worktreesStore.forget('shop@a')
+    expect(Object.keys(worktreesStore.removals.value)).toEqual(['shop@b'])
   })
 
   it('keeps the page of the project in the worktree holding a copy of the section', async () => {

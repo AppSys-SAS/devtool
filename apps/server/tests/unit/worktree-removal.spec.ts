@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { DevtoolServer } from '../../src/server.js'
 
 /** A terminal, as much of it as the removal of a worktree uses. */
@@ -11,7 +11,7 @@ interface FakeStream {
   projectSlug: string | null
   cwd: string
   running: boolean
-  update: ReturnType<typeof vi.fn>
+  update: Mock<(update: { action: string }) => Promise<void>>
 }
 
 let folder: string
@@ -37,7 +37,7 @@ function git (cwd: string, ...args: string[]): string {
  * @returns The terminal.
  */
 function streamOf (name: string, projectSlug: string, cwd: string): FakeStream {
-  return { name, projectSlug, cwd, running: true, update: vi.fn(async () => undefined) }
+  return { name, projectSlug, cwd, running: true, update: vi.fn<(update: { action: string }) => Promise<void>>(async () => undefined) }
 }
 
 /**
@@ -85,6 +85,7 @@ describe('removing a worktree', () => {
       branch: 'feat/login',
       changes: [{ status: ' M', path: 'a.txt' }, { status: '??', path: 'notes.txt' }],
       ignored: 1,
+      fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/) as string,
       running: ['Shop', 'Shell'],
       removable: true,
       removed: false,
@@ -101,23 +102,81 @@ describe('removing a worktree', () => {
     const server = serverWith([shop, shell, base])
     const shown = await server.worktreeRemoval('main@feature')
 
-    expect(await server.removeWorktree('main@feature', path.join(folder, 'elsewhere'), shown)).toMatchObject({ removed: false, error: 'main@feature names another folder since its removal was asked: check what is lost again' })
-    await fs.writeFile(path.join(feature, 'later.txt'), 'saved since\n')
-    expect(await server.removeWorktree('main@feature', feature, shown)).toMatchObject({
+    expect(await server.removeWorktree('main@feature', { ...shown, path: path.join(folder, 'elsewhere') })).toMatchObject({ removed: false, error: 'main@feature names another folder since its removal was asked: check what is lost again' })
+    expect(await server.removeWorktree('main@feature', { ...shown, running: ['Shop'] })).toMatchObject({ removed: false, error: 'The worktree changed since what it holds was shown: check what is lost again' })
+    await fs.writeFile(path.join(feature, 'notes.txt'), 'mine, saved since\n')
+    expect(await server.removeWorktree('main@feature', shown)).toMatchObject({
       removed: false,
       removable: true,
-      changes: [{ status: '??', path: 'later.txt' }, { status: '??', path: 'notes.txt' }],
+      changes: [{ status: '??', path: 'notes.txt' }],
       error: 'The worktree changed since what it holds was shown: check what is lost again'
     })
     expect(shop.update).not.toHaveBeenCalled()
     await expect(fs.stat(feature)).resolves.toBeDefined()
 
-    expect(await server.removeWorktree('main@feature', feature, await server.worktreeRemoval('main@feature'))).toMatchObject({ removed: true, error: null })
+    expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({ removed: true, error: null })
     expect(shop.update.mock.calls).toEqual([[{ action: 'stop' }], [{ action: 'close' }]])
     expect(shell.update.mock.calls).toEqual([[{ action: 'stop' }], [{ action: 'close' }]])
     expect(base.update).not.toHaveBeenCalled()
     await expect(fs.stat(feature)).rejects.toThrow()
     expect(git(repository, 'branch', '--list', 'feat/login').trim()).toBe('feat/login')
+  })
+
+  it('keeps the worktree when a command writes in it as it stops, or cannot be stopped, telling what it now holds', async () => {
+    const shop = streamOf('Shop', 'main@feature', feature)
+    shop.update.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'stop') {
+        await fs.writeFile(path.join(feature, 'recovery.json'), '{}\n')
+      }
+    })
+    const server = serverWith([shop])
+    expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({
+      removed: false,
+      removable: true,
+      changes: [{ status: '??', path: 'recovery.json' }],
+      error: 'The worktree changed while its commands stopped: check what is lost again'
+    })
+    await expect(fs.stat(feature)).resolves.toBeDefined()
+
+    const stuck = streamOf('Stuck', 'main@feature', feature)
+    stuck.update.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'close') {
+        throw new Error('Process starting')
+      }
+    })
+    const blocked = serverWith([stuck])
+    expect(await blocked.removeWorktree('main@feature', await blocked.worktreeRemoval('main@feature'))).toMatchObject({ removed: false, error: 'Not removed, these commands could not be stopped: Stuck: Process starting' })
+    await expect(fs.stat(feature)).resolves.toBeDefined()
+  })
+
+  it('stops a terminal once when two removals stop it at once, the second waiting for the first', async () => {
+    let finish!: () => void
+    const shop = streamOf('Shop', 'main@feature', feature)
+    shop.update.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'stop') {
+        await new Promise<void>(resolve => {
+          finish = resolve
+        })
+      }
+    })
+    const close = (server: DevtoolServer): Promise<string[]> => (server as unknown as { closeStreams: (streams: FakeStream[]) => Promise<string[]> }).closeStreams([shop])
+    const server = serverWith([shop])
+    const first = close(server)
+    let secondDone = false
+    const second = close(server).then(() => {
+      secondDone = true
+    })
+    await vi.waitFor(() => expect(shop.update).toHaveBeenCalledTimes(1))
+    expect(secondDone).toBe(false)
+    finish()
+    await Promise.all([first, second])
+    expect(shop.update.mock.calls).toEqual([[{ action: 'stop' }], [{ action: 'close' }]])
+  })
+
+  it('tells a removal whose configuration cannot be applied afterwards', async () => {
+    const server = serverWith([])
+    Object.assign(server, { reconfigure: vi.fn(async () => Promise.reject(new Error('the load balancer cannot listen'))) })
+    expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({ removed: true, error: 'Removed, but the configuration could not be applied: the load balancer cannot listen' })
   })
 
   it('refuses a locked worktree before stopping anything', async () => {
@@ -126,7 +185,7 @@ describe('removing a worktree', () => {
     const server = serverWith([shop])
 
     expect(await server.worktreeRemoval('main@feature')).toMatchObject({ removable: false, error: `${feature} is locked: unlock it with git worktree unlock, then ask again` })
-    expect(await server.removeWorktree('main@feature', feature, { changes: [], ignored: 0 })).toMatchObject({ removed: false, removable: false })
+    expect(await server.removeWorktree('main@feature', { path: feature, fingerprint: '', running: ['Shop'] })).toMatchObject({ removed: false, removable: false })
     expect(shop.update).not.toHaveBeenCalled()
     await expect(fs.stat(feature)).resolves.toBeDefined()
   })
