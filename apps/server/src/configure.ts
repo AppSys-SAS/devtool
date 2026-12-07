@@ -211,8 +211,6 @@ interface WorktreeCopies {
   repository: string
   /** The working tree of the repository the sections themselves are in. */
   source: string
-  /** Patterns of the local files copied to the worktree, relative to the root of the repository. */
-  copy: string[]
   /** The directories, each with its folder in the worktree. */
   directories: { raw: RawDirectory, dir: string }[]
 }
@@ -949,15 +947,14 @@ export class DevtoolConfigure {
     if (!state) {
       return
     }
-    const repositories = new Map<string, { toplevel: string, copy: Set<string>, directories: { raw: RawDirectory, real: string, toplevel: string }[] }>()
+    const repositories = new Map<string, { toplevel: string, directories: { raw: RawDirectory, real: string, toplevel: string }[] }>()
     for (const raw of directories.filter(directory => directory.worktrees)) {
       const folder = folders.get(raw.dir)
       if (!folder?.real || !folder.git) {
         continue
       }
-      const repository = repositories.get(folder.git.commonDir) ?? { toplevel: folder.git.toplevel, copy: new Set<string>(), directories: [] }
+      const repository = repositories.get(folder.git.commonDir) ?? { toplevel: folder.git.toplevel, directories: [] }
       repository.directories.push({ raw, real: folder.real, toplevel: folder.git.toplevel })
-      raw.copy.forEach(pattern => repository.copy.add(pattern))
       repositories.set(folder.git.commonDir, repository)
     }
     this.worktreeRepositories = [...repositories.keys()]
@@ -987,8 +984,8 @@ export class DevtoolConfigure {
     const copies: WorktreeCopies[] = []
     const requests: PortRequest[] = []
     for (const { repository, worktree } of found) {
-      const { toplevel, copy, directories: held } = repositories.get(repository)!
-      const entry: WorktreeCopies = { worktree, name: names.get(worktree.path)!, repository, source: toplevel, copy: [...copy], directories: [] }
+      const { toplevel, directories: held } = repositories.get(repository)!
+      const entry: WorktreeCopies = { worktree, name: names.get(worktree.path)!, repository, source: toplevel, directories: [] }
       for (const directory of held) {
         const dir = path.join(worktree.path, path.relative(directory.toplevel, directory.real))
         if (!(await isDirectory(dir))) {
@@ -1046,7 +1043,8 @@ export class DevtoolConfigure {
           directories: Object.fromEntries(kept.filter(({ raw }) => raw.sectionSlug === sectionSlug).map(({ raw, dir }) => [raw.slug, worktreeDirectory(raw.directory, dir)]))
         }
         const expanded = this.expandSections({ [copySlug]: copy }, view, () => ({ root: worktree.path, branch: worktree.branch }))
-        const definition: WorktreeDefinition = { name, branch: worktree.branch, path: worktree.path, repository: entry.repository, base: sectionSlug, source: entry.source, copy: entry.copy }
+        const patterns = kept.find(({ raw }) => raw.sectionSlug === sectionSlug)?.raw.copy ?? []
+        const definition: WorktreeDefinition = { name, branch: worktree.branch, path: worktree.path, repository: entry.repository, base: sectionSlug, source: entry.source, copy: patterns }
         await this.reconfigureProject(`projects[${copySlug}]`, copySlug, toRecord(expanded[copySlug]), view, definition)
       }
     } finally {
@@ -1079,7 +1077,9 @@ export class DevtoolConfigure {
     for (const project of projects.filter(candidate => candidate.worktree)) {
       for (const directory of Object.values(project.directories)) {
         for (const rule of Object.values(directory.loadBalancer)) {
-          rule.sharedHosts = rule.hosts.filter(host => baseHosts.has(host.toLowerCase()))
+          const own = new Set((this.projects[project.worktree!.base]?.directories[directory.slug]?.loadBalancer[rule.slug]?.hosts ?? []).map(host => host.toLowerCase()))
+          rule.hosts = rule.hosts.filter(host => own.has(host.toLowerCase()) || !baseHosts.has(host.toLowerCase()))
+          rule.sharedHosts = rule.hosts.filter(host => own.has(host.toLowerCase()))
         }
       }
     }

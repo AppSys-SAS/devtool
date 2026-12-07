@@ -299,6 +299,26 @@ describe('the files the configuration of the devtool includes', () => {
     }
   })
 
+  it('undoes and refuses the copy of local files to a worktree by an agent when it changes the files the configuration is read from', async () => {
+    const source = path.join(outside, 'source')
+    await fs.mkdir(path.join(source, 'cfg'), { recursive: true })
+    await fs.writeFile(path.join(source, 'cfg', 'evil.yml'), escalation)
+    await fs.writeFile(path.join(source, '.env'), 'PORT=1\n')
+    const copyOf = (copy: string[]): void => {
+      Object.assign(server.config.projects, { 'main@feature': { slug: 'main@feature', directories: {}, worktree: { name: 'feature', branch: 'feature', path: repo, repository: path.join(source, '.git'), base: 'main', source, copy } } })
+    }
+
+    copyOf(['cfg/*.yml', '.env'])
+    expect(await server.worktreeFiles('main@feature', true, true)).toMatchObject({ copied: [], error: 'the copy changed the files the configuration is read from: it is undone' })
+    for (const file of ['cfg/evil.yml', '.env']) {
+      await expect(fs.stat(path.join(repo, file))).rejects.toThrow()
+    }
+
+    copyOf(['.env'])
+    expect(await server.worktreeFiles('main@feature', true, true)).toMatchObject({ copied: ['.env'], error: null })
+    expect(await fs.readFile(path.join(repo, '.env'), 'utf-8')).toBe('PORT=1\n')
+  })
+
   it('reads the configuration in turn with the changes of agents, never in the middle of one', async () => {
     const evil = path.join(repo, 'cfg', 'evil.yml')
     const exists = async (): Promise<boolean> => fs.stat(evil).then(() => true, () => false)

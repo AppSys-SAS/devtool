@@ -85,13 +85,13 @@ export async function readGitFolder (folder: string): Promise<GitFolder | null> 
   if (!toplevel || !commonDir) {
     return null
   }
-  const branch = await git(folder, ['symbolic-ref', '--short', '-q', 'HEAD']).catch((error: unknown) => {
+  const ref = (await git(folder, ['symbolic-ref', '-q', 'HEAD']).catch((error: unknown) => {
     if (isGitRefusal(error)) {
       return ''
     }
     throw error
-  })
-  return { toplevel, commonDir, branch: branch.trim() }
+  })).trim()
+  return { toplevel, commonDir, branch: ref.startsWith(BRANCH_PREFIX) ? ref.slice(BRANCH_PREFIX.length) : '' }
 }
 
 /**
@@ -139,8 +139,9 @@ export function parseWorktreeList (output: string): GitWorktree[] {
 }
 
 /**
- * Names worktrees after their folder, each name a host label of lower-case letters, digits and dashes, two
- * folders whose names end up the same told apart by a suffix drawn from their path.
+ * Names worktrees after their folder, each name a host label of lower-case letters, digits and dashes, unique among
+ * them: folders whose names end up the same are told apart by a suffix drawn from their path, longer until no name
+ * is taken twice, the folders handled in order of their path so that the names never depend on the order given.
  * @param folders The folders of the worktrees.
  * @returns The name of each folder.
  */
@@ -150,13 +151,23 @@ export function worktreeNames (folders: string[]): Map<string, string> {
   for (const label of labels.values()) {
     counts.set(label, (counts.get(label) ?? 0) + 1)
   }
-  return new Map([...labels].map(([folder, label]) => {
+  const names = new Map<string, string>()
+  const taken = new Set([...labels.values()].filter(label => counts.get(label) === 1))
+  for (const folder of [...labels.keys()].sort()) {
+    const label = labels.get(folder)!
     if (counts.get(label) === 1) {
-      return [folder, label]
+      names.set(folder, label)
+      continue
     }
-    const suffix = createHash('sha1').update(folder).digest('hex').slice(0, SUFFIX_LENGTH)
-    return [folder, `${label.slice(0, MAX_LABEL_LENGTH - SUFFIX_LENGTH - 1).replace(/-+$/, '')}-${suffix}`]
-  }))
+    const hash = createHash('sha1').update(folder).digest('hex')
+    let name = label
+    for (let length = SUFFIX_LENGTH; length <= hash.length && (name === label || taken.has(name)); length += 2) {
+      name = `${label.slice(0, MAX_LABEL_LENGTH - length - 1).replace(/-+$/, '')}-${hash.slice(0, length)}`
+    }
+    taken.add(name)
+    names.set(folder, name)
+  }
+  return new Map(folders.map(folder => [folder, names.get(folder)!]))
 }
 
 /**

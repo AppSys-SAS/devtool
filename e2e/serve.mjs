@@ -15,7 +15,8 @@ await rm(folder, { recursive: true, force: true })
 await cp(path.join(root, 'fixtures'), folder, { recursive: true })
 
 const repository = path.join(folder, 'workspace', 'repo')
-const git = (...args) => execFileSync('git', args, { cwd: repository, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } })
+const gitEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+const git = (...args) => execFileSync('git', args, { cwd: repository, stdio: 'ignore', env: gitEnv })
 await mkdir(path.join(repository, 'shop'), { recursive: true })
 await writeFile(path.join(repository, 'shop', 'README.md'), '# Shop\n')
 await writeFile(path.join(repository, '.gitignore'), '.env\n.worktrees/\n')

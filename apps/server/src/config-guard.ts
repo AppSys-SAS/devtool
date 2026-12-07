@@ -52,7 +52,7 @@ export function sameConfigFiles (left: ConfigFileState[], right: ConfigFileState
  * Keeps a change that left nothing aside.
  * @returns Once kept.
  */
-async function keepNothing (): Promise<void> {
+export async function keepNothing (): Promise<void> {
   return Promise.resolve()
 }
 

@@ -123,18 +123,21 @@ const sidebarData = computed(() => {
         const copy = shown ? configProjects[copySlug(projectSlug, shown)]?.directories[directorySlug] : undefined
         const ownerSlug = copy ? copySlug(projectSlug, shown!) : projectSlug
         const directory = copy ?? baseDirectory
+        const absent = shown !== null && !copy
         const directoryItem: SidebarDirectory = {
           slug: directorySlug,
           projectSlug: ownerSlug,
           repository: baseDirectory.repository,
-          absentFrom: shown && !copy ? shown : null,
+          absentFrom: absent ? shown : null,
           runningCopies: shown ? [] : copies.filter(candidate => candidate.directories[directorySlug] && allStreams.value.some(stream => stream.projectSlug === candidate.slug && stream.directorySlug === directorySlug && stream.status === 'RUNNING')).map(candidate => candidate.worktree!.name),
-          servedBy: Object.values(baseDirectory.loadBalancer).flatMap(rule => (rule.servedBy ? rule.hosts.map(host => ({ host, worktree: rule.servedBy! })) : [])),
+          servedBy: Object.values(baseDirectory.loadBalancer).flatMap(rule => (rule.servedBy
+            ? (configProjects[copySlug(projectSlug, rule.servedBy)]?.directories[directorySlug]?.loadBalancer[rule.slug]?.sharedHosts ?? []).map(host => ({ host, worktree: rule.servedBy! }))
+            : [])),
           name: directory.name || directorySlug,
           args: directory.args,
-          defaultAction: readDefaultAction(ownerSlug, directory),
-          icons: directoryShortcuts(ownerSlug, directory, directory.icons),
-          lines: directoryShortcuts(ownerSlug, directory, directory.lines),
+          defaultAction: absent ? null : readDefaultAction(ownerSlug, directory),
+          icons: absent ? [] : directoryShortcuts(ownerSlug, directory, directory.icons),
+          lines: absent ? [] : directoryShortcuts(ownerSlug, directory, directory.lines),
           env: directory.env,
           killSignal: directory.killSignal,
           extras: directory.extras,
@@ -164,7 +167,8 @@ const sidebarData = computed(() => {
         directories.push(directoryItem)
       }
 
-      const owners = [...new Set(directories.map(directory => directory.projectSlug))]
+      const sectionStreams = allStreams.value.filter(stream => stream.projectSlug !== null && variants.has(stream.projectSlug) && stream.directorySlug === null)
+      const owners = [...new Set([...directories.filter(directory => !directory.absentFrom).map(directory => directory.projectSlug), ...sectionStreams.map(stream => stream.projectSlug!)])]
       const ownStreams = allStreams.value.filter(stream => stream.projectSlug !== null && owners.includes(stream.projectSlug))
       const projectItem: SidebarProject = {
         slug: projectSlug,

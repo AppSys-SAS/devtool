@@ -10,15 +10,23 @@ const props = defineProps<{
   path: ConfigPath
 }>()
 
+const emit = defineEmits<{
+  change: [from: unknown, to: unknown]
+}>()
+
 const store = useConfigurator()
 const type = computed(() => props.field.type ?? 'text')
+
+const hint = computed(() => props.field.hint ?? (type.value === 'list' ? 'One per line.' : undefined))
 
 const fallback = computed(() => type.value === 'checkbox' ? props.field.defaultValue ?? false : props.field.defaultValue)
 
 const value = computed({
   get: () => store.get(props.path) ?? fallback.value,
   set: (next: unknown) => {
-    store.set(props.path, next === fallback.value ? undefined : next)
+    const previous = store.get(props.path)
+    store.set(props.path, next === fallback.value ? undefined : next, props.field.keepEmptyList === true)
+    emit('change', previous, store.get(props.path))
   }
 })
 
@@ -31,14 +39,18 @@ const options = computed(() => {
   return [{ value: undefined, label: '-' }, ...values.map(option => ({ value: option, label: String(option) }))]
 })
 
+const listItems = computed<unknown[]>(() => {
+  const current = value.value
+  if (Array.isArray(current)) return current
+  return typeof current === 'string' || typeof current === 'number' ? [current] : []
+})
+
+const listLocked = computed(() => listItems.value.some(item => String(item).includes('\n')))
+
 const listText = computed({
-  get: () => {
-    const current = value.value
-    if (Array.isArray(current)) return current.join(', ')
-    return typeof current === 'string' || typeof current === 'number' ? String(current) : ''
-  },
+  get: () => listItems.value.join('\n'),
   set: (text: string) => {
-    const items = text.split(',').map(item => item.trim()).filter(Boolean).map(item => props.field.numbers === true && /^\d+$/.test(item) ? Number(item) : item)
+    const items = text.split('\n').filter(item => item.trim() !== '').map(item => props.field.numbers === true && /^\d+$/.test(item.trim()) ? Number(item) : item)
     value.value = props.field.single === true && items.length === 1 ? items[0] : items
   }
 })
@@ -68,19 +80,21 @@ const numberValue = computed({
       type="number"
       :placeholder="field.placeholder"
     >
-    <input
+    <code v-else-if="type === 'list' && listLocked" class="locked">An item spans lines: edit it in your YAML file.</code>
+    <textarea
       v-else-if="type === 'list'"
       v-model.lazy="listText"
-      type="text"
+      :rows="Math.max(2, listItems.length + 1)"
       :placeholder="field.placeholder"
-    >
+      spellcheck="false"
+    />
     <input
       v-else-if="type !== 'checkbox'"
       v-model.lazy="value"
       type="text"
       :placeholder="field.placeholder"
     >
-    <small v-if="field.hint" class="hint">{{ field.hint }}</small>
+    <small v-if="hint" class="hint">{{ hint }}</small>
   </label>
 </template>
 
@@ -115,7 +129,8 @@ const numberValue = computed({
 }
 
 input[type='text'],
-input[type='number'] {
+input[type='number'],
+textarea {
   box-sizing: border-box;
   width: 100%;
   height: 34px;
@@ -127,10 +142,20 @@ input[type='number'] {
   font-size: 14px;
 }
 
+textarea {
+  height: auto;
+  resize: vertical;
+}
+
 input[type='text']:focus,
-input[type='number']:focus {
+input[type='number']:focus,
+textarea:focus {
   outline: 2px solid var(--vp-c-brand-soft);
   border-color: var(--vp-c-brand-1);
+}
+
+.locked {
+  font-size: 12px;
 }
 
 input[type='checkbox'] {

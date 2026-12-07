@@ -35,10 +35,11 @@ const ports = computed(() => Object.entries(directory.value?.ports ?? {}))
 /** The services sharing hosts with the section itself, in a worktree, or served by a worktree, in the section itself. */
 const sharedServices = computed(() => Object.values(directory.value?.loadBalancer ?? {}).flatMap((rule): { slug: string, hosts: string[], served: boolean, servedBy: string | null }[] => {
   if (worktree.value) {
-    const served = configStore.projects.value?.[worktree.value.base]?.directories[props.directorySlug]?.loadBalancer[rule.slug]?.servedBy === worktree.value.name
-    return rule.sharedHosts.length ? [{ slug: rule.slug, hosts: rule.sharedHosts, served, servedBy: null }] : []
+    const owner = configStore.projects.value?.[worktree.value.base]?.directories[props.directorySlug]?.loadBalancer[rule.slug]?.servedBy ?? null
+    return rule.sharedHosts.length ? [{ slug: rule.slug, hosts: rule.sharedHosts, served: owner === worktree.value.name, servedBy: owner === worktree.value.name ? null : owner }] : []
   }
-  return rule.servedBy ? [{ slug: rule.slug, hosts: rule.hosts, served: false, servedBy: rule.servedBy }] : []
+  const shared = rule.servedBy ? configStore.projects.value?.[`${props.projectSlug}@${rule.servedBy}`]?.directories[props.directorySlug]?.loadBalancer[rule.slug]?.sharedHosts ?? [] : []
+  return shared.length ? [{ slug: rule.slug, hosts: shared, served: false, servedBy: rule.servedBy }] : []
 }))
 
 const bookmarkSlug = computed(() => `${worktree.value?.base ?? props.projectSlug}/${props.directorySlug}`)
@@ -158,7 +159,7 @@ function toggleBookmark (): void {
                 <span class="block truncate">{{ service.servedBy ? `Served by ${service.servedBy}` : service.served ? 'Served here' : 'Served by the section' }}</span>
               </span>
               <Button
-                v-if="!service.servedBy"
+                v-if="worktree"
                 size="sm"
                 variant="outline"
                 class="h-6 px-2 text-[11px]"

@@ -99,7 +99,8 @@ as an `mcp` level.
 The copies of a section in [worktrees](/configuration/worktrees) follow the rules of the section, its projects
 and their commands: one setting covers every worktree, and a level changed from the Agents page on a copy is
 written to the section itself. An answer given for the session or always to a request of a copy covers that
-copy only.
+copy only. For `serve_from`, such an answer covers one service and one worktree: serving the same service from
+another worktree, or giving its hosts back to the section, is asked again.
 
 ## Agents and shell commands
 

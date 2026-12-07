@@ -143,8 +143,11 @@ sections:
 ```
 
 **Copy the local files**, in the worktree menu of the sidebar, lists the files a worktree is missing, then
-copies them from the folder of the section. A file already in the worktree is never written over, links are
-never followed, and nothing is written outside the worktree.
+copies each one from the same place in the working tree holding the folder of the section, the patterns
+read from the root of that repository, not from the folder of the section. Each section copies the files its
+own `worktrees.copy` lists. A file already in the worktree is never written over, links and files reached
+through a linked folder are never copied, and nothing is written outside the worktree. An agent copying them
+is refused, and the copy undone, when a copied file would become a file the configuration is read from.
 
 ## In the sidebar
 

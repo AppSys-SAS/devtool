@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { useStorage } from '@vueuse/core'
-import type { ProjectDefinition, WorktreeDefinition, WorktreeFilesPayload } from '@appsys-sas/devtool-shared'
+import type { DirectoryDefinition, ProjectDefinition, WorktreeDefinition, WorktreeFilesPayload } from '@appsys-sas/devtool-shared'
 import router from '@/router'
 import configStore from './config'
 
@@ -70,7 +70,9 @@ class WorktreesStore {
   }
 
   /**
-   * Shows a worktree of a repository, opening the same page in it when the page open belongs to the repository.
+   * Shows a worktree of a repository. When the page open belongs to the repository, opens the same page of the
+   * project in the worktree (its files or command when it has them, else the project, else the section), or the
+   * section itself when the worktree holds no copy of it, so the page never keeps showing another worktree.
    * @param repository The repository.
    * @param worktree The name of the worktree, null for the folders of the sections themselves.
    */
@@ -84,20 +86,27 @@ class WorktreesStore {
     this._chosen.value = chosen
 
     const projects = configStore.projects.value ?? {}
-    const { params } = router.currentRoute.value
-    if (typeof params.projectSlug !== 'string' || !(params.projectSlug in projects)) {
+    const { name, params } = router.currentRoute.value
+    if (typeof params.projectSlug !== 'string' || !Object.hasOwn(projects, params.projectSlug)) {
       return
     }
     const base = projects[params.projectSlug].worktree?.base ?? params.projectSlug
     if (!Object.values(projects[base]?.directories ?? {}).some(directory => directory.repository === repository)) {
       return
     }
-    const target = worktree ? copySlug(base, worktree) : base
-    if (target === params.projectSlug || !(target in projects)) {
+    const wanted = worktree ? copySlug(base, worktree) : base
+    const target = Object.hasOwn(projects, wanted) ? wanted : base
+    if (target === params.projectSlug) {
       return
     }
-    const directorySlug = typeof params.directorySlug === 'string' && params.directorySlug in projects[target].directories ? params.directorySlug : null
-    void router.push(directorySlug ? { name: 'directory', params: { projectSlug: target, directorySlug } } : { name: 'project', params: { projectSlug: target } })
+    const directory = typeof params.directorySlug === 'string' ? projects[target].directories[params.directorySlug] as DirectoryDefinition | undefined : undefined
+    if (!directory) {
+      void router.push({ name: 'project', params: { projectSlug: target } })
+      return
+    }
+    const kept = (name === 'directory-files' && typeof params.fileSpace === 'string' && Object.hasOwn(directory.files, params.fileSpace))
+      || (name === 'directory-command' && typeof params.commandSlug === 'string' && Object.hasOwn(directory.extras, params.commandSlug))
+    void router.push(kept ? { name, params: { ...params, projectSlug: target } } : { name: 'directory', params: { projectSlug: target, directorySlug: directory.slug } })
   }
 
   /**

@@ -166,8 +166,6 @@ projects:
 
 - A name holds letters, digits, `-`, `_` or `.`; a port is between 1 and 65535.
 - Another project names them with `%{ADT:PORT:web:http}`: see [Variables](/configuration/overview#variables).
-- The devtool watches them, with the ports of the services, to tell which process holds a port a command
-  needs.
 - In a [worktree](/configuration/worktrees), each port is replaced by a free port of the worktree; a project
   every worktree shares stays out of them with `worktrees: false`.
 

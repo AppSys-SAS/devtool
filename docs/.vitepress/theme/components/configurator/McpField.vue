@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed } from 'vue'
 import ConfigField from './ConfigField.vue'
 import SelectField from './SelectField.vue'
 import { MCP_ACTIONS } from './configFields'
@@ -17,7 +17,6 @@ const LEVELS = ['allow', 'ask', 'deny']
 const KEY_ACTIONS = new Set<string>(['read', 'write'])
 
 const store = useConfigurator()
-const byAction = shallowRef(false)
 const levels = computed(() => {
   const offered = props.field.keys === true ? [...LEVELS, 'keys'] : LEVELS
   const current = store.get(props.path)
@@ -33,11 +32,10 @@ const options = computed(() => [
 const level = computed<unknown>({
   get: () => {
     const value = store.get(props.path)
-    return (typeof value === 'object' && value !== null) || (value === undefined && byAction.value) ? BY_ACTION : value
+    return typeof value === 'object' && value !== null ? BY_ACTION : value
   },
   set: next => {
-    byAction.value = next === BY_ACTION
-    store.set(props.path, byAction.value ? undefined : next)
+    store.set(props.path, next === BY_ACTION ? {} : next)
   }
 })
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed } from 'vue'
 import ConfigField from './ConfigField.vue'
 import FieldList from './FieldList.vue'
 import SelectField from './SelectField.vue'
@@ -15,9 +15,9 @@ const props = defineProps<{
 }>()
 
 const FORM_ORDER: readonly Form[] = ['off', 'on', 'list', 'fields']
+const FORM_VALUES: Readonly<Record<Form, () => unknown>> = { off: () => false, on: () => true, list: () => [], fields: () => ({}) }
 
 const store = useConfigurator()
-const chosen = shallowRef<Form | undefined>()
 
 const options = computed(() => [
   ...props.field.defaultValue === undefined ? [{ value: undefined, label: '-' }] : [],
@@ -29,10 +29,9 @@ const options = computed(() => [
 
 const form = computed<Form | undefined>({
   get: () => {
-    const stored = store.get(props.path)
-    const value = stored === undefined && chosen.value !== undefined ? undefined : stored ?? props.field.defaultValue
+    const value = store.get(props.path) ?? props.field.defaultValue
     if (value === undefined) {
-      return chosen.value
+      return undefined
     }
     if (typeof value === 'boolean') {
       return value ? 'on' : 'off'
@@ -40,13 +39,12 @@ const form = computed<Form | undefined>({
     return Array.isArray(value) ? 'list' : 'fields'
   },
   set: next => {
-    chosen.value = next
-    const value = next === 'off' ? false : next === 'on' ? true : next === 'fields' ? {} : undefined
-    store.set(props.path, value === props.field.defaultValue ? undefined : value)
+    const value = next === undefined ? undefined : FORM_VALUES[next]()
+    store.set(props.path, value === props.field.defaultValue ? undefined : value, true)
   }
 })
 
-const listField = computed<FieldDefinition>(() => ({ path: [], label: props.field.forms?.list ?? props.field.label, type: 'list', placeholder: props.field.placeholder }))
+const listField = computed<FieldDefinition>(() => ({ path: [], label: props.field.forms?.list ?? props.field.label, type: 'list', placeholder: props.field.placeholder, keepEmptyList: true }))
 </script>
 
 <template>

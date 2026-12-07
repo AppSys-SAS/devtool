@@ -8,6 +8,7 @@ import MapField from './MapField.vue'
 import McpField from './McpField.vue'
 import UnionField from './UnionField.vue'
 import { useConfigurator } from './useConfigurator'
+import { fieldPaths } from './configFields'
 import type { FieldDefinition, FieldVariants } from './configFields'
 import type { ConfigPath } from './useConfigurator'
 
@@ -22,11 +23,7 @@ const MORE = 'more' as const
 
 const store = useConfigurator()
 
-const fieldsShown = computed(() => {
-  const picked = props.variants ? store.get([...props.base, props.variants.by]) : undefined
-  const variant = typeof picked === 'string' ? props.variants?.fields[picked] ?? [] : []
-  return [...props.fields, ...variant]
-})
+const fieldsShown = computed(() => [...props.fields, ...variantFields(props.variants ? store.get([...props.base, props.variants.by]) : undefined)])
 
 const advanced = computed(() => props.all ? [] : fieldsShown.value.filter(field => field.advanced === true))
 
@@ -52,6 +49,57 @@ function pathOf (field: FieldDefinition): ConfigPath {
  */
 function newValueOf (field: FieldDefinition): unknown {
   return field.newValue?.(store.get) ?? {}
+}
+
+/**
+ * Gives the fields of a variant.
+ * @param value The value of the key picking the variant.
+ * @returns The fields of that variant, none when it has no variant.
+ */
+function variantFields (value: unknown): readonly FieldDefinition[] {
+  return typeof value === 'string' ? props.variants?.fields[value] ?? [] : []
+}
+
+/**
+ * Removes the values the fields of the previous variant wrote and those of the new one do not, when the key picking
+ * the variant changes.
+ * @param field The field that changed.
+ * @param from Its previous value.
+ * @param to Its new value.
+ */
+function onChange (field: FieldDefinition, from: unknown, to: unknown): void {
+  if (props.variants === undefined || field.path.join('.') !== props.variants.by || from === to) {
+    return
+  }
+  const kept = new Set(fieldPaths([...props.fields, ...variantFields(to)]))
+  for (const path of fieldPaths(variantFields(from))) {
+    if (!kept.has(path)) {
+      removeMatching(props.base, path.split('.'))
+    }
+  }
+}
+
+/**
+ * Removes every value at a path, * matching any key or list index.
+ * @param at Keys of the value the path starts from.
+ * @param keys Keys of the path from there.
+ */
+function removeMatching (at: ConfigPath, keys: readonly string[]): void {
+  const value = store.get(at)
+  if (keys.length === 0) {
+    if (value !== undefined) {
+      store.remove(at)
+    }
+    return
+  }
+  if (typeof value !== 'object' || value === null) {
+    return
+  }
+  const [key, ...rest] = keys
+  const children = key !== '*' ? [key] : Array.isArray(value) ? value.map((_, index) => index) : Object.keys(value)
+  for (const child of children) {
+    removeMatching([...at, child], rest)
+  }
 }
 </script>
 
@@ -100,7 +148,12 @@ function newValueOf (field: FieldDefinition): unknown {
       :placeholder="field.placeholder"
       :hint="field.hint"
     />
-    <ConfigField v-else :field="field" :path="pathOf(field)" />
+    <ConfigField
+      v-else
+      :field="field"
+      :path="pathOf(field)"
+      @change="(from, to) => onChange(field, from, to)"
+    />
   </template>
 </template>
 

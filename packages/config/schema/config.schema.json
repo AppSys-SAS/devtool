@@ -674,13 +674,9 @@
           "then": {
             "properties": {
               "filters": { "additionalProperties": { "$ref": "#/$defs/issueCriteria" } },
-              "agentActions": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/issueAgentActionMap" }] }
+              "agentActions": { "anyOf": [{ "type": "boolean" }, { "type": "object", "additionalProperties": { "anyOf": [{ "const": true }, { "$ref": "#/$defs/issueCriteria" }] } }] }
             }
           }
-        },
-        {
-          "if": { "required": ["type"], "properties": { "type": { "const": "pullRequests" } } },
-          "then": { "properties": { "agentActions": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/pullRequestAgentActionMap" }] } } }
         }
       ],
       "required": ["name"],

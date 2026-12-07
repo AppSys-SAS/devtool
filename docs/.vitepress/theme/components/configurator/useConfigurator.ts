@@ -7,7 +7,7 @@ export type ConfigPath = readonly (string | number)[]
 export interface ConfiguratorStore {
   config: Ref<Record<string, unknown>>
   get: (path: ConfigPath) => unknown
-  set: (path: ConfigPath, value: unknown) => void
+  set: (path: ConfigPath, value: unknown, keepEmptyList?: boolean) => void
   add: (path: ConfigPath, base: string, value: unknown) => string
   rename: (path: ConfigPath, from: string, to: string) => void
   remove: (path: ConfigPath) => void
@@ -77,9 +77,10 @@ export function provideConfigurator (initial: Record<string, unknown>, keptObjec
    * Writes a value at a path, creating the objects along it; an empty value removes the key.
    * @param path Keys from the root of the configuration.
    * @param value The new value.
+   * @param keepEmptyList Whether an empty list is written instead of removing the key.
    */
-  const set = (path: ConfigPath, value: unknown): void => {
-    if (value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0)) {
+  const set = (path: ConfigPath, value: unknown, keepEmptyList = false): void => {
+    if (value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0 && !keepEmptyList)) {
       remove(path)
       return
     }
