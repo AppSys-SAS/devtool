@@ -16,6 +16,9 @@ docs/.vitepress/cache
 
 *.tsbuildinfo
 
+# Git worktrees kept inside the repository
+.worktrees/
+
 # Personal and generated files of coding agents (their shared settings, rules and skills stay tracked)
 # Claude Code
 **/.claude/settings.local.json
