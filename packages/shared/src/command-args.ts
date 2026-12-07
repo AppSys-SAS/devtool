@@ -67,6 +67,16 @@ export function replaceVariables (text: string, values: Record<string, string>, 
 }
 
 /**
+ * Replaces the variables `%{ADT:<NAME>[:<part>]...}` of a text in a single pass, values never read again.
+ * @param text The text.
+ * @param resolve Gives the value of a variable from its name and parts, undefined to leave it as written.
+ * @returns The text.
+ */
+export function replaceConfigVariables (text: string, resolve: (name: string, parts: string[]) => string | undefined): string {
+  return text.replace(/%\{ADT:([A-Z_]+)((?::[^:}]*)*)\}/g, (variable, name: string, parts: string) => resolve(name, parts ? parts.slice(1).split(':') : []) ?? variable)
+}
+
+/**
  * Lists the choices a command needs that have no valid value.
  * @param args The arguments of the command.
  * @param values The values of its inputs, in order.

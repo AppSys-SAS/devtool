@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { commandInputs, defaultCommandInputs, expandCommandArgs, missingCommandInputs, replaceVariables, splitCommandText } from '../../src/command-args.js'
+import { commandInputs, defaultCommandInputs, expandCommandArgs, missingCommandInputs, replaceConfigVariables, replaceVariables, splitCommandText } from '../../src/command-args.js'
 import type { CommandArg, CommandInput, CommandInputValue } from '../../src/types.js'
 
 /**
@@ -245,7 +245,27 @@ describe('missingCommandInputs', () => {
   })
 })
 
+describe('replaceConfigVariables', () => {
+  it('gives the name and the parts of each variable, empty parts included', () => {
+    const seen: [string, string[]][] = []
+    replaceConfigVariables('%{ADT:WORKTREE} %{ADT:WORKTREE:-} %{ADT:WORKTREE::.} %{ADT:URL:api:http:2}', (name, parts) => {
+      seen.push([name, parts])
+      return undefined
+    })
+    expect(seen).toEqual([['WORKTREE', []], ['WORKTREE', ['-']], ['WORKTREE', ['', '.']], ['URL', ['api', 'http', '2']]])
+  })
+
+  it('leaves a variable as written when it has no value, and never reads a value again', () => {
+    const text = '%{ADT:PORT:http}/%{ADT:CWD}'
+    expect(replaceConfigVariables(text, name => (name === 'PORT' ? '%{ADT:CWD}' : undefined))).toBe('%{ADT:CWD}/%{ADT:CWD}')
+  })
+})
+
 describe('replaceVariables', () => {
+  it('leaves the variables made of parts as written', () => {
+    expect(replaceVariables('%{ADT:PORT:http} %{ADT:CWD}', { PORT: 'x', CWD: '/work' })).toBe('%{ADT:PORT:http} /work')
+  })
+
   it('replaces known variables and leaves unknown ones as written', () => {
     expect(replaceVariables('%{ADT:BRANCH} on %{ADT:REPO} by %{ADT:OTHER}', { BRANCH: 'main', REPO: 'devtool' }))
       .toBe('main on devtool by %{ADT:OTHER}')

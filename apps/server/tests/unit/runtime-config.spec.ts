@@ -38,6 +38,17 @@ describe('createRuntimeConfig', () => {
     expect((sections.uncategorized.directories as Record<string, Record<string, unknown>>).docs.section).toBe('missing')
   })
 
+  it('places every project in the uncategorized section when the configuration declares no section', () => {
+    const sections = sectionsOf({ workspace: '/work', projects: { notes: {}, docs: { section: 'missing' } } })
+    expect(Object.keys(sections)).toEqual(['uncategorized'])
+    expect(sections.uncategorized).toMatchObject({ name: 'Uncategorized', path: '/work', projects: ['notes', 'docs'] })
+  })
+
+  it('keeps the sections of directories of an older configuration as they are', () => {
+    const raw = { workspace: '/work', projects: { main: { path: '/work', directories: { api: {} } } } }
+    expect(sectionsOf(raw)).toEqual({ main: { path: '/work', directories: { api: {} } } })
+  })
+
   it('places the uncategorized section at the section path of the configuration', () => {
     const sections = sectionsOf({ workspace: '/work', sectionPath: 'acme', sections: { api: { path: '/work/api' } }, projects: { notes: {} } })
     expect(sections.uncategorized.path).toBe('/work/acme')

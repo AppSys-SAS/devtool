@@ -642,6 +642,8 @@ export interface DirectoryDefinition {
   name: string
   description?: string | null
   path: string
+  /** The ports of the directory, by name, as its variables `%{ADT:PORT:<name>}` give them. */
+  ports: Record<string, number>
   loadBalancer: Record<string, DirectoryLoadBalancerRule>
   /** Arguments of the default command, its inputs included, null when the directory has none. */
   args: CommandArg[] | null

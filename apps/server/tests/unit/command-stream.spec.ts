@@ -87,6 +87,30 @@ async function write (terminal: InstanceType<typeof xtermHeadless.Terminal>, tex
   })
 }
 
+describe('DevtoolCommandStream expected ports', () => {
+  it('watches the ports the directory declares and the local ports its services send requests to', () => {
+    const server = {
+      config: {
+        adt: { cacheDir: '/tmp', terminals: { history: 1000, scrollback: 0 } },
+        projects: {
+          main: {
+            directories: {
+              api: {
+                ports: { http: 3000, hmr: 24678 },
+                loadBalancer: { web: { targets: ['http://127.0.0.1:3000/', 'http://localhost:4000/', 'http://api.example.dev:5000/'] } }
+              }
+            }
+          }
+        }
+      }
+    }
+    const stream = new (DevtoolCommandStream as unknown as new (owner: unknown) => DevtoolCommandStream)(server)
+    stream.projectSlug = 'main'
+    stream.directorySlug = 'api'
+    expect((stream as unknown as { expectedPorts: () => number[] }).expectedPorts()).toEqual([3000, 24678, 4000])
+  })
+})
+
 describe('infoContent', () => {
   it('leaves the line a scrolling terminal opens after an information without its background', async () => {
     const terminal = new xtermHeadless.Terminal({ cols: 30, rows: 3, allowProposedApi: true })

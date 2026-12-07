@@ -40,13 +40,8 @@ function readShell (record: Record<string, unknown>): unknown {
 function normalizeProjectsShape (config: RawConfig): RawConfig {
   const sections = toRecord(config.sections)
   const projects = toRecord(config.projects)
-  const firstProject = Object.keys(projects).length ? toRecord(projects[Object.keys(projects)[0]]) : null
-
-  if (!Object.keys(sections).length || !Object.keys(projects).length) {
-    return config
-  }
-
-  if (firstProject && typeof firstProject.directories === 'object') {
+  const firstProject = Object.values(projects).at(0)
+  if (firstProject === undefined || typeof toRecord(firstProject).directories === 'object') {
     return config
   }
 
