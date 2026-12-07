@@ -141,7 +141,8 @@ export function parseWorktreeList (output: string): GitWorktree[] {
 /**
  * Names worktrees after their folder, each name a host label of lower-case letters, digits and dashes, unique among
  * them: folders whose names end up the same are told apart by a suffix drawn from their path, longer until no name
- * is taken twice, the folders handled in order of their path so that the names never depend on the order given.
+ * is taken twice, then by a number once the whole suffix is taken too, the folders handled in order of their path so
+ * that the names never depend on the order given.
  * @param folders The folders of the worktrees.
  * @returns The name of each folder.
  */
@@ -163,6 +164,10 @@ export function worktreeNames (folders: string[]): Map<string, string> {
     let name = label
     for (let length = SUFFIX_LENGTH; length <= hash.length && (name === label || taken.has(name)); length += 2) {
       name = `${label.slice(0, MAX_LABEL_LENGTH - length - 1).replace(/-+$/, '')}-${hash.slice(0, length)}`
+    }
+    const suffixed = name
+    for (let count = 2; taken.has(name); count++) {
+      name = `${suffixed.slice(0, MAX_LABEL_LENGTH - String(count).length - 1)}-${count}`
     }
     taken.add(name)
     names.set(folder, name)

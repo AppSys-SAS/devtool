@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, type FSWatcher, watch } from 'node:fs'
-import fs from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
@@ -16,7 +15,7 @@ import { acceptsMcpLevel, writeMcpLevel, writeSetting } from './config-edit.js'
 import { agentAutomationKey, DevtoolConfigure, serviceKey } from './configure.js'
 import type { ServiceHeadersReader } from './service-headers.js'
 import { DevtoolEnvironment } from './environment.js'
-import { applyAgentChange, changeUnlessConfigChanges, keepNothing, sameConfigFiles, UndoError } from './config-guard.js'
+import { applyAgentChange, changeUnlessConfigChanges, hashOf, keepNothing, removeCreatedFiles, sameConfigFiles, UndoError } from './config-guard.js'
 import { DevtoolFileSpaces, type FileSpace } from './file-spaces.js'
 import { DevtoolHttp } from './http.js'
 import { type DevtoolIdentity, INSTANCE_FORMAT, InstanceRegistry, localUiUrlOf, uiUrlOf } from './instance-registry.js'
@@ -26,7 +25,7 @@ import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
 import { SecretPrompts } from './secret-prompts.js'
 import { copyWorktreeFiles, listWorktreeFiles, type WorktreeFilesPlace } from './worktree-files.js'
-import { WorktreeState } from './worktree-state.js'
+import { type ServingWorktree, WorktreeState } from './worktree-state.js'
 import type {
   AgentStartPayload,
   CommandStreamCreatePayload,
@@ -765,9 +764,10 @@ export class DevtoolServer implements McpServerHost {
    * @param section The copy of a section in the worktree.
    * @param copy Whether the files missing are copied, else only listed.
    * @param asAgent Whether an agent copies them: a copy changing the files the configuration is read from is then undone and refused.
+   * @param only When given, the only files copied, such as those an agent was allowed to copy.
    * @returns The files, or why they could not be listed or copied.
    */
-  async worktreeFiles (section: string, copy: boolean, asAgent = false): Promise<WorktreeFilesPayload> {
+  async worktreeFiles (section: string, copy: boolean, asAgent = false, only?: readonly string[]): Promise<WorktreeFilesPayload> {
     const empty: WorktreeFilesPayload = { section, missing: [], present: [], copied: [], failed: [], error: null }
     const worktree = this.config.projects[section]?.worktree
     if (!worktree) {
@@ -787,12 +787,13 @@ export class DevtoolServer implements McpServerHost {
         return { ...empty, ...(await copyWorktreeFiles(place)) }
       }
       const guarded = await this.serializeFileChange(async () => changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => {
-        const report = await copyWorktreeFiles(place)
-        return {
-          result: report,
-          keep: keepNothing,
-          undo: async () => (await Promise.all(report.copied.map(async file => fs.rm(path.join(place.worktree, file), { force: true }).then(() => [], (error: unknown) => [`${file}: ${error instanceof Error ? error.message : String(error)}`])))).flat()
-        }
+        const report = await copyWorktreeFiles(place, only)
+        const created = (await Promise.all(report.copied.map(async file => {
+          const target = path.join(place.worktree, file)
+          const hash = await hashOf(target)
+          return hash === null ? [] : [{ path: target, hash }]
+        }))).flat()
+        return { result: report, keep: keepNothing, undo: async () => removeCreatedFiles(created) }
       }))
       if (guarded.refused) {
         return { ...empty, error: guarded.reason === 'config' ? 'the copy changed the files the configuration is read from: it is undone' : 'a file of the configuration cannot be read: nothing is copied' }
@@ -805,28 +806,39 @@ export class DevtoolServer implements McpServerHost {
 
   /**
    * Makes the copy of a service in a worktree serve the hosts it shares with the service of the section itself, or
-   * gives them back to the section, then applies the configuration.
+   * gives them back to the section, then applies the configuration. When the load balancer of this process cannot
+   * apply it, the worktree serving the service before is put back, unless another change was made since.
    * @param section The section itself.
    * @param directory The directory of the service.
    * @param service The slug of the service.
    * @param worktree The name of the worktree, null to give the hosts back.
-   * @throws When the service has no copy in the worktree sharing hosts with it.
+   * @throws When the service has no copy in the worktree sharing hosts with it, or the load balancer fails.
    */
   async serveFromWorktree (section: string, directory: string, service: string, worktree: string | null): Promise<void> {
     const key = serviceKey(section, directory, service)
     if (!this.config.projects[section]?.directories[directory]?.loadBalancer[service]) {
       throw new Error(`${key} names no service`)
     }
-    if (worktree === null) {
-      await this.worktreeState.serve(key, null)
-    } else {
+    let serving: ServingWorktree | null = null
+    if (worktree !== null) {
       const copy = Object.values(this.config.projects).find(project => project.worktree?.base === section && project.worktree.name === worktree)
       if (!copy?.worktree || !copy.directories[directory]?.loadBalancer[service]?.sharedHosts.length) {
         throw new Error(`${key} has no copy in the worktree ${worktree} sharing its hosts`)
       }
-      await this.worktreeState.serve(key, { repository: copy.worktree.repository, worktree: copy.worktree.path })
+      serving = { repository: copy.worktree.repository, worktree: copy.worktree.path }
     }
-    await this.reconfigure()
+    const previous = await this.worktreeState.serve(key, serving)
+    try {
+      await this.reconfigure()
+    } catch (error) {
+      try {
+        await this.worktreeState.serve(key, previous, serving)
+        await this.reconfigure()
+      } catch (restoreError) {
+        logger.warn('Server', 'Worktrees', `${key} cannot be put back: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`)
+      }
+      throw error
+    }
   }
 
   /**

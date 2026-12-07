@@ -79,7 +79,7 @@ function digestOf (content: Buffer | string): string {
  * @param filePath The path of the file.
  * @returns Its hash, null when it is no readable file.
  */
-async function hashOf (filePath: string): Promise<string | null> {
+export async function hashOf (filePath: string): Promise<string | null> {
   return fs.readFile(filePath).then(digestOf, () => null)
 }
 
@@ -182,7 +182,7 @@ async function discardUnchanged (aside: string, hash: string, filePath: string):
  * @param files The files and the hashes of what the change wrote.
  * @returns The files left as they are, and why.
  */
-async function removeCreatedFiles (files: { path: string, hash: string }[]): Promise<string[]> {
+export async function removeCreatedFiles (files: { path: string, hash: string }[]): Promise<string[]> {
   const problems: string[] = []
   for (const file of files) {
     const taken = await takeAside(file.path, file.hash)

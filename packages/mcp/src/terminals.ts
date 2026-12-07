@@ -850,7 +850,7 @@ export function terminalTools (host: McpHost): McpTool[] {
           grantKey: `run:worktree-files:${section}`,
           grantLabel: `Copy the local files of the worktree ${target.worktree.name}`
         })
-        const copied = await host.worktreeFiles(section, true, true)
+        const copied = await host.worktreeFiles(section, true, true, listed.missing)
         if (copied.error) {
           throw new McpToolError(copied.error)
         }

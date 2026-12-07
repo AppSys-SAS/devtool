@@ -5,7 +5,8 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { logger } from '@appsys-sas/devtool-shared'
-import { isPortFree, removeStaleLock, WorktreeState } from '../../src/worktree-state.js'
+import { DevtoolServer } from '../../src/server.js'
+import { isPortFree, WorktreeState } from '../../src/worktree-state.js'
 
 const RANGE = { from: 21000, to: 21003 }
 const REPO = '/repo/.git'
@@ -71,16 +72,14 @@ describe('WorktreeState ports', () => {
     expect(await reader.allocate(RANGE, new Map(), [request('/wt/a', 'api:http')], new Set())).toEqual({ [REPO]: { '/wt/a': { 'api:http': 21000 } } })
   })
 
-  it('starts again from an unreadable file, and keeps its state in memory when the file cannot be written', async () => {
+  it('starts again from a file that is not JSON, writing it again', async () => {
     await fs.mkdir(path.dirname(file), { recursive: true })
     await fs.writeFile(file, '{ not json')
     const state = new WorktreeState(file, true, async () => true)
-    expect(await state.allocate(RANGE, new Map(), [request('/wt/a', 'api:http')], new Set())).toEqual({ [REPO]: { '/wt/a': { 'api:http': 21000 } } })
-
-    const blocked = new WorktreeState(path.join(file, 'below'), true, async () => true)
-    expect(await blocked.allocate(RANGE, new Map(), [request('/wt/a', 'api:http')], new Set())).toEqual({ [REPO]: { '/wt/a': { 'api:http': 21000 } } })
-    expect(await blocked.allocate(RANGE, new Map(), [request('/wt/a', 'api:http')], new Set())).toEqual({ [REPO]: { '/wt/a': { 'api:http': 21000 } } })
-    expect(logger.warn).toHaveBeenCalledWith('Server', 'Worktrees', expect.stringContaining('cannot be written'))
+    const ports = await state.allocate(RANGE, new Map(), [request('/wt/a', 'api:http')], new Set())
+    expect(ports).toEqual({ [REPO]: { '/wt/a': { 'api:http': 21000 } } })
+    expect(logger.warn).toHaveBeenCalledWith('Server', 'Worktrees', expect.stringContaining('is not JSON'))
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ ports, servedBy: {} })
   })
 
   it('gives another port to a request holding a port now reserved, or out of the range', async () => {
@@ -98,26 +97,26 @@ describe('WorktreeState ports', () => {
     expect(ports['/other/.git']).toEqual({ '/wt/o': { 'x:y': 30000 } })
   })
 
-  it('keeps a change the file could not take, never undone by reading the file as it was', async () => {
-    await fs.mkdir(path.dirname(file), { recursive: true })
-    await fs.writeFile(file, `${JSON.stringify({ ports: {}, servedBy: {} })}\n`)
+  it('fails a change the file cannot take, leaving the file and what is read from it as they were', async () => {
+    const a = { repository: REPO, worktree: '/wt/a' }
     const state = new WorktreeState(file, true, async () => true)
+    await state.serve('main:api:web', a)
     await fs.chmod(path.dirname(file), 0o500)
     try {
-      await state.serve('main:api:web', { repository: REPO, worktree: '/wt/a' })
-      expect(await state.servedBy()).toEqual({ 'main:api:web': { repository: REPO, worktree: '/wt/a' } })
+      await expect(state.serve('main:api:web', null)).rejects.toThrow('EACCES')
+      expect(await state.servedBy()).toEqual({ 'main:api:web': a })
     } finally {
       await fs.chmod(path.dirname(file), 0o700)
     }
-    await state.serve('main:api:other', null)
-    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toMatchObject({ servedBy: { 'main:api:web': { repository: REPO, worktree: '/wt/a' } } })
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toMatchObject({ servedBy: { 'main:api:web': a } })
+    expect(await fs.readdir(path.dirname(file))).toEqual(['worktrees.json'])
   })
 
-  it('waits for the lock another process holds, takes over a lock left by a process that stopped, and leaves none', async () => {
+  it('waits for the lock another process holds, and fails naming the lock once it is held too long', async () => {
     await fs.mkdir(path.dirname(file), { recursive: true })
     const lock = `${file}.lock`
-    await fs.writeFile(lock, '1\n')
-    const state = new WorktreeState(file, true, async () => true)
+    await fs.writeFile(lock, '1')
+    const state = new WorktreeState(file, true, async () => true, 1000)
     let done = false
     const serving = state.serve('main:api:web', null).then(() => {
       done = true
@@ -128,27 +127,12 @@ describe('WorktreeState ports', () => {
     await serving
     await expect(fs.stat(lock)).rejects.toThrow()
 
-    await fs.writeFile(lock, '1\n')
+    await fs.writeFile(lock, '1')
     const old = new Date(Date.now() - 60_000)
     await fs.utimes(lock, old, old)
-    await state.serve('main:api:web', null)
-    await expect(fs.stat(lock)).rejects.toThrow()
-  })
-
-  it('never removes a lock another process made, during a step or before a stale lock is taken over', async () => {
-    const lock = `${file}.lock`
-    const state = new WorktreeState(file, true, async () => {
-      await fs.writeFile(lock, 'other\n')
-      return true
-    })
-    await state.allocate(RANGE, new Map(), [request('/wt/a', 'api:http')], new Set())
-    expect(await fs.readFile(lock, 'utf8')).toBe('other\n')
-
-    await removeStaleLock(lock, 'stopped\n')
-    expect(await fs.readFile(lock, 'utf8')).toBe('other\n')
-    await removeStaleLock(lock, 'other\n')
-    await expect(fs.stat(lock)).rejects.toThrow()
-    expect(await fs.readdir(path.dirname(file))).toEqual(['worktrees.json'])
+    await expect(state.serve('main:api:web', { repository: REPO, worktree: '/wt/a' })).rejects.toThrow(lock)
+    expect(await fs.readFile(lock, 'utf8')).toBe('1')
+    expect(await state.servedBy()).toEqual({})
   })
 
   it('reads what another process sharing the file gave before giving a port', async () => {
@@ -179,6 +163,52 @@ describe('WorktreeState services', () => {
     expect(await new WorktreeState(file, true).servedBy()).toEqual({ 'main:api:web': { repository: REPO, worktree: '/wt/a' } })
     await state.serve('main:api:web', null)
     expect(await state.servedBy()).toEqual({})
+  })
+
+  it('gives the worktree serving before, and changes nothing once another one serves than the one expected', async () => {
+    const state = new WorktreeState(null, true)
+    const a = { repository: REPO, worktree: '/wt/a' }
+    const b = { repository: REPO, worktree: '/wt/b' }
+    expect(await state.serve('main:api:web', a)).toBeNull()
+    expect(await state.serve('main:api:web', b)).toEqual(a)
+    expect(await state.serve('main:api:web', null, a)).toEqual(b)
+    expect(await state.servedBy()).toEqual({ 'main:api:web': b })
+    await state.serve('main:api:web', null, { ...b })
+    expect(await state.servedBy()).toEqual({})
+  })
+})
+
+describe('serving the hosts of a service from a worktree', () => {
+  const copy = { worktree: { name: 'feature', repository: REPO, path: '/wt/feature', base: 'main' }, directories: { app: { loadBalancer: { web: { sharedHosts: ['shop.example.dev'] } } } } }
+  const projects = { 'main': { directories: { app: { loadBalancer: { web: {} } } } }, 'main@feature': copy }
+
+  /**
+   * Builds a server holding the configuration of a section and its copy in a worktree.
+   * @param state - The state of the worktrees.
+   * @param reconfigure - Reads and applies the configuration.
+   * @returns The server.
+   */
+  function serverWith (state: WorktreeState, reconfigure: () => Promise<void>): DevtoolServer {
+    return Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, { config: { projects }, worktreeState: state, reconfigure })
+  }
+
+  it('puts back the worktree serving before when the load balancer cannot apply the change, and fails as it does', async () => {
+    const state = new WorktreeState(null, true)
+    const reconfigure = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('the load balancer cannot listen')).mockResolvedValue(undefined)
+    await expect(serverWith(state, reconfigure).serveFromWorktree('main', 'app', 'web', 'feature')).rejects.toThrow('the load balancer cannot listen')
+    expect(await state.servedBy()).toEqual({})
+    expect(reconfigure).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a change made while the load balancer was failing to apply the previous one', async () => {
+    const state = new WorktreeState(null, true)
+    const other = { repository: REPO, worktree: '/wt/other' }
+    const reconfigure = vi.fn(async () => {
+      await state.serve('main:app:web', other)
+      throw new Error('the load balancer cannot listen')
+    })
+    await expect(serverWith(state, reconfigure).serveFromWorktree('main', 'app', 'web', 'feature')).rejects.toThrow('the load balancer cannot listen')
+    expect(await state.servedBy()).toEqual({ 'main:app:web': other })
   })
 })
 

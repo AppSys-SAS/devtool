@@ -190,7 +190,9 @@ and learns its URLs like those of any section. `copy_worktree_files` copies the 
 | `adt.sidebar.worktrees` | boolean | `true` | The worktree menu of the sections. |
 
 The ports given are kept in `worktrees.json` of the configuration folder, with the worktree serving each
-shared host.
+shared host. Devtools sharing the folder change it in turn through `worktrees.json.lock`: a change that cannot
+write the file, or finds the lock held for more than 5 seconds, fails and names the file; remove a lock no running
+devtool holds.
 
 ### Warnings
 
@@ -201,3 +203,6 @@ shared host.
 - `projects[<section>].worktrees: the worktrees of <folder> cannot be listed: <error>`
 - `git: cannot tell where folders sit in git, their worktrees, branch and root are left out: <error>`
 - `adt.worktrees.ports: must be <from>-<to>, ports between 1 and 65535, 20000-29999 is used`
+- `adt.worktrees: the ports of the worktrees cannot be given: <error>`
+- `adt.worktrees: the hosts served by worktrees cannot be read: <error>`
+- `projects[<copy>].directories[<project>].services[<service>]: <host> is a host of another service of the sections, the worktree does not serve it and what calls it reaches that service`

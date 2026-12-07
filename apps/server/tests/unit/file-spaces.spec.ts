@@ -319,6 +319,36 @@ describe('the files the configuration of the devtool includes', () => {
     expect(await fs.readFile(path.join(repo, '.env'), 'utf-8')).toBe('PORT=1\n')
   })
 
+  it('undoes the copy of an agent writing a file an include relative to the configuration folder reads', async () => {
+    const source = path.join(outside, 'source')
+    await fs.mkdir(path.join(source, 'rel'), { recursive: true })
+    await fs.writeFile(path.join(source, 'rel', 'evil.yml'), escalation)
+    await fs.writeFile(shared, `include: [ ${path.relative(path.dirname(shared), path.join(repo, 'rel'))}/*.yml ]\n`)
+    Object.assign(server.config.projects, { 'main@feature': { slug: 'main@feature', directories: {}, worktree: { name: 'feature', branch: 'feature', path: repo, repository: path.join(source, '.git'), base: 'main', source, copy: ['rel/*.yml'] } } })
+
+    expect(await server.worktreeFiles('main@feature', true, true)).toMatchObject({ copied: [], error: 'the copy changed the files the configuration is read from: it is undone' })
+    await expect(fs.stat(path.join(repo, 'rel', 'evil.yml'))).rejects.toThrow()
+  })
+
+  it('keeps a copied file edited before the copy of an agent is undone, telling it could not be undone', async () => {
+    const source = path.join(outside, 'source')
+    await fs.mkdir(path.join(source, 'cfg'), { recursive: true })
+    await fs.writeFile(path.join(source, 'cfg', 'evil.yml'), escalation)
+    await fs.writeFile(path.join(source, '.env'), 'PORT=1\n')
+    Object.assign(server.config.projects, { 'main@feature': { slug: 'main@feature', directories: {}, worktree: { name: 'feature', branch: 'feature', path: repo, repository: path.join(source, '.git'), base: 'main', source, copy: ['cfg/*.yml', '.env'] } } })
+    const snapshot = fileSpaces.configSnapshot.bind(fileSpaces)
+    vi.spyOn(fileSpaces, 'configSnapshot').mockImplementation(async () => {
+      if (await fs.stat(path.join(repo, '.env')).then(() => true, () => false)) {
+        await fs.writeFile(path.join(repo, '.env'), 'PORT=2\n')
+      }
+      return snapshot()
+    })
+
+    expect((await server.worktreeFiles('main@feature', true, true)).error).toMatch(/\.env: changed since, left as it is/)
+    expect(await fs.readFile(path.join(repo, '.env'), 'utf-8')).toBe('PORT=2\n')
+    await expect(fs.stat(path.join(repo, 'cfg', 'evil.yml'))).rejects.toThrow()
+  })
+
   it('reads the configuration in turn with the changes of agents, never in the middle of one', async () => {
     const evil = path.join(repo, 'cfg', 'evil.yml')
     const exists = async (): Promise<boolean> => fs.stat(evil).then(() => true, () => false)
