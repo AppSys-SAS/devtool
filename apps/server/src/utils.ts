@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import type { Server, Socket } from 'node:net'
 import path from 'node:path'
 
@@ -13,6 +14,19 @@ export const LISTEN_ADDRESS = '127.0.0.1'
 export function isInFolder (folder: string, target: string): boolean {
   const relative = path.relative(folder, target)
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+}
+
+/**
+ * Gives the real path of a folder, the links leading to it followed, or the path itself when it cannot be read.
+ * @param folder The folder.
+ * @returns Its real path.
+ */
+export function realPathOf (folder: string): string {
+  try {
+    return realpathSync(folder)
+  } catch {
+    return folder
+  }
 }
 
 /**

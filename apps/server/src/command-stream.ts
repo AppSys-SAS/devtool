@@ -13,6 +13,7 @@ import { type HostedPty, ptyHost } from './pty-host-client.js'
 import { TerminalViewers } from './terminal-viewers.js'
 import type { CommandStreamCreatePayload } from './types.js'
 import type { DevtoolServer } from './server.js'
+import { realPathOf } from './utils.js'
 
 /** What the server adds to a command it starts itself, never asked for by an interface. */
 export interface CommandStreamHooks {
@@ -208,6 +209,9 @@ export class DevtoolCommandStream {
   private _onSkip: (() => void) | null = null
 
   public cwd: string
+
+  /** The real path of the folder its process was last started in, links followed then, null before any start. */
+  public launchedIn: string | null = null
 
   public env: Record<string, string>
 
@@ -785,6 +789,7 @@ export class DevtoolCommandStream {
       await this.sendUpdate()
       return
     }
+    this.launchedIn = realPathOf(this.cwd)
 
     this.addOutput('info', finalArgs.length ? `Execute Command: ${finalArgs.join(' ')}\n` : 'Execute Shell\n')
     // await this.addOutput("info", this.cwd);
