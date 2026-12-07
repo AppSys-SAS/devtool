@@ -310,13 +310,13 @@ describe('the files the configuration of the devtool includes', () => {
     }
 
     copyOf(['cfg/*.yml', '.env'])
-    expect(await server.worktreeFiles('main@feature', true, true)).toMatchObject({ copied: [], error: 'the copy changed the files the configuration is read from: it is undone' })
+    expect(await server.worktreeFiles('main@feature', { files: ['cfg/evil.yml', '.env'], source, worktree: repo }, true)).toMatchObject({ copied: [], error: 'the copy changed the files the configuration is read from: it is undone' })
     for (const file of ['cfg/evil.yml', '.env']) {
       await expect(fs.stat(path.join(repo, file))).rejects.toThrow()
     }
 
     copyOf(['.env'])
-    expect(await server.worktreeFiles('main@feature', true, true)).toMatchObject({ copied: ['.env'], error: null })
+    expect(await server.worktreeFiles('main@feature', { files: ['.env'], source, worktree: repo }, true)).toMatchObject({ copied: ['.env'], error: null })
     expect(await fs.readFile(path.join(repo, '.env'), 'utf-8')).toBe('PORT=1\n')
   })
 
@@ -327,8 +327,29 @@ describe('the files the configuration of the devtool includes', () => {
     await fs.writeFile(path.join(source, 'extra.txt'), 'extra\n')
     Object.assign(server.config.projects, { 'main@feature': { slug: 'main@feature', directories: {}, worktree: { name: 'feature', branch: 'feature', path: repo, repository: path.join(source, '.git'), base: 'main', source, copy: ['.env', 'extra.txt'] } } })
 
-    expect(await server.worktreeFiles('main@feature', true, true, { files: ['.env'], source, worktree: repo })).toMatchObject({ copied: ['.env'], missing: ['extra.txt'], error: null })
+    expect(await server.worktreeFiles('main@feature', { files: ['.env'], source, worktree: repo }, true)).toMatchObject({ copied: ['.env'], missing: ['extra.txt'], error: null })
     await expect(fs.stat(path.join(repo, 'extra.txt'))).rejects.toThrow()
+  })
+
+  it('copies for a person only the files shown, between the folders shown, a file matching since left missing', async () => {
+    const source = path.join(outside, 'source')
+    await fs.mkdir(source, { recursive: true })
+    await fs.writeFile(path.join(source, '.env'), 'PORT=1\n')
+    Object.assign(server.config.projects, { 'main@feature': { slug: 'main@feature', directories: {}, worktree: { name: 'feature', branch: 'feature', path: repo, repository: path.join(source, '.git'), base: 'main', source, copy: ['.env', '*.key'] } } })
+
+    const shown = await server.worktreeFiles('main@feature', null)
+    expect(shown).toMatchObject({ source, worktree: repo, missing: ['.env'], error: null })
+    await fs.writeFile(path.join(source, 'secret.key'), 'KEY\n')
+    const approved = { files: shown.missing, source: shown.source, worktree: shown.worktree }
+    expect(await server.worktreeFiles('main@feature', { ...approved, worktree: path.join(outside, 'elsewhere') })).toMatchObject({
+      source,
+      worktree: repo,
+      copied: [],
+      missing: ['.env', 'secret.key'],
+      error: 'main@feature names other folders since the copy was allowed: ask again'
+    })
+    expect(await server.worktreeFiles('main@feature', approved)).toMatchObject({ copied: ['.env'], missing: ['secret.key'], error: null })
+    await expect(fs.stat(path.join(repo, 'secret.key'))).rejects.toThrow()
   })
 
   it('keeps a copied file edited while the next files are copied, and refuses folders other than those allowed', async () => {
@@ -347,8 +368,8 @@ describe('the files the configuration of the devtool includes', () => {
     })
 
     const approved = { files: ['.env', 'cfg/evil.yml'], source, worktree: repo }
-    expect(await server.worktreeFiles('main@feature', true, true, { ...approved, worktree: path.join(outside, 'elsewhere') })).toMatchObject({ copied: [], error: 'main@feature names other folders since the copy was allowed: ask again' })
-    expect((await server.worktreeFiles('main@feature', true, true, approved)).error).toMatch(/\.env: changed since, left as it is/)
+    expect(await server.worktreeFiles('main@feature', { ...approved, worktree: path.join(outside, 'elsewhere') }, true)).toMatchObject({ copied: [], error: 'main@feature names other folders since the copy was allowed: ask again' })
+    expect((await server.worktreeFiles('main@feature', approved, true)).error).toMatch(/\.env: changed since, left as it is/)
     expect(await fs.readFile(path.join(repo, '.env'), 'utf-8')).toBe('PORT=2\n')
     await expect(fs.stat(path.join(repo, 'cfg', 'evil.yml'))).rejects.toThrow()
   })
@@ -360,7 +381,7 @@ describe('the files the configuration of the devtool includes', () => {
     await fs.writeFile(shared, `include: [ ${path.relative(path.dirname(shared), path.join(repo, 'rel'))}/*.yml ]\n`)
     Object.assign(server.config.projects, { 'main@feature': { slug: 'main@feature', directories: {}, worktree: { name: 'feature', branch: 'feature', path: repo, repository: path.join(source, '.git'), base: 'main', source, copy: ['rel/*.yml'] } } })
 
-    expect(await server.worktreeFiles('main@feature', true, true)).toMatchObject({ copied: [], error: 'the copy changed the files the configuration is read from: it is undone' })
+    expect(await server.worktreeFiles('main@feature', { files: ['rel/evil.yml'], source, worktree: repo }, true)).toMatchObject({ copied: [], error: 'the copy changed the files the configuration is read from: it is undone' })
     await expect(fs.stat(path.join(repo, 'rel', 'evil.yml'))).rejects.toThrow()
   })
 
@@ -378,7 +399,7 @@ describe('the files the configuration of the devtool includes', () => {
       return snapshot()
     })
 
-    expect((await server.worktreeFiles('main@feature', true, true)).error).toMatch(/\.env: changed since, left as it is/)
+    expect((await server.worktreeFiles('main@feature', { files: ['cfg/evil.yml', '.env'], source, worktree: repo }, true)).error).toMatch(/\.env: changed since, left as it is/)
     expect(await fs.readFile(path.join(repo, '.env'), 'utf-8')).toBe('PORT=2\n')
     await expect(fs.stat(path.join(repo, 'cfg', 'evil.yml'))).rejects.toThrow()
   })

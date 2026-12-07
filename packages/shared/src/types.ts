@@ -736,6 +736,10 @@ export interface ProjectDefinition {
 export interface WorktreeFilesPayload {
   /** The copy of a section in the worktree. */
   section: string
+  /** The working tree the files come from, empty when the section is not the copy of one in a worktree. */
+  source: string
+  /** The worktree the files go to, empty when the section is not the copy of one in a worktree. */
+  worktree: string
   /** Files missing from the worktree, relative to its root. */
   missing: string[]
   /** Files the worktree already holds, never written over. */

@@ -26,17 +26,21 @@ watch([open, () => props.section], ([value]) => {
   if (value) {
     copying.value = false
     worktreesStore.forget(props.section)
-    wsStore.worktreeFiles(props.section, false)
+    wsStore.worktreeFiles(props.section, null)
   }
 }, { immediate: true })
 
 /**
- * Copies the files the worktree is missing.
+ * Copies the files the dialog shows as missing, between the folders it shows them for, the server copying no other file.
  */
 function copy (): void {
+  const shown = files.value
+  if (!shown?.missing.length) {
+    return
+  }
   copying.value = true
   worktreesStore.forget(props.section)
-  wsStore.worktreeFiles(props.section, true)
+  wsStore.worktreeFiles(props.section, { files: shown.missing, source: shown.source, worktree: shown.worktree })
 }
 </script>
 
@@ -57,14 +61,14 @@ function copy (): void {
           <p v-if="!files">
             {{ copying ? 'Copying…' : 'Listing the files…' }}
           </p>
-          <p
-            v-else-if="files.error"
-            class="text-destructive"
-          >
-            {{ files.error }}
-          </p>
           <template v-else>
-            <p v-if="!copied && !files.missing.length">
+            <p
+              v-if="files.error"
+              class="text-destructive"
+            >
+              {{ files.error }}
+            </p>
+            <p v-else-if="!copied && !files.missing.length">
               The worktree holds every local file its section lists in worktrees.copy.
             </p>
             <div v-if="files.missing.length">
@@ -112,7 +116,7 @@ function copy (): void {
             Close
           </DialogClose>
           <Button
-            v-if="files && !files.error && files.missing.length"
+            v-if="files?.missing.length"
             @click="copy"
           >
             Copy {{ files.missing.length }} {{ files.missing.length > 1 ? 'files' : 'file' }}

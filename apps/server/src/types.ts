@@ -1,7 +1,7 @@
 import type { ConfigSources, RawConfig } from '@appsys-sas/devtool-config'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { McpUiMessage } from '@appsys-sas/devtool-mcp'
-import type { CommandInputValue, EnvironmentAction, FileEntryPayload, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { CommandInputValue, EnvironmentAction, FileEntryPayload, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
@@ -167,9 +167,9 @@ export type ConnectionMessage
     data: { changes: SidebarOrderChange[] }
   }
   | {
-    /** `copy`: copies the files missing, else only lists them. */
+    /** `approved`: copies the files approved between the folders approved, else only lists the files missing. */
     type: 'worktreeFiles'
-    data: { section: string, copy: boolean }
+    data: { section: string, approved?: WorktreeFilesApproval | null }
   }
   | {
     /** `removal`: the folder, fingerprint and commands of the worktree when shown, the worktree being removed when given, else only read. */
