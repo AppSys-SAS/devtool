@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { DevtoolServer } from '../../src/server.js'
+import { WorktreeState } from '../../src/worktree-state.js'
 
 /** A terminal, as much of it as the removal of a worktree uses. */
 interface FakeStream {
@@ -59,11 +61,24 @@ function streamOf (name: string, projectSlug: string, cwd: string): FakeStream {
  * @returns The server.
  */
 function serverWith (streams: FakeStream[]): DevtoolServer {
-  const worktree = { name: 'feature', branch: 'feat/login', path: feature, repository: path.join(repository, '.git'), base: 'main', source: repository, copy: [] }
+  const worktree = { name: 'feature', branch: 'feat/login', path: feature, repository: path.join(repository, '.git'), base: 'main', source: repository, copy: ['.env'] }
+  const projects: Record<string, unknown> = {
+    'main': { worktree: null, directories: { app: { loadBalancer: { web: {} } } } },
+    'main@feature': { worktree, directories: { app: { loadBalancer: { web: { sharedHosts: ['shop.example.dev'] } } } } }
+  }
   return Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, {
-    config: { projects: { 'main': { worktree: null }, 'main@feature': { worktree } } },
+    config: { projects },
     commandStreams: streams,
-    reconfigure: vi.fn(async () => undefined)
+    worktreeState: new WorktreeState(null, true),
+    fileSpaces: { get: (id: string) => (id === 'feature-files' ? { root: path.join(feature, 'shop') } : null), configSnapshot: async () => [] },
+    _fileChanges: Promise.resolve(),
+    reconfigure: vi.fn(async () => undefined),
+    loadConfig: vi.fn(async () => {
+      if (!existsSync(feature)) {
+        delete projects['main@feature']
+      }
+    }),
+    applyConfig: vi.fn(async () => undefined)
   })
 }
 
@@ -323,10 +338,104 @@ describe('removing a worktree', () => {
     await expect(fs.stat(feature)).resolves.toBeDefined()
   })
 
-  it('tells a removal whose configuration cannot be applied afterwards', async () => {
+  it('tells a removal whose configuration cannot be read or applied afterwards', async () => {
     const server = serverWith([])
-    Object.assign(server, { reconfigure: vi.fn(async () => Promise.reject(new Error('the load balancer cannot listen'))) })
+    Object.assign(server, { applyConfig: vi.fn(async () => Promise.reject(new Error('the load balancer cannot listen'))) })
     expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({ removed: true, error: 'Removed, but the configuration could not be applied: the load balancer cannot listen' })
+
+    git(repository, 'worktree', 'add', '-q', feature, '-b', 'feat/again')
+    const unread = serverWith([])
+    Object.assign(unread, { loadConfig: vi.fn(async () => Promise.reject(new Error('config.yml cannot be read'))) })
+    expect(await unread.removeWorktree('main@feature', await unread.worktreeRemoval('main@feature'))).toMatchObject({ removed: true, error: 'Removed, but the configuration could not be read: config.yml cannot be read' })
+  })
+
+  it('gives the shared hosts of the worktree back before removing it, keeping it while the load balancer cannot', async () => {
+    const server = serverWith([])
+    const state = (server as unknown as { worktreeState: WorktreeState }).worktreeState
+    await state.serve('main:app:web', { repository: path.join(repository, '.git'), worktree: feature })
+    vi.mocked(server.reconfigure).mockRejectedValueOnce(new Error('the load balancer cannot listen'))
+    expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({
+      removed: false,
+      error: 'Not removed, the load balancer cannot stop serving its shared hosts: the load balancer cannot listen'
+    })
+    expect(await state.servedBy()).toEqual({ 'main:app:web': { repository: path.join(repository, '.git'), worktree: feature } })
+    await expect(fs.stat(feature)).resolves.toBeDefined()
+
+    expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({ removed: true, error: null })
+    expect(await state.servedBy()).toEqual({})
+  })
+
+  it('copies no local file to the worktree and serves nothing from it while it is removed', async () => {
+    await fs.writeFile(path.join(repository, '.env'), 'SECRET=1\n')
+    let finish!: () => void
+    const shop = streamOf('Shop', 'main@feature', feature)
+    shop.update.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'stop') {
+        await new Promise<void>(resolve => {
+          finish = resolve
+        })
+        shop.running = false
+      }
+    })
+    const server = serverWith([shop])
+    const listed = await server.worktreeFiles('main@feature', null)
+    expect(listed.missing).toEqual(['.env'])
+    const removal = server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))
+    await vi.waitFor(() => expect(shop.update).toHaveBeenCalledTimes(1))
+
+    expect(await server.worktreeFiles('main@feature', { files: listed.missing, source: listed.source, worktree: listed.worktree })).toMatchObject({ copied: [], error: `the worktree ${feature} is being removed: nothing is copied` })
+    await expect(server.serveFromWorktree('main', 'app', 'web', 'feature')).rejects.toThrow('the worktree feature is being removed')
+    finish()
+    expect(await removal).toMatchObject({ removed: true, error: null })
+    expect(await server.worktreeFiles('main@feature', { files: listed.missing, source: listed.source, worktree: listed.worktree })).toMatchObject({ copied: [], error: 'main@feature is not the copy of a section in a worktree' })
+    await expect(fs.stat(feature)).rejects.toThrow()
+  })
+
+  it('writes nothing in a removed worktree while the configuration read last still names it', async () => {
+    const server = serverWith([])
+    Object.assign(server, { loadConfig: vi.fn(async () => Promise.reject(new Error('config.yml cannot be read'))) })
+    expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({ removed: true, error: 'Removed, but the configuration could not be read: config.yml cannot be read' })
+    expect(await server.changeFiles('feature-files', async () => fs.mkdir(path.join(feature, 'shop'), { recursive: true }))).toBe(`the worktree ${feature} is gone: nothing is written in it`)
+    await expect(fs.stat(feature)).rejects.toThrow()
+    expect(server.startRefusal(feature)).toBeNull()
+
+    git(repository, 'worktree', 'add', '-q', feature, '-b', 'feat/again')
+    Object.assign(server, { reloadWhenConfigChanged: async () => false, sendFileTree: async () => undefined })
+    expect(await server.changeFiles('feature-files', async () => fs.mkdir(path.join(feature, 'shop'), { recursive: true }))).toBeNull()
+    await expect(fs.stat(path.join(feature, 'shop'))).resolves.toBeDefined()
+  })
+
+  it('serves the shared hosts from the worktree again when it is kept after they were given back', async () => {
+    const shop = streamOf('Shop', 'main@feature', feature)
+    shop.update.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'stop') {
+        await fs.writeFile(path.join(feature, 'recovery.json'), '{}\n')
+        shop.running = false
+      }
+    })
+    const server = serverWith([shop])
+    const state = (server as unknown as { worktreeState: WorktreeState }).worktreeState
+    const serving = { repository: path.join(repository, '.git'), worktree: feature }
+    await state.serve('main:app:web', serving)
+    expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({ removed: false, error: 'The worktree changed while its commands stopped: check what is lost again' })
+    expect(await state.servedBy()).toEqual({ 'main:app:web': serving })
+    expect(server.reconfigure).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads the configuration again, the worktree removed, before any change of files that follows', async () => {
+    const queue = (server: DevtoolServer, change: () => Promise<unknown>): Promise<unknown> => (server as unknown as { serializeFileChange: (step: () => Promise<unknown>) => Promise<unknown> }).serializeFileChange(change)
+    const order: string[] = []
+    const after = serverWith([])
+    let followed: Promise<unknown> = Promise.resolve()
+    Object.assign(after, {
+      loadConfig: vi.fn(async () => {
+        order.push(`read, worktree ${await fs.stat(feature).then(() => 'kept', () => 'gone')}`)
+        followed = queue(after, async () => order.push('write'))
+      })
+    })
+    expect(await after.removeWorktree('main@feature', await after.worktreeRemoval('main@feature'))).toMatchObject({ removed: true })
+    await followed
+    expect(order).toEqual(['read, worktree gone', 'write'])
   })
 
   it('refuses a locked worktree before stopping anything', async () => {
