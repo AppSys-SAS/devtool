@@ -1,0 +1,108 @@
+import { constants } from 'node:fs'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { GIT_FOLDER } from '@appsys-sas/devtool-shared/file-filter'
+
+/** Folders never searched for local files: dependencies and the data of git. */
+const SKIPPED_FOLDERS = new Set(['node_modules', GIT_FOLDER])
+
+/** The local files of a worktree, as copied from the working tree of the sections themselves. */
+export interface WorktreeFileReport {
+  /** Files missing from the worktree, relative to its root. */
+  missing: string[]
+  /** Files the worktree already holds, never written over. */
+  present: string[]
+  /** Files copied. */
+  copied: string[]
+  /** Files that could not be copied, with the reason. */
+  failed: { path: string, error: string }[]
+}
+
+/** Where local files come from and go to. */
+export interface WorktreeFilesPlace {
+  /** The working tree the files are copied from. */
+  source: string
+  /** The worktree receiving them. */
+  worktree: string
+  /** Patterns of the files, relative to the root of the repository. */
+  patterns: string[]
+  /** The worktrees of the repository inside the working tree, never searched. */
+  skipped: string[]
+}
+
+/**
+ * Tells whether a path is inside a folder, or is the folder.
+ * @param folder The folder.
+ * @param candidate The path.
+ * @returns True when it is.
+ */
+function isInside (folder: string, candidate: string): boolean {
+  const relative = path.relative(folder, candidate)
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+}
+
+/**
+ * Lists the regular files of a working tree matching patterns, dependencies, the data of git and other worktrees
+ * left out, links never followed nor listed.
+ * @param place Where the files come from.
+ * @returns The files, relative to the working tree, sorted.
+ */
+async function listSourceFiles (place: WorktreeFilesPlace): Promise<string[]> {
+  if (!place.patterns.length) {
+    return []
+  }
+  const skipped = new Set(place.skipped.map(folder => path.resolve(folder)))
+  const files = new Set<string>()
+  const exclude = (candidate: string): boolean => SKIPPED_FOLDERS.has(path.basename(candidate)) || skipped.has(path.resolve(place.source, candidate))
+  for await (const file of fs.glob(place.patterns, { cwd: place.source, exclude })) {
+    const stat = await fs.lstat(path.join(place.source, file)).catch(() => null)
+    if (stat?.isFile()) {
+      files.add(file)
+    }
+  }
+  return [...files].sort()
+}
+
+/**
+ * Tells which local files of the working tree of the sections themselves a worktree is missing.
+ * @param place Where the files come from and go to.
+ * @returns The files missing and those already there.
+ */
+export async function listWorktreeFiles (place: WorktreeFilesPlace): Promise<WorktreeFileReport> {
+  const report: WorktreeFileReport = { missing: [], present: [], copied: [], failed: [] }
+  for (const file of await listSourceFiles(place)) {
+    const there = await fs.lstat(path.join(place.worktree, file)).then(() => true, () => false)
+    report[there ? 'present' : 'missing'].push(file)
+  }
+  return report
+}
+
+/**
+ * Copies the local files a worktree is missing from the working tree of the sections themselves, never writing over
+ * a file, never writing outside the worktree through a link of its folders.
+ * @param place Where the files come from and go to.
+ * @returns The files copied, those already there and those that could not be copied.
+ */
+export async function copyWorktreeFiles (place: WorktreeFilesPlace): Promise<WorktreeFileReport> {
+  const report = await listWorktreeFiles(place)
+  const root = await fs.realpath(place.worktree)
+  for (const file of report.missing) {
+    const target = path.join(place.worktree, file)
+    try {
+      await fs.mkdir(path.dirname(target), { recursive: true })
+      if (!isInside(root, await fs.realpath(path.dirname(target)))) {
+        throw new Error('its folder leads outside the worktree')
+      }
+      await fs.copyFile(path.join(place.source, file), target, constants.COPYFILE_EXCL)
+      report.copied.push(file)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        report.present.push(file)
+      } else {
+        report.failed.push({ path: file, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+  }
+  report.missing = []
+  return report
+}

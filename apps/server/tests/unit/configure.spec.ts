@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,6 +9,7 @@ import type { DirectoryDefinition, McpRules } from '@appsys-sas/devtool-shared'
 import { agentAutomationKey, certificateAutomationKey, DevtoolConfigure, integrationAutomationKey } from '../../src/configure.js'
 import type { ServiceHeaders } from '../../src/service-headers.js'
 import type { ConfigOrigin } from '../../src/types.js'
+import { WorktreeState } from '../../src/worktree-state.js'
 
 const API = 'projects[main].directories[api]'
 const SERVICE = `${API}.services[web]`
@@ -1765,6 +1767,8 @@ describe('services', () => {
       pathNot: '/api',
       preserveHost: true,
       access: 'network',
+      servedBy: null,
+      sharedHosts: [],
       meta: { icon: 'lucide:server' }
     })
   })
@@ -1781,7 +1785,9 @@ describe('services', () => {
       prefix: null,
       pathNot: null,
       preserveHost: false,
-      access: 'local'
+      access: 'local',
+      servedBy: null,
+      sharedHosts: []
     })
   })
 
@@ -2756,3 +2762,160 @@ describe('variables', () => {
     expect(apiOf(await loadApi()).ports).toEqual({})
   })
 })
+
+describe('worktrees', () => {
+  let root: string
+
+  /**
+   * Runs git in a folder, without the configuration of the machine.
+   * @param cwd - The folder.
+   * @param args - The arguments of git.
+   */
+  function git (cwd: string, ...args: string[]): void {
+    execFileSync('git', args, { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, stdio: 'ignore' })
+  }
+
+  /**
+   * Reads a configuration with the worktrees of its repositories, every port free.
+   * @param raw - The raw configuration.
+   * @param state - Keeps the ports given to the worktrees.
+   * @returns The configuration once read.
+   */
+  async function loadWithWorktrees (raw: Record<string, unknown>, state = new WorktreeState(null, true, async () => true)): Promise<DevtoolConfigure> {
+    const configure = new DevtoolConfigure(raw, undefined, state)
+    await configure.reconfigure()
+    return configure
+  }
+
+  /**
+   * Builds the section `main` holding `api`, on its port `http`, and `web`, offering the worktrees of the workspace.
+   * @param section - The other settings of the section.
+   * @param web - The other settings of `web`.
+   * @returns The raw configuration.
+   */
+  function worktreeConfig (section: Record<string, unknown> = {}, web: Record<string, unknown> = {}): Record<string, unknown> {
+    return sectionConfig({
+      api: directory('api', {
+        ports: { http: 3000 },
+        extras: { dev: { args: ['serve', '%{ADT:PORT:http}'], env: { ROOT: '%{ADT:ROOT}', BRANCH: '%{ADT:BRANCH}', NAME: '%{ADT:WORKTREE}' } } },
+        loadBalancer: { web: { host: 'api%{ADT:WORKTREE:-}.example.dev', target: '%{ADT:PORT:http}' }, shared: { host: 'ws.example.dev', target: '%{ADT:PORT:http}' } }
+      }),
+      web: directory('web', { env: { API: '%{ADT:URL:api:web}' }, ...web })
+    }, { worktrees: true, ...section })
+  }
+
+  beforeEach(async () => {
+    root = await fs.realpath(workspace)
+    await writeFile('api/.keep', '')
+    await writeFile('web/.keep', '')
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '.')
+    git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init')
+    git(root, 'worktree', 'add', '-q', path.join(root, '.worktrees', 'Feature Login'), '-b', 'feat/login')
+  })
+
+  it('copies the section into each worktree, its directories in their folders there with ports and hosts of their own', async () => {
+    const configure = await loadWithWorktrees(worktreeConfig())
+    const feature = path.join(root, '.worktrees', 'Feature Login')
+    const copy = configure.projects['main@feature-login']
+    expect(copy.worktree).toEqual({ name: 'feature-login', branch: 'feat/login', path: feature, repository: path.join(root, '.git'), base: 'main', source: root, copy: [] })
+    expect(copy.path).toBe(feature)
+    expect(copy.directories.api).toMatchObject({ path: path.join(feature, 'api'), ports: { http: 20000 }, repository: path.join(root, '.git') })
+    expect(copy.directories.api.extras.dev.args).toEqual(['serve', '20000'])
+    expect(copy.directories.api.extras.dev.env).toEqual({ ROOT: feature, BRANCH: 'feat/login', NAME: 'feature-login' })
+    expect(copy.directories.api.loadBalancer.web).toMatchObject({ hosts: ['api-feature-login.example.dev'], targets: ['http://127.0.0.1:20000/'], sharedHosts: [] })
+    expect(copy.directories.web.env).toEqual({ API: 'http://api-feature-login.example.dev:6731' })
+
+    const api = apiOf(configure)
+    expect(api.extras.dev.env).toEqual({ ROOT: root, BRANCH: 'main', NAME: '' })
+    expect(api).toMatchObject({ repository: path.join(root, '.git'), ports: { http: 3000 } })
+    expect(api.loadBalancer.web.hosts).toEqual(['api.example.dev'])
+    expect(configure.projects.main.worktree).toBeNull()
+    expect(configure.adt.sidebar.sections).toEqual(['main'])
+    expect(configure.worktreeRepositories).toEqual([path.join(root, '.git')])
+    expect(copy.mcpTarget.path).toEqual(['sections', 'main', 'mcp'])
+    expect(configure.warnings).toEqual([])
+  })
+
+  it('tells the hosts a worktree shares with the section, and the worktree serving them', async () => {
+    const state = new WorktreeState(null, true, async () => true)
+    await state.serve('main:api:shared', { repository: path.join(root, '.git'), worktree: path.join(root, '.worktrees', 'Feature Login') })
+    const configure = await loadWithWorktrees(worktreeConfig(), state)
+    expect(configure.projects['main@feature-login'].directories.api.loadBalancer.shared.sharedHosts).toEqual(['ws.example.dev'])
+    expect(apiOf(configure).loadBalancer.shared.servedBy).toBe('feature-login')
+    expect(apiOf(configure).loadBalancer.web.servedBy).toBeNull()
+  })
+
+  it('leaves out of the worktrees a project with worktrees: false, a project missing from a worktree and a section without worktrees', async () => {
+    await makeFolder('docs')
+    const raw = worktreeConfig({}, { worktrees: false })
+    const section = toRecordOf(raw.projects).main
+    toRecordOf(section.directories).docs = directory('docs')
+    toRecordOf(raw.projects).other = { name: 'Other', path: workspace, directories: { api2: directory('api2', { path: 'api' }) } }
+    const configure = await loadWithWorktrees(raw)
+    expect(Object.keys(configure.projects['main@feature-login'].directories)).toEqual(['api'])
+    expect(configure.projects['other@feature-login']).toBeUndefined()
+    expect(configure.projects.other.directories.api2.repository).toBeNull()
+  })
+
+  it('reads no worktree without a place keeping their ports', async () => {
+    const configure = await load(worktreeConfig())
+    expect(Object.keys(configure.projects)).toEqual(['main'])
+    expect(configure.worktreeRepositories).toEqual([])
+  })
+
+  it('leaves a project out of a worktree when no port of the range is left for it', async () => {
+    const configure = await loadWithWorktrees({ ...worktreeConfig(), adt: { worktrees: { ports: '3000-3000' } } })
+    expect(configure.projects['main@feature-login'].directories.api).toBeUndefined()
+    expect(configure.projects['main@feature-login'].directories.web).toBeDefined()
+    expect(configure.warnings).toEqual(['projects[main].directories[api]: no port of adt.worktrees.ports is left for the worktree feature-login, the project is left out of it.'])
+  })
+
+  it('leaves the pull requests and issues of a project to the project itself, and keeps its other integrations in the worktree', async () => {
+    const configure = await loadWithWorktrees(worktreeConfig({}, {
+      integrations: {
+        pulls: { name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/app' },
+        admin: { name: 'Admin', url: '%{ADT:URL:api:web}/admin' }
+      }
+    }))
+    expect(configure.projects['main@feature-login'].directories.web.integrations.map(integration => [integration.slug, integration.url])).toEqual([['admin', 'http://api-feature-login.example.dev:6731/admin']])
+    expect(configure.projects.main.directories.web.integrations.map(integration => integration.slug)).toEqual(['pulls', 'admin'])
+  })
+
+  it('warns about invalid worktree settings and port ranges', async () => {
+    const configure = await loadWithWorktrees({ ...worktreeConfig({ worktrees: 'yes' }, { worktrees: 'no' }), adt: { worktrees: { ports: '9-2' } } })
+    expect(configure.warnings).toEqual(expect.arrayContaining([
+      'adt.worktrees.ports: must be <from>-<to>, ports between 1 and 65535, 20000-29999 is used.',
+      'projects[main].worktrees: must be true, false or { copy: [ <patterns> ] }.',
+      'projects[main].directories[web].worktrees: must be false, leaving the project out of the worktrees, or true.'
+    ]))
+    expect(configure.adt.worktrees.ports).toEqual({ from: 20000, to: 29999 })
+  })
+
+  it('reads the patterns of the local files copied to the worktrees, leaving out the invalid ones', async () => {
+    const configure = await loadWithWorktrees(worktreeConfig({ worktrees: { copy: ['apps/*/.env', '../secret'] } }))
+    expect(configure.projects['main@feature-login'].worktree?.copy).toEqual(['apps/*/.env'])
+    expect(hasWarning(configure, /projects\[main\]\.worktrees\.copy: "\.\.\/secret"/)).toBe(true)
+  })
+
+  it('warns once when git cannot run, leaving the worktrees, branch and root out', async () => {
+    const pathVariable = process.env.PATH
+    process.env.PATH = path.join(root, 'no-git')
+    try {
+      const configure = await loadWithWorktrees(worktreeConfig())
+      expect(Object.keys(configure.projects)).toEqual(['main'])
+      expect(configure.warnings.filter(warning => warning.startsWith('git: '))).toHaveLength(1)
+    } finally {
+      process.env.PATH = pathVariable
+    }
+  })
+})
+
+/**
+ * Gives a value of a raw configuration as a map.
+ * @param value - The value.
+ * @returns The map.
+ */
+function toRecordOf (value: unknown): Record<string, Record<string, unknown>> {
+  return value as Record<string, Record<string, unknown>>
+}

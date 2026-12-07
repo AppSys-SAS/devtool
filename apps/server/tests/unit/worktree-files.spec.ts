@@ -1,0 +1,73 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { copyWorktreeFiles, listWorktreeFiles, type WorktreeFilesPlace } from '../../src/worktree-files.js'
+
+let folder: string
+let place: WorktreeFilesPlace
+
+/**
+ * Writes a file.
+ * @param file - Its path.
+ * @param content - Its content.
+ */
+async function write (file: string, content = 'value'): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, content)
+}
+
+beforeEach(async () => {
+  folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'worktree-files-spec-')))
+  const source = path.join(folder, 'repo')
+  const worktree = path.join(folder, 'repo', '.worktrees', 'feature')
+  place = { source, worktree, patterns: ['apps/*/config/config.local.js', '**/.env'], skipped: [worktree] }
+  await write(path.join(source, 'apps/api/config/config.local.js'), 'api')
+  await write(path.join(source, 'apps/api/.env'), 'API=1')
+  await write(path.join(source, 'apps/web/.env'), 'WEB=1')
+  await write(path.join(source, 'node_modules/pkg/.env'))
+  await write(path.join(source, '.git/.env'))
+  await write(path.join(worktree, 'apps/web/.env'), 'WEB=mine')
+  await write(path.join(worktree, 'apps/api/package.json'), '{}')
+})
+
+afterEach(async () => {
+  await fs.rm(folder, { recursive: true, force: true })
+})
+
+describe('worktree files', () => {
+  it('lists the files matching the patterns that the worktree is missing, dependencies, git and the worktrees left out', async () => {
+    expect(await listWorktreeFiles(place)).toEqual({
+      missing: ['apps/api/.env', 'apps/api/config/config.local.js'],
+      present: ['apps/web/.env'],
+      copied: [],
+      failed: []
+    })
+  })
+
+  it('copies the files missing without writing over those the worktree holds', async () => {
+    const report = await copyWorktreeFiles(place)
+    expect(report).toEqual({ missing: [], present: ['apps/web/.env'], copied: ['apps/api/.env', 'apps/api/config/config.local.js'], failed: [] })
+    expect(await fs.readFile(path.join(place.worktree, 'apps/api/config/config.local.js'), 'utf8')).toBe('api')
+    expect(await fs.readFile(path.join(place.worktree, 'apps/web/.env'), 'utf8')).toBe('WEB=mine')
+    expect((await listWorktreeFiles(place)).missing).toEqual([])
+  })
+
+  it('never copies a link, nor writes through a folder of the worktree leading outside it', async () => {
+    await write(path.join(folder, 'secret.env'), 'SECRET=1')
+    await write(path.join(folder, 'outside', 'keep'))
+    await fs.mkdir(path.join(place.source, 'apps', 'linked'), { recursive: true })
+    await fs.symlink(path.join(folder, 'secret.env'), path.join(place.source, 'apps', 'linked', '.env'))
+    await write(path.join(place.source, 'apps/escape/.env'), 'ESCAPE=1')
+    await fs.symlink(path.join(folder, 'outside'), path.join(place.worktree, 'apps', 'escape'))
+
+    const report = await copyWorktreeFiles(place)
+    expect(report.copied).not.toContain('apps/linked/.env')
+    expect(report.failed).toEqual([{ path: 'apps/escape/.env', error: 'its folder leads outside the worktree' }])
+    await expect(fs.stat(path.join(folder, 'outside', '.env'))).rejects.toThrow()
+  })
+
+  it('lists nothing without patterns', async () => {
+    expect(await listWorktreeFiles({ ...place, patterns: [] })).toEqual({ missing: [], present: [], copied: [], failed: [] })
+  })
+})

@@ -36,6 +36,13 @@ export interface AdtDefinition {
   editor: EditorSettings
   /** The palettes of colors offered to the interfaces. */
   appearance: AppearanceSettings
+  worktrees: WorktreeSettings
+}
+
+/** How the projects of the git worktrees run. */
+export interface WorktreeSettings {
+  /** The ports given to the worktrees, both ends included. */
+  ports: { from: number, to: number }
 }
 
 /** How much of the output of the terminals is kept, and their colors. */
@@ -151,6 +158,8 @@ export interface SidebarSettings {
   icons: DirectoryShortcut[]
   /** The integrations of the configuration shown as rows under the links of the sidebar. */
   lines: DirectoryShortcut[]
+  /** Whether the sections offer the git worktrees of their repositories. */
+  worktrees: boolean
 }
 
 /** How a list of the sidebar is ordered: as the configuration declares it, by name, or by hand. */
@@ -509,6 +518,10 @@ export interface DirectoryLoadBalancerRule {
   pathNot: string | null
   preserveHost: boolean
   access: HostAccess
+  /** For a service of the sections themselves: the worktree serving its shared hosts, null when it serves them itself. */
+  servedBy: string | null
+  /** For a service of a worktree: its hosts the sections themselves serve too, routed to it only while it serves them. */
+  sharedHosts: string[]
   /** Display settings, such as its icon. */
   meta?: unknown
 }
@@ -644,6 +657,8 @@ export interface DirectoryDefinition {
   path: string
   /** The ports of the directory, by name, as its variables `%{ADT:PORT:<name>}` give them. */
   ports: Record<string, number>
+  /** The git repository whose worktrees hold copies of the directory, its folder shared by every worktree; null when none does. */
+  repository: string | null
   loadBalancer: Record<string, DirectoryLoadBalancerRule>
   /** Arguments of the default command, its inputs included, null when the directory has none. */
   args: CommandArg[] | null
@@ -708,7 +723,45 @@ export interface ProjectDefinition {
   order: string[]
   /** Its rows and directories in the order shown, named like in `order`. */
   content: string[]
+  /** Whether the sidebar lets it fold. */
+  collapsible: boolean
+  /** The git worktree it is a copy of the section in, null for the section itself. */
+  worktree: WorktreeDefinition | null
   meta?: unknown
+}
+
+/** The local files of a worktree copied from the working tree of the sections themselves, listed or once copied. */
+export interface WorktreeFilesPayload {
+  /** The copy of a section in the worktree. */
+  section: string
+  /** Files missing from the worktree, relative to its root. */
+  missing: string[]
+  /** Files the worktree already holds, never written over. */
+  present: string[]
+  /** Files copied. */
+  copied: string[]
+  /** Files that could not be copied, with the reason. */
+  failed: { path: string, error: string }[]
+  /** Why nothing could be listed or copied, null when the files were. */
+  error: string | null
+}
+
+/** A copy of a section in a git worktree of a repository, holding the directories of the section in that repository. */
+export interface WorktreeDefinition {
+  /** The name of the worktree, a host label drawn from its folder. */
+  name: string
+  /** The branch checked out, empty when HEAD is detached. */
+  branch: string
+  /** The folder of the worktree. */
+  path: string
+  /** The repository, its folder shared by every worktree. */
+  repository: string
+  /** The slug of the section it is a copy of. */
+  base: string
+  /** The working tree of the repository the section itself is in, which local files are copied from. */
+  source: string
+  /** Patterns of the local files copied from it, relative to the root of the repository. */
+  copy: string[]
 }
 
 export interface RuntimeConfig {
@@ -1032,6 +1085,7 @@ export interface WsPayloadMap {
   certificates: CertificatePayload[]
   forgeItems: ForgeItemsPayload[]
   forgeTimeline: ForgeTimelinePayload
+  worktreeFiles: WorktreeFilesPayload
   environmentTables: EnvironmentTablesPayload
   environmentKeys: EnvironmentKeysPayload
   streamUpdate: StreamUpdatePayload

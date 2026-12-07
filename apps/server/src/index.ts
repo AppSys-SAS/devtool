@@ -3,14 +3,15 @@ import { existsSync, watch } from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { authReaderOf } from '@appsys-sas/devtool-auth'
-import { loadMergedConfig, type RawConfig, resolveDefaultConfigPaths, resolveSectionPaths } from '@appsys-sas/devtool-config'
+import { loadMergedConfig, type RawConfig, resolveConfigFolder, resolveDefaultConfigPaths, resolveSectionPaths } from '@appsys-sas/devtool-config'
 import { logger } from '@appsys-sas/devtool-shared'
 import pkg from '../package.json' with { type: 'json' }
 import { prepareRenewal } from './certificates.js'
 import { CommandSecrets } from './command-automation.js'
 import { certificateAutomationKey, DevtoolConfigure } from './configure.js'
 import { DevtoolLB } from './lb.js'
-import { DevtoolServer } from './server.js'
+import { DevtoolServer, WORKTREE_STATE_FILE } from './server.js'
+import { WorktreeState } from './worktree-state.js'
 import { mergeDeep, toRecord } from './utils.js'
 import type { ConfigProvider, LoadBalancerContext, ServerBootstrapOptions } from './types.js'
 
@@ -201,6 +202,14 @@ function createConfigProvider ({ serverPort, loadBalancerPort, dnsPort, ssl, uiP
 }
 
 /**
+ * Gives the file keeping the ports given to the git worktrees and the worktree serving each service.
+ * @returns Its path, in the configuration folder.
+ */
+function worktreeStateFile (): string {
+  return path.join(resolveConfigFolder(), WORKTREE_STATE_FILE)
+}
+
+/**
  * Loads the configuration of a load balancer running on its own: the runtime configuration and the
  * headers and cookies of the services, those holding value blocks left out.
  * @param configProvider Loads the configuration.
@@ -208,7 +217,7 @@ function createConfigProvider ({ serverPort, loadBalancerPort, dnsPort, ssl, uiP
  */
 async function loadLoadBalancerContext (configProvider: ConfigProvider): Promise<LoadBalancerContext> {
   const { raw, origin } = await configProvider()
-  const configure = new DevtoolConfigure(raw, origin)
+  const configure = new DevtoolConfigure(raw, origin, new WorktreeState(worktreeStateFile(), false))
   await configure.reconfigure()
   return { config: configure.runtimeConfig, serviceHeaders: configure.serviceHeaderSources(null, () => undefined) }
 }
@@ -322,7 +331,7 @@ export async function runLoadBalancer (options: ServerBootstrapOptions = {}): Pr
   const certificateFiles = Object.values(context.config.loadBalancers)
     .flatMap(certificate => [certificate.crt, certificate.key])
     .filter(file => !file.trimStart().startsWith('-----BEGIN '))
-  watchConfigFiles([...configPaths, ...certificateFiles], () => {
+  watchConfigFiles([...configPaths, ...certificateFiles, worktreeStateFile()], () => {
     void (async () => {
       Object.assign(context, await loadLoadBalancerContext(configProvider))
       if (await lb.reload(context.config, context.serviceHeaders)) {

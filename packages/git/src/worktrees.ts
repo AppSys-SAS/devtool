@@ -1,0 +1,170 @@
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import path from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+
+const GIT_TIMEOUT_MS = 5000
+const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
+/** The variables git reads that carry configuration, kept as git keeps them in another repository. */
+const CONFIG_VARIABLES = new Set(['GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'])
+const BRANCH_PREFIX = 'refs/heads/'
+const MAX_LABEL_LENGTH = 63
+const SUFFIX_LENGTH = 6
+
+/** Where a folder sits in git. */
+export interface GitFolder {
+  /** The root of the working tree holding the folder. */
+  toplevel: string
+  /** The folder shared by every worktree of the repository, naming the repository. */
+  commonDir: string
+  /** The branch checked out, empty when HEAD is detached. */
+  branch: string
+}
+
+/** A worktree of a repository, as git lists it. */
+export interface GitWorktree {
+  /** Its folder. */
+  path: string
+  /** The branch checked out, empty when HEAD is detached. */
+  branch: string
+  /** Whether it is the bare repository itself, without files. */
+  bare: boolean
+  /** Whether git would prune it, its folder being gone. */
+  prunable: boolean
+}
+
+let foreignVariables: Promise<Set<string>> | null = null
+
+/**
+ * Gives the environment git runs in: the one of the process in the C locale, without the variables pointing
+ * git at another repository, as git itself names them.
+ * @returns The variables.
+ */
+async function gitEnvironment (): Promise<NodeJS.ProcessEnv> {
+  foreignVariables ??= execFileAsync('git', ['rev-parse', '--local-env-vars'], { timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL' }).then(
+    ({ stdout }) => new Set(stdout.split('\n').filter(name => name !== '' && !CONFIG_VARIABLES.has(name))),
+    (error: unknown) => {
+      foreignVariables = null
+      throw error
+    }
+  )
+  const foreign = await foreignVariables
+  return { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !foreign.has(name))), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }
+}
+
+/**
+ * Runs git in a folder, a run that does not end within a few seconds stopped.
+ * @param folder The folder.
+ * @param args The arguments of git.
+ * @returns What git wrote.
+ */
+async function git (folder: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', ['-C', folder, ...args], { env: await gitEnvironment(), timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT_BYTES })
+  return stdout
+}
+
+/**
+ * Tells where a folder sits in git.
+ * @param folder The folder.
+ * @returns Its working tree, repository and branch, null when it is in no repository, or missing.
+ * @throws When git cannot be run or does not answer in time.
+ */
+export async function readGitFolder (folder: string): Promise<GitFolder | null> {
+  let paths: string
+  try {
+    paths = await git(folder, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'])
+  } catch (error) {
+    if (isGitRefusal(error)) {
+      return null
+    }
+    throw error
+  }
+  const [toplevel, commonDir] = paths.split('\n')
+  if (!toplevel || !commonDir) {
+    return null
+  }
+  const branch = await git(folder, ['symbolic-ref', '--short', '-q', 'HEAD']).catch((error: unknown) => {
+    if (isGitRefusal(error)) {
+      return ''
+    }
+    throw error
+  })
+  return { toplevel, commonDir, branch: branch.trim() }
+}
+
+/**
+ * Tells whether git ran and refused, as it does outside a repository or on a detached HEAD, rather than not
+ * running at all or being stopped.
+ * @param error The failure of the run.
+ * @returns True when git exited with a code of its own.
+ */
+function isGitRefusal (error: unknown): boolean {
+  const failure = error as { code?: unknown, killed?: boolean }
+  return typeof failure.code === 'number' && !failure.killed
+}
+
+/**
+ * Lists the worktrees of a repository.
+ * @param folder A folder of the repository.
+ * @returns The worktrees, the main one first.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+export async function listGitWorktrees (folder: string): Promise<GitWorktree[]> {
+  return parseWorktreeList(await git(folder, ['worktree', 'list', '--porcelain', '-z']))
+}
+
+/**
+ * Reads the worktrees `git worktree list --porcelain -z` writes: one attribute per field ended by a NUL, a
+ * worktree ended by an empty field.
+ * @param output What git wrote.
+ * @returns The worktrees.
+ */
+export function parseWorktreeList (output: string): GitWorktree[] {
+  return output.split('\0\0').flatMap(record => {
+    const fields = record.split('\0').filter(field => field !== '')
+    const worktree = fields.find(field => field.startsWith('worktree '))
+    if (!worktree) {
+      return []
+    }
+    const branch = fields.find(field => field.startsWith('branch '))?.slice('branch '.length) ?? ''
+    return [{
+      path: worktree.slice('worktree '.length),
+      branch: branch.startsWith(BRANCH_PREFIX) ? branch.slice(BRANCH_PREFIX.length) : branch,
+      bare: fields.includes('bare'),
+      prunable: fields.some(field => field === 'prunable' || field.startsWith('prunable '))
+    }]
+  })
+}
+
+/**
+ * Names worktrees after their folder, each name a host label of lower-case letters, digits and dashes, two
+ * folders whose names end up the same told apart by a suffix drawn from their path.
+ * @param folders The folders of the worktrees.
+ * @returns The name of each folder.
+ */
+export function worktreeNames (folders: string[]): Map<string, string> {
+  const labels = new Map(folders.map(folder => [folder, hostLabel(path.basename(folder))]))
+  const counts = new Map<string, number>()
+  for (const label of labels.values()) {
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return new Map([...labels].map(([folder, label]) => {
+    if (counts.get(label) === 1) {
+      return [folder, label]
+    }
+    const suffix = createHash('sha1').update(folder).digest('hex').slice(0, SUFFIX_LENGTH)
+    return [folder, `${label.slice(0, MAX_LABEL_LENGTH - SUFFIX_LENGTH - 1).replace(/-+$/, '')}-${suffix}`]
+  }))
+}
+
+/**
+ * Turns a name into a host label: lower-case letters, digits and single dashes, at most 63 characters.
+ * @param name The name.
+ * @returns The label, `worktree` when nothing of the name is left.
+ */
+function hostLabel (name: string): string {
+  const label = name.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, MAX_LABEL_LENGTH).replace(/-+$/, '')
+  return label || 'worktree'
+}
