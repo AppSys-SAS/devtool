@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Icon } from '@iconify/vue'
-import { Bookmark, FolderTree, Sparkles } from '@lucide/vue'
+import { Bookmark, FolderTree, GitBranch, Sparkles, Waypoints } from '@lucide/vue'
 import { RouterLink, RouterView } from 'vue-router'
 import CommandItem from '@/components/CommandItem.vue'
 import IntegrationLink from '@/components/IntegrationLink.vue'
@@ -13,6 +13,7 @@ import { directoryServices } from '@/lib/services'
 import bookmarkStore from '@/stores/bookmark'
 import configStore from '@/stores/config'
 import layoutStore from '@/stores/layout'
+import wsStore from '@/stores/ws'
 
 const props = defineProps<{
   projectSlug: string
@@ -29,8 +30,29 @@ const directoryDescription = computed(() => directoryDefinition.value?.directory
 const commands = computed(() => Object.values(directory.value?.extras ?? {}).filter(extra => !extra.script))
 const scripts = computed(() => Object.values(directory.value?.extras ?? {}).filter(extra => extra.script))
 const services = computed(() => (directory.value ? directoryServices(directory.value) : []))
+const worktree = computed(() => directoryDefinition.value?.project.worktree ?? null)
+const ports = computed(() => Object.entries(directory.value?.ports ?? {}))
+/** The services sharing hosts with the section itself, in a worktree, or served by a worktree, in the section itself. */
+const sharedServices = computed(() => Object.values(directory.value?.loadBalancer ?? {}).flatMap((rule): { slug: string, hosts: string[], served: boolean, servedBy: string | null }[] => {
+  if (worktree.value) {
+    const served = configStore.projects.value?.[worktree.value.base]?.directories[props.directorySlug]?.loadBalancer[rule.slug]?.servedBy === worktree.value.name
+    return rule.sharedHosts.length ? [{ slug: rule.slug, hosts: rule.sharedHosts, served, servedBy: null }] : []
+  }
+  return rule.servedBy ? [{ slug: rule.slug, hosts: rule.hosts, served: false, servedBy: rule.servedBy }] : []
+}))
 
-const bookmarkSlug = computed(() => `${props.projectSlug}/${props.directorySlug}`)
+const bookmarkSlug = computed(() => `${worktree.value?.base ?? props.projectSlug}/${props.directorySlug}`)
+
+/**
+ * Has the worktree of the page serve the hosts a service shares with the section itself, or gives them back.
+ * @param service The slug of the service.
+ * @param serve Whether the worktree serves them.
+ */
+function serve (service: string, serve: boolean): void {
+  if (worktree.value) {
+    wsStore.worktreeServe(worktree.value.base, props.directorySlug, service, serve ? worktree.value.name : null)
+  }
+}
 const isBookmarked = computed(() => bookmarkStore.slugs.value.includes(bookmarkSlug.value))
 
 /**
@@ -55,9 +77,20 @@ function toggleBookmark (): void {
       <ScrollArea class="min-h-0 flex-1 p-4">
         <header class="space-y-1.5">
           <div class="mb-2 flex items-center justify-between gap-2">
-            <Badge variant="outline">
-              {{ projectName }}
-            </Badge>
+            <div class="flex min-w-0 items-center gap-1">
+              <Badge variant="outline">
+                {{ projectName }}
+              </Badge>
+              <Badge
+                v-if="worktree"
+                variant="secondary"
+                class="min-w-0 gap-1"
+                :title="`${worktree.branch || 'detached HEAD'}, ${worktree.path}`"
+              >
+                <GitBranch class="size-3 shrink-0" />
+                <span class="truncate">{{ worktree.name }}</span>
+              </Badge>
+            </div>
             <Button
               size="icon"
               variant="ghost"
@@ -106,6 +139,53 @@ function toggleBookmark (): void {
                 <span class="block truncate text-xs text-muted-foreground">{{ service.url }}</span>
               </span>
             </a>
+          </div>
+          <div
+            v-if="sharedServices.length"
+            class="mt-2 space-y-1"
+          >
+            <div
+              v-for="service in sharedServices"
+              :key="service.slug"
+              class="flex items-center gap-2 text-xs text-muted-foreground"
+            >
+              <Waypoints class="size-3.5 shrink-0" />
+              <span class="min-w-0 flex-1">
+                <span
+                  class="block truncate text-foreground"
+                  :title="service.hosts.join(', ')"
+                >{{ service.hosts.join(', ') }}</span>
+                <span class="block truncate">{{ service.servedBy ? `Served by ${service.servedBy}` : service.served ? 'Served here' : 'Served by the section' }}</span>
+              </span>
+              <Button
+                v-if="!service.servedBy"
+                size="sm"
+                variant="outline"
+                class="h-6 px-2 text-[11px]"
+                @click="serve(service.slug, !service.served)"
+              >
+                {{ service.served ? 'Give back' : 'Serve here' }}
+              </Button>
+            </div>
+          </div>
+        </section>
+
+        <section
+          v-if="ports.length"
+          class="mt-6"
+        >
+          <h3 class="mb-2 text-sm font-semibold">
+            Ports
+          </h3>
+          <div :class="GROUPED_LIST">
+            <div
+              v-for="[name, port] in ports"
+              :key="name"
+              class="flex items-center justify-between gap-2 px-3 py-2 text-sm"
+            >
+              <span class="truncate">{{ name }}</span>
+              <span class="font-mono text-xs text-muted-foreground">{{ port }}</span>
+            </div>
           </div>
         </section>
 

@@ -10,6 +10,9 @@ class LayoutStore {
   /** The sidebars the user hid, remembered across reloads. */
   hidden = useStorage<Record<SidebarSide, boolean>>('devtool-hidden-sidebars', { left: false, right: false }, localStorage, { mergeDefaults: true })
 
+  /** The sections folded in the sidebar, by slug, remembered across reloads. */
+  collapsedSections = useStorage<Record<string, boolean>>('devtool-collapsed-sections', {}, localStorage, { mergeDefaults: true })
+
   /** How many displayed views let the sidebars be hidden. */
   collapsibleViews = ref(0)
 
