@@ -105,7 +105,7 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `icons`, `lines` | list of `integration:<slug>` | none | [Sections](/configuration/sections) |
 | `sort` | `config`, `name`, `manual` | `adt.sidebar.sort` | [Sections](/configuration/sections) |
 | `order` | list | none | [Sections](/configuration/sections) |
-| `collapsible` | boolean | `true` | [Sections](/configuration/sections#folding-a-section) |
+| `collapsible` | boolean | `false` | [Sections](/configuration/sections#folding-a-section) |
 | `worktrees` | `true`, `false` or `{ copy }` | `false` | [Worktrees](/configuration/worktrees) |
 | `worktrees.copy` | list of globs | none | [Worktrees](/configuration/worktrees#local-files) |
 | `meta.icon` | Iconify name | `lucide:folder-tree` | [Sections](/configuration/sections) |

@@ -1398,7 +1398,7 @@ export class DevtoolConfigure {
     const projectPath = this.pathFrom(project.path as string)
     const layers: McpLayer[] = [{ value: project.mcp, fromPath: ['sections', baseSlug] }]
     if (project.collapsible !== undefined && typeof project.collapsible !== 'boolean') {
-      this.addWarning(`${slug}.collapsible`, 'must be true or false, true is used')
+      this.addWarning(`${slug}.collapsible`, 'must be true or false, false is used')
     }
     const projectDefinition: ProjectDefinition = {
       slug: projectSlug,
@@ -1417,7 +1417,7 @@ export class DevtoolConfigure {
       lines: [],
       ...this.readSort(slug, project, this.adt.sidebar.sort),
       content: [],
-      collapsible: project.collapsible !== false,
+      collapsible: project.collapsible === true,
       worktree,
       meta: project.meta
     }

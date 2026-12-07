@@ -440,7 +440,7 @@ const SECTION_FIELDS: FieldDefinition[] = [
     forms: { off: 'Off', on: 'On', fields: 'On, copying files' },
     fields: [{ path: ['copy'], label: 'Files copied to a worktree', type: 'list', placeholder: '.env\napps/*/.env' }]
   },
-  { path: ['collapsible'], label: 'Folds in the sidebar', type: 'checkbox', defaultValue: true, advanced: true },
+  { path: ['collapsible'], label: 'Folds in the sidebar', type: 'checkbox', defaultValue: false, advanced: true },
   { path: ['sort'], label: 'Sort by', type: 'select', options: SORTS, advanced: true },
   { path: ['order'], label: 'Shown first', type: 'list', placeholder: 'api\nintegration:pulls', advanced: true },
   { path: ['icons'], label: 'Integration icons', type: 'list', placeholder: 'integration:pulls', advanced: true },

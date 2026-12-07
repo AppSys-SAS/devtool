@@ -35,9 +35,11 @@ sections:
   demo:
     name: Demo
     path: demo
+    collapsible: true
   repo:
     name: Repo
     path: repo
+    collapsible: true
     worktrees: { copy: [ shop/.env ] }
 
 projects:

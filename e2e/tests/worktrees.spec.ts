@@ -119,12 +119,13 @@ test.describe('worktrees', () => {
     await expect(sidebar.getByRole('button', { name: 'Unfold Repo', exact: true })).toBeVisible()
     await expect(sidebar.getByRole('link', { name: 'Shop', exact: true })).toHaveCount(0)
 
-    await sidebar.getByRole('button', { name: 'Unfold every section', exact: true }).click()
-    await expect(sidebar.getByRole('link', { name: 'Shop', exact: true })).toBeVisible()
     await sidebar.getByRole('button', { name: 'Fold every section', exact: true }).click()
     await expect(sidebar.getByRole('link', { name: 'App', exact: true })).toHaveCount(0)
     await expect(sidebar.getByRole('link', { name: 'Shop', exact: true })).toHaveCount(0)
     await sidebar.getByRole('button', { name: 'Unfold every section', exact: true }).click()
+    await expect(sidebar.getByRole('link', { name: 'App', exact: true })).toBeVisible()
+    await expect(sidebar.getByRole('link', { name: 'Shop', exact: true })).toBeVisible()
+    await expect(sidebar.getByRole('button', { name: 'Fold every section', exact: true })).toBeVisible()
   })
 
   test('drops a worktree removed from git, the sidebar going back to the folder of the section', async ({ page }) => {
