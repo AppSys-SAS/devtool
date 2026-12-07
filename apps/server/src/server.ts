@@ -944,8 +944,8 @@ export class DevtoolServer implements McpServerHost {
         return { ...stopped, removable: false, removed: true, error: read && `Removed, but the configuration could not be read: ${read}` }
       }).catch(async (error: unknown) => ({ ...(await this.worktreeRemoval(section)), error: error instanceof Error ? error.message : String(error) }))
       if (!outcome.removed) {
-        await this.restoreSharedHosts(shown.path, given.changes)
-        return outcome
+        const failures = await this.restoreSharedHosts(shown.path, given.changes)
+        return failures.length ? { ...outcome, error: `${outcome.error ?? 'Not removed'}; its shared hosts are not served from it again: ${failures.join('; ')}` } : outcome
       }
       if (outcome.error) {
         return outcome
@@ -975,29 +975,37 @@ export class DevtoolServer implements McpServerHost {
       }
       return { changes, error: null }
     } catch (error) {
-      await this.restoreSharedHosts(folder, changes)
-      return { changes: [], error: error instanceof Error ? error.message : String(error) }
+      const failures = await this.restoreSharedHosts(folder, changes)
+      return { changes: [], error: `${error instanceof Error ? error.message : String(error)}${failures.length ? `; not served from it again: ${failures.join('; ')}` : ''}` }
     }
   }
 
   /**
-   * Makes a worktree serve again the shared hosts given back from it, unless another change was made since, and
-   * applies the configuration, a failure only logged.
+   * Makes a worktree serve again the shared hosts given back from it, service by service, unless another change was
+   * made since, then applies the configuration once any was served again.
    * @param folder The folder of the worktree.
    * @param changes The changes that gave them back.
+   * @returns Why each service, or the configuration, could not be served again, empty once all are.
    */
-  private async restoreSharedHosts (folder: string, changes: (ServingChange & { service: string })[]): Promise<void> {
-    if (!changes.length) {
-      return
-    }
-    try {
-      for (const { service, previous, revision } of changes) {
-        await this.worktreeState.serve(service, previous, revision)
+  private async restoreSharedHosts (folder: string, changes: (ServingChange & { service: string })[]): Promise<string[]> {
+    const failures: string[] = []
+    let restored = false
+    for (const { service, previous, revision } of changes) {
+      try {
+        restored = await this.worktreeState.serve(service, previous, revision) !== null || restored
+      } catch (error) {
+        failures.push(`${service}: ${error instanceof Error ? error.message : String(error)}`)
       }
-      await this.reconfigure()
-    } catch (error) {
-      logger.warn('Server', 'Worktrees', `${folder} cannot serve its shared hosts again: ${error instanceof Error ? error.message : String(error)}`)
     }
+    if (restored) {
+      await this.reconfigure().catch((error: unknown) => {
+        failures.push(`the configuration: ${error instanceof Error ? error.message : String(error)}`)
+      })
+    }
+    for (const failure of failures) {
+      logger.warn('Server', 'Worktrees', `${folder} cannot serve its shared hosts again: ${failure}`)
+    }
+    return failures
   }
 
   /**

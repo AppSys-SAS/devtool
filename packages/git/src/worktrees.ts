@@ -141,8 +141,8 @@ export async function listGitWorktrees (folder: string): Promise<GitWorktree[]> 
 
 /**
  * Tells what a worktree holds that its branch does not: the files changed, added, removed or not tracked, how many
- * files or folders git ignores in it, and a fingerprint of the path, size and times of each of them and of everything
- * under those that are folders.
+ * files or folders git ignores in it, and a fingerprint of the commit and branch it has checked out and of the path,
+ * size and times of each of them and of everything under those that are folders.
  * @param folder The folder of the worktree.
  * @returns What it holds.
  * @throws When git cannot be run, refuses or does not answer in time.
@@ -151,6 +151,9 @@ export async function readWorktreeContent (folder: string): Promise<WorktreeCont
   const changes = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], WORKTREE_FILES_TIMEOUT_MS))
   const ignored = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=traditional'], WORKTREE_FILES_TIMEOUT_MS)).filter(change => change.status === '!!')
   const hash = createHash('sha256')
+  const commit = await git(folder, ['rev-parse', '-q', '--verify', 'HEAD']).catch(() => '')
+  const branch = await git(folder, ['symbolic-ref', '-q', 'HEAD']).catch(() => '')
+  hash.update(`${commit.trim()}\0${branch.trim()}\0`)
   await stampEntries(hash, folder, [...changes, ...ignored].map(change => `${change.status}${change.path}`))
   return { changes, ignored: ignored.length, fingerprint: hash.digest('hex') }
 }
