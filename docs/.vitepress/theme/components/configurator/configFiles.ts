@@ -30,19 +30,21 @@ export function toYaml (value: Record<string, unknown>): string {
 
 /**
  * Splits a configuration into the files a team keeps: the shared file, optionally one file for the sections and
- * one per project linked by `include`, and the personal file holding the workspace.
+ * one per project linked by `include` before the files the configuration already includes, and the personal file
+ * holding the workspace.
  * @param config The whole configuration.
  * @param mode `single` keeps everything shared in config.yml, `split` moves sections and projects to their own files.
  * @returns The files, config.yml first.
  */
 export function buildFiles (config: Record<string, unknown>, mode: SplitMode): ConfigFile[] {
-  const { workspace, sections, projects, ...shared } = config
+  const { workspace, sections, projects, include, ...shared } = config
   const files: ConfigFile[] = []
 
   if (mode === 'single') {
-    files.push({ path: 'config.yml', content: toYaml({ ...shared, ...defined({ sections, projects }) }) })
+    files.push({ path: 'config.yml', content: toYaml({ ...defined({ include }), ...shared, ...defined({ sections, projects }) }) })
   } else {
-    files.push({ path: 'config.yml', content: toYaml({ include: SPLIT_INCLUDES, ...shared }) })
+    const includes = [...new Set([...SPLIT_INCLUDES, ...(include === undefined ? [] : [include].flat())])]
+    files.push({ path: 'config.yml', content: toYaml({ include: includes, ...shared }) })
     if (sections !== undefined) {
       files.push({ path: 'config/sections.yml', content: toYaml({ sections }) })
     }

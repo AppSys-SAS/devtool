@@ -149,6 +149,21 @@ without a warning. Quote every value.
 
 `%{ADT:CWD}` in `args` stands for the folder the command runs in.
 
+`args` and `env` may also name the ports, hosts and folders of the projects, replaced when the
+configuration is read, so a command reaches another project wherever it runs:
+
+```yaml [config.yml]
+projects:
+  web:
+    commands:
+      dev:
+        args: [ pnpm, dev, --port, "%{ADT:PORT:http}" ]
+        env: { API_URL: "%{ADT:URL:api}", API_FOLDER: "%{ADT:DIR:api}" }
+```
+
+See [Variables](/configuration/overview#variables). In a [worktree](/configuration/worktrees), they name the
+projects of that worktree.
+
 ## Commands that ask questions, and background commands
 
 - `prompt: true` runs the command in the background instead of a terminal tab. When it asks a question

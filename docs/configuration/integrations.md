@@ -74,7 +74,9 @@ repository. It works with GitHub (github.com and GitHub Enterprise Server) and G
    `gitlab.*`. For another host, set `provider: github` or `provider: gitlab`.
 3. **Token.** GitHub always needs a `token`. GitLab reads the items of public projects without one, but not
    their timeline. The token is read with [value blocks](/configuration/automation), once per run of the
-   server, and again after a change of the configuration or when the forge refuses it.
+   server, and again after a change of the configuration or when the forge refuses it. `unless` and
+   `answers` work there as for a [command](/configuration/automation), such as answering the prompt of the
+   command printing the token.
 
 ```yaml [config.yml]
 projects:

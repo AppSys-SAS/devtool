@@ -7,6 +7,7 @@ const props = defineProps<{
   path: ConfigPath
   label: string
   placeholder?: string
+  hint?: string
 }>()
 
 const store = useConfigurator()
@@ -76,6 +77,7 @@ function split (line: string): string[] {
       :placeholder="placeholder"
       spellcheck="false"
     >
+    <small v-if="hint" class="hint">{{ hint }}</small>
   </label>
 </template>
 
@@ -109,5 +111,10 @@ input:focus {
 
 .locked {
   font-size: 12px;
+}
+
+.hint {
+  font-size: 12px;
+  color: var(--vp-c-text-2);
 }
 </style>

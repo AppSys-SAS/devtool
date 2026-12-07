@@ -96,6 +96,11 @@ An item of a list written as a text, such as `- devtool/config.yml`, is the shor
 as an `mcp` level.
 :::
 
+The copies of a section in [worktrees](/configuration/worktrees) follow the rules of the section, its projects
+and their commands: one setting covers every worktree, and a level changed from the Agents page on a copy is
+written to the section itself. An answer given for the session or always to a request of a copy covers that
+copy only.
+
 ## Agents and shell commands
 
 - `clients` decides which agents may connect. An unknown agent waits for you to accept it, unless

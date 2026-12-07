@@ -8,7 +8,7 @@ const props = defineProps<{
   path: ConfigPath
   base: string
   addLabel: string
-  newEntry: () => Record<string, unknown>
+  newEntry: () => unknown
 }>()
 
 defineSlots<{
@@ -16,7 +16,8 @@ defineSlots<{
 }>()
 
 const store = useConfigurator()
-const slugs = computed(() => Object.keys(asRecord(store.get(props.path))))
+const entries = computed(() => asRecord(store.get(props.path)))
+const slugs = computed(() => Object.keys(entries.value))
 
 /**
  * Renames an entry from the value of its slug field.
@@ -53,6 +54,7 @@ function onRename (slug: string, event: Event): void {
         </button>
       </div>
       <div class="entry-body">
+        <code v-if="typeof entries[slug] !== 'object'" class="short">{{ entries[slug] }}</code>
         <slot :slug="slug" :path="[...path, slug]" />
       </div>
     </div>
@@ -107,6 +109,11 @@ function onRename (slug: string, event: Event): void {
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
   gap: 12px;
   padding: 12px;
+}
+
+.short {
+  grid-column: 1 / -1;
+  justify-self: start;
 }
 
 .remove,

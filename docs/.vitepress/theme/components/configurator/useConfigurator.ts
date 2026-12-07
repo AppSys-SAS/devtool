@@ -8,22 +8,31 @@ export interface ConfiguratorStore {
   config: Ref<Record<string, unknown>>
   get: (path: ConfigPath) => unknown
   set: (path: ConfigPath, value: unknown) => void
-  add: (path: ConfigPath, base: string, value: Record<string, unknown>) => string
+  add: (path: ConfigPath, base: string, value: unknown) => string
   rename: (path: ConfigPath, from: string, to: string) => void
   remove: (path: ConfigPath) => void
   replace: (config: Record<string, unknown>) => void
 }
 
-const ENTRY_MAPS = new Set(['sections', 'projects', 'commands', 'services', 'files', 'integrations', 'agents', 'loadBalancers', 'records'])
 const configuratorKey: InjectionKey<ConfiguratorStore> = Symbol('configurator')
 
 /**
  * Creates the configuration being edited and shares it with the forms below the calling component.
  * @param initial The configuration to start from.
+ * @param keptObjects Paths of the objects that stay when they become empty, such as the entries of projects, * standing
+ * for any key or index.
  * @returns The store holding the configuration and its editing actions.
  */
-export function provideConfigurator (initial: Record<string, unknown>): ConfiguratorStore {
+export function provideConfigurator (initial: Record<string, unknown>, keptObjects: readonly ConfigPath[]): ConfiguratorStore {
   const config = ref<Record<string, unknown>>(structuredClone(initial))
+
+  /**
+   * Tells whether an object stays when it becomes empty: an item of a list, or an object of keptObjects.
+   * @param path Keys of the object from the root of the configuration.
+   * @returns True when the object is kept.
+   */
+  const isKept = (path: ConfigPath): boolean => typeof path.at(-1) === 'number' || keptObjects.some(kept =>
+    kept.length === path.length && kept.every((key, index) => key === '*' || key === path[index]))
 
   /**
    * Reads the value at a path.
@@ -42,12 +51,13 @@ export function provideConfigurator (initial: Record<string, unknown>): Configur
   }
 
   /**
-   * Removes a key, then the objects left empty above it, keeping the entries of maps such as projects.
+   * Removes a key, then the objects left empty above it, keeping list items and the entries of maps such as projects.
    * @param path Keys from the root of the configuration.
    */
   const remove = (path: ConfigPath): void => {
     for (let depth = path.length; depth > 0; depth--) {
-      const parent = get(path.slice(0, depth - 1))
+      const parentPath = path.slice(0, depth - 1)
+      const parent = get(parentPath)
       if (typeof parent !== 'object' || parent === null) {
         return
       }
@@ -57,8 +67,7 @@ export function provideConfigurator (initial: Record<string, unknown>): Configur
       } else {
         Reflect.deleteProperty(parent, key)
       }
-      const isEntry = depth >= 2 && ENTRY_MAPS.has(String(path[depth - 2]))
-      if (depth === 1 || isEntry || Object.keys(parent).length > 0) {
+      if (depth === 1 || isKept(parentPath) || Object.keys(parent).length > 0) {
         return
       }
     }
@@ -91,7 +100,7 @@ export function provideConfigurator (initial: Record<string, unknown>): Configur
    * @param value The entry.
    * @returns The slug of the new entry.
    */
-  const add = (path: ConfigPath, base: string, value: Record<string, unknown>): string => {
+  const add = (path: ConfigPath, base: string, value: unknown): string => {
     const map = asRecord(get(path))
     let slug = base
     for (let index = 2; slug in map; index++) {

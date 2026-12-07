@@ -148,6 +148,29 @@ If a single value of `env` is not a text, the whole `env` is ignored: quote numb
 `shell` is the default shell of the commands and scripts of the project. `killSignal` is the signal that
 stops its scripts and terminals, `SIGTERM` by default.
 
+## Ports
+
+`ports` names the ports of the project, so its commands and services write each of them once, with
+`%{ADT:PORT:<name>}`:
+
+```yaml [config.yml]
+projects:
+  web:
+    section: acme
+    ports: { http: 5173, hmr: 24678 }
+    commands:
+      dev: { args: [ pnpm, dev, --port, "%{ADT:PORT:http}" ], env: { HMR_PORT: "%{ADT:PORT:hmr}" } }
+    services:
+      web: { host: web.example.dev, target: "%{ADT:PORT:http}" }
+```
+
+- A name holds letters, digits, `-`, `_` or `.`; a port is between 1 and 65535.
+- Another project names them with `%{ADT:PORT:web:http}`: see [Variables](/configuration/overview#variables).
+- The devtool watches them, with the ports of the services, to tell which process holds a port a command
+  needs.
+- In a [worktree](/configuration/worktrees), each port is replaced by a free port of the worktree; a project
+  every worktree shares stays out of them with `worktrees: false`.
+
 ## Notifications, icon and description
 
 - `notifications: false` stops the notifications of the project's commands; the default comes from its
@@ -188,6 +211,8 @@ projects:
 | `integrations` | map | `{}` | See [Integrations](/configuration/integrations). |
 | `icons` | list of shortcuts | `[]` | Shortcuts shown as icons at the right of the row. |
 | `lines` | list of shortcuts | `[]` | Shortcuts shown as rows under the project. |
+| `ports` | map of ports | `{}` | Ports of the project, by name. See [Ports](#ports). |
+| `worktrees` | `false` | | Leaves the project out of the worktrees of its section. See [Worktrees](/configuration/worktrees#leave-a-project-out). |
 | `meta.icon` | Iconify name | `lucide:folder-tree` | Icon of the row. |
 
 ### `projects.<slug>.default`
@@ -212,3 +237,7 @@ The devtool names a project `projects[<section>].directories[<project>]` in its 
 - `.default.icon: must be own or an Iconify name <prefix>:<name>`
 - `.commands.default: is replaced by default: { action: command:<slug> }`: `default` is not a command
   slug, it is the `default` setting of the project.
+- `.ports: must be a map of names to ports, such as { http: 3000 }`
+- `.ports.<name>: must be a name of letters, digits, -, _ or .`, `must be a port between 1 and 65535`
+- `: %{ADT:<variable>} <problem>`: a variable naming nothing, left as written. See
+  [Variables](/configuration/overview#variables).

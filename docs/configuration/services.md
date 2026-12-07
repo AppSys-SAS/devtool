@@ -51,6 +51,20 @@ projects:
 `hosts` lists several names for one service; with both, `hosts` wins over `host`. A list of targets
 shares the requests between them in turn, handy to run two instances of a server.
 
+A target or a host may name the [ports](/configuration/projects#ports) of the project, and a host the
+worktree it runs in, so each is written once and every [worktree](/configuration/worktrees) gets its own:
+
+```yaml [config.yml]
+projects:
+  api:
+    ports: { http: 3000 }
+    services:
+      api: { host: "api%{ADT:WORKTREE:-}.example.dev", target: "%{ADT:PORT:http}" }
+```
+
+Other projects reach the service with `%{ADT:HOST:api}` or `%{ADT:URL:api}`: see
+[Variables](/configuration/overview#variables).
+
 ## Several services on one host
 
 `path`, `pathNot` and `prefix` split one host between several services.

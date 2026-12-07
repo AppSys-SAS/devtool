@@ -165,6 +165,45 @@ read, not the one of the shell running the command. To read a variable when the 
 [value block](/configuration/automation#value-blocks): <code v-pre>"{{ $(printenv PATH) }}"</code>.
 :::
 
+## Variables
+
+The texts of the sections, projects and integrations may name the folders, ports and hosts of the projects
+with variables, replaced when the configuration is read, so a port or a host is written once:
+
+```yaml [config.yml]
+projects:
+  api:
+    ports: { http: 3000 }
+    commands:
+      dev: { args: [ pnpm, dev, --port, "%{ADT:PORT:http}" ] }
+    services:
+      api: { hosts: [ api.example.dev, docs.example.dev ], target: "%{ADT:PORT:http}" }
+  web:
+    commands:
+      dev: { args: [ pnpm, dev ], env: { API_URL: "%{ADT:URL:api}", CONFIG: "%{ADT:DIR:api}/config.yml" } }
+```
+
+| Variable | Gives |
+|---|---|
+| `%{ADT:PORT:<name>}`, `%{ADT:PORT:<project>:<name>}` | A [port](/configuration/projects#ports) of the project, or of another one. |
+| `%{ADT:HOST:<project>[:<service>[:<index>]]}` | A host of a [service](/configuration/services): the first of its `hosts`, or the one at that index. The service may be left out when the project has one. |
+| `%{ADT:URL:<project>[:<service>[:<index>]]}` | The address of that host through the load balancer, such as `https://api.example.dev`. |
+| `%{ADT:DIR}`, `%{ADT:DIR:<project>}` | The folder of the project, or of another one. |
+| `%{ADT:ROOT}` | The root of the git repository of the project, its own folder outside git. |
+| `%{ADT:BRANCH}` | The branch checked out in that repository, empty on a detached HEAD or outside git. |
+| `%{ADT:WORKTREE}`, `%{ADT:WORKTREE:<prefix>:<suffix>}` | The name of the [worktree](/configuration/worktrees), with its prefix and suffix; empty in the folder of the section. |
+
+- Every text is replaced: arguments, environment, hosts, targets, headers, cookies, answers, URLs of
+  integrations. A variable naming nothing, such as a port no project declares, stays as written with a
+  warning, such as `%{ADT:PORT:http} names no port`.
+- In a [worktree](/configuration/worktrees), each variable names the copies of that worktree: its folders,
+  its ports, its hosts.
+- A host cannot name a host: `%{ADT:HOST}` and `%{ADT:URL}` in `host` or `hosts` are left as written, with a
+  warning.
+- A value replacing a variable is never read again.
+- `%{ADT:CWD}`, `%{ADT:PATH}`, `%{ADT:PROMPT}` and the variables of pull requests and issues are not
+  replaced here: they keep their own meaning when a command, a restore or an agent starts.
+
 ## Splitting the configuration
 
 A team with many projects usually keeps one file per project, so a change touches one small file:

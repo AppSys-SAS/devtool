@@ -129,7 +129,7 @@ configuration even when the file could not be written again. Before opening the 
 it the same way at `/devtool.json` of its origin, which the load balancer always sends to the devtool itself,
 and falls back to the `localUrl`, checked likewise, when it answers another `pid` or `startedAt`, or nothing:
 an address that no longer serves this devtool, whatever happened to the load balancer, its port or the host, is
-then never opened. The check tells what the address serves when it is made, not what a later request reaches. An interface served by another server (`uiPath`) forwards `/devtool.json` to the devtool for its
+then never opened. The check tells what the address serves when it is made, not what a later request reaches. An interface served by another server, as in the development mode of the devtool (its interface is set at startup, never by a key of the configuration), forwards `/devtool.json` to the devtool for its
 `localUrl` to pass, as the development server of the interface does. A new `format` means the file changed in a
 way older applications cannot read.
 
@@ -336,6 +336,8 @@ adt:
 - `sort` orders the sections: `config` (the order of your files), `name`, or `manual`. With `manual`,
   the slugs of `order` come first, then the others in the order of your files.
 - `sort` is also the default order of the content of every [section](/configuration/sections#ordering-the-content).
+- `worktrees: false` hides the worktree menu of the sections offering [worktrees](/configuration/worktrees);
+  their projects still run in every worktree. `adt.worktrees.ports` sets the ports given to them.
 
 ::: tip Order by drag and drop
 The Sidebar card of the Server page edits these orders: choose the file to write (Personal or Shared),
@@ -430,6 +432,13 @@ The colors of a mode:
 | `order` | list of section slugs | `[]` | With `manual`, the sections shown first. |
 | `icons` | list of `integration:<slug>` | `[]` | Root integrations shown as icons on rows under the links. |
 | `lines` | list of `integration:<slug>` | `[]` | Root integrations shown as rows under the links. |
+| `worktrees` | boolean | `true` | Worktree menu of the sections. See [Worktrees](/configuration/worktrees#in-the-sidebar). |
+
+### `adt.worktrees`
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `ports` | `<from>-<to>` | `20000-29999` | Ports given to the projects of the worktrees. See [Worktrees](/configuration/worktrees#ports). |
 
 ### Warnings
 
