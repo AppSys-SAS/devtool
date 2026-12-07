@@ -112,6 +112,19 @@ describe('WorktreeState ports', () => {
     expect(await fs.readdir(path.dirname(file))).toEqual(['worktrees.json'])
   })
 
+  it('fails a change whose file cannot be replaced once the lock is held, a later change keeping what another process wrote', async () => {
+    const first = new WorktreeState(file, true)
+    const second = new WorktreeState(file, true)
+    const rename = vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }))
+    await expect(first.serve('main:api:web', { repository: REPO, worktree: '/wt/a' })).rejects.toThrow('cannot be written')
+    expect(rename).toHaveBeenCalledTimes(1)
+
+    await second.serve('main:api:other', { repository: REPO, worktree: '/wt/b' })
+    await first.serve('main:api:third', { repository: REPO, worktree: '/wt/c' })
+    expect((JSON.parse(await fs.readFile(file, 'utf8')) as { servedBy: unknown }).servedBy).toEqual({ 'main:api:other': { repository: REPO, worktree: '/wt/b' }, 'main:api:third': { repository: REPO, worktree: '/wt/c' } })
+    expect(await fs.readdir(path.dirname(file))).toEqual(['worktrees.json'])
+  })
+
   it('waits for the lock another process holds, and fails naming the lock once it is held too long', async () => {
     await fs.mkdir(path.dirname(file), { recursive: true })
     const lock = `${file}.lock`
@@ -200,15 +213,16 @@ describe('serving the hosts of a service from a worktree', () => {
     expect(reconfigure).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps a change made while the load balancer was failing to apply the previous one', async () => {
-    const state = new WorktreeState(null, true)
-    const other = { repository: REPO, worktree: '/wt/other' }
-    const reconfigure = vi.fn(async () => {
-      await state.serve('main:app:web', other)
-      throw new Error('the load balancer cannot listen')
-    })
-    await expect(serverWith(state, reconfigure).serveFromWorktree('main', 'app', 'web', 'feature')).rejects.toThrow('the load balancer cannot listen')
-    expect(await state.servedBy()).toEqual({ 'main:app:web': other })
+  it('keeps a change made while the load balancer was failing to apply the previous one, even a choice of the same worktree', async () => {
+    for (const other of [{ repository: REPO, worktree: '/wt/other' }, { repository: REPO, worktree: '/wt/feature', id: 'another process' }]) {
+      const state = new WorktreeState(null, true)
+      const reconfigure = vi.fn(async () => {
+        await state.serve('main:app:web', other)
+        throw new Error('the load balancer cannot listen')
+      })
+      await expect(serverWith(state, reconfigure).serveFromWorktree('main', 'app', 'web', 'feature')).rejects.toThrow('the load balancer cannot listen')
+      expect(await state.servedBy()).toEqual({ 'main:app:web': other })
+    }
   })
 })
 

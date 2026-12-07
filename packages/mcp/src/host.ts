@@ -9,6 +9,7 @@ import type {
   FileEntryPayload,
   FilePayload,
   FileTreePayload,
+  WorktreeFilesApproval,
   WorktreeFilesPayload,
   McpAction,
   McpAnswer,
@@ -173,10 +174,11 @@ export interface McpHost {
    * @param section The copy of a section in the worktree.
    * @param copy Whether the files missing are copied, else only listed.
    * @param asAgent Whether an agent copies them: a copy changing the files the configuration is read from is undone and refused.
-   * @param only When given, the only files copied, such as those an agent was allowed to copy.
+   * @param approved When given, the only files copied and the folders they were allowed between, the copy being refused
+   * once the copy of the section names other folders.
    * @returns The files, or why they could not be listed or copied.
    */
-  worktreeFiles(section: string, copy: boolean, asAgent?: boolean, only?: readonly string[]): Promise<WorktreeFilesPayload>
+  worktreeFiles(section: string, copy: boolean, asAgent?: boolean, approved?: WorktreeFilesApproval): Promise<WorktreeFilesPayload>
   /**
    * Makes the copy of a service in a worktree serve the hosts it shares with the service of the section itself, or
    * gives them back to the section.

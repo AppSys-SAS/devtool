@@ -1,7 +1,8 @@
-import { constants } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { GIT_FOLDER } from '@appsys-sas/devtool-shared/file-filter'
+import { digestOf } from './config-guard.js'
+import { asidePathOf } from './file-spaces.js'
 
 /** Folders never searched for local files: dependencies and the data of git. */
 const SKIPPED_FOLDERS = new Set(['node_modules', GIT_FOLDER])
@@ -93,19 +94,29 @@ export async function listWorktreeFiles (place: WorktreeFilesPlace): Promise<Wor
   return report
 }
 
+/** How local files are copied to a worktree. */
+export interface WorktreeCopyOptions {
+  /** The only files copied, the other files missing left as missing, as well as those of them gone from the source. */
+  only?: readonly string[]
+  /** Receives the SHA-256 of the bytes written for each file copied. */
+  written?: Map<string, string>
+}
+
 /**
  * Copies the local files a worktree is missing from the working tree of the sections themselves, never writing over
- * a file, never writing outside the worktree through a link of its folders.
+ * a file, never writing outside the worktree through a link of its folders. Each file is read once, written whole
+ * beside its place with the mode of the source, then linked to its place, so that it never shows partly written.
  * @param place Where the files come from and go to.
- * @param only When given, the only files copied, the other files missing left as missing.
+ * @param options Which files are copied, and what receives what was written.
  * @returns The files copied, those already there, those that could not be copied and those left missing.
  */
-export async function copyWorktreeFiles (place: WorktreeFilesPlace, only?: readonly string[]): Promise<WorktreeFileReport> {
+export async function copyWorktreeFiles (place: WorktreeFilesPlace, options: WorktreeCopyOptions = {}): Promise<WorktreeFileReport> {
   const report = await listWorktreeFiles(place)
   const root = await fs.realpath(place.worktree)
-  const wanted = only ? new Set(only) : null
+  const wanted = options.only ? new Set(options.only) : null
   const copied = wanted ? report.missing.filter(file => wanted.has(file)) : report.missing
-  report.missing = report.missing.filter(file => !copied.includes(file))
+  const listed = new Set([...report.missing, ...report.present])
+  report.missing = [...report.missing.filter(file => !copied.includes(file)), ...(options.only ?? []).filter(file => !listed.has(file))]
   for (const file of copied) {
     const target = path.join(place.worktree, file)
     try {
@@ -116,7 +127,17 @@ export async function copyWorktreeFiles (place: WorktreeFilesPlace, only?: reado
       if (!isInside(root, await fs.realpath(path.dirname(target)))) {
         throw new Error('its folder leads outside the worktree')
       }
-      await fs.copyFile(path.join(place.source, file), target, constants.COPYFILE_EXCL)
+      const source = path.join(place.source, file)
+      const [content, { mode }] = await Promise.all([fs.readFile(source), fs.stat(source)])
+      const part = asidePathOf(target)
+      try {
+        await fs.writeFile(part, content, { flag: 'wx' })
+        await fs.chmod(part, mode & 0o777)
+        await fs.link(part, target)
+      } finally {
+        await fs.rm(part, { force: true }).catch(() => undefined)
+      }
+      options.written?.set(file, digestOf(content))
       report.copied.push(file)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {

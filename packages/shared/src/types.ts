@@ -746,6 +746,16 @@ export interface WorktreeFilesPayload {
   error: string | null
 }
 
+/** The local files someone allowed to copy to a worktree, with the folders shown when they were allowed. */
+export interface WorktreeFilesApproval {
+  /** The files, relative to the root of the worktree. */
+  files: readonly string[]
+  /** The working tree they come from. */
+  source: string
+  /** The worktree they go to. */
+  worktree: string
+}
+
 /** A copy of a section in a git worktree of a repository, holding the directories of the section in that repository. */
 export interface WorktreeDefinition {
   /** The name of the worktree, a host label drawn from its folder. */

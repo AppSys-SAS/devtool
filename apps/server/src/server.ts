@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
 import { SKILLS_FOLDER } from '@appsys-sas/devtool-skills'
-import type { FilePayload, FileTreePayload, McpMessagePayload, PortOwner, RuntimeConfig, SidebarOrderChange, WorktreeFilesPayload } from '@appsys-sas/devtool-shared'
+import type { FilePayload, FileTreePayload, McpMessagePayload, PortOwner, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeFilesPayload } from '@appsys-sas/devtool-shared'
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { DevtoolAuthSession } from './auth-session.js'
@@ -15,7 +15,7 @@ import { acceptsMcpLevel, writeMcpLevel, writeSetting } from './config-edit.js'
 import { agentAutomationKey, DevtoolConfigure, serviceKey } from './configure.js'
 import type { ServiceHeadersReader } from './service-headers.js'
 import { DevtoolEnvironment } from './environment.js'
-import { applyAgentChange, changeUnlessConfigChanges, hashOf, keepNothing, removeCreatedFiles, sameConfigFiles, UndoError } from './config-guard.js'
+import { applyAgentChange, changeUnlessConfigChanges, keepNothing, removeCreatedFiles, sameConfigFiles, UndoError } from './config-guard.js'
 import { DevtoolFileSpaces, type FileSpace } from './file-spaces.js'
 import { DevtoolHttp } from './http.js'
 import { type DevtoolIdentity, INSTANCE_FORMAT, InstanceRegistry, localUiUrlOf, uiUrlOf } from './instance-registry.js'
@@ -764,14 +764,18 @@ export class DevtoolServer implements McpServerHost {
    * @param section The copy of a section in the worktree.
    * @param copy Whether the files missing are copied, else only listed.
    * @param asAgent Whether an agent copies them: a copy changing the files the configuration is read from is then undone and refused.
-   * @param only When given, the only files copied, such as those an agent was allowed to copy.
+   * @param approved When given, the only files copied and the folders they were allowed between, the copy being refused
+   * once the copy of the section names other folders.
    * @returns The files, or why they could not be listed or copied.
    */
-  async worktreeFiles (section: string, copy: boolean, asAgent = false, only?: readonly string[]): Promise<WorktreeFilesPayload> {
+  async worktreeFiles (section: string, copy: boolean, asAgent = false, approved?: WorktreeFilesApproval): Promise<WorktreeFilesPayload> {
     const empty: WorktreeFilesPayload = { section, missing: [], present: [], copied: [], failed: [], error: null }
     const worktree = this.config.projects[section]?.worktree
     if (!worktree) {
       return { ...empty, error: `${section} is not the copy of a section in a worktree` }
+    }
+    if (approved && (approved.source !== worktree.source || approved.worktree !== worktree.path)) {
+      return { ...empty, error: `${section} names other folders since the copy was allowed: ask again` }
     }
     const place: WorktreeFilesPlace = {
       source: worktree.source,
@@ -787,11 +791,10 @@ export class DevtoolServer implements McpServerHost {
         return { ...empty, ...(await copyWorktreeFiles(place)) }
       }
       const guarded = await this.serializeFileChange(async () => changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => {
-        const report = await copyWorktreeFiles(place, only)
-        const copied = await Promise.all(report.copied.map(async file => ({ path: path.join(place.worktree, file), hash: await hashOf(path.join(place.worktree, file)) })))
-        const created = copied.flatMap(file => (file.hash === null ? [] : [{ path: file.path, hash: file.hash }]))
-        const unreadable = copied.filter(file => file.hash === null).map(file => `${file.path}: cannot be read, left as it is`)
-        return { result: report, keep: keepNothing, undo: async () => [...unreadable, ...(await removeCreatedFiles(created))] }
+        const written = new Map<string, string>()
+        const report = await copyWorktreeFiles(place, { only: approved?.files, written })
+        const created = [...written].map(([file, hash]) => ({ path: path.join(place.worktree, file), hash }))
+        return { result: report, keep: keepNothing, undo: async () => removeCreatedFiles(created) }
       }))
       if (guarded.refused) {
         return { ...empty, error: guarded.reason === 'config' ? 'the copy changed the files the configuration is read from: it is undone' : 'a file of the configuration cannot be read: nothing is copied' }
@@ -823,7 +826,7 @@ export class DevtoolServer implements McpServerHost {
       if (!copy?.worktree || !copy.directories[directory]?.loadBalancer[service]?.sharedHosts.length) {
         throw new Error(`${key} has no copy in the worktree ${worktree} sharing its hosts`)
       }
-      serving = { repository: copy.worktree.repository, worktree: copy.worktree.path }
+      serving = { repository: copy.worktree.repository, worktree: copy.worktree.path, id: randomUUID() }
     }
     const previous = await this.worktreeState.serve(key, serving)
     try {
