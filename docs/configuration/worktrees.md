@@ -149,6 +149,8 @@ own `worktrees.copy` lists. A file already in the worktree is never written over
 through a linked folder are never copied, and nothing is written outside the worktree. An agent copying them
 is refused, and the copy undone, when a copied file would become a file the configuration is read from.
 
+<demo-screenshot name="worktree-files" alt="The local files a worktree is missing, listed before they are copied" />
+
 ## In the sidebar
 
 The header of a section offering worktrees shows a menu, `base` until you choose a worktree. Choosing one
@@ -156,9 +158,13 @@ shows the projects of the section in that worktree; the sections of the same rep
 the choice is remembered. A green dot on the menu tells another worktree, or the folder of the section,
 runs a command.
 
+<demo-screenshot name="worktrees" alt="The worktree menu of a section header, the folder of the section and its worktree feature-login" />
+
 While the folder of the section shows, a project running in worktrees shows how many, and a project whose
 host a worktree serves shows it too. Opening the page of a copy shows its worktree, its ports and its
 shared hosts. `adt.sidebar.worktrees: false` hides the menu.
+
+<demo-screenshot name="worktree-project" alt="A project in the worktree feature-login, running on its own port and host, serving a shared host" />
 
 ## Coding agents
 
