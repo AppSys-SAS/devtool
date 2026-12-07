@@ -19,6 +19,9 @@ const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
 
 const SIGNAL_EXIT_BASE = 128
 
+/** The names of this machine browsers reach a server on it by, as URLs write them. */
+const LOOPBACK_NAMES = ['127.0.0.1', 'localhost', '[::1]']
+
 /** Who a running devtool is, and where its interface opens now. */
 export interface DevtoolIdentity {
   format: typeof INSTANCE_FORMAT
@@ -83,6 +86,37 @@ export function uiUrlOf (config: Pick<RuntimeConfig, 'adt' | 'loadBalancers'>, s
     return serviceUrl(host, loadBalancer)
   }
   return localUiUrlOf(config.adt.uiPath, serverPort)
+}
+
+/**
+ * Lists the origins of the pages of the interface of a devtool: the server and the URL of the interface on this
+ * machine under each loopback name, and the host of the devtool through the load balancer, on each port browsers use.
+ * @param config The configuration the devtool runs with.
+ * @param serverPort The port of the server.
+ * @returns The origins, as browsers send them.
+ */
+export function interfaceOrigins (config: Pick<RuntimeConfig, 'adt' | 'loadBalancers'>, serverPort: number): Set<string> {
+  const origins = new Set<string>()
+  for (const local of [`http://${LISTEN_ADDRESS}:${serverPort}`, localUiUrlOf(config.adt.uiPath, serverPort)]) {
+    const url = new URL(local)
+    origins.add(url.origin)
+    if (LOOPBACK_NAMES.includes(url.hostname)) {
+      for (const name of LOOPBACK_NAMES) {
+        url.hostname = name
+        origins.add(url.origin)
+      }
+    }
+  }
+  const host = config.adt.host?.toLowerCase()
+  if (host) {
+    const { secure } = loadBalancerAddress(config)
+    for (const port of [config.adt.ports.public, config.adt.ports.loadBalancer, secure ? 443 : 80]) {
+      if (port !== null) {
+        origins.add(serviceUrl(host, { port, secure }))
+      }
+    }
+  }
+  return origins
 }
 
 /**

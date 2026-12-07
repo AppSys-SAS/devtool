@@ -5,7 +5,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DevtoolHttp } from '../../src/http.js'
-import { type DevtoolIdentity, type DevtoolInstance, InstanceRegistry, instancesFolder, localUiUrlOf, uiUrlOf } from '../../src/instance-registry.js'
+import { type DevtoolIdentity, type DevtoolInstance, InstanceRegistry, instancesFolder, interfaceOrigins, localUiUrlOf, uiUrlOf } from '../../src/instance-registry.js'
 import { DevtoolServer } from '../../src/server.js'
 import type { ServerContextLike } from '../../src/types.js'
 import type { RuntimeConfig } from '@appsys-sas/devtool-shared'
@@ -170,6 +170,35 @@ describe('uiUrlOf', () => {
     expect(uiUrlOf(configOf({ uiPath: 'http://127.0.0.1:6731' }), 6730)).toBe('http://127.0.0.1:6731')
     expect(uiUrlOf(configOf({}, ['.example.dev']), 6740)).toBe('http://127.0.0.1:6740')
     expect(uiUrlOf(configOf(host, ['.other.dev']), 6730)).toBe('http://127.0.0.1:6731')
+  })
+})
+
+describe('interfaceOrigins', () => {
+  const host = { host: 'Devtool.Example.dev', uiPath: 'http://127.0.0.1:6731', ports: { server: 6730, loadBalancer: 6731, public: 8443 } }
+
+  it('holds the server and the interface server under each loopback name, and the host on each port of the load balancer', () => {
+    expect([...interfaceOrigins(configOf(host, ['.example.dev']), 6730)].sort()).toEqual([
+      'http://127.0.0.1:6730',
+      'http://127.0.0.1:6731',
+      'http://[::1]:6730',
+      'http://[::1]:6731',
+      'http://localhost:6730',
+      'http://localhost:6731',
+      'https://devtool.example.dev',
+      'https://devtool.example.dev:6731',
+      'https://devtool.example.dev:8443'
+    ])
+  })
+
+  it('holds the server alone without an interface server nor a host, and the host over HTTP without certificates', () => {
+    expect([...interfaceOrigins(configOf({ uiPath: '/opt/devtool/ui' }), 6740)].sort()).toEqual(['http://127.0.0.1:6740', 'http://[::1]:6740', 'http://localhost:6740'])
+    expect([...interfaceOrigins(configOf({ ...host, uiPath: undefined, ports: { ...host.ports, public: null } }), 6740)].sort()).toEqual([
+      'http://127.0.0.1:6740',
+      'http://[::1]:6740',
+      'http://devtool.example.dev',
+      'http://devtool.example.dev:6731',
+      'http://localhost:6740'
+    ])
   })
 })
 
