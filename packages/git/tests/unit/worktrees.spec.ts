@@ -210,6 +210,29 @@ describe('git folders and worktrees', () => {
     expect(saved.fingerprint).not.toBe(content.fingerprint)
   })
 
+  it('gives another fingerprint to a clean worktree made again at the same path on another branch or commit, the same one for the same checkout', async () => {
+    const repository = await createRepository()
+    const feature = path.join(folder, 'feature')
+    git(repository, 'worktree', 'add', '-q', feature, '-b', 'feat/first')
+    const first = await readWorktreeContent(feature)
+    await removeGitWorktree(repository, feature)
+    git(repository, 'worktree', 'add', '-q', feature, 'feat/first')
+    expect((await readWorktreeContent(feature)).fingerprint).toBe(first.fingerprint)
+
+    await removeGitWorktree(repository, feature)
+    git(repository, 'worktree', 'add', '-q', feature, '-b', 'feat/second')
+    const second = await readWorktreeContent(feature)
+    expect(second.changes).toEqual(first.changes)
+    expect(second.fingerprint).not.toBe(first.fingerprint)
+
+    await fs.writeFile(path.join(feature, 'a.txt'), 'a\n')
+    git(feature, 'add', 'a.txt')
+    git(feature, '-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'second')
+    const committed = await readWorktreeContent(feature)
+    expect(committed.changes).toEqual([])
+    expect(committed.fingerprint).not.toBe(second.fingerprint)
+  })
+
   it('ignores the variables pointing git at another repository', async () => {
     const repository = await createRepository()
     const other = path.join(folder, 'other')

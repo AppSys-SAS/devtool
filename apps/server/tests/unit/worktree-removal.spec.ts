@@ -365,6 +365,34 @@ describe('removing a worktree', () => {
     expect(await state.servedBy()).toEqual({})
   })
 
+  it('serves again every service it can, and tells those it cannot, when the worktree is kept after its hosts were given back', async () => {
+    const shop = streamOf('Shop', 'main@feature', feature)
+    shop.update.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'stop') {
+        await fs.writeFile(path.join(feature, 'recovery.json'), '{}\n')
+        shop.running = false
+      }
+    })
+    const server = serverWith([shop])
+    const state = (server as unknown as { worktreeState: WorktreeState }).worktreeState
+    const serving = { repository: path.join(repository, '.git'), worktree: feature }
+    await state.serve('main:app:web', serving)
+    await state.serve('main:app:api', serving)
+    const serve = state.serve.bind(state)
+    vi.spyOn(state, 'serve').mockImplementation(async (service, chosen, after) => {
+      if (service === 'main:app:web' && after !== undefined) {
+        throw new Error('the state file cannot be written')
+      }
+      return serve(service, chosen, after)
+    })
+    expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({
+      removed: false,
+      error: 'The worktree changed while its commands stopped: check what is lost again; its shared hosts are not served from it again: main:app:web: the state file cannot be written'
+    })
+    expect(await state.servedBy()).toEqual({ 'main:app:api': serving })
+    expect(server.reconfigure).toHaveBeenCalledTimes(2)
+  })
+
   it('copies no local file to the worktree and serves nothing from it while it is removed', async () => {
     await fs.writeFile(path.join(repository, '.env'), 'SECRET=1\n')
     let finish!: () => void
