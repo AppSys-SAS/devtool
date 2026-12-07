@@ -129,13 +129,22 @@ if ! shop_git rev-parse -q --verify HEAD > /dev/null; then
   quiet shop_git commit -q -m 'Storefront of the demo'
 fi
 [ -f "$shop/storefront/.env" ] || printf 'CART_SECRET=demo\n' > "$shop/storefront/.env"
-if [ ! -d "$shop/.worktrees/feature-login" ]; then
+# The worktree counts as made once `git worktree add` succeeded; a folder left by an add stopped midway is removed
+# and the worktree made again.
+feature="$shop/.worktrees/feature-login"
+feature_made="$data/shop-feature-login.made"
+if [ -d "$feature" ] && [ ! -f "$feature_made" ]; then
+  quiet shop_git worktree remove --force --force "$feature" || rm -rf "$feature"
+fi
+if [ ! -d "$feature" ]; then
+  rm -f "$feature_made"
   quiet shop_git worktree prune
   if shop_git rev-parse -q --verify refs/heads/feat/login > /dev/null; then
-    quiet shop_git worktree add -q "$shop/.worktrees/feature-login" feat/login
+    quiet shop_git worktree add -q "$feature" feat/login
   else
-    quiet shop_git worktree add -q "$shop/.worktrees/feature-login" -b feat/login
+    quiet shop_git worktree add -q "$feature" -b feat/login
   fi
+  : > "$feature_made"
 fi
 
 [ "$mode" != certs ] || exit 0

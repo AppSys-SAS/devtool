@@ -97,12 +97,16 @@ export async function listWorktreeFiles (place: WorktreeFilesPlace): Promise<Wor
  * Copies the local files a worktree is missing from the working tree of the sections themselves, never writing over
  * a file, never writing outside the worktree through a link of its folders.
  * @param place Where the files come from and go to.
- * @returns The files copied, those already there and those that could not be copied.
+ * @param only When given, the only files copied, the other files missing left as missing.
+ * @returns The files copied, those already there, those that could not be copied and those left missing.
  */
-export async function copyWorktreeFiles (place: WorktreeFilesPlace): Promise<WorktreeFileReport> {
+export async function copyWorktreeFiles (place: WorktreeFilesPlace, only?: readonly string[]): Promise<WorktreeFileReport> {
   const report = await listWorktreeFiles(place)
   const root = await fs.realpath(place.worktree)
-  for (const file of report.missing) {
+  const wanted = only ? new Set(only) : null
+  const copied = wanted ? report.missing.filter(file => wanted.has(file)) : report.missing
+  report.missing = report.missing.filter(file => !copied.includes(file))
+  for (const file of copied) {
     const target = path.join(place.worktree, file)
     try {
       if (!isInside(root, await fs.realpath(await nearestExisting(path.dirname(target))))) {
@@ -122,6 +126,5 @@ export async function copyWorktreeFiles (place: WorktreeFilesPlace): Promise<Wor
       }
     }
   }
-  report.missing = []
   return report
 }

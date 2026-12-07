@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -81,6 +82,14 @@ describe('worktreeNames', () => {
     expect(new Set(names.values()).size).toBe(3)
     expect(names.get(`/c/${colliding}`)).toBe(colliding)
     expect(names.get('/a/api')).not.toBe(colliding)
+  })
+
+  it('never gives one name twice, even once every suffix drawn from a path is the name of another folder', () => {
+    const hash = createHash('sha1').update('/a/api').digest('hex')
+    const folders = ['/a/api', '/b/API', ...Array.from({ length: 18 }, (_, index) => `/c/api-${hash.slice(0, 6 + 2 * index)}`)]
+    const names = [...worktreeNames(folders).values()]
+    expect(new Set(names).size).toBe(folders.length)
+    expect(names.every(name => name.length <= 63)).toBe(true)
   })
 
   it('keeps names within 63 characters, suffix included', () => {

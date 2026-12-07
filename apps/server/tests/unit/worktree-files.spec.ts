@@ -53,6 +53,12 @@ describe('worktree files', () => {
     expect((await listWorktreeFiles(place)).missing).toEqual([])
   })
 
+  it('copies only the files it is given, the other files missing left missing', async () => {
+    const report = await copyWorktreeFiles(place, ['apps/api/.env'])
+    expect(report).toEqual({ missing: ['apps/api/config/config.local.js'], present: ['apps/web/.env'], copied: ['apps/api/.env'], failed: [] })
+    await expect(fs.stat(path.join(place.worktree, 'apps/api/config/config.local.js'))).rejects.toThrow()
+  })
+
   it('never copies a link, nor writes through a folder of the worktree leading outside it', async () => {
     await write(path.join(folder, 'secret.env'), 'SECRET=1')
     await write(path.join(folder, 'outside', 'keep'))
