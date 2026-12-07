@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, type Hash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -141,7 +141,8 @@ export async function listGitWorktrees (folder: string): Promise<GitWorktree[]> 
 
 /**
  * Tells what a worktree holds that its branch does not: the files changed, added, removed or not tracked, how many
- * files or folders git ignores in it, and a fingerprint of the entries git lists, each with its size and times.
+ * files or folders git ignores in it, and a fingerprint of the path, size and times of each of them and of everything
+ * under those that are folders.
  * @param folder The folder of the worktree.
  * @returns What it holds.
  * @throws When git cannot be run, refuses or does not answer in time.
@@ -149,11 +150,34 @@ export async function listGitWorktrees (folder: string): Promise<GitWorktree[]> 
 export async function readWorktreeContent (folder: string): Promise<WorktreeContent> {
   const changes = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], WORKTREE_FILES_TIMEOUT_MS))
   const ignored = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=traditional'], WORKTREE_FILES_TIMEOUT_MS)).filter(change => change.status === '!!')
-  const stamps = await Promise.all([...changes, ...ignored].map(async change => {
-    const stat = await fs.lstat(path.join(folder, change.path)).catch(() => null)
-    return `${change.status}${change.path}\0${stat ? `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` : '-'}`
-  }))
-  return { changes, ignored: ignored.length, fingerprint: createHash('sha256').update(stamps.join('\0')).digest('hex') }
+  const hash = createHash('sha256')
+  await stampEntries(hash, folder, [...changes, ...ignored].map(change => `${change.status}${change.path}`))
+  return { changes, ignored: ignored.length, fingerprint: hash.digest('hex') }
+}
+
+/**
+ * Adds to a hash the path, size and times of entries of a folder, in order, then those of everything under the folders
+ * among them, sorted by name, the links never followed; an entry that cannot be read is hashed as such.
+ * @param hash The hash.
+ * @param folder The folder the entries are in.
+ * @param entries The entries, each a status of two characters followed by its path in the folder.
+ */
+async function stampEntries (hash: Hash, folder: string, entries: string[]): Promise<void> {
+  const stats = await Promise.all(entries.map(async entry => fs.lstat(path.join(folder, entry.slice(2))).catch(() => null)))
+  for (const [index, entry] of entries.entries()) {
+    const stat = stats[index]
+    hash.update(`${entry}\0${stat ? `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` : '-'}\0`)
+  }
+  for (const [index, entry] of entries.entries()) {
+    if (stats[index]?.isDirectory()) {
+      const names = await fs.readdir(path.join(folder, entry.slice(2))).catch(() => null)
+      if (!names) {
+        hash.update(`${entry}\0?\0`)
+        continue
+      }
+      await stampEntries(hash, folder, names.sort().map(name => `${entry.slice(0, 2)}${path.join(entry.slice(2), name)}`))
+    }
+  }
 }
 
 /**

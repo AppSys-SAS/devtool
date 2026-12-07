@@ -157,7 +157,7 @@ describe('git folders and worktrees', () => {
 
   it('tells what a worktree holds that its branch does not, then removes it with its changes and keeps its branch', async () => {
     const repository = await createRepository()
-    await fs.writeFile(path.join(repository, '.gitignore'), '.env\n')
+    await fs.writeFile(path.join(repository, '.gitignore'), '.env\nlocal/\n')
     await fs.writeFile(path.join(repository, 'a.txt'), 'a\n')
     await fs.writeFile(path.join(repository, 'b.txt'), 'b\n')
     git(repository, 'add', '.')
@@ -170,21 +170,44 @@ describe('git folders and worktrees', () => {
     git(feature, 'mv', 'b.txt', 'c d.txt')
     await fs.writeFile(path.join(feature, 'notes.txt'), 'mine\n')
     await fs.writeFile(path.join(feature, '.env'), 'SECRET=1\n')
+    await fs.mkdir(path.join(feature, 'local', 'deep'), { recursive: true })
+    await fs.writeFile(path.join(feature, 'local', 'deep', 'secrets.env'), 'KEY=1\n')
     const content = await readWorktreeContent(feature)
     expect(content).toMatchObject({
       changes: [{ status: ' M', path: 'a.txt' }, { status: 'R ', path: 'c d.txt' }, { status: '??', path: 'notes.txt' }],
-      ignored: 1
+      ignored: 2
     })
     expect((await readWorktreeContent(feature)).fingerprint).toBe(content.fingerprint)
     await fs.writeFile(path.join(feature, 'notes.txt'), 'mine, saved again\n')
     const saved = await readWorktreeContent(feature)
     expect(saved.changes).toEqual(content.changes)
     expect(saved.fingerprint).not.toBe(content.fingerprint)
+    await fs.writeFile(path.join(feature, 'local', 'deep', 'secrets.env'), 'KEY=2\n')
+    const rewritten = await readWorktreeContent(feature)
+    expect(rewritten).toMatchObject({ changes: saved.changes, ignored: 2 })
+    expect(rewritten.fingerprint).not.toBe(saved.fingerprint)
 
     await removeGitWorktree(repository, feature)
     await expect(fs.stat(feature)).rejects.toThrow()
     expect(git(repository, 'branch', '--list', 'feat/login').trim()).toBe('feat/login')
     expect((await listGitWorktrees(repository)).map(worktree => worktree.path)).toEqual([repository])
+  })
+
+  it('changes the fingerprint of a worktree when a file changes in a repository it holds that git does not track', async () => {
+    const repository = await createRepository()
+    const feature = path.join(folder, 'feature')
+    git(repository, 'worktree', 'add', '-q', feature, '-b', 'feat/login')
+    const nested = path.join(feature, 'nested')
+    await fs.mkdir(nested)
+    git(nested, 'init', '-q', '-b', 'main')
+    await fs.writeFile(path.join(nested, 'notes.txt'), 'mine\n')
+    const content = await readWorktreeContent(feature)
+    expect(content.changes).toEqual([{ status: '??', path: 'nested/' }])
+
+    await fs.writeFile(path.join(nested, 'notes.txt'), 'mine, saved again\n')
+    const saved = await readWorktreeContent(feature)
+    expect(saved.changes).toEqual(content.changes)
+    expect(saved.fingerprint).not.toBe(content.fingerprint)
   })
 
   it('ignores the variables pointing git at another repository', async () => {
