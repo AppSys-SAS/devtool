@@ -10,6 +10,7 @@ import { type LegoOptionValue, legoRunArgs } from '@appsys-sas/devtool-certs'
 import { configSourceKey, resolveAppIdentity, resolveCacheFolder } from '@appsys-sas/devtool-config'
 import { FORGES, findForge, originUrl, repositoryOf } from '@appsys-sas/devtool-git'
 import { type AuthReader, type CommandAnswer, type CommandAutomation, findInvalidValueBlocks } from './command-automation.js'
+import { expandVariables, type VariableOwner, type VariableView } from './config-variables.js'
 import { readAppearance, readPaletteColors } from './palettes.js'
 import { listScripts } from './scripts.js'
 import { type DeclaredServiceHeaders, exposesServiceHeaders, type ServiceHeaderEntry, type ServiceHeaderKind, serviceHeaderNameProblem, ServiceHeadersSource, serviceHeaderTextProblem } from './service-headers.js'
@@ -167,6 +168,9 @@ interface McpLayer {
   fromPath: string[]
 }
 const SIGNAL_REGEXP = /^SIG[A-Z0-9]+$/
+/** The names of the ports of a project, without the `:` separating the parts of a variable. */
+const PORT_NAME_REGEXP = /^[a-zA-Z0-9_.-]+$/
+const MAX_PORT = 65535
 
 export class DevtoolConfigure {
   private readonly initialConfig: Record<string, unknown>
@@ -387,13 +391,15 @@ export class DevtoolConfigure {
 
     this.passthrough = this.readPassthrough('passthrough', this.initialConfig.passthrough)
     this.dns = this.readDns('dns', this.initialConfig.dns)
-    this.integrations = this.readIntegrations('integrations', this.initialConfig.integrations, null)
+    const sections = toRecord(this.initialConfig.projects)
+    const view = this.readVariableView(sections, null, true)
+    this.integrations = this.readIntegrations('integrations', this.expandOwned('integrations', this.initialConfig.integrations, view, null), null)
     const sidebar = toRecord(toRecord(this.initialConfig.adt).sidebar)
     this.adt.sidebar.icons = this.readShortcuts('adt.sidebar.icons', { integrations: this.integrations }, sidebar.icons, 'the configuration')
     this.adt.sidebar.lines = this.readShortcuts('adt.sidebar.lines', { integrations: this.integrations }, sidebar.lines, 'the configuration')
 
     try {
-      await this.reconfigureProjects()
+      await this.reconfigureProjects(this.expandSections(sections, view), view)
     } catch (error) {
       this.addWarning('projects', error instanceof Error ? error.message : 'Unknown projects error')
     }
@@ -802,12 +808,16 @@ export class DevtoolConfigure {
     return options
   }
 
-  private async reconfigureProjects (): Promise<void> {
-    const projects = toRecord(this.initialConfig.projects)
+  /**
+   * Reads the sections of the sidebar.
+   * @param projects The raw sections, by slug, their variables replaced.
+   * @param view What their variables stand for.
+   */
+  private async reconfigureProjects (projects: Record<string, unknown>, view: VariableView): Promise<void> {
     for (const [projectSlug, projectRaw] of Object.entries(projects)) {
       const project = toRecord(projectRaw)
       try {
-        await this.reconfigureProject(`projects[${projectSlug}]`, projectSlug, project)
+        await this.reconfigureProject(`projects[${projectSlug}]`, projectSlug, project, view)
       } catch (error) {
         this.addWarning(`projects[${projectSlug}]`, error instanceof Error ? error.message : 'Invalid project')
       }
@@ -815,12 +825,146 @@ export class DevtoolConfigure {
   }
 
   /**
+   * Reads what the variables of the configuration stand for in one view of it: the folder and ports of each
+   * project, then the hosts of its services, which may name the folders and ports of any project.
+   * @param sections The raw sections, by slug.
+   * @param worktree The name of the worktree, null for the folders of the sections themselves.
+   * @param warn Whether invalid settings become warnings, false when the same settings were read for another view.
+   * @returns The view.
+   */
+  private readVariableView (sections: Record<string, unknown>, worktree: string | null, warn: boolean): VariableView {
+    const view: VariableView = { worktree, projects: {}, loadBalancer: loadBalancerAddress(this) }
+    const directories = Object.entries(sections).flatMap(([sectionSlug, sectionRaw]) => {
+      const section = toRecord(sectionRaw)
+      if (typeof section.path !== 'string' || !path.isAbsolute(section.path)) {
+        return []
+      }
+      const sectionPath = section.path
+      return Object.entries(toRecord(section.directories)).map(([slug, raw]) => ({ sectionSlug, sectionPath, slug, directory: toRecord(raw) }))
+    })
+    for (const { sectionSlug, sectionPath, slug, directory } of directories) {
+      view.projects[slug] = {
+        dir: this.pathFrom(sectionPath, typeof directory.path === 'string' ? directory.path : slug),
+        ports: this.readPorts(`projects[${sectionSlug}].directories[${slug}].ports`, directory.ports, warn),
+        hosts: {},
+        root: null,
+        branch: null
+      }
+    }
+    for (const { sectionSlug, slug, directory } of directories) {
+      const owner = view.projects[slug]
+      const problems = new Set<string>()
+      for (const [serviceSlug, serviceRaw] of Object.entries(toRecord(directory.loadBalancer))) {
+        const service = toRecord(serviceRaw)
+        const rawHosts = service.hosts ?? service.host
+        const hosts = typeof rawHosts === 'string' ? [rawHosts] : toStringArray(rawHosts)
+        if (hosts?.length) {
+          owner.hosts[serviceSlug] = expandVariables(hosts, view, owner, problems, false) as string[]
+        }
+      }
+      if (warn) {
+        this.addProblems(`projects[${sectionSlug}].directories[${slug}]`, problems)
+      }
+    }
+    return view
+  }
+
+  /**
+   * Reads the ports of a project, `{ <name>: <port> }`.
+   * @param slug Names the setting in warnings.
+   * @param value The raw setting.
+   * @param warn Whether invalid ports become warnings.
+   * @returns The valid ports, by name.
+   */
+  private readPorts (slug: string, value: unknown, warn: boolean): Record<string, number> {
+    if (value === undefined) {
+      return {}
+    }
+    if (!isObject(value)) {
+      if (warn) {
+        this.addWarning(slug, 'must be a map of names to ports, such as { http: 3000 }')
+      }
+      return {}
+    }
+    const ports: Record<string, number> = {}
+    for (const [name, port] of Object.entries(value)) {
+      if (!PORT_NAME_REGEXP.test(name)) {
+        if (warn) {
+          this.addWarning(`${slug}.${name}`, 'must be a name of letters, digits, -, _ or .')
+        }
+      } else if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > MAX_PORT) {
+        if (warn) {
+          this.addWarning(`${slug}.${name}`, 'must be a port between 1 and 65535')
+        }
+      } else {
+        ports[name] = port
+      }
+    }
+    return ports
+  }
+
+  /**
+   * Replaces the variables of the sections and their directories, each directory with its own folder and
+   * ports, the settings of a section with its folder, the hosts of the services with those of the view.
+   * @param sections The raw sections, by slug.
+   * @param view What the variables stand for.
+   * @returns The raw sections, their variables replaced.
+   */
+  private expandSections (sections: Record<string, unknown>, view: VariableView): Record<string, unknown> {
+    return Object.fromEntries(Object.entries(sections).map(([sectionSlug, sectionRaw]) => {
+      const { directories, ...section } = toRecord(sectionRaw)
+      const sectionOwner: VariableOwner = { dir: typeof section.path === 'string' ? section.path : '', ports: {}, hosts: {}, root: null, branch: null }
+      const expanded = toRecord(this.expandOwned(`projects[${sectionSlug}]`, section, view, sectionOwner))
+      if (directories === undefined) {
+        return [sectionSlug, expanded]
+      }
+      const expandedDirectories = Object.fromEntries(Object.entries(toRecord(directories)).map(([slug, raw]) => {
+        const owner = view.projects[slug] as VariableOwner | undefined
+        const directory = toRecord(this.expandOwned(`projects[${sectionSlug}].directories[${slug}]`, raw, view, owner ?? null))
+        for (const [serviceSlug, hosts] of Object.entries(owner?.hosts ?? {})) {
+          const { host: _host, ...service } = toRecord(toRecord(directory.loadBalancer)[serviceSlug])
+          directory.loadBalancer = { ...toRecord(directory.loadBalancer), [serviceSlug]: { ...service, hosts } }
+        }
+        return [slug, directory]
+      }))
+      return [sectionSlug, { ...expanded, directories: expandedDirectories }]
+    }))
+  }
+
+  /**
+   * Replaces the variables of a value, each variable that has no value becoming a warning.
+   * @param slug Names the value in warnings.
+   * @param value The raw value.
+   * @param view What the variables stand for.
+   * @param owner The project or section the value belongs to, null for the configuration itself.
+   * @returns The value, its variables replaced.
+   */
+  private expandOwned (slug: string, value: unknown, view: VariableView, owner: VariableOwner | null): unknown {
+    const problems = new Set<string>()
+    const expanded = expandVariables(value, view, owner, problems)
+    this.addProblems(slug, problems)
+    return expanded
+  }
+
+  /**
+   * Adds a warning for each problem of a setting.
+   * @param slug Names the setting.
+   * @param problems The problems.
+   */
+  private addProblems (slug: string, problems: Iterable<string>): void {
+    for (const problem of problems) {
+      this.addWarning(slug, problem)
+    }
+  }
+
+  /**
    * Reads a section of the sidebar: its folder, settings, directories, integrations and shortcuts.
    * @param slug Names the section in warnings.
    * @param projectSlug The slug of the section.
-   * @param project The raw section.
+   * @param project The raw section, its variables replaced.
+   * @param view What its variables stand for.
    */
-  private async reconfigureProject (slug: string, projectSlug: string, project: Record<string, unknown>): Promise<void> {
+  private async reconfigureProject (slug: string, projectSlug: string, project: Record<string, unknown>, view: VariableView): Promise<void> {
     if (!this.checkSlug(slug, projectSlug)) {
       return
     }
@@ -878,7 +1022,7 @@ export class DevtoolConfigure {
     for (const [directorySlug, directoryRaw] of Object.entries(directoriesRecord)) {
       const directory = toRecord(directoryRaw)
       try {
-        await this.reconfigureProjectDirectory(`${slug}.directories[${directorySlug}]`, projectDefinition, directorySlug, directory, layers)
+        await this.reconfigureProjectDirectory(`${slug}.directories[${directorySlug}]`, projectDefinition, directorySlug, directory, layers, view.projects[directorySlug]?.ports ?? {})
       } catch (error) {
         this.addWarning(`${slug}.directories[${directorySlug}]`, error instanceof Error ? error.message : 'Invalid directory')
       }
@@ -943,15 +1087,17 @@ export class DevtoolConfigure {
    * @param slug Names the directory in warnings.
    * @param projectDefinition The project receiving the directory.
    * @param directorySlug The slug of the directory.
-   * @param directory The raw directory.
+   * @param directory The raw directory, its variables replaced.
    * @param sectionLayers The `mcp` settings of its project, applied over the rules of each category.
+   * @param ports Its ports, by name, as its variables give them.
    */
   private async reconfigureProjectDirectory (
     slug: string,
     projectDefinition: ProjectDefinition,
     directorySlug: string,
     directory: Record<string, unknown>,
-    sectionLayers: McpLayer[]
+    sectionLayers: McpLayer[],
+    ports: Record<string, number>
   ): Promise<void> {
     const layers: McpLayer[] = [...sectionLayers, { value: directory.mcp, fromPath: ['projects', directorySlug] }]
     if (!this.checkSlug(slug, directorySlug)) {
@@ -977,6 +1123,7 @@ export class DevtoolConfigure {
       name: directoryName,
       description: typeof directory.description === 'string' ? directory.description : null,
       path: directoryPath,
+      ports,
       loadBalancer: {},
       args,
       extras: {},

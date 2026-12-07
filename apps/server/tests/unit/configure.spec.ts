@@ -2622,3 +2622,137 @@ describe('findMcpTarget', () => {
     expect(configure.findMcpTarget([])).toBeNull()
   })
 })
+
+describe('variables', () => {
+  /**
+   * Reads a section holding `api`, serving two hosts on its port `http`, and `web`, whose settings name them.
+   * @param web - The settings of the directory `web`.
+   * @param root - The other settings of the configuration.
+   * @returns The configuration once read.
+   */
+  async function loadPair (web: Record<string, unknown>, root: Record<string, unknown> = {}): Promise<DevtoolConfigure> {
+    return load(sectionConfig({
+      api: directory('api', {
+        ports: { http: 3000, debug: 9229 },
+        extras: { dev: { args: ['pnpm', 'dev', '--port', '%{ADT:PORT:http}'], env: { PORT: '%{ADT:PORT:http}', INSPECT: '%{ADT:PORT:debug}' } } },
+        loadBalancer: { web: { hosts: ['api.example.dev', 'docs.example.dev'], target: '%{ADT:PORT:http}' } }
+      }),
+      web: directory('web', web)
+    }, {}, root))
+  }
+
+  it('reads the ports of a directory and replaces them in its arguments, environment and targets', async () => {
+    const configure = await loadPair({})
+    const api = apiOf(configure)
+    expect(api.ports).toEqual({ http: 3000, debug: 9229 })
+    expect(api.extras.dev.args).toEqual(['pnpm', 'dev', '--port', '3000'])
+    expect(api.extras.dev.env).toEqual({ PORT: '3000', INSPECT: '9229' })
+    expect(api.loadBalancer.web.targets).toEqual(['http://127.0.0.1:3000/'])
+    expect(configure.warnings).toEqual([])
+  })
+
+  it('names the folder, ports and hosts of the directory itself and of the others', async () => {
+    const configure = await loadPair({
+      extras: {
+        dev: {
+          args: ['run', '%{ADT:DIR}'],
+          env: {
+            OWN: '%{ADT:DIR}',
+            API_DIR: '%{ADT:DIR:api}',
+            API_PORT: '%{ADT:PORT:api:http}',
+            API_HOST: '%{ADT:HOST:api}',
+            DOCS_HOST: '%{ADT:HOST:api:web:1}',
+            API_URL: '%{ADT:URL:api:web}',
+            DOCS_URL: '%{ADT:URL:api:web:1}'
+          }
+        }
+      }
+    })
+    const web = configure.projects.main.directories.web.extras.dev
+    expect(web.args).toEqual(['run', path.join(workspace, 'web')])
+    expect(web.env).toEqual({
+      OWN: path.join(workspace, 'web'),
+      API_DIR: path.join(workspace, 'api'),
+      API_PORT: '3000',
+      API_HOST: 'api.example.dev',
+      DOCS_HOST: 'docs.example.dev',
+      API_URL: 'http://api.example.dev:6731',
+      DOCS_URL: 'http://docs.example.dev:6731'
+    })
+    expect(configure.warnings).toEqual([])
+  })
+
+  it('builds hosts from the folders and ports of the directories, and a URL in HTTPS once a certificate is declared', async () => {
+    const configure = await load(sectionConfig({
+      api: directory('api', { ports: { http: 3000 }, loadBalancer: { web: { host: 'api-%{ADT:PORT:http}.example.dev', target: 3000 } } }),
+      web: directory('web', { env: { API: '%{ADT:URL:api}' } })
+    }, {}, { adt: { ports: { loadBalancer: 443 } }, loadBalancers: { 'example.dev': { crt: 'x', key: 'y' } } }))
+    expect(apiOf(configure).loadBalancer.web.hosts).toEqual(['api-3000.example.dev'])
+    expect(configure.projects.main.directories.web.env).toEqual({ API: 'https://api-3000.example.dev' })
+  })
+
+  it('replaces the variables of the integrations of the configuration, its sections and its directories', async () => {
+    const configure = await loadPair(
+      { integrations: { docs: { name: 'Docs', url: '%{ADT:URL:api:web:1}/web' } } },
+      { integrations: { api: { name: 'API', url: '%{ADT:URL:api:web}/admin' } } }
+    )
+    expect(configure.integrations[0].url).toBe('http://api.example.dev:6731/admin')
+    expect(configure.projects.main.directories.web.integrations[0].url).toBe('http://docs.example.dev:6731/web')
+  })
+
+  it('leaves the variables replaced when a command starts as written, without warning', async () => {
+    const configure = await loadPair({ extras: { dev: { args: ['open', '%{ADT:CWD}', '%{ADT:PROMPT}'] } } })
+    expect(configure.projects.main.directories.web.extras.dev.args).toEqual(['open', '%{ADT:CWD}', '%{ADT:PROMPT}'])
+    expect(configure.warnings).toEqual([])
+  })
+
+  it('warns about each variable naming nothing, left as written', async () => {
+    const args = [
+      '%{ADT:PORT:nope}', '%{ADT:PORT:ghost:http}', '%{ADT:PORT}', '%{ADT:DIR:ghost}', '%{ADT:HOST:ghost}', '%{ADT:HOST:api:nope}',
+      '%{ADT:HOST:api:web:7}', '%{ADT:HOST:api:web:x}', '%{ADT:WORKTREE:a:b:c}', '%{ADT:BRANCH:x}'
+    ]
+    const configure = await loadPair({ ports: { http: 4000 }, extras: { dev: { args } } })
+    expect(configure.projects.main.directories.web.extras.dev.args).toEqual(args)
+    const web = 'projects[main].directories[web]'
+    expect(configure.warnings).toEqual([
+      `${web}: %{ADT:PORT:nope} names no port.`,
+      `${web}: %{ADT:PORT:ghost:http} names no project.`,
+      `${web}: %{ADT:PORT} must be %{ADT:PORT:<name>} or %{ADT:PORT:<project>:<name>}.`,
+      `${web}: %{ADT:DIR:ghost} names no project.`,
+      `${web}: %{ADT:HOST:ghost} names no project.`,
+      `${web}: %{ADT:HOST:api:nope} names no service of the project.`,
+      `${web}: %{ADT:HOST:api:web:7} names no host 7.`,
+      `${web}: %{ADT:HOST:api:web:x} must end with the index of a host, a number.`,
+      `${web}: %{ADT:WORKTREE:a:b:c} takes at most a prefix and a suffix.`,
+      `${web}: %{ADT:BRANCH:x} takes no part.`
+    ])
+  })
+
+  it('warns about a host naming a host, and about a project of several services named without its service', async () => {
+    const configure = await load(sectionConfig({
+      api: directory('api', { loadBalancer: { a: { host: 'a.example.dev', target: 3000 }, b: { host: '%{ADT:HOST:api:a}', target: 3001 } } }),
+      web: directory('web', { env: { API: '%{ADT:HOST:api}' } })
+    }))
+    expect(apiOf(configure).loadBalancer.b.hosts).toEqual(['%{ADT:HOST:api:a}'])
+    expect(configure.warnings).toEqual([
+      'projects[main].directories[api]: %{ADT:HOST:api:a} cannot name a host in a host.',
+      'projects[main].directories[web]: %{ADT:HOST:api} names a project with 2 services, name one: <project>:<service>.'
+    ])
+  })
+
+  it('warns about invalid ports and keeps the valid ones', async () => {
+    const configure = await loadApi({ ports: { 'http': 3000, 'a:b': 3001, 'big': 70000, 'text': '3002', 'zero': 0 } })
+    expect(apiOf(configure).ports).toEqual({ http: 3000 })
+    expect(configure.warnings).toEqual([
+      `${API}.ports.a:b: must be a name of letters, digits, -, _ or ..`,
+      `${API}.ports.big: must be a port between 1 and 65535.`,
+      `${API}.ports.text: must be a port between 1 and 65535.`,
+      `${API}.ports.zero: must be a port between 1 and 65535.`
+    ])
+    expect(hasWarning(await loadApi({ ports: [3000] }), /ports: must be a map of names to ports/)).toBe(true)
+  })
+
+  it('gives a directory without ports none', async () => {
+    expect(apiOf(await loadApi()).ports).toEqual({})
+  })
+})
