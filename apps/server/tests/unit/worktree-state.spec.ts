@@ -82,6 +82,23 @@ describe('WorktreeState ports', () => {
     expect(logger.warn).toHaveBeenCalledWith('Server', 'Worktrees', expect.stringContaining('cannot be written'))
   })
 
+  it('gives another port to a request holding a port now reserved, or out of the range', async () => {
+    const state = new WorktreeState(null, true, async () => true)
+    await state.allocate(RANGE, new Map(), [request('/wt/a', 'api:http'), request('/wt/a', 'web:http')], new Set())
+    const ports = await state.allocate({ from: 21001, to: 21003 }, new Map(), [request('/wt/a', 'api:http'), request('/wt/a', 'web:http')], new Set([21001]))
+    expect(ports).toEqual({ [REPO]: { '/wt/a': { 'api:http': 21002, 'web:http': 21003 } } })
+  })
+
+  it('reads what another process sharing the file gave before giving a port', async () => {
+    const first = new WorktreeState(file, true, async () => true)
+    const second = new WorktreeState(file, true, async () => true)
+    await second.servedBy()
+    await first.allocate(RANGE, new Map(), [request('/wt/a', 'api:http')], new Set())
+    const ports = await second.allocate(RANGE, new Map(), [request('/wt/b', 'api:http')], new Set())
+    expect(ports).toEqual({ [REPO]: { '/wt/a': { 'api:http': 21000 }, '/wt/b': { 'api:http': 21001 } } })
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toMatchObject({ ports })
+  })
+
   it('gives different ports to requests made at the same time', async () => {
     const state = new WorktreeState(null, true, async () => true)
     const [first, second] = await Promise.all([
