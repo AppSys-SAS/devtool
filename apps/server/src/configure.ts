@@ -89,7 +89,7 @@ const PORT_RANGE_REGEXP = /^(\d{1,5})-(\d{1,5})$/
 /** The most git commands run at once when the configuration is read. */
 const GIT_CONCURRENCY = 8
 /** Separates the slug of a section from the name of a worktree in the slug of its copy, a character slugs never hold. */
-const WORKTREE_SEPARATOR = '@'
+export const WORKTREE_SEPARATOR = '@'
 /** The kinds of integrations a copy of a project in a worktree leaves to the project itself. */
 const SHARED_INTEGRATION_TYPES: readonly string[] = ['pullRequests', 'issues']
 const MEGABYTE = 1024 * 1024

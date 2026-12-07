@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFile, rm, stat, writeFile } from 'node:fs/promises'
 import http from 'node:http'
+import net from 'node:net'
 import path from 'node:path'
 import { expect, type Page, test } from '@playwright/test'
 
@@ -34,6 +35,22 @@ async function askHost (host: string): Promise<{ status: number, body: string }>
 }
 
 /**
+ * Tells whether something listens on a port of the loopback.
+ * @param port - The port.
+ * @returns True when a connection is accepted.
+ */
+async function portListening (port: number): Promise<boolean> {
+  return new Promise(resolve => {
+    const socket = net.connect({ host: '127.0.0.1', port })
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve(true)
+    })
+    socket.once('error', () => resolve(false))
+  })
+}
+
+/**
  * Opens the worktree menu of the section Repo.
  * @param page - The page.
  */
@@ -50,6 +67,7 @@ test.describe('worktrees', () => {
       git('worktree', 'add', '-q', worktree, 'feat/login')
     }
     await rm(path.join(worktree, 'shop', '.env'), { force: true })
+    await rm(path.join(worktree, 'notes.txt'), { force: true })
     const state = await readFile(stateFile, 'utf8').then(text => JSON.parse(text) as Record<string, unknown>, () => null)
     if (state) {
       await writeFile(stateFile, `${JSON.stringify({ ...state, servedBy: {} })}\n`)
@@ -73,7 +91,7 @@ test.describe('worktrees', () => {
     await page.getByRole('menuitem', { name: 'feature-login' }).click()
     await expect(page.getByRole('complementary').first().getByRole('button', { name: 'Worktree feature-login, choose another' })).toBeVisible()
 
-    await page.getByRole('link', { name: 'Shop', exact: true }).click()
+    await page.getByRole('complementary').first().locator('a[href="/p/repo@feature-login/d/shop"]').click()
     await expect(page).toHaveURL(/\/p\/repo@feature-login\/d\/shop$/)
     const details = page.getByRole('complementary').last()
     await expect(details.getByText('shop-feature-login.example.test', { exact: true })).toBeVisible()
@@ -84,7 +102,7 @@ test.describe('worktrees', () => {
     await page.goto('/p/repo@feature-login/d/shop')
     const sidebar = page.getByRole('complementary').first()
     await expect(sidebar.getByRole('button', { name: 'Worktree feature-login, choose another' })).toBeVisible()
-    await sidebar.getByRole('link', { name: 'Shop', exact: true }).getByRole('button', { name: 'Shop' }).click()
+    await sidebar.locator('a[href="/p/repo@feature-login/d/shop"]').getByRole('button', { name: 'Shop', exact: true }).click()
     await expect.poll(async () => (await askHost('shop-feature-login.example.test')).body).toBe('shop-feature-login on feat/login')
     expect((await askHost('shared.example.test')).status).toBe(503)
 
@@ -113,30 +131,63 @@ test.describe('worktrees', () => {
   test('folds a section, remembered once the page is reloaded, and folds or unfolds every section at once', async ({ page }) => {
     await page.goto('/')
     const sidebar = page.getByRole('complementary').first()
+    const app = sidebar.locator('a[href="/p/demo/d/app"]')
+    const shop = sidebar.locator('a[href="/p/repo/d/shop"]')
+    await expect(shop).toBeVisible()
     await sidebar.getByRole('button', { name: 'Fold Repo', exact: true }).click()
-    await expect(sidebar.getByRole('link', { name: 'Shop', exact: true })).toHaveCount(0)
+    await expect(shop).toHaveCount(0)
     await page.reload()
     await expect(sidebar.getByRole('button', { name: 'Unfold Repo', exact: true })).toBeVisible()
-    await expect(sidebar.getByRole('link', { name: 'Shop', exact: true })).toHaveCount(0)
+    await expect(shop).toHaveCount(0)
+    await expect(app).toBeVisible()
 
     await sidebar.getByRole('button', { name: 'Fold every section', exact: true }).click()
-    await expect(sidebar.getByRole('link', { name: 'App', exact: true })).toHaveCount(0)
-    await expect(sidebar.getByRole('link', { name: 'Shop', exact: true })).toHaveCount(0)
+    await expect(app).toHaveCount(0)
+    await expect(shop).toHaveCount(0)
     await sidebar.getByRole('button', { name: 'Unfold every section', exact: true }).click()
-    await expect(sidebar.getByRole('link', { name: 'App', exact: true })).toBeVisible()
-    await expect(sidebar.getByRole('link', { name: 'Shop', exact: true })).toBeVisible()
+    await expect(app).toBeVisible()
+    await expect(shop).toBeVisible()
     await expect(sidebar.getByRole('button', { name: 'Fold every section', exact: true })).toBeVisible()
   })
 
-  test('drops a worktree removed from git, the sidebar going back to the folder of the section', async ({ page }) => {
+  test('removes a worktree from its menu, telling what is lost and stopping what runs in it, its branch kept', async ({ page }) => {
+    await page.goto('/p/repo@feature-login/d/shop')
+    const sidebar = page.getByRole('complementary').first()
+    await sidebar.locator('a[href="/p/repo@feature-login/d/shop"]').getByRole('button', { name: 'Shop', exact: true }).click()
+    await expect.poll(async () => (await askHost('shop-feature-login.example.test')).status).toBe(200)
+    await writeFile(path.join(worktree, 'notes.txt'), 'mine\n')
+
+    await openWorktreeMenu(page)
+    await page.getByRole('menuitem', { name: 'Remove the worktree…' }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByText('Uncommitted: 1 change is lost once it is removed.')).toBeVisible()
+    await expect(dialog.getByText('notes.txt')).toBeVisible()
+    await expect(dialog.getByText('Stopped first: Shop.')).toBeVisible()
+    await expect(dialog.getByText('The branch feat/login is kept, with its commits.')).toBeVisible()
+    await dialog.getByRole('button', { name: 'Remove the worktree' }).click()
+
+    await expect(dialog).toBeHidden()
+    await expect(stat(worktree)).rejects.toThrow()
+    await expect.poll(async () => portListening(16750)).toBe(false)
+    await expect(sidebar.getByRole('button', { name: /worktree/i })).toHaveCount(0)
+    expect(execFileSync('git', ['branch', '--list', 'feat/login'], { cwd: repository, encoding: 'utf8', env: gitEnv }).trim()).toBe('feat/login')
+  })
+
+  test('drops a worktree removed from git, stopping what runs in it, the sidebar going back to the folder of the section', async ({ page }) => {
+    git('worktree', 'prune')
+    git('worktree', 'add', '-q', worktree, 'feat/login')
     await page.goto('/')
+    const sidebar = page.getByRole('complementary').first()
+    await expect(sidebar.getByRole('button', { name: /worktree/i })).toBeVisible()
     await openWorktreeMenu(page)
     await page.getByRole('menuitem', { name: 'feature-login' }).click()
+    await sidebar.locator('a[href="/p/repo@feature-login/d/shop"]').getByRole('button', { name: 'Shop', exact: true }).click()
+    await expect.poll(async () => portListening(16750)).toBe(true)
+
     git('worktree', 'remove', '--force', worktree)
     await expect(stat(worktree)).rejects.toThrow()
-
-    const sidebar = page.getByRole('complementary').first()
     await expect(sidebar.getByRole('button', { name: /worktree/i })).toHaveCount(0)
+    await expect.poll(async () => portListening(16750)).toBe(false)
     await sidebar.locator('a[href="/p/repo/d/shop"]').click()
     await expect(page).toHaveURL(/\/p\/repo\/d\/shop$/)
     await expect(page.getByRole('complementary').last().getByText('16740')).toBeVisible()

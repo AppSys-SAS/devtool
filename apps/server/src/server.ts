@@ -3,8 +3,9 @@ import { existsSync, type FSWatcher, watch } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
+import { listGitWorktrees, readWorktreeContent, removeGitWorktree } from '@appsys-sas/devtool-git'
 import { SKILLS_FOLDER } from '@appsys-sas/devtool-skills'
-import type { FilePayload, FileTreePayload, McpMessagePayload, PortOwner, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeFilesPayload } from '@appsys-sas/devtool-shared'
+import type { FilePayload, FileTreePayload, McpMessagePayload, PortOwner, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { DevtoolAuthSession } from './auth-session.js'
@@ -12,7 +13,7 @@ import type { CommandAutomation } from './command-automation.js'
 import { DevtoolCertificates } from './certificates.js'
 import { type CommandStreamHooks, DevtoolCommandStream } from './command-stream.js'
 import { acceptsMcpLevel, writeMcpLevel, writeSetting } from './config-edit.js'
-import { agentAutomationKey, DevtoolConfigure, serviceKey } from './configure.js'
+import { agentAutomationKey, DevtoolConfigure, serviceKey, WORKTREE_SEPARATOR } from './configure.js'
 import type { ServiceHeadersReader } from './service-headers.js'
 import { DevtoolEnvironment } from './environment.js'
 import { applyAgentChange, changeUnlessConfigChanges, keepNothing, removeCreatedFiles, sameConfigFiles, UndoError } from './config-guard.js'
@@ -91,6 +92,8 @@ export class DevtoolServer implements McpServerHost {
 
   /** Watch the repositories whose worktrees hold copies of sections. */
   private _worktreeWatchers: FSWatcher[] = []
+  /** The terminals being stopped and closed, never closed twice at once. */
+  private _closingStreams?: Set<DevtoolCommandStream>
 
   /** Keeps the ports given to the git worktrees and the worktree serving each service, between two runs. */
   readonly worktreeState = new WorktreeState(path.join(resolveConfigFolder(), WORKTREE_STATE_FILE))
@@ -395,6 +398,12 @@ export class DevtoolServer implements McpServerHost {
 
     if (message.type === 'worktreeFiles') {
       await this.http.sendToWsConnections('worktreeFiles', await this.worktreeFiles(message.data.section, message.data.copy === true), ws)
+      return
+    }
+
+    if (message.type === 'worktreeRemove') {
+      const { section, removal } = message.data
+      await this.http.sendToWsConnections('worktreeRemoval', removal ? await this.removeWorktree(section, removal.path, removal) : await this.worktreeRemoval(section), ws)
       return
     }
 
@@ -806,6 +815,105 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
+   * Tells what removing a worktree would lose and stop: the changes it holds, the files git ignores in it and the
+   * commands running in it.
+   * @param section The copy of a section in the worktree.
+   * @returns What removing it would lose and stop, or why it cannot be removed.
+   */
+  async worktreeRemoval (section: string): Promise<WorktreeRemovalPayload> {
+    const worktree = this.config.projects[section]?.worktree
+    const removal: WorktreeRemovalPayload = { section, path: worktree?.path ?? '', branch: worktree?.branch ?? '', changes: [], ignored: 0, running: [], removable: false, removed: false, error: null }
+    if (!worktree) {
+      return { ...removal, error: `${section} is not the copy of a section in a worktree` }
+    }
+    removal.running = this.streamsInWorktree(worktree.path).filter(stream => stream.running).map(stream => stream.name)
+    try {
+      if ((await listGitWorktrees(worktree.source)).some(listed => listed.path === worktree.path && listed.locked)) {
+        return { ...removal, error: `${worktree.path} is locked: unlock it with git worktree unlock, then ask again` }
+      }
+      return { ...removal, ...(await readWorktreeContent(worktree.path)), removable: true }
+    } catch (error) {
+      return { ...removal, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  /**
+   * Removes a worktree with its files, the changes it holds included, keeping its branch, once it is read again and
+   * still holds what was shown: the commands running in it are stopped and their terminals closed first.
+   * @param section The copy of a section in the worktree.
+   * @param folder The folder of the worktree shown when its removal was asked.
+   * @param shown What the worktree held when its removal was asked.
+   * @returns What was removed, or what it now holds and why it was not removed.
+   */
+  async removeWorktree (section: string, folder: string, shown: Pick<WorktreeRemovalPayload, 'changes' | 'ignored'>): Promise<WorktreeRemovalPayload> {
+    const removal = await this.worktreeRemoval(section)
+    if (!removal.removable) {
+      return removal
+    }
+    if (removal.path !== folder) {
+      return { ...removal, error: `${section} names another folder since its removal was asked: check what is lost again` }
+    }
+    if (JSON.stringify({ changes: removal.changes, ignored: removal.ignored }) !== JSON.stringify({ changes: shown.changes, ignored: shown.ignored })) {
+      return { ...removal, error: 'The worktree changed since what it holds was shown: check what is lost again' }
+    }
+    const source = this.config.projects[section]?.worktree?.source
+    if (!source) {
+      return { ...removal, removable: false, error: `${section} is not the copy of a section in a worktree` }
+    }
+    await this.closeStreams(this.streamsInWorktree(folder))
+    try {
+      await removeGitWorktree(source, folder)
+    } catch (error) {
+      return { ...removal, removable: false, error: error instanceof Error ? error.message : String(error) }
+    }
+    await this.reconfigure().catch((error: unknown) => {
+      logger.warn('Server', 'Worktrees', error instanceof Error ? error.message : String(error))
+    })
+    return { ...removal, removable: false, removed: true }
+  }
+
+  /**
+   * Lists the terminals of a worktree: those of the copies of the sections in it, and those running in its folder.
+   * @param folder The folder of the worktree.
+   * @returns The terminals.
+   */
+  private streamsInWorktree (folder: string): DevtoolCommandStream[] {
+    return this.commandStreams.filter(stream => {
+      const relative = path.relative(folder, stream.cwd)
+      return (stream.projectSlug !== null && this.config.projects[stream.projectSlug]?.worktree?.path === folder)
+        || relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+    })
+  }
+
+  /**
+   * Stops the commands of the copies of sections in worktrees that are gone, their copy left the configuration and
+   * their folder the disk, and closes their terminals.
+   */
+  private async closeStreamsOfGoneWorktrees (): Promise<void> {
+    await this.closeStreams(this.commandStreams.filter(stream => stream.projectSlug?.includes(WORKTREE_SEPARATOR) === true && !this.config.projects[stream.projectSlug] && !existsSync(stream.cwd)))
+  }
+
+  /**
+   * Stops commands and closes their terminals, those already being closed left alone, a failure logged without
+   * stopping the others.
+   * @param streams The terminals.
+   */
+  private async closeStreams (streams: DevtoolCommandStream[]): Promise<void> {
+    const closing = this._closingStreams ??= new Set()
+    await Promise.all(streams.filter(stream => !closing.has(stream)).map(async stream => {
+      closing.add(stream)
+      try {
+        await stream.update({ action: 'stop' })
+        await stream.update({ action: 'close' })
+      } catch (error) {
+        logger.warn('Server', 'Worktrees', `${stream.name}: ${error instanceof Error ? error.message : String(error)}`)
+      } finally {
+        closing.delete(stream)
+      }
+    }))
+  }
+
+  /**
    * Makes the copy of a service in a worktree serve the hosts it shares with the service of the section itself, or
    * gives them back to the section, then applies the configuration. When the load balancer of this process cannot
    * apply it, the worktree serving the service before is put back, unless another change was made since.
@@ -896,13 +1004,17 @@ export class DevtoolServer implements McpServerHost {
    * it to the load balancer when it runs in this process, lists the interface addresses it serves once applied,
    * unless a later application was applied already, and sends the configuration to the interfaces, outside of the
    * turn of the changes of files as the load balancer may wait for its connections to end. The interfaces get the
-   * configuration even when the load balancer cannot take it.
+   * configuration even when the load balancer cannot take it. The commands of worktrees that are gone are stopped
+   * alongside.
    * @returns Resolves once applied, rejects with the failure of the load balancer, if any.
    */
   private async applyConfig (): Promise<void> {
     const config = this.config
     const apply = ++this._applies
     void this.publishInstance()
+    this.closeStreamsOfGoneWorktrees().catch((error: unknown) => {
+      logger.warn('Server', 'Worktrees', error instanceof Error ? error.message : String(error))
+    })
     let loadBalancerFailure: { error: unknown } | null = null
     try {
       if (this.lb && (await this.lb.reload(config, this.serviceHeaders))) {

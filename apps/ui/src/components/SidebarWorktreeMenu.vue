@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Check, ChevronDown, FileDown, GitBranch, Undo2, Waypoints } from '@lucide/vue'
+import { Check, ChevronDown, FileDown, GitBranch, Trash2, Undo2, Waypoints } from '@lucide/vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui'
 import WorktreeFilesDialog from '@/components/WorktreeFilesDialog.vue'
+import WorktreeRemoveDialog from '@/components/WorktreeRemoveDialog.vue'
 import configStore from '@/stores/config'
 import worktreesStore, { copySlug, type WorktreeEntry } from '@/stores/worktrees'
 import wsStore from '@/stores/ws'
@@ -15,6 +16,7 @@ const props = defineProps<{
 }>()
 
 const filesOpen = ref(false)
+const removeOpen = ref(false)
 
 /** The worktrees of the repository holding a copy of the section. */
 const entries = computed<WorktreeEntry[]>(() => (worktreesStore.byRepository.value.get(props.repository) ?? []).filter(entry => configStore.projects.value?.[copySlug(props.section, entry.name)]))
@@ -135,6 +137,15 @@ function serveAll (serve: boolean): void {
             <Undo2 class="size-3.5" />
             Give the shared hosts back
           </DropdownMenuItem>
+          <DropdownMenuSeparator class="my-1 h-px bg-border" />
+          <DropdownMenuItem
+            class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-destructive outline-none data-[highlighted]:bg-accent"
+            title="Removes its folder with what it holds, keeping its branch"
+            @select="removeOpen = true"
+          >
+            <Trash2 class="size-3.5" />
+            Remove the worktree…
+          </DropdownMenuItem>
         </template>
       </DropdownMenuContent>
     </DropdownMenuPortal>
@@ -142,6 +153,12 @@ function serveAll (serve: boolean): void {
   <WorktreeFilesDialog
     v-if="shown && filesOpen"
     v-model:open="filesOpen"
+    :section="copySlug(section, shown)"
+    :worktree="shown"
+  />
+  <WorktreeRemoveDialog
+    v-if="shown && removeOpen"
+    v-model:open="removeOpen"
     :section="copySlug(section, shown)"
     :worktree="shown"
   />

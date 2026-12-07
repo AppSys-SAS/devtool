@@ -166,6 +166,18 @@ shared hosts. `adt.sidebar.worktrees: false` hides the menu.
 
 <demo-screenshot name="worktree-project" alt="A project in the worktree feature-login, running on its own port and host, serving a shared host" />
 
+## Remove a worktree
+
+**Remove the worktree…**, in the worktree menu of the sidebar, first tells what would be lost: the changes it holds
+that no commit has (files changed, added, removed or not tracked), or that nothing is uncommitted, the files git
+ignores in it, such as a `.env`, and the commands running in it. Once you confirm, the commands of the worktree
+are stopped and their terminals closed, then git removes its folder, what it holds included. Its branch and the
+commits of the branch are kept.
+
+A worktree removed outside the devtool, with `git worktree remove`, leaves the sidebar too, and the commands
+running in it are stopped and their terminals closed. A worktree folder deleted by hand leaves the sidebar the next
+time the configuration is read.
+
 ## Coding agents
 
 The MCP server lists the copies of the sections as `<section>@<worktree>`, with the folder of their worktree:
