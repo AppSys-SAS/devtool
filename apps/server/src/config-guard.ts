@@ -70,7 +70,7 @@ async function exists (filePath: string): Promise<boolean> {
  * @param content The content.
  * @returns Its hash.
  */
-function digestOf (content: Buffer | string): string {
+export function digestOf (content: Buffer | string): string {
   return createHash('sha256').update(content).digest('hex')
 }
 
@@ -79,7 +79,7 @@ function digestOf (content: Buffer | string): string {
  * @param filePath The path of the file.
  * @returns Its hash, null when it is no readable file.
  */
-export async function hashOf (filePath: string): Promise<string | null> {
+async function hashOf (filePath: string): Promise<string | null> {
   return fs.readFile(filePath).then(digestOf, () => null)
 }
 

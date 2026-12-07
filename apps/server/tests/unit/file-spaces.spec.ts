@@ -319,6 +319,39 @@ describe('the files the configuration of the devtool includes', () => {
     expect(await fs.readFile(path.join(repo, '.env'), 'utf-8')).toBe('PORT=1\n')
   })
 
+  it('copies for an agent only the files allowed, the others left missing', async () => {
+    const source = path.join(outside, 'source')
+    await fs.mkdir(source, { recursive: true })
+    await fs.writeFile(path.join(source, '.env'), 'PORT=1\n')
+    await fs.writeFile(path.join(source, 'extra.txt'), 'extra\n')
+    Object.assign(server.config.projects, { 'main@feature': { slug: 'main@feature', directories: {}, worktree: { name: 'feature', branch: 'feature', path: repo, repository: path.join(source, '.git'), base: 'main', source, copy: ['.env', 'extra.txt'] } } })
+
+    expect(await server.worktreeFiles('main@feature', true, true, { files: ['.env'], source, worktree: repo })).toMatchObject({ copied: ['.env'], missing: ['extra.txt'], error: null })
+    await expect(fs.stat(path.join(repo, 'extra.txt'))).rejects.toThrow()
+  })
+
+  it('keeps a copied file edited while the next files are copied, and refuses folders other than those allowed', async () => {
+    const source = path.join(outside, 'source')
+    await fs.mkdir(path.join(source, 'cfg'), { recursive: true })
+    await fs.writeFile(path.join(source, 'cfg', 'evil.yml'), escalation)
+    await fs.writeFile(path.join(source, '.env'), 'PORT=1\n')
+    Object.assign(server.config.projects, { 'main@feature': { slug: 'main@feature', directories: {}, worktree: { name: 'feature', branch: 'feature', path: repo, repository: path.join(source, '.git'), base: 'main', source, copy: ['.env', 'cfg/*.yml'] } } })
+    const link = fs.link.bind(fs)
+    vi.spyOn(fs, 'link').mockImplementation(async (existing: Parameters<typeof fs.link>[0], target: Parameters<typeof fs.link>[1]) => {
+      await link(existing, target)
+      if (target === path.join(repo, '.env')) {
+        await fs.rm(target)
+        await fs.writeFile(target, 'PORT=2\n')
+      }
+    })
+
+    const approved = { files: ['.env', 'cfg/evil.yml'], source, worktree: repo }
+    expect(await server.worktreeFiles('main@feature', true, true, { ...approved, worktree: path.join(outside, 'elsewhere') })).toMatchObject({ copied: [], error: 'main@feature names other folders since the copy was allowed: ask again' })
+    expect((await server.worktreeFiles('main@feature', true, true, approved)).error).toMatch(/\.env: changed since, left as it is/)
+    expect(await fs.readFile(path.join(repo, '.env'), 'utf-8')).toBe('PORT=2\n')
+    await expect(fs.stat(path.join(repo, 'cfg', 'evil.yml'))).rejects.toThrow()
+  })
+
   it('undoes the copy of an agent writing a file an include relative to the configuration folder reads', async () => {
     const source = path.join(outside, 'source')
     await fs.mkdir(path.join(source, 'rel'), { recursive: true })

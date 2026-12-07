@@ -14,6 +14,8 @@ export interface ServingWorktree {
   repository: string
   /** The folder of the worktree. */
   worktree: string
+  /** Tells apart two choices of the same worktree, such as those of two processes. */
+  id?: string
 }
 
 /** What the devtool keeps about the worktrees between two runs. */
@@ -300,10 +302,10 @@ function forgetGone (state: StoredState, live: Map<string, Set<string>>): Worktr
  * Tells whether two worktrees serving a service are the same.
  * @param left A worktree, null for none.
  * @param right Another one, null for none.
- * @returns True when both are none or name the same worktree of the same repository.
+ * @returns True when both are none or the same choice of the same worktree.
  */
 function sameServing (left: ServingWorktree | null, right: ServingWorktree | null): boolean {
-  return left === right || (left !== null && right !== null && left.repository === right.repository && left.worktree === right.worktree)
+  return left === right || (left !== null && right !== null && left.repository === right.repository && left.worktree === right.worktree && left.id === right.id)
 }
 
 /**

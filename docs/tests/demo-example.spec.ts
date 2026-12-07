@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -175,6 +176,39 @@ describe('the demo example', () => {
     ]))
     expect(files.filter(file => /^demo\/(data|node_modules)\/|\/package-lock\.json$|\/(session|sync)\.json(\.|$)|\/\.devtool-locks\//.test(file))).toEqual([])
   })
+
+  it('keeps the worktree of the shop and its local changes when the setup runs again, restoring its missing files', async () => {
+    const copy = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'demo-setup-')), 'demo')
+    await fs.cp(example, copy, { recursive: true, filter: source => !isRuntimeFile(path.relative(example, source)) })
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+    const setup = (): void => {
+      execFileSync('sh', [path.join(copy, 'tools/stack/setup.sh'), 'certs'], { env, stdio: 'pipe' })
+    }
+    const feature = path.join(copy, 'data/shop/.worktrees/feature-login')
+    try {
+      setup()
+      await fs.writeFile(path.join(feature, 'notes.txt'), 'mine\n')
+      await fs.writeFile(path.join(feature, 'storefront/README.md'), '# Edited\n')
+      await fs.rm(path.join(feature, '.gitignore'))
+      await fs.rm(path.join(copy, 'data/shop-feature-login.made'))
+      setup()
+
+      expect(await fs.readFile(path.join(feature, 'notes.txt'), 'utf8')).toBe('mine\n')
+      expect(await fs.readFile(path.join(feature, 'storefront/README.md'), 'utf8')).toBe('# Edited\n')
+      expect(await fs.readFile(path.join(feature, '.gitignore'), 'utf8')).toBe('.env\n.worktrees/\n')
+      await expect(fs.stat(path.join(copy, 'data/shop-feature-login.made'))).resolves.toBeDefined()
+
+      execFileSync('git', ['-C', path.join(copy, 'data/shop'), 'worktree', 'remove', '--force', feature], { env })
+      await fs.mkdir(feature, { recursive: true })
+      await fs.writeFile(path.join(feature, 'notes.txt'), 'mine\n')
+      await fs.rm(path.join(copy, 'data/shop-feature-login.made'))
+      expect(setup).toThrow()
+      expect(await fs.readFile(path.join(feature, 'notes.txt'), 'utf8')).toBe('mine\n')
+      await expect(fs.stat(path.join(copy, 'data/shop-feature-login.made'))).rejects.toThrow()
+    } finally {
+      await fs.rm(path.dirname(copy), { recursive: true, force: true })
+    }
+  }, 60_000)
 
   it('has every screenshot the docs and the README show, in both schemes, and no other', async () => {
     const shown = new Set<string>()

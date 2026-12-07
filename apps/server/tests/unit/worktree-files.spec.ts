@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyWorktreeFiles, listWorktreeFiles, type WorktreeFilesPlace } from '../../src/worktree-files.js'
 
 let folder: string
@@ -32,6 +33,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await fs.rm(folder, { recursive: true, force: true })
 })
 
@@ -53,10 +55,39 @@ describe('worktree files', () => {
     expect((await listWorktreeFiles(place)).missing).toEqual([])
   })
 
-  it('copies only the files it is given, the other files missing left missing', async () => {
-    const report = await copyWorktreeFiles(place, ['apps/api/.env'])
+  it('copies only the files it is given, the other files missing and those gone from the source left missing', async () => {
+    await fs.rm(path.join(place.source, 'apps/api/config/config.local.js'))
+    const report = await copyWorktreeFiles(place, { only: ['apps/api/.env', 'apps/api/config/config.local.js'] })
     expect(report).toEqual({ missing: ['apps/api/config/config.local.js'], present: ['apps/web/.env'], copied: ['apps/api/.env'], failed: [] })
     await expect(fs.stat(path.join(place.worktree, 'apps/api/config/config.local.js'))).rejects.toThrow()
+
+    const other = await copyWorktreeFiles(place, { only: [] })
+    expect(other.copied).toEqual([])
+  })
+
+  it('writes each file from the bytes it read, with the mode of the source whatever the umask, giving their hash', async () => {
+    await fs.chmod(path.join(place.source, 'apps/api/.env'), 0o664)
+    const written = new Map<string, string>()
+    const umask = process.umask(0o077)
+    try {
+      await copyWorktreeFiles(place, { only: ['apps/api/.env'], written })
+    } finally {
+      process.umask(umask)
+    }
+    expect(written).toEqual(new Map([['apps/api/.env', createHash('sha256').update('API=1').digest('hex')]]))
+    expect((await fs.stat(path.join(place.worktree, 'apps/api/.env'))).mode & 0o777).toBe(0o664)
+  })
+
+  it('never leaves a file partly written, nor what it was written to', async () => {
+    const writeFile = fs.writeFile.bind(fs)
+    vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (file: Parameters<typeof fs.writeFile>[0]) => {
+      await writeFile(file, 'API=')
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+    })
+    const report = await copyWorktreeFiles(place, { only: ['apps/api/.env'] })
+    expect(report.failed).toEqual([{ path: 'apps/api/.env', error: 'ENOSPC: no space left on device' }])
+    expect(await fs.readdir(path.join(place.worktree, 'apps/api'))).toEqual(['package.json'])
+    expect((await listWorktreeFiles(place)).missing).toContain('apps/api/.env')
   })
 
   it('never copies a link, nor writes through a folder of the worktree leading outside it', async () => {

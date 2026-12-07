@@ -54,7 +54,7 @@ describe('copy_worktree_files', () => {
       details: [{ label: 'From', value: '/work' }, { label: 'To', value: '/work/.worktrees/feature' }, { label: 'Files', value: 'apps/api/.env' }],
       grantKey: 'run:worktree-files:main@feature'
     }))
-    expect(host.worktreeFiles).toHaveBeenNthCalledWith(2, 'main@feature', true, true, ['apps/api/.env'])
+    expect(host.worktreeFiles).toHaveBeenNthCalledWith(2, 'main@feature', true, true, { files: ['apps/api/.env'], source: '/work', worktree: '/work/.worktrees/feature' })
     expect(result).toMatchObject({ copied: ['apps/api/.env'] })
   })
 
