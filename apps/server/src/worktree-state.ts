@@ -215,6 +215,22 @@ export class WorktreeState {
   }
 
   /**
+   * Gives back to the sections themselves, in one change ordered after those asked before it, the shared hosts of
+   * every service a worktree serves.
+   * @param serves Tells whether a worktree serving a service is the one whose hosts are given back.
+   * @returns Each change made, with the service it was made for.
+   * @throws When the file cannot be read or written, or another process holds its lock.
+   */
+  async giveBack (serves: (serving: ServingWorktree) => boolean): Promise<(ServingChange & { service: string })[]> {
+    return this.change(state => Object.entries(state.servedBy).filter(([, serving]) => serves(serving)).map(([service, previous]) => {
+      delete state.servedBy[service]
+      const revision = randomUUID()
+      state.revisions[service] = revision
+      return { service, previous, revision }
+    }))
+  }
+
+  /**
    * Changes the state after the changes asked before it, whether they failed or not: reads it while holding the
    * lock of the file, changes it, then writes it when it changed.
    * @param step Changes the state in place.

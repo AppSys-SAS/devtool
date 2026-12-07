@@ -27,7 +27,7 @@ import { DevtoolForgeItems } from './forge-items.js'
 import { SecretPrompts } from './secret-prompts.js'
 import { isInFolder, realPathOf } from './utils.js'
 import { copyWorktreeFiles, listWorktreeFiles, type WorktreeFilesPlace } from './worktree-files.js'
-import { type ServingWorktree, WorktreeState } from './worktree-state.js'
+import { type ServingChange, type ServingWorktree, WorktreeState } from './worktree-state.js'
 import type {
   AgentStartPayload,
   CommandStreamCreatePayload,
@@ -591,6 +591,10 @@ export class DevtoolServer implements McpServerHost {
   private async writeFile (spaceId: string, filePath: string, content: string, baseUpdatedAt: string | null, ws: WebSocket): Promise<void> {
     const { file, reloaded } = await this.serializeFileChange(async () => {
       const space = this.fileSpaces.get(spaceId)
+      const refusal = space ? this.writeRefusal(space) : null
+      if (refusal !== null) {
+        return { file: { ...unknownSpaceFile(spaceId, filePath), error: refusal }, reloaded: false }
+      }
       const before = await this.fileSpaces.configSnapshot()
       const written = space ? await space.write(filePath, content, baseUpdatedAt) : unknownSpaceFile(spaceId, filePath)
       return { file: written, reloaded: written.saved && await this.reloadWhenConfigChanged(before) }
@@ -675,6 +679,10 @@ export class DevtoolServer implements McpServerHost {
       if (!space) {
         return { error: `${spaceId} is not a file space`, reloaded: false }
       }
+      const refusal = this.writeRefusal(space)
+      if (refusal !== null) {
+        return { error: refusal, reloaded: false }
+      }
       const before = await this.fileSpaces.configSnapshot()
       try {
         await change(space)
@@ -714,6 +722,10 @@ export class DevtoolServer implements McpServerHost {
         }
         if (space !== allowed) {
           throw new Error(`${spaceId} changed with the configuration since this change was allowed, ask for it again`)
+        }
+        const refusal = this.writeRefusal(space)
+        if (refusal !== null) {
+          throw new Error(refusal)
         }
         const changed = await changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => applyAgentChange(space, change))
         const read = changed.refused && changed.reason === 'config' && await this.reloadWhenConfigChanged(this._readConfigFiles ?? [])
@@ -790,16 +802,32 @@ export class DevtoolServer implements McpServerHost {
    * section in the worktree names them, or copies those approved, between the folders they were approved between.
    * @param section The copy of a section in the worktree.
    * @param approved The files to copy and their folders, as listed when the copy was approved; null to list them only.
-   * The copy is refused once the copy of the section names other folders, the files it now lists given with the refusal,
-   * and copies no file outside the approved ones.
+   * The copy runs in turn with the changes of files, reading the worktree as it then stands: it is refused once the
+   * copy of the section names other folders, the files it now lists given with the refusal, while the worktree is
+   * being removed or once it is gone, and copies no file outside the approved ones.
    * @param asAgent Whether an agent copies them: a copy changing the files the configuration is read from is then undone and refused.
    * @returns The files, or why they could not be listed or copied.
    */
   async worktreeFiles (section: string, approved: WorktreeFilesApproval | null, asAgent = false): Promise<WorktreeFilesPayload> {
+    return approved ? this.serializeFileChange(async () => this.worktreeFilesNow(section, approved, asAgent)) : this.worktreeFilesNow(section, null, asAgent)
+  }
+
+  /**
+   * Lists or copies the local files of a worktree as the configuration read last places it, see {@link worktreeFiles}.
+   * @param section The copy of a section in the worktree.
+   * @param approved The files to copy and their folders; null to list them only.
+   * @param asAgent Whether an agent copies them.
+   * @returns The files, or why they could not be listed or copied.
+   */
+  private async worktreeFilesNow (section: string, approved: WorktreeFilesApproval | null, asAgent: boolean): Promise<WorktreeFilesPayload> {
     const worktree = this.config.projects[section]?.worktree
     const empty: WorktreeFilesPayload = { section, source: worktree?.source ?? '', worktree: worktree?.path ?? '', missing: [], present: [], copied: [], failed: [], error: null }
     if (!worktree) {
       return { ...empty, error: `${section} is not the copy of a section in a worktree` }
+    }
+    const removing = this.removingWorktree(worktree.path)
+    if (approved && (removing !== null || !existsSync(worktree.path))) {
+      return { ...empty, error: removing === null ? `${worktree.path} is gone: nothing is copied` : `the worktree ${removing} is being removed: nothing is copied` }
     }
     const moved = approved !== null && (approved.source !== worktree.source || approved.worktree !== worktree.path)
     const place: WorktreeFilesPlace = {
@@ -816,12 +844,12 @@ export class DevtoolServer implements McpServerHost {
       if (!asAgent) {
         return { ...empty, ...(await copyWorktreeFiles(place, { only: approved.files })) }
       }
-      const guarded = await this.serializeFileChange(async () => changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => {
+      const guarded = await changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => {
         const written = new Map<string, string>()
         const report = await copyWorktreeFiles(place, { only: approved.files, written })
         const created = [...written].map(([file, hash]) => ({ path: path.join(place.worktree, file), hash }))
         return { result: report, keep: keepNothing, undo: async () => removeCreatedFiles(created) }
-      }))
+      })
       if (guarded.refused) {
         return { ...empty, error: guarded.reason === 'config' ? 'the copy changed the files the configuration is read from: it is undone' : 'a file of the configuration cannot be read: nothing is copied' }
       }
@@ -856,23 +884,25 @@ export class DevtoolServer implements McpServerHost {
 
   /**
    * Removes a worktree with its files, the changes it holds included, keeping its branch, as long as it holds what
-   * was shown: no command starts in it from the first reading to the end, the commands running in it are stopped and
-   * their terminals closed first, then it is read again, so a command writing as it stops is never lost without being
-   * shown; the removal is refused whenever one of these steps finds something else than what was shown or fails, and
-   * while another removal of the worktree runs.
+   * was shown: no command starts in it, no local file is copied to it and no service is served from it from the first
+   * reading to the end; the commands running in it are stopped and their terminals closed first, then the shared hosts
+   * it serves are given back to their sections and applied, then, in turn with the changes of files, it is read again,
+   * removed and the configuration read again, so that nothing written in it before is lost without being shown;
+   * the removal is refused whenever one of these steps finds something else than what was shown or fails, the shared
+   * hosts then served from it again, and while another removal of the worktree runs.
    * @param section The copy of a section in the worktree.
    * @param shown The folder, the fingerprint and the commands running the worktree had when its removal was asked.
    * @returns What was removed, or what it now holds and why it was not removed.
    */
   async removeWorktree (section: string, shown: Pick<WorktreeRemovalPayload, 'path' | 'fingerprint' | 'running'>): Promise<WorktreeRemovalPayload> {
     const configured = this.config.projects[section]?.worktree?.path
-    const folder = configured === undefined ? undefined : realPathOf(configured)
+    const marks = configured === undefined ? [] : [...new Set([configured, realPathOf(configured)])]
     const removing = this._removingWorktrees ??= new Set<string>()
-    if (folder !== undefined && removing.has(folder)) {
+    if (marks.some(mark => removing.has(mark))) {
       return { ...(await this.worktreeRemoval(section)), error: 'The worktree is already being removed' }
     }
-    if (folder !== undefined) {
-      removing.add(folder)
+    for (const mark of marks) {
+      removing.add(mark)
     }
     try {
       const removal = await this.worktreeRemoval(section)
@@ -893,24 +923,80 @@ export class DevtoolServer implements McpServerHost {
       if (failures.length) {
         return { ...(await this.worktreeRemoval(section)), error: `Not removed, these commands could not be stopped: ${failures.join('; ')}` }
       }
-      const stopped = await this.worktreeRemoval(section)
-      if (stopped.removable && stopped.path !== shown.path) {
-        return { ...stopped, error: `${section} names another folder since its removal was asked: check what is lost again` }
+      const given = await this.giveBackSharedHosts(shown.path)
+      if (given.error !== null) {
+        return { ...(await this.worktreeRemoval(section)), error: `Not removed, the load balancer cannot stop serving its shared hosts: ${given.error}` }
       }
-      if (!stopped.removable || stopped.running.length || stopped.fingerprint !== shown.fingerprint) {
-        return { ...stopped, error: stopped.error ?? 'The worktree changed while its commands stopped: check what is lost again' }
+      const outcome = await this.serializeFileChange(async (): Promise<WorktreeRemovalPayload> => {
+        const stopped = await this.worktreeRemoval(section)
+        if (stopped.removable && stopped.path !== shown.path) {
+          return { ...stopped, error: `${section} names another folder since its removal was asked: check what is lost again` }
+        }
+        if (!stopped.removable || stopped.running.length || stopped.fingerprint !== shown.fingerprint) {
+          return { ...stopped, error: stopped.error ?? 'The worktree changed while its commands stopped: check what is lost again' }
+        }
+        try {
+          await removeGitWorktree(source, shown.path)
+        } catch (error) {
+          return { ...stopped, removable: false, error: error instanceof Error ? error.message : String(error) }
+        }
+        const read = await this.loadConfig().then(() => null, (error: unknown) => error instanceof Error ? error.message : String(error))
+        return { ...stopped, removable: false, removed: true, error: read && `Removed, but the configuration could not be read: ${read}` }
+      }).catch(async (error: unknown) => ({ ...(await this.worktreeRemoval(section)), error: error instanceof Error ? error.message : String(error) }))
+      if (!outcome.removed) {
+        await this.restoreSharedHosts(shown.path, given.changes)
+        return outcome
       }
-      try {
-        await removeGitWorktree(source, shown.path)
-      } catch (error) {
-        return { ...stopped, removable: false, error: error instanceof Error ? error.message : String(error) }
+      if (outcome.error) {
+        return outcome
       }
-      const applied = await this.reconfigure().then(() => null, (error: unknown) => error instanceof Error ? error.message : String(error))
-      return { ...stopped, removable: false, removed: true, error: applied && `Removed, but the configuration could not be applied: ${applied}` }
+      const applied = await this.applyConfig().then(() => null, (error: unknown) => error instanceof Error ? error.message : String(error))
+      return { ...outcome, error: applied && `Removed, but the configuration could not be applied: ${applied}` }
     } finally {
-      if (folder !== undefined) {
-        removing.delete(folder)
+      for (const mark of marks) {
+        removing.delete(mark)
       }
+    }
+  }
+
+  /**
+   * Gives the shared hosts a worktree serves, whatever links lead to it, back to their sections and applies the
+   * configuration, putting the choices back when it cannot be applied.
+   * @param folder The folder of the worktree.
+   * @returns The changes made, to put back if the worktree is kept, or why the hosts could not be given back.
+   */
+  private async giveBackSharedHosts (folder: string): Promise<{ changes: (ServingChange & { service: string })[], error: string | null }> {
+    const real = realPathOf(folder)
+    let changes: (ServingChange & { service: string })[] = []
+    try {
+      changes = await this.worktreeState.giveBack(serving => realPathOf(serving.worktree) === real)
+      if (changes.length) {
+        await this.reconfigure()
+      }
+      return { changes, error: null }
+    } catch (error) {
+      await this.restoreSharedHosts(folder, changes)
+      return { changes: [], error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  /**
+   * Makes a worktree serve again the shared hosts given back from it, unless another change was made since, and
+   * applies the configuration, a failure only logged.
+   * @param folder The folder of the worktree.
+   * @param changes The changes that gave them back.
+   */
+  private async restoreSharedHosts (folder: string, changes: (ServingChange & { service: string })[]): Promise<void> {
+    if (!changes.length) {
+      return
+    }
+    try {
+      for (const { service, previous, revision } of changes) {
+        await this.worktreeState.serve(service, previous, revision)
+      }
+      await this.reconfigure()
+    } catch (error) {
+      logger.warn('Server', 'Worktrees', `${folder} cannot serve its shared hosts again: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
@@ -932,9 +1018,33 @@ export class DevtoolServer implements McpServerHost {
    * @returns Why it may not start, null when it may.
    */
   startRefusal (folder: string): string | null {
+    const removing = this.removingWorktree(folder)
+    return removing === null ? null : `Not started: the worktree ${removing} is being removed`
+  }
+
+  /**
+   * Tells why nothing may be written in a space of files: it lies in a worktree being removed, or in a worktree the
+   * configuration read last names whose folder is gone, which a write would create again.
+   * @param space The space.
+   * @returns Why nothing may be written, null when it may.
+   */
+  private writeRefusal (space: FileSpace): string | null {
+    const removing = this.removingWorktree(space.root)
+    if (removing !== null) {
+      return `the worktree ${removing} is being removed: nothing is written in it`
+    }
+    const gone = Object.values(this.config.projects).find(project => project.worktree && isInFolder(project.worktree.path, space.root) && !existsSync(project.worktree.path))
+    return gone?.worktree ? `the worktree ${gone.worktree.path} is gone: nothing is written in it` : null
+  }
+
+  /**
+   * Finds the worktree being removed a folder lies in, by its path or the links leading to it.
+   * @param folder The folder.
+   * @returns The real path of the worktree, null when the folder lies in none being removed.
+   */
+  private removingWorktree (folder: string): string | null {
     const real = realPathOf(folder)
-    const removing = [...this._removingWorktrees ?? []].find(worktree => isInFolder(worktree, real))
-    return removing ? `Not started: the worktree ${removing} is being removed` : null
+    return [...this._removingWorktrees ?? []].find(worktree => isInFolder(worktree, real) || isInFolder(worktree, folder)) ?? null
   }
 
   /**
@@ -1014,6 +1124,9 @@ export class DevtoolServer implements McpServerHost {
       }
       if (folder !== undefined && copy.worktree.path !== folder) {
         throw new Error(`the worktree ${worktree} names another folder since it was allowed: ask again`)
+      }
+      if (this.removingWorktree(copy.worktree.path) !== null) {
+        throw new Error(`the worktree ${worktree} is being removed`)
       }
       serving = { repository: copy.worktree.repository, worktree: copy.worktree.path }
     }
