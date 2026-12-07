@@ -144,6 +144,7 @@ describe('the files the configuration of the devtool includes', () => {
       _applies: 0,
       _servedApply: 0,
       _fileChanges: Promise.resolve(),
+      commandStreams: [],
       _readConfigFiles: await fileSpaces.configSnapshot()
     })
   })

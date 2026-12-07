@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { useStorage } from '@vueuse/core'
-import type { DirectoryDefinition, ProjectDefinition, WorktreeDefinition, WorktreeFilesPayload } from '@appsys-sas/devtool-shared'
+import type { DirectoryDefinition, ProjectDefinition, WorktreeDefinition, WorktreeFilesPayload, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import router from '@/router'
 import configStore from './config'
 
@@ -34,6 +34,9 @@ class WorktreesStore {
 
   /** The local files of a worktree, as the server listed or copied them last. */
   files = ref<WorktreeFilesPayload | null>(null)
+
+  /** What removing a worktree would lose and stop, or what removing it did, as the server told it last. */
+  removal = ref<WorktreeRemovalPayload | null>(null)
 
   /** The worktrees of each repository, by repository, sorted by name. */
   readonly byRepository = computed(() => {
@@ -120,6 +123,14 @@ class WorktreesStore {
    */
   loadFiles (payload: WorktreeFilesPayload): void {
     this.files.value = payload
+  }
+
+  /**
+   * Takes what removing a worktree would lose and stop, or what removing it did, as the server told it.
+   * @param payload The removal.
+   */
+  loadRemoval (payload: WorktreeRemovalPayload): void {
+    this.removal.value = payload
   }
 }
 

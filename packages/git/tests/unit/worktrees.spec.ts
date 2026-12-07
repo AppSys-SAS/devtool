@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { listGitWorktrees, parseWorktreeList, readGitFolder, worktreeNames } from '../../src/worktrees.js'
+import { listGitWorktrees, parseStatus, parseWorktreeList, readGitFolder, readWorktreeContent, removeGitWorktree, worktreeNames } from '../../src/worktrees.js'
 
 let folder: string
 
@@ -40,25 +40,38 @@ afterEach(async () => {
 })
 
 describe('parseWorktreeList', () => {
-  it('reads the worktrees of git worktree list --porcelain -z, their branch, bare and prunable state', () => {
+  it('reads the worktrees of git worktree list --porcelain -z, their branch, bare, prunable and locked state', () => {
     const output = [
       'worktree /work/repo\0HEAD 1\0branch refs/heads/main\0\0',
-      'worktree /work/feature x\0HEAD 1\0branch refs/heads/feat/x\0\0',
-      'worktree /work/detached\0HEAD 1\0detached\0\0',
+      'worktree /work/feature x\0HEAD 1\0branch refs/heads/feat/x\0locked on a share\0\0',
+      'worktree /work/detached\0HEAD 1\0detached\0locked\0\0',
       'worktree /work/gone\0HEAD 1\0branch refs/heads/gone\0prunable gitdir file points to non-existent location\0\0',
       'worktree /work/bare.git\0bare\0\0'
     ].join('')
     expect(parseWorktreeList(output)).toEqual([
-      { path: '/work/repo', branch: 'main', bare: false, prunable: false },
-      { path: '/work/feature x', branch: 'feat/x', bare: false, prunable: false },
-      { path: '/work/detached', branch: '', bare: false, prunable: false },
-      { path: '/work/gone', branch: 'gone', bare: false, prunable: true },
-      { path: '/work/bare.git', branch: '', bare: true, prunable: false }
+      { path: '/work/repo', branch: 'main', bare: false, prunable: false, locked: false },
+      { path: '/work/feature x', branch: 'feat/x', bare: false, prunable: false, locked: true },
+      { path: '/work/detached', branch: '', bare: false, prunable: false, locked: true },
+      { path: '/work/gone', branch: 'gone', bare: false, prunable: true, locked: false },
+      { path: '/work/bare.git', branch: '', bare: true, prunable: false, locked: false }
     ])
   })
 
   it('reads nothing from an empty output', () => {
     expect(parseWorktreeList('')).toEqual([])
+  })
+})
+
+describe('parseStatus', () => {
+  it('reads each file of git status --porcelain=v1 -z, a rename or a copy naming the new path', () => {
+    expect(parseStatus(' M a.txt\0R  new name.txt\0old.txt\0C  copy.txt\0src.txt\0?? x\0!! node_modules/\0')).toEqual([
+      { status: ' M', path: 'a.txt' },
+      { status: 'R ', path: 'new name.txt' },
+      { status: 'C ', path: 'copy.txt' },
+      { status: '??', path: 'x' },
+      { status: '!!', path: 'node_modules/' }
+    ])
+    expect(parseStatus('')).toEqual([])
   })
 })
 
@@ -134,11 +147,37 @@ describe('git folders and worktrees', () => {
     await fs.rm(path.join(folder, 'gone'), { recursive: true })
 
     const worktrees = await listGitWorktrees(path.join(repository, 'apps'))
-    expect(worktrees[0]).toEqual({ path: repository, branch: 'main', bare: false, prunable: false })
+    expect(worktrees[0]).toEqual({ path: repository, branch: 'main', bare: false, prunable: false, locked: false })
     expect(worktrees.slice(1).sort((a, b) => a.branch.localeCompare(b.branch))).toEqual([
-      { path: path.join(folder, 'Feature Été'), branch: 'feature', bare: false, prunable: false },
-      { path: path.join(folder, 'gone'), branch: 'gone', bare: false, prunable: true }
+      { path: path.join(folder, 'Feature Été'), branch: 'feature', bare: false, prunable: false, locked: false },
+      { path: path.join(folder, 'gone'), branch: 'gone', bare: false, prunable: true, locked: false }
     ])
+  })
+
+  it('tells what a worktree holds that its branch does not, then removes it with its changes and keeps its branch', async () => {
+    const repository = await createRepository()
+    await fs.writeFile(path.join(repository, '.gitignore'), '.env\n')
+    await fs.writeFile(path.join(repository, 'a.txt'), 'a\n')
+    await fs.writeFile(path.join(repository, 'b.txt'), 'b\n')
+    git(repository, 'add', '.')
+    git(repository, '-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'files')
+    const feature = path.join(folder, 'feature')
+    git(repository, 'worktree', 'add', '-q', feature, '-b', 'feat/login')
+    expect(await readWorktreeContent(feature)).toEqual({ changes: [], ignored: 0 })
+
+    await fs.writeFile(path.join(feature, 'a.txt'), 'changed\n')
+    git(feature, 'mv', 'b.txt', 'c d.txt')
+    await fs.writeFile(path.join(feature, 'notes.txt'), 'mine\n')
+    await fs.writeFile(path.join(feature, '.env'), 'SECRET=1\n')
+    expect(await readWorktreeContent(feature)).toEqual({
+      changes: [{ status: ' M', path: 'a.txt' }, { status: 'R ', path: 'c d.txt' }, { status: '??', path: 'notes.txt' }],
+      ignored: 1
+    })
+
+    await removeGitWorktree(repository, feature)
+    await expect(fs.stat(feature)).rejects.toThrow()
+    expect(git(repository, 'branch', '--list', 'feat/login').trim()).toBe('feat/login')
+    expect((await listGitWorktrees(repository)).map(worktree => worktree.path)).toEqual([repository])
   })
 
   it('ignores the variables pointing git at another repository', async () => {
