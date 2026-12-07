@@ -2862,6 +2862,21 @@ describe('worktrees', () => {
     expect(configure.warnings).toEqual([])
   })
 
+  it('reads the configuration with a warning when the ports of the worktrees cannot be given, leaving out the projects needing one', async () => {
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'worktree-state-locked-'))
+    await fs.chmod(folder, 0o500)
+    try {
+      const configure = await loadWithWorktrees(worktreeConfig(), new WorktreeState(path.join(folder, 'worktrees.json'), true, async () => true))
+      expect(hasWarning(configure, /^adt\.worktrees: the ports of the worktrees cannot be given: .*EACCES/)).toBe(true)
+      expect(configure.projects.main.directories.api.ports).toEqual({ http: 3000 })
+      expect(configure.projects['main@feature-login'].directories.api).toBeUndefined()
+      expect(configure.projects['main@feature-login'].directories.web).toBeDefined()
+    } finally {
+      await fs.chmod(folder, 0o700)
+      await fs.rm(folder, { recursive: true, force: true })
+    }
+  })
+
   it('tells the hosts a worktree shares with the section, and the worktree serving them', async () => {
     const state = new WorktreeState(null, true, async () => true)
     await state.serve('main:api:shared', { repository: path.join(root, '.git'), worktree: path.join(root, '.worktrees', 'Feature Login') })
@@ -2943,7 +2958,7 @@ describe('worktrees', () => {
     expect(configure.projects['other@feature-login'].worktree?.copy).toEqual(['web/.env'])
   })
 
-  it('never routes to a worktree a host another service of the section serves', async () => {
+  it('never routes to a worktree a host another service of the section serves, warning that what calls it reaches that service', async () => {
     const configure = await loadWithWorktrees(sectionConfig({
       api: directory('api', { ports: { http: 3000 }, loadBalancer: { api: { hosts: ['api%{ADT:WORKTREE:-}.example.dev', 'docs.example.dev'], target: '%{ADT:PORT:http}' } } }),
       web: directory('web', { worktrees: false, loadBalancer: { web: { hosts: ['web.example.dev', 'api-feature-login.example.dev'], target: 5173 } } })
@@ -2951,6 +2966,7 @@ describe('worktrees', () => {
     const copy = configure.projects['main@feature-login'].directories.api.loadBalancer.api
     expect(copy.hosts).toEqual(['docs.example.dev'])
     expect(copy.sharedHosts).toEqual(['docs.example.dev'])
+    expect(configure.warnings).toContain('projects[main@feature-login].directories[api].services[api]: api-feature-login.example.dev is a host of another service of the sections, the worktree does not serve it and what calls it reaches that service.')
   })
 
   it('warns once when git cannot run, leaving the worktrees, branch and root out', async () => {

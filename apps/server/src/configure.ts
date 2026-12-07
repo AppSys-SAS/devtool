@@ -16,7 +16,7 @@ import { readAppearance, readPaletteColors } from './palettes.js'
 import { listScripts } from './scripts.js'
 import { type DeclaredServiceHeaders, exposesServiceHeaders, type ServiceHeaderEntry, type ServiceHeaderKind, serviceHeaderNameProblem, ServiceHeadersSource, serviceHeaderTextProblem } from './service-headers.js'
 import type { ConfigOrigin } from './types.js'
-import type { PortRequest, ServingWorktree, WorktreeState } from './worktree-state.js'
+import type { PortRequest, ServingWorktree, WorktreePorts, WorktreeState } from './worktree-state.js'
 import { isObject, toCommandArgsArray, toRecord, toStringArray, toStringRecord } from './utils.js'
 
 const SLUG_REGEXP = /^[a-zA-Z0-9\-/_.]+$/i
@@ -1001,11 +1001,17 @@ export class DevtoolConfigure {
       }
     }
     const reserved = new Set([this.adt.ports.server, this.adt.ports.loadBalancer, ...Object.values(base.projects).flatMap(project => Object.values(project.ports))])
-    const ports = await state.allocate(this.adt.worktrees.ports, live, requests, reserved)
+    const ports = await state.allocate(this.adt.worktrees.ports, live, requests, reserved).catch((error: unknown): WorktreePorts => {
+      this.addWarning('adt.worktrees', `the ports of the worktrees cannot be given: ${error instanceof Error ? error.message : String(error)}`)
+      return {}
+    })
     for (const entry of copies) {
       await this.reconfigureWorktree(sections, base, entry, ports[entry.repository]?.[entry.worktree.path] ?? {})
     }
-    this.markSharedHosts(await state.servedBy())
+    this.markSharedHosts(await state.servedBy().catch((error: unknown) => {
+      this.addWarning('adt.worktrees', `the hosts served by worktrees cannot be read: ${error instanceof Error ? error.message : String(error)}`)
+      return {}
+    }))
   }
 
   /**
@@ -1068,7 +1074,9 @@ export class DevtoolConfigure {
 
   /**
    * Tells each service of a worktree which of its hosts the sections themselves serve too, and each service of the
-   * sections themselves the worktree serving those hosts, when it still has a copy of the service sharing them.
+   * sections themselves the worktree serving those hosts, when it still has a copy of the service sharing them. A
+   * host of a copy that another service of the sections serves is left out of the copy, with a warning, as the
+   * requests sent to it reach that service.
    * @param servedBy The worktree serving the shared hosts of each service, by key of the service of the sections themselves.
    */
   private markSharedHosts (servedBy: Record<string, ServingWorktree>): void {
@@ -1078,6 +1086,9 @@ export class DevtoolConfigure {
       for (const directory of Object.values(project.directories)) {
         for (const rule of Object.values(directory.loadBalancer)) {
           const own = new Set((this.projects[project.worktree!.base]?.directories[directory.slug]?.loadBalancer[rule.slug]?.hosts ?? []).map(host => host.toLowerCase()))
+          for (const host of rule.hosts.filter(candidate => !own.has(candidate.toLowerCase()) && baseHosts.has(candidate.toLowerCase()))) {
+            this.addWarning(`projects[${project.slug}].directories[${directory.slug}].services[${rule.slug}]`, `${host} is a host of another service of the sections, the worktree does not serve it and what calls it reaches that service`)
+          }
           rule.hosts = rule.hosts.filter(host => own.has(host.toLowerCase()) || !baseHosts.has(host.toLowerCase()))
           rule.sharedHosts = rule.hosts.filter(host => own.has(host.toLowerCase()))
         }

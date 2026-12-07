@@ -43,7 +43,7 @@ function tool (host: McpHost, name: string): ReturnType<typeof terminalTools>[nu
 }
 
 describe('copy_worktree_files', () => {
-  it('asks to copy the files the worktree is missing, listing them, then copies them', async () => {
+  it('asks to copy the files the worktree is missing, listing them, then copies only those', async () => {
     const host = hostOf(async (section, copy) => ({ section, missing: copy ? [] : ['apps/api/.env'], present: [], copied: copy ? ['apps/api/.env'] : [], failed: [], error: null }))
     const call = acceptingCall()
     const result = await tool(host, 'copy_worktree_files').run({ section: 'main@feature' }, call)
@@ -54,7 +54,7 @@ describe('copy_worktree_files', () => {
       details: [{ label: 'From', value: '/work' }, { label: 'To', value: '/work/.worktrees/feature' }, { label: 'Files', value: 'apps/api/.env' }],
       grantKey: 'run:worktree-files:main@feature'
     }))
-    expect(host.worktreeFiles).toHaveBeenNthCalledWith(2, 'main@feature', true, true)
+    expect(host.worktreeFiles).toHaveBeenNthCalledWith(2, 'main@feature', true, true, ['apps/api/.env'])
     expect(result).toMatchObject({ copied: ['apps/api/.env'] })
   })
 

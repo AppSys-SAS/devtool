@@ -14,7 +14,7 @@ export {
   type TransferOptions,
   type TransferProgress
 } from './backends/index.js'
-export { defaultEnvironmentFolder, localPathOf, writeLocalFile } from './directory.js'
+export { defaultEnvironmentFolder, localPathOf, withFileLock, writeLocalFile } from './directory.js'
 export {
   type CopyInfo,
   type DescribedItem,

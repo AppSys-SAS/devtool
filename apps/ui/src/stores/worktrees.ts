@@ -94,8 +94,13 @@ class WorktreesStore {
     if (!Object.values(projects[base]?.directories ?? {}).some(directory => directory.repository === repository)) {
       return
     }
-    const wanted = worktree ? copySlug(base, worktree) : base
-    const target = Object.hasOwn(projects, wanted) ? wanted : base
+    const target = worktree ? copySlug(base, worktree) : base
+    if (!Object.hasOwn(projects, target)) {
+      if (name !== 'project' || params.projectSlug !== base) {
+        void router.push({ name: 'project', params: { projectSlug: base } })
+      }
+      return
+    }
     if (target === params.projectSlug) {
       return
     }
