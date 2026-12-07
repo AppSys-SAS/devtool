@@ -911,7 +911,7 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Gives the ports of this machine the directory of the command declares and its services send requests to.
+   * Gives the ports of this machine the services of the directory of the command send requests to.
    * @returns The ports, none when the command belongs to no directory.
    */
   private expectedPorts (): number[] {
@@ -919,7 +919,7 @@ export class DevtoolCommandStream {
     const localTargets = Object.values(directory?.loadBalancer ?? {})
       .flatMap(rule => rule.targets.map(target => new URL(target)))
       .filter(url => LOCAL_HOSTNAMES.has(url.hostname) && url.port)
-    return [...new Set([...Object.values(directory?.ports ?? {}), ...localTargets.map(url => Number(url.port))])]
+    return [...new Set(localTargets.map(url => Number(url.port)))]
   }
 
   /**

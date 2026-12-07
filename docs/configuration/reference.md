@@ -67,7 +67,7 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `adt.worktrees.ports` | `<from>-<to>` | `20000-29999` | [Worktrees](/configuration/worktrees#ports) |
 | `adt.terminals.history` | megabytes | `8` | [The devtool](/configuration/devtool) |
 | `adt.terminals.scrollback` | lines | `10000` | [The devtool](/configuration/devtool) |
-| `adt.terminals.colors`, `adt.editor.colors` | `palette` or a palette slug | `palette` | [The devtool](/configuration/devtool) |
+| `adt.terminals.colors`, `adt.editor.colors` | `palette`, `black`, `white` or `palette:<slug>` | `palette` | [The devtool](/configuration/devtool#colors-of-the-terminals-and-of-the-editor) |
 | `adt.palette` | palette slug | `default` | [The devtool](/configuration/devtool) |
 | `adt.builtinPalettes` | list of built-in palette slugs | every one | [The devtool](/configuration/devtool) |
 | `adt.palettes.<slug>.name`, `.family`, `.light`, `.dark` | | | [The devtool](/configuration/devtool) |
@@ -79,6 +79,8 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `adt.agents.<slug>.opAccount`, `.unless`, `.answers` | | | [Automation](/configuration/automation) |
 | `adt.agentActions.pullRequests.<slug>`, `adt.agentActions.issues.<slug>` | `true` or action | built-in | [Coding agents](/agents/coding-agents#prompts) |
 | `adt.agentActions.pullRequests.review`, `.fix`, `adt.agentActions.issues.analyze`, `.fix` | `true` or action | the default actions, the only ones `true` takes | [Coding agents](/agents/coding-agents#prompts) |
+| `adt.agentActions.pullRequests.<slug>.name`, `.icon`, `.prompt`, `.state`, `.labels`, `.author`, `.reviewer`, `.assignee`, `.draft` | action | the default action | [Coding agents](/agents/coding-agents#prompts) |
+| `adt.agentActions.issues.<slug>.name`, `.icon`, `.prompt`, `.state`, `.labels`, `.author`, `.assignee` | action | the default action | [Coding agents](/agents/coding-agents#prompts) |
 | `adt.mcp.enabled` | boolean | `false` | [Agent permissions](/configuration/mcp) |
 | `adt.mcp.notifications` | boolean | `adt.notifications` | [Agent permissions](/configuration/mcp) |
 | `adt.mcp.skills` | boolean | `true` | [Agent skills](/agents/skills#serve-them-over-mcp) |
@@ -167,7 +169,7 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 
 ## integrations.&lt;slug&gt;
 
-Also under `sections.<slug>.integrations` and `projects.<slug>.integrations`.
+Also under `sections.<slug>.integrations.<slug>` and `projects.<slug>.integrations.<slug>`.
 
 | Key | Type | Default | Page |
 |---|---|---|---|
@@ -184,9 +186,9 @@ Also under `sections.<slug>.integrations` and `projects.<slug>.integrations`.
 | `filters.<slug>.name`, `.badge` | string, boolean | required, `false` | [Integrations](/configuration/integrations#filter) |
 | `filters.<slug>.state`, `.labels`, `.author`, `.reviewer`, `.assignee`, `.draft` | criteria | `state: open` | [Integrations](/configuration/integrations#filter) |
 | `agentActions` | `true`, `false` or map of actions | none | [Integrations](/configuration/integrations#action-of-agents) |
-| `agentActions.<slug>.name`, `.icon`, `.prompt` and criteria | | the default action | [Integrations](/configuration/integrations#action-of-agents) |
+| `agentActions.<slug>.name`, `.icon`, `.prompt`, `.state`, `.labels`, `.author`, `.reviewer`, `.assignee`, `.draft` | | the default action; `reviewer` and `draft` for pull requests only | [Integrations](/configuration/integrations#action-of-agents) |
 | `mcp` | rules | `adt.mcp.integrations` | [Agent permissions](/configuration/mcp) |
-| `unless`, `answers` | | | [Automation](/configuration/automation) |
+| `unless`, `answers` | | not applied to the token | [Integrations](/configuration/integrations#pull-requests-and-issues) |
 
 ## loadBalancers.&lt;domain&gt;
 
@@ -223,7 +225,7 @@ Also under `sections.<slug>.integrations` and `projects.<slug>.integrations`.
 | `environment.folder` | path | parent of the configuration folder | [Environment](/configuration/environment/#the-environment-folder) |
 | `environment.backends.<name>.type` | `cdn`, `s3`, `sftp`, `git`, `scripts` | required | [Backends](/configuration/environment/backends) |
 | `environment.backends.<name>.default` | boolean | `false` | [Backends](/configuration/environment/backends#the-default-backend) |
-| `environment.backends.<name>.encryption` | `{ key }`, `{ password }`, `{ prompt: true }` | none | [Encryption](/configuration/environment/encryption) |
+| `environment.backends.<name>.encryption.key`, `.encryption.password`, `.encryption.prompt` | one of them | none | [Encryption](/configuration/environment/encryption) |
 | `environment.backends.<name>.groups.pull`, `.push` | list of groups or `false` | everyone | [Backends](/configuration/environment/backends) |
 | `environment.sections.by` | `folder`, `type` | `folder` | [Environment](/configuration/environment/) |
 | `environment.sections.names` | map of texts | none | [Environment](/configuration/environment/) |
@@ -246,7 +248,7 @@ Also under `sections.<slug>.integrations` and `projects.<slug>.integrations`.
 | `environment.redis[].path`, `.url` | | required | [Environment](/configuration/environment/#redis) |
 | `environment.<list>[].pull.cron`, `.pull.startup` | string, boolean | none | [Environment](/configuration/environment/#pull-on-a-schedule) |
 | `environment.<list>[].backend` | string | the default backend | [Backends](/configuration/environment/backends#choose-the-backend-of-an-item) |
-| `environment.<list>[].encryption` | `{ key }`, `{ password }`, `{ prompt: true }` | `environment.encryption` | [Encryption](/configuration/environment/encryption) |
+| `environment.<list>[].encryption.key`, `.encryption.password`, `.encryption.prompt` | one of them | `environment.encryption` | [Encryption](/configuration/environment/encryption) |
 | `environment.<list>[].mcp` | rules | `environment.mcp` | [Agent permissions](/configuration/mcp) |
 | `environment.s3.endpoint`, `.accessKeyId`, `.secretAccessKey` | string | required | [Environment](/configuration/environment/#buckets-and-s3) |
 | `environment.s3.region` | string | `us-east-1` | [Environment](/configuration/environment/#buckets-and-s3) |

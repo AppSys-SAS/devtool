@@ -47,6 +47,8 @@ export interface FieldDefinition {
   numbers?: boolean
   /** A list holding one item is written as the item alone. */
   single?: boolean
+  /** A list left without items is written as an empty list instead of removing the key. */
+  keepEmptyList?: boolean
   /** Map values are read as YAML: true, 42 and [a, b] keep their types. */
   yamlValues?: boolean
   /** MCP levels: keys is offered for read and write. */
@@ -80,6 +82,8 @@ const BOOLEANS = [true, false]
 const ACCESS = ['local', 'network']
 const SORTS = ['config', 'name', 'manual']
 const FORMS = ['dialog', 'inline', 'inlineExpanded', 'page']
+type ForgeKind = 'pullRequests' | 'issues'
+
 const SHORTCUT_KINDS = [['command', 'commands'], ['files', 'files'], ['integration', 'integrations'], ['service', 'services']] as const
 
 /**
@@ -178,9 +182,9 @@ function paletteModeFields (mode: 'light' | 'dark'): FieldDefinition[] {
     { path: [mode], label: `${name} colors`, type: 'map', placeholder: 'background=#1e1e2e\nprimary=#7c3aed', hint: 'name=CSS color: background, foreground, card, primary, accent, border, sidebar...' },
     { path: [mode, 'terminal'], label: `${name} terminal colors`, type: 'map', placeholder: 'background=#11111b', hint: 'background, foreground, cursor, selection.', advanced: true },
     { path: [mode, 'terminal', 'info'], label: `${name} terminal info lines`, type: 'map', placeholder: 'foreground=#89b4fa', hint: 'background, foreground.', advanced: true },
-    { path: [mode, 'terminal', 'ansi'], label: `${name} ANSI colors`, type: 'list', placeholder: '16 colors: black, red... then bright', advanced: true },
+    { path: [mode, 'terminal', 'ansi'], label: `${name} ANSI colors`, type: 'list', placeholder: '#000000\n#cd3131', hint: '16 colors: black, red... then the bright ones.', advanced: true },
     { path: [mode, 'editor'], label: `${name} editor colors`, type: 'map', placeholder: 'background=#1e1e2e', hint: 'background, foreground, selection, lineHighlight, lineHighlightStyle (fill or border), lineNumber, lineNumberActive, cursor.', advanced: true },
-    { path: [mode, 'editor', 'brackets'], label: `${name} bracket colors`, type: 'list', placeholder: '#f9e2af, #cba6f7', advanced: true },
+    { path: [mode, 'editor', 'brackets'], label: `${name} bracket colors`, type: 'list', placeholder: '#f9e2af\n#cba6f7', advanced: true },
     { path: [mode, 'editor', 'syntax'], label: `${name} syntax colors`, type: 'map', placeholder: 'keyword=#cba6f7\nstring=#a6e3a1', advanced: true },
     { path: [mode, 'editor', 'styles'], label: `${name} syntax styles`, type: 'map', placeholder: 'comment=italic', hint: 'italic, bold, underline or strikethrough.', advanced: true }
   ]
@@ -210,39 +214,91 @@ const RESTORE_FIELDS: FieldDefinition[] = [
   { path: ['restore', 'name'], label: 'Restore button', defaultValue: 'Restore', advanced: true }
 ]
 
-const CRITERIA_FIELDS: FieldDefinition[] = [
-  { path: ['state'], label: 'State', type: 'list', single: true, placeholder: 'open, closed, merged', defaultValue: 'open' },
-  { path: ['labels'], label: 'Labels', type: 'list', placeholder: 'bug, urgent' },
-  { path: ['author'], label: 'Written by you', type: 'select', options: BOOLEANS },
-  { path: ['reviewer'], label: 'Review requested', type: 'select', options: BOOLEANS, hint: 'Pull requests.' },
-  { path: ['assignee'], label: 'Assigned to you', type: 'select', options: BOOLEANS },
-  { path: ['draft'], label: 'Draft', type: 'select', options: BOOLEANS, hint: 'Pull requests.' }
+const PULL_REQUEST_CRITERIA: FieldDefinition[] = [
+  { path: ['reviewer'], label: 'Review requested', type: 'select', options: BOOLEANS },
+  { path: ['draft'], label: 'Draft', type: 'select', options: BOOLEANS }
 ]
 
-const AGENT_ACTION_FIELDS: FieldDefinition[] = [
-  { path: ['name'], label: 'Button', placeholder: 'Review' },
-  { path: ['prompt'], label: 'Prompt', placeholder: 'Review %{ADT:PR_URL}' },
-  { path: ['icon'], label: 'Icon', defaultValue: 'lucide:bot' },
-  ...CRITERIA_FIELDS.map(field => ({ ...field, advanced: true }))
-]
+/**
+ * Builds the criteria a pull request or an issue must match.
+ * @param kind The kind of item: issues have no merged state, reviewer nor draft.
+ * @param inherited Whether a missing state is taken from a default action, so an explicit open is written.
+ * @returns The criteria fields.
+ */
+function criteriaFields (kind: ForgeKind, inherited: boolean): FieldDefinition[] {
+  const pullRequests = kind === 'pullRequests'
+  return [
+    { path: ['state'], label: 'State', type: 'list', single: true, placeholder: pullRequests ? 'open\nclosed\nmerged' : 'open\nclosed', ...inherited ? {} : { defaultValue: 'open' } },
+    { path: ['labels'], label: 'Labels', type: 'list', placeholder: 'bug\nurgent' },
+    { path: ['author'], label: 'Written by you', type: 'select', options: BOOLEANS },
+    { path: ['assignee'], label: 'Assigned to you', type: 'select', options: BOOLEANS },
+    ...pullRequests ? PULL_REQUEST_CRITERIA : []
+  ]
+}
 
 /**
  * Builds a map of agent actions.
  * @param path Keys of the map.
  * @param label Title of the map.
- * @param base Slug of a new action.
+ * @param kind The kind of item the actions run on.
  * @returns The field.
  */
-function agentActionsField (path: ConfigPath, label: string, base: string): FieldDefinition {
+function agentActionsField (path: ConfigPath, label: string, kind: ForgeKind): FieldDefinition {
   return {
     path,
     label,
     type: 'entries',
-    base,
+    base: kind === 'pullRequests' ? 'review' : 'analyze',
     addLabel: 'Add an action',
-    hint: 'A default slug (review, fix, analyze) set to true keeps the default action.',
+    hint: kind === 'pullRequests' ? 'review or fix set to true keeps the default action.' : 'analyze or fix set to true keeps the default action.',
     newValue: () => ({ name: 'New action', prompt: 'Look at this item.' }),
-    fields: AGENT_ACTION_FIELDS
+    fields: [
+      { path: ['name'], label: 'Button', placeholder: kind === 'pullRequests' ? 'Review' : 'Analyze' },
+      { path: ['prompt'], label: 'Prompt', placeholder: kind === 'pullRequests' ? 'Review %{ADT:PR_URL}' : 'Analyze %{ADT:ISSUE_URL}' },
+      { path: ['icon'], label: 'Icon', placeholder: 'lucide:bot' },
+      ...criteriaFields(kind, true).map(field => ({ ...field, advanced: true }))
+    ]
+  }
+}
+
+/**
+ * Builds the fields of a pull requests or issues integration.
+ * @param kind The kind of integration.
+ * @returns Its agent buttons and filters.
+ */
+function forgeIntegrationFields (kind: ForgeKind): FieldDefinition[] {
+  return [
+    {
+      path: ['agentActions'],
+      label: 'Agent buttons',
+      type: 'union',
+      defaultValue: false,
+      forms: { off: 'None', on: 'Default actions', fields: 'Own actions' },
+      fields: [agentActionsField([], 'Agent actions', kind)]
+    },
+    {
+      path: ['filters'],
+      label: 'Filters',
+      type: 'entries',
+      base: 'open',
+      addLabel: 'Add a filter',
+      hint: 'The tabs of the list, replacing the default ones.',
+      newValue: () => ({ name: 'Open' }),
+      fields: [
+        { path: ['name'], label: 'Tab' },
+        { path: ['badge'], label: 'Count in the sidebar', type: 'checkbox' },
+        ...criteriaFields(kind, false)
+      ],
+      advanced: true
+    }
+  ]
+}
+
+const INTEGRATION_VARIANTS: FieldVariants = {
+  by: 'type',
+  fields: {
+    pullRequests: forgeIntegrationFields('pullRequests'),
+    issues: forgeIntegrationFields('issues')
   }
 }
 
@@ -256,30 +312,6 @@ const INTEGRATION_FIELDS: FieldDefinition[] = [
   { path: ['token'], label: 'Token', placeholder: '{{ $(gh auth token) }}', advanced: true },
   { path: ['refresh'], label: 'Minutes between reads', type: 'number', defaultValue: 5, advanced: true },
   { path: ['badge'], label: 'Count in the sidebar', type: 'checkbox', defaultValue: true, advanced: true },
-  {
-    path: ['agentActions'],
-    label: 'Agent buttons',
-    type: 'union',
-    defaultValue: false,
-    forms: { off: 'None', on: 'Default actions', fields: 'Own actions' },
-    hint: 'pullRequests and issues.',
-    fields: [agentActionsField([], 'Agent actions', 'action')]
-  },
-  {
-    path: ['filters'],
-    label: 'Filters',
-    type: 'entries',
-    base: 'open',
-    addLabel: 'Add a filter',
-    hint: 'pullRequests and issues: the tabs of the list, replacing the default ones.',
-    newValue: () => ({ name: 'Open' }),
-    fields: [
-      { path: ['name'], label: 'Tab' },
-      { path: ['badge'], label: 'Count in the sidebar', type: 'checkbox' },
-      ...CRITERIA_FIELDS
-    ],
-    advanced: true
-  },
   { path: ['mcp'], label: 'Agents', type: 'mcp', advanced: true },
   ...AUTOMATION_FIELDS
 ]
@@ -291,7 +323,7 @@ const INTEGRATION_FIELDS: FieldDefinition[] = [
  * @returns The field.
  */
 function integrationsField (path: ConfigPath, newValue: () => unknown): FieldDefinition {
-  return { path, label: 'Integrations', type: 'entries', base: 'pulls', addLabel: 'Add an integration', newValue, fields: INTEGRATION_FIELDS }
+  return { path, label: 'Integrations', type: 'entries', base: 'pulls', addLabel: 'Add an integration', newValue, fields: INTEGRATION_FIELDS, variants: INTEGRATION_VARIANTS }
 }
 
 const COMMAND_FIELDS: FieldDefinition[] = [
@@ -300,7 +332,7 @@ const COMMAND_FIELDS: FieldDefinition[] = [
   { path: ['args'], label: 'Command line', type: 'args', placeholder: 'pnpm dev --port 5173' },
   { path: ['env'], label: 'Environment', type: 'map', placeholder: 'NODE_ENV=development', advanced: true },
   { path: ['shell'], label: 'Shell', placeholder: '/bin/zsh', advanced: true },
-  { path: ['killSignal'], label: 'Stop signal', defaultValue: 'SIGTERM', advanced: true },
+  { path: ['killSignal'], label: 'Stop signal', placeholder: 'SIGTERM', hint: 'Default: that of the project.', advanced: true },
   { path: ['detached'], label: 'Run without a terminal', type: 'checkbox', advanced: true },
   { path: ['prompt'], label: 'Questions in a dialog', type: 'checkbox', advanced: true },
   { path: ['form'], label: 'Inputs asked in', type: 'select', options: FORMS, defaultValue: 'dialog', advanced: true },
@@ -335,7 +367,7 @@ const SCRIPT_FIELDS: FieldDefinition[] = [
 
 const SERVICE_FIELDS: FieldDefinition[] = [
   { path: ['host'], label: 'Host', type: 'list', single: true, placeholder: 'web.example.dev' },
-  { path: ['target'], label: 'Target', type: 'list', single: true, numbers: true, placeholder: '5173, host:port or URL', hint: 'Several share the requests in turn.' },
+  { path: ['target'], label: 'Target', type: 'list', single: true, numbers: true, placeholder: '5173\nhost:port or URL', hint: 'Several share the requests in turn.' },
   { path: ['tls'], label: 'Forward as HTTPS', type: 'checkbox' },
   { path: ['access'], label: 'Access', type: 'select', options: ACCESS, defaultValue: 'local' },
   { path: ['hosts'], label: 'More hosts', type: 'list', placeholder: 'www.example.dev', advanced: true },
@@ -355,14 +387,14 @@ const FILES_FIELDS: FieldDefinition[] = [
   { path: ['type'], label: 'Type', type: 'select', options: ['files', 'agentSkills'], defaultValue: 'files' },
   { path: ['showHidden'], label: 'Show hidden files', type: 'checkbox', hint: 'Names starting with a dot, .git aside.' },
   { path: ['include'], label: 'Only the files', type: 'list', placeholder: 'apps/*/.env', advanced: true },
-  { path: ['exclude'], label: 'Hidden files', type: 'list', placeholder: '**/node_modules, **/*.key', advanced: true },
+  { path: ['exclude'], label: 'Hidden files', type: 'list', placeholder: '**/node_modules\n**/*.key', advanced: true },
   {
     path: ['mcpSkills'],
     label: 'Skills served over MCP',
     type: 'union',
     defaultValue: false,
     forms: { off: 'None', on: 'All', list: 'Matching globs' },
-    placeholder: 'review, deploy-*',
+    placeholder: 'review\ndeploy-*',
     hint: 'agentSkills only.',
     advanced: true
   },
@@ -386,7 +418,7 @@ const PROJECT_FIELDS: FieldDefinition[] = [
   { path: ['killSignal'], label: 'Stop signal', defaultValue: 'SIGTERM', advanced: true },
   { path: ['notifications'], label: 'Notify when a command ends', type: 'select', options: BOOLEANS, advanced: true },
   { path: ['mcp'], label: 'Agents', type: 'mcp', advanced: true },
-  { path: ['icons'], label: 'Shortcut icons', type: 'list', placeholder: 'service:web, command:test', advanced: true },
+  { path: ['icons'], label: 'Shortcut icons', type: 'list', placeholder: 'service:web\ncommand:test', advanced: true },
   { path: ['lines'], label: 'Shortcut rows', type: 'list', placeholder: 'files:config', advanced: true },
   ...RESTORE_FIELDS,
   ICON_FIELD,
@@ -406,11 +438,11 @@ const SECTION_FIELDS: FieldDefinition[] = [
     label: 'Git worktrees',
     type: 'union',
     forms: { off: 'Off', on: 'On', fields: 'On, copying files' },
-    fields: [{ path: ['copy'], label: 'Files copied to a worktree', type: 'list', placeholder: '.env, apps/*/.env' }]
+    fields: [{ path: ['copy'], label: 'Files copied to a worktree', type: 'list', placeholder: '.env\napps/*/.env' }]
   },
   { path: ['collapsible'], label: 'Folds in the sidebar', type: 'checkbox', defaultValue: true, advanced: true },
   { path: ['sort'], label: 'Sort by', type: 'select', options: SORTS, advanced: true },
-  { path: ['order'], label: 'Shown first', type: 'list', placeholder: 'api, integration:pulls', advanced: true },
+  { path: ['order'], label: 'Shown first', type: 'list', placeholder: 'api\nintegration:pulls', advanced: true },
   { path: ['icons'], label: 'Integration icons', type: 'list', placeholder: 'integration:pulls', advanced: true },
   { path: ['lines'], label: 'Integration rows', type: 'list', placeholder: 'integration:issues', advanced: true },
   { path: ['notifications'], label: 'Notify when a command ends', type: 'select', options: BOOLEANS, advanced: true },
@@ -515,10 +547,10 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
       { path: ['adt', 'sidebar', 'login'], label: 'Sign-in state', type: 'checkbox' },
       { path: ['adt', 'sidebar', 'worktrees'], label: 'Worktrees in section headers', type: 'checkbox', defaultValue: true },
       { path: ['adt', 'palette'], label: 'Default palette', defaultValue: 'default' },
-      { path: ['adt', 'sidebar', 'order'], label: 'Sections shown first', type: 'list', placeholder: 'acme, tools', hint: 'With sort: manual.', advanced: true },
+      { path: ['adt', 'sidebar', 'order'], label: 'Sections shown first', type: 'list', placeholder: 'acme\ntools', hint: 'With sort: manual.', advanced: true },
       { path: ['adt', 'sidebar', 'icons'], label: 'Integration icons', type: 'list', placeholder: 'integration:grafana', advanced: true },
       { path: ['adt', 'sidebar', 'lines'], label: 'Integration rows', type: 'list', placeholder: 'integration:mailpit', advanced: true },
-      { path: ['adt', 'builtinPalettes'], label: 'Built-in palettes offered', type: 'list', placeholder: 'default, nord, dracula', hint: 'All when empty.', advanced: true },
+      { path: ['adt', 'builtinPalettes'], label: 'Built-in palettes offered', type: 'list', placeholder: 'default\nnord\ndracula', hint: 'All when empty.', advanced: true },
       {
         path: ['adt', 'palettes'],
         label: 'Palettes',
@@ -598,7 +630,7 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
         addLabel: 'Add a passthrough',
         newValue: () => ({ hosts: ['tool.example.dev'], target: '127.0.0.1:8443' }),
         fields: [
-          { path: ['hosts'], label: 'Hosts', type: 'list', placeholder: 'tool.example.dev, *.tool.example.dev' },
+          { path: ['hosts'], label: 'Hosts', type: 'list', placeholder: 'tool.example.dev\n*.tool.example.dev' },
           { path: ['target'], label: 'Target', placeholder: '127.0.0.1:8443' },
           { path: ['access'], label: 'Access', type: 'select', options: ACCESS, defaultValue: 'local' }
         ],
@@ -616,7 +648,7 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
         addLabel: 'Add a record',
         newValue: () => ({ names: ['*.example.dev'], address: 'auto' }),
         fields: [
-          { path: ['names'], label: 'Names', type: 'list', placeholder: 'example.dev, *.example.dev' },
+          { path: ['names'], label: 'Names', type: 'list', placeholder: 'example.dev\n*.example.dev' },
           { path: ['address'], label: 'Address', placeholder: 'auto or an IPv4 address' }
         ],
         advanced: true
@@ -697,7 +729,7 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
         addLabel: 'Add an encryption rule',
         newValue: () => ({ paths: ['secrets/**'], prompt: true }),
         fields: [
-          { path: ['paths'], label: 'Paths', type: 'list', placeholder: 'secrets/**, **/*.env' },
+          { path: ['paths'], label: 'Paths', type: 'list', placeholder: 'secrets/**\n**/*.env' },
           ...encryptionFields([], false)
         ],
         advanced: true
@@ -728,7 +760,7 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
       { path: ['auth', 'name'], label: 'Name shown', placeholder: 'My SSO' },
       { path: ['auth', 'issuer'], label: 'OpenID issuer', placeholder: 'https://auth.example.dev' },
       { path: ['auth', 'clientId'], label: 'Client ID', placeholder: 'devtool' },
-      { path: ['auth', 'scopes'], label: 'Scopes', type: 'list', placeholder: 'openid, offline_access, groups, profile' },
+      { path: ['auth', 'scopes'], label: 'Scopes', type: 'list', placeholder: 'openid\noffline_access\ngroups\nprofile' },
       { path: ['auth', 'callbackPort'], label: 'Callback port', type: 'number', defaultValue: 6732, advanced: true }
     ]
   },
@@ -740,9 +772,9 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
       { path: ['adt', 'mcp', 'skills'], label: 'Serve the devtool skills', type: 'checkbox', defaultValue: true },
       { path: ['adt', 'mcp', 'timeout'], label: 'Seconds to answer', type: 'number', defaultValue: 120 },
       { path: ['adt', 'mcp', 'default'], label: 'Default level', type: 'mcp', hint: 'Read allow, everything else ask, when unset.' },
-      { path: ['adt', 'mcp', 'clients', 'allow'], label: 'Agents always accepted', type: 'list', placeholder: 'claude-code, codex' },
+      { path: ['adt', 'mcp', 'clients', 'allow'], label: 'Agents always accepted', type: 'list', placeholder: 'claude-code\ncodex' },
       { path: ['adt', 'mcp', 'shell', 'level'], label: 'Shell commands', type: 'select', options: MCP_LIST_LEVELS, defaultValue: 'deny' },
-      { path: ['adt', 'mcp', 'shell', 'allow'], label: 'Shell commands allowed', type: 'list', placeholder: 'git status*, pnpm test*' },
+      { path: ['adt', 'mcp', 'shell', 'allow'], label: 'Shell commands allowed', type: 'list', placeholder: 'git status*\npnpm test*' },
       { path: ['adt', 'mcp', 'notifications'], label: 'Notify on permission requests', type: 'select', options: BOOLEANS, advanced: true },
       { path: ['adt', 'mcp', 'ownTerminals'], label: 'Their own terminals', type: 'select', options: ['allow', 'ask'], defaultValue: 'allow', advanced: true },
       { path: ['adt', 'mcp', 'commands'], label: 'Commands', type: 'mcp', advanced: true },
@@ -772,8 +804,8 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
         ],
         advanced: true
       },
-      { ...agentActionsField(['adt', 'agentActions', 'pullRequests'], 'Pull request actions', 'review'), advanced: true },
-      { ...agentActionsField(['adt', 'agentActions', 'issues'], 'Issue actions', 'analyze'), advanced: true }
+      { ...agentActionsField(['adt', 'agentActions', 'pullRequests'], 'Pull request actions', 'pullRequests'), advanced: true },
+      { ...agentActionsField(['adt', 'agentActions', 'issues'], 'Issue actions', 'issues'), advanced: true }
     ]
   }
 ]
@@ -813,8 +845,8 @@ export function coveredPaths (groups: readonly FieldGroup[] = CONFIG_GROUPS): st
 }
 
 /**
- * Lists the objects kept when they become empty: the entries of maps such as projects, and the object form of union
- * fields.
+ * Lists the objects kept when they become empty: the entries of maps such as projects, the object form of union
+ * fields and the levels by action of MCP fields.
  * @param groups The groups of fields, those of the configurator by default.
  * @returns The paths of the objects, * standing for any slug or list index.
  */
@@ -824,9 +856,22 @@ export function keptObjectPaths (groups: readonly FieldGroup[] = CONFIG_GROUPS):
     if (field.type === 'entries') {
       paths.push([...path, '*'])
     }
-    if (field.type === 'union' && field.forms?.fields !== undefined) {
+    if ((field.type === 'union' && field.forms?.fields !== undefined) || field.type === 'mcp') {
       paths.push(path)
     }
+  })
+  return paths
+}
+
+/**
+ * Lists the paths the fields write, nested fields included, from the object holding them.
+ * @param fields The fields.
+ * @returns The dotted paths, * standing for any slug or list index.
+ */
+export function fieldPaths (fields: readonly FieldDefinition[]): string[] {
+  const paths: string[] = []
+  walkFields(fields, [], (_, path) => {
+    paths.push(path.join('.'))
   })
   return paths
 }

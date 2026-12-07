@@ -2761,6 +2761,30 @@ describe('variables', () => {
   it('gives a directory without ports none', async () => {
     expect(apiOf(await loadApi()).ports).toEqual({})
   })
+
+  it('takes a name its maps do not hold, such as constructor, for a name naming nothing', async () => {
+    const args = ['%{ADT:HOST:constructor}', '%{ADT:PORT:constructor}', '%{ADT:PORT:api:constructor}', '%{ADT:DIR:toString}']
+    const configure = await loadPair({ extras: { dev: { args } } })
+    expect(configure.projects.main.directories.web.extras.dev.args).toEqual(args)
+    expect(configure.warnings).toEqual([
+      'projects[main].directories[web]: %{ADT:HOST:constructor} names no project.',
+      'projects[main].directories[web]: %{ADT:PORT:constructor} names no port.',
+      'projects[main].directories[web]: %{ADT:PORT:api:constructor} names no port.',
+      'projects[main].directories[web]: %{ADT:DIR:toString} names no project.'
+    ])
+  })
+
+  it('never inserts a value holding the braces of value blocks, so a folder never becomes a command', async () => {
+    await makeFolder('{{$(id)}}')
+    const configure = await load(sectionConfig({
+      api: directory('api'),
+      odd: directory('odd', { path: '{{$(id)}}' }),
+      web: directory('web', { extras: { dev: { args: ['echo', '%{ADT:DIR:odd}', '%{ADT:DIR:api}'] } } })
+    }))
+    expect(configure.projects.main.directories.web.extras.dev.args).toEqual(['echo', '%{ADT:DIR:odd}', path.join(workspace, 'api')])
+    expect(configure.projects.main.directories.web.extras.dev.automated).toBe(false)
+    expect(hasWarning(configure, /%\{ADT:DIR:odd\} gives a value holding \{ or \}/)).toBe(true)
+  })
 })
 
 describe('worktrees', () => {
@@ -2772,7 +2796,8 @@ describe('worktrees', () => {
    * @param args - The arguments of git.
    */
   function git (cwd: string, ...args: string[]): void {
-    execFileSync('git', args, { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, stdio: 'ignore' })
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+    execFileSync('git', args, { cwd, env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, stdio: 'ignore' })
   }
 
   /**
@@ -2896,6 +2921,36 @@ describe('worktrees', () => {
     const configure = await loadWithWorktrees(worktreeConfig({ worktrees: { copy: ['apps/*/.env', '../secret'] } }))
     expect(configure.projects['main@feature-login'].worktree?.copy).toEqual(['apps/*/.env'])
     expect(hasWarning(configure, /projects\[main\]\.worktrees\.copy: "\.\.\/secret"/)).toBe(true)
+  })
+
+  it('leaves out a branch holding characters a shell reads', async () => {
+    git(root, 'checkout', '-q', '-b', 'fix$(id);x')
+    const configure = await loadWithWorktrees(worktreeConfig())
+    expect(apiOf(configure).extras.dev.env.BRANCH).toBe('%{ADT:BRANCH}')
+    expect(hasWarning(configure, /%\{ADT:BRANCH\} names a branch holding characters a shell reads/)).toBe(true)
+  })
+
+  it('copies to a worktree the local files of each section only, as its own worktrees.copy lists them', async () => {
+    await makeFolder('docs')
+    const raw = worktreeConfig({ worktrees: { copy: ['api/.env'] } })
+    toRecordOf(raw.projects).other = { name: 'Other', path: workspace, worktrees: { copy: ['web/.env'] }, directories: { docs: directory('docs') } }
+    await writeFile('docs/.keep', '')
+    git(root, 'add', '.')
+    git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'docs')
+    git(path.join(root, '.worktrees', 'Feature Login'), 'merge', '-q', '--ff-only', 'main')
+    const configure = await loadWithWorktrees(raw)
+    expect(configure.projects['main@feature-login'].worktree?.copy).toEqual(['api/.env'])
+    expect(configure.projects['other@feature-login'].worktree?.copy).toEqual(['web/.env'])
+  })
+
+  it('never routes to a worktree a host another service of the section serves', async () => {
+    const configure = await loadWithWorktrees(sectionConfig({
+      api: directory('api', { ports: { http: 3000 }, loadBalancer: { api: { hosts: ['api%{ADT:WORKTREE:-}.example.dev', 'docs.example.dev'], target: '%{ADT:PORT:http}' } } }),
+      web: directory('web', { worktrees: false, loadBalancer: { web: { hosts: ['web.example.dev', 'api-feature-login.example.dev'], target: 5173 } } })
+    }, { worktrees: true }))
+    const copy = configure.projects['main@feature-login'].directories.api.loadBalancer.api
+    expect(copy.hosts).toEqual(['docs.example.dev'])
+    expect(copy.sharedHosts).toEqual(['docs.example.dev'])
   })
 
   it('warns once when git cannot run, leaving the worktrees, branch and root out', async () => {

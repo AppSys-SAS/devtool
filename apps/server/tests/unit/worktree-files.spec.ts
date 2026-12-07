@@ -72,6 +72,14 @@ describe('worktree files', () => {
     await expect(fs.stat(path.join(folder, 'outside', 'deep'))).rejects.toThrow()
   })
 
+  it('never copies a file reached through a linked folder of the source', async () => {
+    await write(path.join(folder, 'elsewhere', '.env'), 'ELSEWHERE=1')
+    await fs.symlink(path.join(folder, 'elsewhere'), path.join(place.source, 'apps', 'linked'))
+    const report = await copyWorktreeFiles({ ...place, patterns: ['apps/linked/.env', '**/.env'] })
+    expect(report.copied).toEqual(['apps/api/.env'])
+    await expect(fs.stat(path.join(place.worktree, 'apps', 'linked', '.env'))).rejects.toThrow()
+  })
+
   it('never searches another worktree of the repository, even in a folder that is not hidden', async () => {
     const nested = path.join(place.source, 'wt', 'other')
     await write(path.join(nested, 'apps/api/.env'), 'OTHER=1')

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, type FSWatcher, watch } from 'node:fs'
+import fs from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
@@ -15,7 +16,7 @@ import { acceptsMcpLevel, writeMcpLevel, writeSetting } from './config-edit.js'
 import { agentAutomationKey, DevtoolConfigure, serviceKey } from './configure.js'
 import type { ServiceHeadersReader } from './service-headers.js'
 import { DevtoolEnvironment } from './environment.js'
-import { applyAgentChange, changeUnlessConfigChanges, sameConfigFiles, UndoError } from './config-guard.js'
+import { applyAgentChange, changeUnlessConfigChanges, keepNothing, sameConfigFiles, UndoError } from './config-guard.js'
 import { DevtoolFileSpaces, type FileSpace } from './file-spaces.js'
 import { DevtoolHttp } from './http.js'
 import { type DevtoolIdentity, INSTANCE_FORMAT, InstanceRegistry, localUiUrlOf, uiUrlOf } from './instance-registry.js'
@@ -763,9 +764,10 @@ export class DevtoolServer implements McpServerHost {
    * as the copy of a section in the worktree names them.
    * @param section The copy of a section in the worktree.
    * @param copy Whether the files missing are copied, else only listed.
-   * @returns The files, or why they could not be listed.
+   * @param asAgent Whether an agent copies them: a copy changing the files the configuration is read from is then undone and refused.
+   * @returns The files, or why they could not be listed or copied.
    */
-  async worktreeFiles (section: string, copy: boolean): Promise<WorktreeFilesPayload> {
+  async worktreeFiles (section: string, copy: boolean, asAgent = false): Promise<WorktreeFilesPayload> {
     const empty: WorktreeFilesPayload = { section, missing: [], present: [], copied: [], failed: [], error: null }
     const worktree = this.config.projects[section]?.worktree
     if (!worktree) {
@@ -778,7 +780,24 @@ export class DevtoolServer implements McpServerHost {
       skipped: [...new Set(Object.values(this.config.projects).flatMap(project => (project.worktree?.repository === worktree.repository ? [project.worktree.path] : [])))]
     }
     try {
-      return { ...empty, ...(copy ? await copyWorktreeFiles(place) : await listWorktreeFiles(place)) }
+      if (!copy) {
+        return { ...empty, ...(await listWorktreeFiles(place)) }
+      }
+      if (!asAgent) {
+        return { ...empty, ...(await copyWorktreeFiles(place)) }
+      }
+      const guarded = await this.serializeFileChange(async () => changeUnlessConfigChanges(async () => this.fileSpaces.configSnapshot(), async () => {
+        const report = await copyWorktreeFiles(place)
+        return {
+          result: report,
+          keep: keepNothing,
+          undo: async () => (await Promise.all(report.copied.map(async file => fs.rm(path.join(place.worktree, file), { force: true }).then(() => [], (error: unknown) => [`${file}: ${error instanceof Error ? error.message : String(error)}`])))).flat()
+        }
+      }))
+      if (guarded.refused) {
+        return { ...empty, error: guarded.reason === 'config' ? 'the copy changed the files the configuration is read from: it is undone' : 'a file of the configuration cannot be read: nothing is copied' }
+      }
+      return { ...empty, ...guarded.result }
     } catch (error) {
       return { ...empty, error: error instanceof Error ? error.message : String(error) }
     }
