@@ -1,16 +1,19 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import http from 'node:http'
+import type { Duplex } from 'node:stream'
 import mime from 'mime-types'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { logger } from '@appsys-sas/devtool-shared'
 import { serveAppIcon, serveIcons } from './icons.js'
-import { IDENTITY_PATH } from './instance-registry.js'
+import { IDENTITY_PATH, interfaceOrigins } from './instance-registry.js'
 import type { ServerContextLike } from './types.js'
 import { LISTEN_ADDRESS } from './utils.js'
 
 const MCP_PATH = '/mcp'
 const INCOMPLETE_STATE_CODE = 1011
+/** How many refused origins are logged, so that a page retrying from many origins cannot fill the logs. */
+const MAX_REFUSED_ORIGINS_LOGGED = 100
 
 interface WsConnection extends WebSocket {
   isAlive?: boolean
@@ -53,14 +56,44 @@ export class DevtoolHttp {
 
   private wss: WebSocketServer
 
+  /** The origins whose connections were refused and logged, each logged once. */
+  private readonly _refusedOrigins = new Set<string | null>()
+
   private constructor (context: ServerContextLike) {
     this.context = context
     this.server = http.createServer((req, res) => {
       void this.onRequest(req, res)
     })
     this.wss = new WebSocketServer({
-      server: this.server,
+      noServer: true,
       path: '/ws/'
+    })
+    this.server.on('upgrade', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+      this.onUpgrade(req, socket, head)
+    })
+  }
+
+  /**
+   * Opens a WebSocket connection for a page of the interface only, refusing any other origin, a request without one
+   * included, so that no other site open in a browser drives the devtool.
+   * @param req The request asking for the connection.
+   * @param socket The socket of the request.
+   * @param head The first bytes of the connection.
+   */
+  private onUpgrade (req: http.IncomingMessage, socket: Duplex, head: Buffer): void {
+    const origin = req.headers.origin ?? null
+    if (origin === null || !interfaceOrigins(this.context.config, this.port() ?? this.context.config.adt.ports.server).has(origin)) {
+      if (this._refusedOrigins.size < MAX_REFUSED_ORIGINS_LOGGED && !this._refusedOrigins.has(origin)) {
+        this._refusedOrigins.add(origin)
+        logger.warn('HTTP', 'WS connection', `Refused from ${origin ?? 'a client sending no origin'}: not a page of the devtool`)
+      }
+      socket.on('error', () => socket.destroy())
+      socket.once('finish', () => socket.destroy())
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+      return
+    }
+    this.wss.handleUpgrade(req, socket, head, ws => {
+      this.wss.emit('connection', ws, req)
     })
   }
 
