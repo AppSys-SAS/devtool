@@ -414,11 +414,15 @@ export class DevtoolServer implements McpServerHost {
 
     if (message.type === 'worktreeServe') {
       const { section, directory, service, worktree } = message.data
-      await this.serveFromWorktree(section, directory, service, worktree).catch(async (error: unknown) => {
+      const applied = await this.serveFromWorktree(section, directory, service, worktree).catch(async (error: unknown) => {
         const failure = `Not served: ${error instanceof Error ? error.message : String(error)}`
         logger.warn('Server', 'Worktrees', failure)
         await this.notifyUser({ id: randomUUID(), client: 'devtool', message: failure, level: 'error', date: Date.now() })
+        return true
       })
+      if (!applied) {
+        await this.notifyUser({ id: randomUUID(), client: 'devtool', message: `${serviceKey(section, directory, service)}: kept for the load balancer running apart, which serves it once it reads it and logs its own failures`, level: 'info', date: Date.now() })
+      }
       return
     }
 
@@ -984,9 +988,11 @@ export class DevtoolServer implements McpServerHost {
    * @param worktree The name of the worktree, null to give the hosts back.
    * @param folder When given, the folder the worktree was allowed with, the change being refused once its name names
    * another folder.
+   * @returns True once the load balancer of this process applied it; false when no load balancer runs in this process,
+   * the choice only kept for a load balancer running apart, which applies it as it reads it.
    * @throws When the service has no copy in the worktree sharing hosts with it, or the load balancer fails.
    */
-  async serveFromWorktree (section: string, directory: string, service: string, worktree: string | null, folder?: string): Promise<void> {
+  async serveFromWorktree (section: string, directory: string, service: string, worktree: string | null, folder?: string): Promise<boolean> {
     const key = serviceKey(section, directory, service)
     if (!this.config.projects[section]?.directories[directory]?.loadBalancer[service]) {
       throw new Error(`${key} names no service`)
@@ -1014,6 +1020,7 @@ export class DevtoolServer implements McpServerHost {
       }
       throw error
     }
+    return this.lb !== null
   }
 
   /**

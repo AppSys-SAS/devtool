@@ -71,6 +71,19 @@ function copy (): void {
             <p v-else-if="!copied && !files.missing.length">
               The worktree holds every local file its section lists in worktrees.copy.
             </p>
+            <dl
+              v-if="files.missing.length"
+              class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 font-mono text-xs"
+            >
+              <dt>From</dt>
+              <dd class="text-foreground">
+                {{ files.source }}
+              </dd>
+              <dt>To</dt>
+              <dd class="text-foreground">
+                {{ files.worktree }}
+              </dd>
+            </dl>
             <div v-if="files.missing.length">
               <p>Copied from the folder of the section, never written over:</p>
               <ul class="mt-1 list-inside list-disc font-mono text-xs text-foreground">
