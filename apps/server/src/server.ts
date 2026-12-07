@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, type FSWatcher, watch } from 'node:fs'
+import { existsSync, type FSWatcher, realpathSync, watch } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
@@ -53,6 +53,19 @@ const WORKTREES_FOLDER = 'worktrees'
  */
 function unknownSpaceFile (spaceId: string, filePath: string): FilePayload {
   return { space: spaceId, path: filePath, content: null, binary: false, updatedAt: null, saved: false, conflict: false, error: `${spaceId} is not a file space` }
+}
+
+/**
+ * Gives the real path of a folder, the links leading to it followed, or the path itself when it cannot be read.
+ * @param folder The folder.
+ * @returns Its real path.
+ */
+function realPathOf (folder: string): string {
+  try {
+    return realpathSync(folder)
+  } catch {
+    return folder
+  }
 }
 
 export class DevtoolServer implements McpServerHost {
@@ -851,7 +864,8 @@ export class DevtoolServer implements McpServerHost {
    * @returns What was removed, or what it now holds and why it was not removed.
    */
   async removeWorktree (section: string, shown: Pick<WorktreeRemovalPayload, 'path' | 'fingerprint' | 'running'>): Promise<WorktreeRemovalPayload> {
-    const folder = this.config.projects[section]?.worktree?.path
+    const configured = this.config.projects[section]?.worktree?.path
+    const folder = configured === undefined ? undefined : realPathOf(configured)
     const removing = this._removingWorktrees ??= new Set<string>()
     if (folder !== undefined && removing.has(folder)) {
       return { ...(await this.worktreeRemoval(section)), error: 'The worktree is already being removed' }
@@ -902,17 +916,19 @@ export class DevtoolServer implements McpServerHost {
    * @returns The terminals.
    */
   private streamsInWorktree (folder: string): DevtoolCommandStream[] {
+    const real = realPathOf(folder)
     return this.commandStreams.filter(stream => (stream.projectSlug !== null && this.config.projects[stream.projectSlug]?.worktree?.path === folder)
-      || isInFolder(folder, stream.cwd))
+      || isInFolder(real, realPathOf(stream.cwd)))
   }
 
   /**
-   * Tells why no command may start in a folder: it lies in a worktree being removed.
+   * Tells why no command may start in a folder: it lies in a worktree being removed, whatever links lead to it.
    * @param folder The folder the command runs in.
    * @returns Why it may not start, null when it may.
    */
   startRefusal (folder: string): string | null {
-    const removing = [...this._removingWorktrees ?? []].find(worktree => isInFolder(worktree, folder))
+    const real = realPathOf(folder)
+    const removing = [...this._removingWorktrees ?? []].find(worktree => isInFolder(worktree, real))
     return removing ? `Not started: the worktree ${removing} is being removed` : null
   }
 
