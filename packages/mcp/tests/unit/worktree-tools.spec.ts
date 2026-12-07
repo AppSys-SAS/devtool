@@ -11,7 +11,7 @@ const WORKTREE = { name: 'feature', branch: 'feature', path: '/work/.worktrees/f
  * @param files - What listing or copying the local files of the worktree gives.
  * @returns The server.
  */
-function hostOf (files: (section: string, copy: boolean) => Promise<unknown> = async () => ({})): McpHost {
+function hostOf (files: (section: string, approved: unknown) => Promise<unknown> = async () => ({})): McpHost {
   return {
     config: {
       projects: {
@@ -45,7 +45,7 @@ function tool (host: McpHost, name: string): ReturnType<typeof terminalTools>[nu
 
 describe('copy_worktree_files', () => {
   it('asks to copy the files the worktree is missing, listing them, then copies only those', async () => {
-    const host = hostOf(async (section, copy) => ({ section, missing: copy ? [] : ['apps/api/.env'], present: [], copied: copy ? ['apps/api/.env'] : [], failed: [], error: null }))
+    const host = hostOf(async (section, approved) => ({ section, source: '/work', worktree: '/work/.worktrees/feature', missing: approved ? [] : ['apps/api/.env'], present: [], copied: approved ? ['apps/api/.env'] : [], failed: [], error: null }))
     const call = acceptingCall()
     const result = await tool(host, 'copy_worktree_files').run({ section: 'main@feature' }, call)
     expect(call.authorize).toHaveBeenCalledWith(expect.objectContaining({
@@ -55,12 +55,13 @@ describe('copy_worktree_files', () => {
       details: [{ label: 'From', value: '/work' }, { label: 'To', value: '/work/.worktrees/feature' }, { label: 'Files', value: 'apps/api/.env' }],
       grantKey: 'run:worktree-files:main@feature'
     }))
-    expect(host.worktreeFiles).toHaveBeenNthCalledWith(2, 'main@feature', true, true, { files: ['apps/api/.env'], source: '/work', worktree: '/work/.worktrees/feature' })
+    expect(host.worktreeFiles).toHaveBeenNthCalledWith(1, 'main@feature', null)
+    expect(host.worktreeFiles).toHaveBeenNthCalledWith(2, 'main@feature', { files: ['apps/api/.env'], source: '/work', worktree: '/work/.worktrees/feature' }, true)
     expect(result).toMatchObject({ copied: ['apps/api/.env'] })
   })
 
   it('asks nothing and copies nothing when no file is missing', async () => {
-    const host = hostOf(async section => ({ section, missing: [], present: ['apps/api/.env'], copied: [], failed: [], error: null }))
+    const host = hostOf(async section => ({ section, source: '/work', worktree: '/work/.worktrees/feature', missing: [], present: ['apps/api/.env'], copied: [], failed: [], error: null }))
     const call = acceptingCall()
     await tool(host, 'copy_worktree_files').run({ section: 'main@feature' }, call)
     expect(call.authorize).not.toHaveBeenCalled()
@@ -69,7 +70,7 @@ describe('copy_worktree_files', () => {
 
   it('refuses a section that is not a copy in a worktree, and reports a listing that fails', async () => {
     await expect(tool(hostOf(), 'copy_worktree_files').run({ section: 'main' }, acceptingCall())).rejects.toThrow('main is not the copy of a section in a worktree')
-    const failing = hostOf(async section => ({ section, missing: [], present: [], copied: [], failed: [], error: 'the worktree is gone' }))
+    const failing = hostOf(async section => ({ section, source: '/work', worktree: '/work/.worktrees/feature', missing: [], present: [], copied: [], failed: [], error: 'the worktree is gone' }))
     await expect(tool(failing, 'copy_worktree_files').run({ section: 'main@feature' }, acceptingCall())).rejects.toThrow('the worktree is gone')
   })
 })
