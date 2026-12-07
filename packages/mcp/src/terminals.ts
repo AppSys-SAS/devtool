@@ -860,7 +860,7 @@ export function terminalTools (host: McpHost): McpTool[] {
     defineTool({
       name: 'serve_from',
       title: 'Serve shared hosts from a worktree',
-      description: 'Makes the copy of a service in a git worktree serve the hosts it shares with the service of the section itself, such as hosts the apps call each other by, or gives them back to the section with worktree null. `applied` tells whether the load balancer of the devtool applied it; false means the choice is kept for a load balancer running apart, which applies it once it reads it, its failures in its own logs.',
+      description: 'Makes the copy of a service in a git worktree serve the hosts it shares with the service of the section itself, such as hosts the apps call each other by, or gives them back to the section with worktree null. `servedBy` is the worktree the configuration applied serves them from, null for the section, another change made meanwhile showing; `applied` tells whether the load balancer of the devtool applied it, false meaning the choice is kept for a load balancer running apart, which applies it once it reads it, its failures in its own logs.',
       input: {
         service: z.string().describe('The service of the section itself, `<section>/<project>/<service>`'),
         worktree: z.string().nullable().describe('Name of the worktree serving the hosts, null to give them back to the section')
@@ -884,13 +884,11 @@ export function terminalTools (host: McpHost): McpTool[] {
           grantKey: `control:serve:${service}:${folder ?? ''}`,
           grantLabel: worktree ? `Serve the shared hosts of ${service} from the worktree ${worktree}` : `Give the shared hosts of ${service} back to ${section}`
         })
-        let applied: boolean
         try {
-          applied = await host.serveFromWorktree(section, project, slug, worktree, folder ?? undefined)
+          return { service, ...(await host.serveFromWorktree(section, project, slug, worktree, folder ?? undefined)) }
         } catch (error) {
           throw new McpToolError(error instanceof Error ? error.message : String(error))
         }
-        return { service, servedBy: worktree, applied }
       }
     })
   ]

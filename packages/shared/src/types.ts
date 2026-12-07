@@ -776,6 +776,14 @@ export interface WorktreeRemovalPayload {
   error: string | null
 }
 
+/** Who serves the shared hosts of a service once a change of the worktree serving them was made. */
+export interface WorktreeServing {
+  /** Whether the load balancer of the devtool applied the configuration; false when one running apart applies it. */
+  applied: boolean
+  /** The worktree the configuration applied serves them from, null for the section itself; another change can show. */
+  servedBy: string | null
+}
+
 /** The local files someone allowed to copy to a worktree, with the folders shown when they were allowed. */
 export interface WorktreeFilesApproval {
   /** The files, relative to the root of the worktree. */
