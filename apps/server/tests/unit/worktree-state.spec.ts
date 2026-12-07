@@ -236,6 +236,23 @@ describe('serving the hosts of a service from a worktree', () => {
     }
   })
 
+  it('tells whether the load balancer of this process applied the change, or only keeps it for a load balancer running apart', async () => {
+    const state = new WorktreeState(null, true)
+    const reconfigure = vi.fn(async () => undefined)
+    const server = serverWith(state, reconfigure)
+    const internals = server as unknown as { lb: unknown }
+    internals.lb = {}
+    expect(await server.serveFromWorktree('main', 'app', 'web', 'feature')).toBe(true)
+    internals.lb = null
+    expect(await server.serveFromWorktree('main', 'app', 'web', null)).toBe(false)
+    expect(await state.servedBy()).toEqual({})
+
+    const notifyUser = vi.fn(async () => undefined)
+    Object.assign(server, { notifyUser })
+    await server.onConnectionMessage('worktreeServe', { section: 'main', directory: 'app', service: 'web', worktree: 'feature' }, {} as never)
+    expect(notifyUser).toHaveBeenCalledWith(expect.objectContaining({ level: 'info', message: 'main:app:web: kept for the load balancer running apart, which serves it once it reads it and logs its own failures' }))
+  })
+
   it('tells the interfaces why a service asked from an interface could not be served', async () => {
     const state = new WorktreeState(null, true)
     const reconfigure = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('the load balancer cannot listen')).mockResolvedValue(undefined)

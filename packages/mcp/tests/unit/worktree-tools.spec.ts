@@ -21,7 +21,7 @@ function hostOf (files: (section: string, approved: unknown) => Promise<unknown>
       }
     },
     worktreeFiles: vi.fn(files),
-    serveFromWorktree: vi.fn(async () => undefined)
+    serveFromWorktree: vi.fn(async () => true)
   } as unknown as McpHost
 }
 
@@ -79,7 +79,7 @@ describe('serve_from', () => {
   it('asks with the control rule of the project, showing the folder of the worktree, then has it serve the shared hosts of the service', async () => {
     const host = hostOf()
     const call = acceptingCall()
-    expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'feature' }, call)).toEqual({ service: 'main/api/web', servedBy: 'feature' })
+    expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'feature' }, call)).toEqual({ service: 'main/api/web', servedBy: 'feature', applied: true })
     expect(call.authorize).toHaveBeenCalledWith(expect.objectContaining({
       action: 'control',
       rule: RULE,
@@ -96,6 +96,12 @@ describe('serve_from', () => {
     await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: null }, call)
     expect(vi.mocked(call.authorize).mock.calls.map(([request]) => (request as { grantKey: string }).grantKey)).toEqual(['control:serve:main/api/web:/work/.worktrees/other', 'control:serve:main/api/web:'])
     expect(host.serveFromWorktree).toHaveBeenLastCalledWith('main', 'api', 'web', null, undefined)
+  })
+
+  it('tells a choice only kept for a load balancer running apart from one applied', async () => {
+    const host = hostOf()
+    vi.mocked(host.serveFromWorktree).mockResolvedValueOnce(false)
+    expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: null }, acceptingCall())).toEqual({ service: 'main/api/web', servedBy: null, applied: false })
   })
 
   it('refuses a service it cannot find or a worktree with no copy of its section, and reports a worktree that cannot serve it', async () => {

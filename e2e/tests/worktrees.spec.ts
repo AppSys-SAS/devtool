@@ -123,6 +123,8 @@ test.describe('worktrees', () => {
     await page.getByRole('menuitem', { name: 'Copy the local files' }).click()
     const dialog = page.getByRole('dialog')
     await expect(dialog.getByText('shop/.env')).toBeVisible()
+    await expect(dialog.getByText(/\/workspace\/repo$/)).toBeVisible()
+    await expect(dialog.getByText(/\/workspace\/repo\/\.worktrees\/feature-login$/)).toBeVisible()
     await dialog.getByRole('button', { name: 'Copy 1 file' }).click()
     await expect(dialog.getByText('Copied:')).toBeVisible()
     expect(await readFile(path.join(worktree, 'shop', '.env'), 'utf8')).toBe('SECRET=local\n')
