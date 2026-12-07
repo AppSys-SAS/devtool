@@ -42,6 +42,19 @@ function isInside (folder: string, candidate: string): boolean {
 }
 
 /**
+ * Finds the nearest folder of a path that exists, the path itself when it does.
+ * @param folder The path.
+ * @returns The folder.
+ */
+async function nearestExisting (folder: string): Promise<string> {
+  let current = folder
+  while (!(await fs.lstat(current).then(() => true, () => false)) && path.dirname(current) !== current) {
+    current = path.dirname(current)
+  }
+  return current
+}
+
+/**
  * Lists the regular files of a working tree matching patterns, dependencies, the data of git and other worktrees
  * left out, links never followed nor listed.
  * @param place Where the files come from.
@@ -89,6 +102,9 @@ export async function copyWorktreeFiles (place: WorktreeFilesPlace): Promise<Wor
   for (const file of report.missing) {
     const target = path.join(place.worktree, file)
     try {
+      if (!isInside(root, await fs.realpath(await nearestExisting(path.dirname(target))))) {
+        throw new Error('its folder leads outside the worktree')
+      }
       await fs.mkdir(path.dirname(target), { recursive: true })
       if (!isInside(root, await fs.realpath(path.dirname(target)))) {
         throw new Error('its folder leads outside the worktree')

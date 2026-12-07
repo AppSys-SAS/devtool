@@ -30,7 +30,6 @@ function addedFor (target: string, added: ServiceHeaders): ServiceHeaders {
   return exposesServiceHeaders(target) ? NO_HEADERS : added
 }
 
-/** Headers describing a single connection, never forwarded from one connection to another. */
 /**
  * Gives the hosts the load balancer routes to a service, lower case: a host the sections themselves and a copy in a
  * worktree both serve goes to the service of the sections themselves, unless that service is served by the worktree.
@@ -56,6 +55,7 @@ function routedHosts (config: RuntimeConfig, project: ProjectDefinition, directo
   return lower(service.hosts).filter(host => !served.has(host))
 }
 
+/** Headers describing a single connection, never forwarded from one connection to another. */
 const CONNECTION_HEADERS = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'http2-settings', 'host'])
 
 /** A request the load balancer receives, over HTTP/1.1 or HTTP/2. */

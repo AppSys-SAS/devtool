@@ -79,6 +79,8 @@ export class WorktreeState {
   private readonly _isPortFree: (port: number) => Promise<boolean>
   private _state: StoredState | null = null
   private _queue: Promise<unknown> = Promise.resolve()
+  /** Whether the file could not be read last time, its warning given once. */
+  private _unreadable = false
 
   /**
    * @param file The file keeping the state, null to keep it in memory only.
@@ -105,6 +107,15 @@ export class WorktreeState {
       const state = await this.load()
       const before = JSON.stringify(state)
       const ports = forgetGone(state, live)
+      for (const worktrees of Object.values(ports)) {
+        for (const keys of Object.values(worktrees)) {
+          for (const [key, port] of Object.entries(keys)) {
+            if (this._writable && (reserved.has(port) || port < range.from || port > range.to)) {
+              delete keys[key]
+            }
+          }
+        }
+      }
       const used = new Set([...reserved, ...Object.values(ports).flatMap(worktrees => Object.values(worktrees).flatMap(keys => Object.values(keys)))])
       let next = range.from
       for (const request of requests) {
@@ -168,27 +179,26 @@ export class WorktreeState {
   }
 
   /**
-   * Reads the state, from the file the first time when writable, every time when only reading what another process
-   * writes; a file missing or unreadable giving an empty state.
+   * Reads the state from the file at every step, so that another process sharing the configuration folder sees the
+   * ports given by the other; a file missing or unreadable giving the state of this process, empty at first.
    * @returns The state.
    */
   private async load (): Promise<StoredState> {
-    if (this._state && this._writable) {
-      return this._state
+    const kept = structuredClone(this._state ?? { ports: {}, servedBy: {} })
+    if (!this._file) {
+      return kept
     }
-    let state: StoredState = { ports: {}, servedBy: {} }
-    if (this._file) {
-      try {
-        const raw = JSON.parse(await fs.readFile(this._file, 'utf8')) as Record<string, unknown>
-        state = { ports: isRecord(raw.ports) ? raw.ports as WorktreePorts : {}, servedBy: isRecord(raw.servedBy) ? raw.servedBy as Record<string, ServingWorktree> : {} }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          logger.warn('Server', 'Worktrees', `${this._file} cannot be read, it is started again: ${error instanceof Error ? error.message : String(error)}`)
-        }
+    try {
+      const raw = JSON.parse(await fs.readFile(this._file, 'utf8')) as Record<string, unknown>
+      this._state = { ports: isRecord(raw.ports) ? raw.ports as WorktreePorts : {}, servedBy: isRecord(raw.servedBy) ? raw.servedBy as Record<string, ServingWorktree> : {} }
+      return structuredClone(this._state)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !this._unreadable) {
+        logger.warn('Server', 'Worktrees', `${this._file} cannot be read, the ports of this run are kept: ${error instanceof Error ? error.message : String(error)}`)
       }
+      this._unreadable = (error as NodeJS.ErrnoException).code !== 'ENOENT'
+      return kept
     }
-    this._state = state
-    return state
   }
 
   /**

@@ -59,12 +59,26 @@ describe('worktree files', () => {
     await fs.mkdir(path.join(place.source, 'services', 'linked'), { recursive: true })
     await fs.symlink(path.join(folder, 'secret.env'), path.join(place.source, 'services', 'linked', '.env'))
     await write(path.join(place.source, 'services/escape/.env'), 'ESCAPE=1')
+    await write(path.join(place.source, 'services/escape/deep/.env'), 'DEEP=1')
     await fs.symlink(path.join(folder, 'outside'), path.join(place.worktree, 'services', 'escape'))
 
     const report = await copyWorktreeFiles(place)
     expect(report.copied).not.toContain('services/linked/.env')
-    expect(report.failed).toEqual([{ path: 'services/escape/.env', error: 'its folder leads outside the worktree' }])
+    expect(report.failed).toEqual([
+      { path: 'services/escape/.env', error: 'its folder leads outside the worktree' },
+      { path: 'services/escape/deep/.env', error: 'its folder leads outside the worktree' }
+    ])
     await expect(fs.stat(path.join(folder, 'outside', '.env'))).rejects.toThrow()
+    await expect(fs.stat(path.join(folder, 'outside', 'deep'))).rejects.toThrow()
+  })
+
+  it('never searches another worktree of the repository, even in a folder that is not hidden', async () => {
+    const nested = path.join(place.source, 'wt', 'other')
+    await write(path.join(nested, 'services/api/.env'), 'OTHER=1')
+    await write(path.join(nested, 'services/other/.env'), 'OTHER=1')
+    const report = await listWorktreeFiles({ ...place, skipped: [place.worktree, nested] })
+    expect(report.missing).toEqual(['services/api/.env', 'services/api/config/settings.local.js'])
+    expect((await listWorktreeFiles({ ...place, skipped: [place.worktree] })).missing).toContain('wt/other/services/other/.env')
   })
 
   it('lists nothing without patterns', async () => {
