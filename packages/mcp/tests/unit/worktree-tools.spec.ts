@@ -21,7 +21,7 @@ function hostOf (files: (section: string, approved: unknown) => Promise<unknown>
       }
     },
     worktreeFiles: vi.fn(files),
-    serveFromWorktree: vi.fn(async () => true)
+    serveFromWorktree: vi.fn(async (_section: string, _directory: string, _service: string, worktree: string | null) => ({ applied: true, servedBy: worktree }))
   } as unknown as McpHost
 }
 
@@ -98,10 +98,12 @@ describe('serve_from', () => {
     expect(host.serveFromWorktree).toHaveBeenLastCalledWith('main', 'api', 'web', null, undefined)
   })
 
-  it('tells a choice only kept for a load balancer running apart from one applied', async () => {
+  it('tells who serves the hosts once applied, a choice only kept for a load balancer running apart, and another change applied since', async () => {
     const host = hostOf()
-    vi.mocked(host.serveFromWorktree).mockResolvedValueOnce(false)
+    vi.mocked(host.serveFromWorktree).mockResolvedValueOnce({ applied: false, servedBy: null })
     expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: null }, acceptingCall())).toEqual({ service: 'main/api/web', servedBy: null, applied: false })
+    vi.mocked(host.serveFromWorktree).mockResolvedValueOnce({ applied: true, servedBy: 'other' })
+    expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'feature' }, acceptingCall())).toEqual({ service: 'main/api/web', servedBy: 'other', applied: true })
   })
 
   it('refuses a service it cannot find or a worktree with no copy of its section, and reports a worktree that cannot serve it', async () => {
