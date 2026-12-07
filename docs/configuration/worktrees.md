@@ -185,7 +185,9 @@ The MCP server lists the copies of the sections as `<section>@<worktree>`, with 
 an agent working in a worktree finds its own copy by its folder, then runs its commands, reads its terminals
 and learns its URLs like those of any section. `copy_worktree_files` copies the local files of a worktree and
 `serve_from` chooses who serves a shared host, each asking you first as the
-[permissions](/configuration/mcp) of the section say.
+[permissions](/configuration/mcp) of the section say. `serve_from` answers `applied: true` once the load
+balancer of the devtool serves the change, and `false` when a load balancer running in another process is to
+apply it as it reads it.
 
 ## Things to know
 

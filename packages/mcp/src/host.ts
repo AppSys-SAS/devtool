@@ -189,8 +189,10 @@ export interface McpHost {
    * @param worktree The name of the worktree, null to give the hosts back.
    * @param folder When given, the folder the worktree was allowed with, the change being refused once its name names
    * another folder.
+   * @returns True once the load balancer of the devtool applied it; false when a load balancer running apart applies
+   * the choice kept, as it reads it.
    */
-  serveFromWorktree(section: string, directory: string, service: string, worktree: string | null, folder?: string): Promise<void>
+  serveFromWorktree(section: string, directory: string, service: string, worktree: string | null, folder?: string): Promise<boolean>
 }
 
 /** A level of an MCP setting changed from an interface, written to the personal override or the file declaring it. */
