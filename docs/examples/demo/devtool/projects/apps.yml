@@ -31,6 +31,9 @@ sections:
         token: "{{ $(gh auth token) }}"
         refresh: 0
         badge: false
+        filters:
+          open: { name: Open }
+          assigned: { name: Assigned to me, assignee: true, state: [ open, closed ] }
         agentActions:
           analyze: { prompt: "Analyze %{ADT:ISSUE_URL} (%{ADT:ISSUE_TITLE}) and list the files involved." }
           fix: { prompt: "Fix %{ADT:ISSUE_URL} on a branch named issue-%{ADT:ISSUE_NUMBER}.", assignee: true }
@@ -40,6 +43,13 @@ sections:
     sort: manual
     order: [ web, integration:pulls, api ]
     meta: { icon: lucide:rocket }
+  shop:
+    name: Shop
+    description: A git repository and its worktree feature-login, the projects of each worktree running in its folder on ports and hosts of their own.
+    path: data/shop
+    collapsible: false
+    worktrees:
+      copy: [ storefront/.env ]
 
 projects:
   api:
@@ -187,7 +197,7 @@ projects:
       app: { host: app.localhost, target: 17802, pathNot: /api, preserveHost: true, tls: true, meta: { icon: lucide:app-window } }
       web: { host: web.demo.test, target: "http://127.0.0.1:17802" }
     files:
-      public: { name: Public files, path: public, showHidden: true }
+      public: { name: Public files, path: public, showHidden: true, mcp: { read: keys, write: ask, input: deny, control: deny } }
     integrations:
       front: { name: Front, icon: lucide:app-window, url: "https://app.localhost:17731", embed: true }
       pulls:
@@ -208,3 +218,29 @@ projects:
     description: Not cloned yet, its row offers to create it.
     path: ../data/legacy
     restore: { name: Create, args: [ mkdir, -p, "%{ADT:PATH}" ] }
+
+  storefront:
+    section: shop
+    name: Storefront
+    description: Answers with its worktree and branch, on the port the worktree gives it.
+    ports: { http: 17810 }
+    default: { action: command:serve }
+    meta: { icon: lucide:store }
+    commands:
+      serve:
+        name: Storefront
+        args: [ node, -e, "require('node:http').createServer((request, response) => response.end(process.env.LABEL + '\\n')).listen(Number(process.env.PORT), '127.0.0.1')" ]
+        env: { PORT: "%{ADT:PORT:http}", LABEL: "storefront%{ADT:WORKTREE:-} on %{ADT:BRANCH} in %{ADT:DIR}", REPOSITORY: "%{ADT:ROOT}" }
+    services:
+      web: { host: "storefront%{ADT:WORKTREE:-}.localhost", target: "%{ADT:PORT:http}" }
+      cart: { host: cart.localhost, target: "%{ADT:PORT:http}" }
+    icons: [ service:web ]
+
+  shop-repository:
+    section: shop
+    name: Repository
+    description: The repository itself, shared by every worktree.
+    path: .
+    worktrees: false
+    commands:
+      status: { name: Status, args: [ git, status, --short, --branch ] }

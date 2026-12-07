@@ -108,6 +108,22 @@ fi
   fi
 done
 
+shop="$data/shop"
+if [ ! -d "$shop/.git" ]; then
+  rm -rf "$shop"
+  mkdir -p "$shop/storefront"
+  printf '# Storefront\n' > "$shop/storefront/README.md"
+  printf '.env\n.worktrees/\n' > "$shop/.gitignore"
+  shop_git() {
+    GIT_CONFIG_GLOBAL="$data/gitconfig" GIT_CONFIG_NOSYSTEM=1 git -C "$shop" "$@"
+  }
+  quiet shop_git init -q -b main
+  quiet shop_git add .
+  quiet shop_git commit -q -m 'Storefront of the demo'
+  printf 'CART_SECRET=demo\n' > "$shop/storefront/.env"
+  quiet shop_git worktree add -q "$shop/.worktrees/feature-login" -b feat/login
+fi
+
 [ "$mode" != certs ] || exit 0
 
 docker info > /dev/null
