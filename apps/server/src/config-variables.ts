@@ -1,0 +1,146 @@
+import { type LoadBalancerAddress, replaceConfigVariables, serviceUrl } from '@appsys-sas/devtool-shared'
+
+/** What the variables of a project, or of a section, stand for in one view of the configuration. */
+export interface VariableOwner {
+  /** Its folder. */
+  dir: string
+  /** Its ports, by name. */
+  ports: Record<string, number>
+  /** The hosts of each of its services, their variables replaced. */
+  hosts: Record<string, string[]>
+  /** The root of its git repository, its own folder outside git, null when unknown. */
+  root: string | null
+  /** The branch checked out in its repository, empty when HEAD is detached or outside git, null when unknown. */
+  branch: string | null
+}
+
+/** One view of the configuration: the folder of each section, or one worktree of their repositories. */
+export interface VariableView {
+  /** The name of the worktree, null for the folders of the sections themselves. */
+  worktree: string | null
+  /** The projects, by slug. */
+  projects: Record<string, VariableOwner>
+  /** How browsers reach the load balancer. */
+  loadBalancer: LoadBalancerAddress
+}
+
+/** A value of a variable, or why it has none. */
+type Resolution = { value: string } | { problem: string }
+
+const HOST_INDEX_REGEXP = /^\d+$/
+
+/**
+ * Finds a service of a project named by the parts of a variable, `<project>[:<service>[:<index>]]`.
+ * @param view The view of the configuration.
+ * @param parts The parts of the variable.
+ * @returns The host, or why there is none.
+ */
+function resolveHost (view: VariableView, parts: string[]): Resolution {
+  const [projectSlug, serviceSlug, index] = parts
+  if (!projectSlug || parts.length > 3) {
+    return { problem: 'must be <project>[:<service>[:<index>]]' }
+  }
+  const project = view.projects[projectSlug] as VariableOwner | undefined
+  if (!project) {
+    return { problem: 'names no project' }
+  }
+  const services = Object.keys(project.hosts)
+  if (serviceSlug === undefined && services.length !== 1) {
+    return { problem: `names a project with ${services.length} services, name one: <project>:<service>` }
+  }
+  const hosts = project.hosts[serviceSlug ?? services[0]] as string[] | undefined
+  if (!hosts) {
+    return { problem: 'names no service of the project' }
+  }
+  if (index !== undefined && !HOST_INDEX_REGEXP.test(index)) {
+    return { problem: 'must end with the index of a host, a number' }
+  }
+  const host = hosts[Number(index ?? 0)] as string | undefined
+  return host === undefined ? { problem: `names no host ${index}` } : { value: host }
+}
+
+/**
+ * Gives the value of a variable of the configuration.
+ * @param view The view of the configuration.
+ * @param owner The project or section the text belongs to, null for the configuration itself.
+ * @param name The name of the variable.
+ * @param parts Its parts.
+ * @param hosts Whether it may name a host, false in the hosts of the services themselves.
+ * @returns The value, why there is none, or undefined for a variable it does not know.
+ */
+function resolveVariable (view: VariableView, owner: VariableOwner | null, name: string, parts: string[], hosts: boolean): Resolution | undefined {
+  switch (name) {
+    case 'WORKTREE': {
+      if (parts.length > 2) {
+        return { problem: 'takes at most a prefix and a suffix' }
+      }
+      if (!parts.length) {
+        return { value: view.worktree ?? '' }
+      }
+      return { value: view.worktree === null ? '' : `${parts[0]}${view.worktree}${parts[1] ?? ''}` }
+    }
+    case 'BRANCH':
+    case 'ROOT': {
+      if (parts.length) {
+        return { problem: 'takes no part' }
+      }
+      const value = name === 'ROOT' ? owner?.root : owner?.branch
+      return value === null || value === undefined ? { problem: 'names nothing here' } : { value }
+    }
+    case 'DIR': {
+      if (parts.length > 1) {
+        return { problem: 'must be %{ADT:DIR} or %{ADT:DIR:<project>}' }
+      }
+      const dir = parts.length ? view.projects[parts[0]]?.dir : owner?.dir
+      return dir === undefined ? { problem: 'names no project' } : { value: dir }
+    }
+    case 'PORT': {
+      if (parts.length < 1 || parts.length > 2) {
+        return { problem: 'must be %{ADT:PORT:<name>} or %{ADT:PORT:<project>:<name>}' }
+      }
+      const project = parts.length === 2 ? view.projects[parts[0]] as VariableOwner | undefined : owner
+      const port = project?.ports[parts.at(-1)!]
+      return port === undefined ? { problem: project ? 'names no port' : 'names no project' } : { value: String(port) }
+    }
+    case 'HOST':
+    case 'URL': {
+      if (!hosts) {
+        return { problem: 'cannot name a host in a host' }
+      }
+      const host = resolveHost(view, parts)
+      return 'value' in host && name === 'URL' ? { value: serviceUrl(host.value, view.loadBalancer) } : host
+    }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Replaces the variables of the configuration in every text of a value, the texts of its lists and maps
+ * included, in a single pass: a value replacing a variable is never read again.
+ * @param value The value.
+ * @param view The view of the configuration.
+ * @param owner The project or section the value belongs to, null for the configuration itself.
+ * @param problems Receives a line for each variable that has no value.
+ * @param hosts Whether variables may name a host, false in the hosts of the services themselves.
+ * @returns A copy of the value, its variables replaced, those that have no value left as written.
+ */
+export function expandVariables (value: unknown, view: VariableView, owner: VariableOwner | null, problems: Set<string>, hosts = true): unknown {
+  if (typeof value === 'string') {
+    return replaceConfigVariables(value, (name, parts) => {
+      const resolution = resolveVariable(view, owner, name, parts, hosts)
+      if (resolution && 'problem' in resolution) {
+        problems.add(`%{ADT:${[name, ...parts].join(':')}} ${resolution.problem}`)
+        return undefined
+      }
+      return resolution?.value
+    })
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => expandVariables(item, view, owner, problems, hosts))
+  }
+  if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, expandVariables(item, view, owner, problems, hosts)]))
+  }
+  return value
+}
