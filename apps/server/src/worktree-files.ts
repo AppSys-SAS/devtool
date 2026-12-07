@@ -3,6 +3,7 @@ import path from 'node:path'
 import { GIT_FOLDER } from '@appsys-sas/devtool-shared/file-filter'
 import { digestOf } from './config-guard.js'
 import { asidePathOf } from './file-spaces.js'
+import { isInFolder } from './utils.js'
 
 /** Folders never searched for local files: dependencies and the data of git. */
 const SKIPPED_FOLDERS = new Set(['node_modules', GIT_FOLDER])
@@ -29,17 +30,6 @@ export interface WorktreeFilesPlace {
   patterns: string[]
   /** The worktrees of the repository inside the working tree, never searched. */
   skipped: string[]
-}
-
-/**
- * Tells whether a path is inside a folder, or is the folder.
- * @param folder The folder.
- * @param candidate The path.
- * @returns True when it is.
- */
-function isInside (folder: string, candidate: string): boolean {
-  const relative = path.relative(folder, candidate)
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
 }
 
 /**
@@ -120,11 +110,11 @@ export async function copyWorktreeFiles (place: WorktreeFilesPlace, options: Wor
   for (const file of copied) {
     const target = path.join(place.worktree, file)
     try {
-      if (!isInside(root, await fs.realpath(await nearestExisting(path.dirname(target))))) {
+      if (!isInFolder(root, await fs.realpath(await nearestExisting(path.dirname(target))))) {
         throw new Error('its folder leads outside the worktree')
       }
       await fs.mkdir(path.dirname(target), { recursive: true })
-      if (!isInside(root, await fs.realpath(path.dirname(target)))) {
+      if (!isInFolder(root, await fs.realpath(path.dirname(target)))) {
         throw new Error('its folder leads outside the worktree')
       }
       const source = path.join(place.source, file)

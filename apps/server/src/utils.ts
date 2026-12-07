@@ -1,7 +1,19 @@
 import type { Server, Socket } from 'node:net'
+import path from 'node:path'
 
 /** Address the server listens on, so only this machine reaches it. */
 export const LISTEN_ADDRESS = '127.0.0.1'
+
+/**
+ * Tells whether a path is a folder or lies under it, a name starting with two dots being one of its own.
+ * @param folder The folder.
+ * @param target The path.
+ * @returns True when the path is the folder or under it.
+ */
+export function isInFolder (folder: string, target: string): boolean {
+  const relative = path.relative(folder, target)
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+}
 
 /**
  * Starts a server listening on a port of an address.

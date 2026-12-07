@@ -34,12 +34,14 @@ describe('DevtoolCommandStream start', () => {
       removeCommandStream: () => undefined,
       startRefusal: vi.fn<(folder: string) => string | null>(() => refusal)
     }
-    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown, detached?: boolean) => Promise<DevtoolCommandStream>
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown, detached?: boolean, hooks?: { onExit?: (exitCode: number) => void }) => Promise<DevtoolCommandStream>
     const data = { projectSlug: null, args: ['node', '-e', ''], options: { cwd: '/work/feature/apps' } }
 
-    const stream = await create(server, data)
+    const onExit = vi.fn<(exitCode: number) => void>()
+    const stream = await create(server, data, false, { onExit })
     expect(stream.running).toBe(false)
     expect(stream.exitCode).toBe(127)
+    expect(onExit.mock.calls).toEqual([[127]])
     expect(JSON.stringify(stream.output)).toContain(refusal)
     expect(server.startRefusal).toHaveBeenCalledWith('/work/feature/apps')
     await expect(create(server, data, true)).rejects.toThrow(refusal)

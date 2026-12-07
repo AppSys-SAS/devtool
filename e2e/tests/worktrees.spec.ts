@@ -163,6 +163,7 @@ test.describe('worktrees', () => {
     await expect(dialog.getByText('Uncommitted: 1 change is lost once it is removed.')).toBeVisible()
     await expect(dialog.getByText('notes.txt')).toBeVisible()
     await expect(dialog.getByText('Stopped first: Shop.')).toBeVisible()
+    await expect(dialog.getByText('Commands run detached are not stopped: stop those still running in the worktree yourself.')).toBeVisible()
     await expect(dialog.getByText('The branch feat/login is kept, with its commits.')).toBeVisible()
     await dialog.getByRole('button', { name: 'Remove the worktree' }).click()
 

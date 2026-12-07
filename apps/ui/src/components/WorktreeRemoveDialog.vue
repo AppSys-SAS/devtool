@@ -127,6 +127,9 @@ function remove (): void {
             <p v-if="removal.running.length">
               Stopped first: {{ removal.running.join(', ') }}.
             </p>
+            <p>
+              Commands run detached are not stopped: stop those still running in the worktree yourself.
+            </p>
             <p v-if="removal.branch">
               The branch {{ removal.branch }} is kept, with its commits.
             </p>

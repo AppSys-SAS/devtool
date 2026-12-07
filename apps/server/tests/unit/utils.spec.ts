@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   LISTEN_ADDRESS,
+  isInFolder,
   isObject,
   mergeDeep,
   toCommandArgsArray,
@@ -19,6 +20,18 @@ const NON_COLLECTIONS: unknown[] = [null, undefined, 'text', '', 0, 42, true, fa
 describe('LISTEN_ADDRESS', () => {
   it('is the IPv4 loopback address', () => {
     expect(LISTEN_ADDRESS).toBe('127.0.0.1')
+  })
+})
+
+describe('isInFolder', () => {
+  it('holds the folder and what lies under it, a name starting with two dots included, never its parent or a sibling', () => {
+    expect(isInFolder('/work/feature', '/work/feature')).toBe(true)
+    expect(isInFolder('/work/feature', '/work/feature/apps/web')).toBe(true)
+    expect(isInFolder('/work/feature', '/work/feature/..cache')).toBe(true)
+    expect(isInFolder('/work/feature', '/work/feature/..')).toBe(false)
+    expect(isInFolder('/work/feature', '/work')).toBe(false)
+    expect(isInFolder('/work/feature', '/work/feature-other')).toBe(false)
+    expect(isInFolder('/work/feature', '/work/other/feature')).toBe(false)
   })
 })
 
