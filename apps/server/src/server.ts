@@ -54,6 +54,17 @@ function unknownSpaceFile (spaceId: string, filePath: string): FilePayload {
   return { space: spaceId, path: filePath, content: null, binary: false, updatedAt: null, saved: false, conflict: false, error: `${spaceId} is not a file space` }
 }
 
+/**
+ * Tells whether a path is a folder or lies under it.
+ * @param folder The folder.
+ * @param target The path.
+ * @returns True when the path is the folder or under it.
+ */
+function isInFolder (folder: string, target: string): boolean {
+  const relative = path.relative(folder, target)
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+}
+
 export class DevtoolServer implements McpServerHost {
   private readonly configProvider: ConfigProvider
 
@@ -94,6 +105,8 @@ export class DevtoolServer implements McpServerHost {
   private _worktreeWatchers: FSWatcher[] = []
   /** The terminals being stopped and closed, with why each could not be, null once it is, never closed twice at once. */
   private _closingStreams?: Map<DevtoolCommandStream, Promise<string | null>>
+  /** The folders of the worktrees being removed, where no command starts. */
+  private _removingWorktrees?: Set<string>
 
   /** Keeps the ports given to the git worktrees and the worktree serving each service, between two runs. */
   readonly worktreeState = new WorktreeState(path.join(resolveConfigFolder(), WORKTREE_STATE_FILE))
@@ -839,43 +852,58 @@ export class DevtoolServer implements McpServerHost {
 
   /**
    * Removes a worktree with its files, the changes it holds included, keeping its branch, as long as it holds what
-   * was shown: the commands running in it are stopped and their terminals closed first, then it is read again, so a
-   * command writing as it stops is never lost without being shown; the removal is refused whenever one of these
-   * steps finds something else than what was shown or fails.
+   * was shown: no command starts in it from the first reading to the end, the commands running in it are stopped and
+   * their terminals closed first, then it is read again, so a command writing as it stops is never lost without being
+   * shown; the removal is refused whenever one of these steps finds something else than what was shown or fails, and
+   * while another removal of the worktree runs.
    * @param section The copy of a section in the worktree.
    * @param shown The folder, the fingerprint and the commands running the worktree had when its removal was asked.
    * @returns What was removed, or what it now holds and why it was not removed.
    */
   async removeWorktree (section: string, shown: Pick<WorktreeRemovalPayload, 'path' | 'fingerprint' | 'running'>): Promise<WorktreeRemovalPayload> {
-    const removal = await this.worktreeRemoval(section)
-    if (!removal.removable) {
-      return removal
+    const folder = this.config.projects[section]?.worktree?.path
+    const removing = this._removingWorktrees ??= new Set<string>()
+    if (folder !== undefined && removing.has(folder)) {
+      return { ...(await this.worktreeRemoval(section)), error: 'The worktree is already being removed' }
     }
-    if (removal.path !== shown.path) {
-      return { ...removal, error: `${section} names another folder since its removal was asked: check what is lost again` }
-    }
-    if (removal.fingerprint !== shown.fingerprint || JSON.stringify(removal.running) !== JSON.stringify(shown.running)) {
-      return { ...removal, error: 'The worktree changed since what it holds was shown: check what is lost again' }
-    }
-    const source = this.config.projects[section]?.worktree?.source
-    if (!source) {
-      return { ...removal, removable: false, error: `${section} is not the copy of a section in a worktree` }
-    }
-    const failures = await this.closeStreams(this.streamsInWorktree(shown.path))
-    if (failures.length) {
-      return { ...(await this.worktreeRemoval(section)), error: `Not removed, these commands could not be stopped: ${failures.join('; ')}` }
-    }
-    const stopped = await this.worktreeRemoval(section)
-    if (!stopped.removable || stopped.fingerprint !== shown.fingerprint) {
-      return { ...stopped, error: stopped.error ?? 'The worktree changed while its commands stopped: check what is lost again' }
+    if (folder !== undefined) {
+      removing.add(folder)
     }
     try {
-      await removeGitWorktree(source, shown.path)
-    } catch (error) {
-      return { ...stopped, removable: false, error: error instanceof Error ? error.message : String(error) }
+      const removal = await this.worktreeRemoval(section)
+      if (!removal.removable) {
+        return removal
+      }
+      if (removal.path !== shown.path) {
+        return { ...removal, error: `${section} names another folder since its removal was asked: check what is lost again` }
+      }
+      if (removal.fingerprint !== shown.fingerprint || JSON.stringify(removal.running) !== JSON.stringify(shown.running)) {
+        return { ...removal, error: 'The worktree changed since what it holds was shown: check what is lost again' }
+      }
+      const source = this.config.projects[section]?.worktree?.source
+      if (!source) {
+        return { ...removal, removable: false, error: `${section} is not the copy of a section in a worktree` }
+      }
+      const failures = await this.closeStreams(this.streamsInWorktree(shown.path))
+      if (failures.length) {
+        return { ...(await this.worktreeRemoval(section)), error: `Not removed, these commands could not be stopped: ${failures.join('; ')}` }
+      }
+      const stopped = await this.worktreeRemoval(section)
+      if (!stopped.removable || stopped.running.length || stopped.fingerprint !== shown.fingerprint) {
+        return { ...stopped, error: stopped.error ?? 'The worktree changed while its commands stopped: check what is lost again' }
+      }
+      try {
+        await removeGitWorktree(source, shown.path)
+      } catch (error) {
+        return { ...stopped, removable: false, error: error instanceof Error ? error.message : String(error) }
+      }
+      const applied = await this.reconfigure().then(() => null, (error: unknown) => error instanceof Error ? error.message : String(error))
+      return { ...stopped, removable: false, removed: true, error: applied && `Removed, but the configuration could not be applied: ${applied}` }
+    } finally {
+      if (folder !== undefined) {
+        removing.delete(folder)
+      }
     }
-    const applied = await this.reconfigure().then(() => null, (error: unknown) => error instanceof Error ? error.message : String(error))
-    return { ...stopped, removable: false, removed: true, error: applied && `Removed, but the configuration could not be applied: ${applied}` }
   }
 
   /**
@@ -884,11 +912,18 @@ export class DevtoolServer implements McpServerHost {
    * @returns The terminals.
    */
   private streamsInWorktree (folder: string): DevtoolCommandStream[] {
-    return this.commandStreams.filter(stream => {
-      const relative = path.relative(folder, stream.cwd)
-      return (stream.projectSlug !== null && this.config.projects[stream.projectSlug]?.worktree?.path === folder)
-        || relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
-    })
+    return this.commandStreams.filter(stream => (stream.projectSlug !== null && this.config.projects[stream.projectSlug]?.worktree?.path === folder)
+      || isInFolder(folder, stream.cwd))
+  }
+
+  /**
+   * Tells why no command may start in a folder: it lies in a worktree being removed.
+   * @param folder The folder the command runs in.
+   * @returns Why it may not start, null when it may.
+   */
+  startRefusal (folder: string): string | null {
+    const removing = [...this._removingWorktrees ?? []].find(worktree => isInFolder(worktree, folder))
+    return removing ? `Not started: the worktree ${removing} is being removed` : null
   }
 
   /**

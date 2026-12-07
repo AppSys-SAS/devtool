@@ -1,5 +1,5 @@
 import xtermHeadless from '@xterm/headless'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DevtoolCommandStream, infoContent } from '../../src/command-stream.js'
 
 /** A stopped terminal whose output is written without running a command. */
@@ -17,12 +17,40 @@ function writtenStream (history: number): WrittenStream {
   const server = {
     config: { adt: { cacheDir: '/tmp', terminals: { history, scrollback: 0 } } },
     http: { openConnections: () => [], sendToWsConnections: async () => undefined },
-    removeCommandStream: () => undefined
+    removeCommandStream: () => undefined,
+    startRefusal: () => null
   }
   const stream = new (DevtoolCommandStream as unknown as new (owner: unknown) => DevtoolCommandStream)(server)
   const output = stream as unknown as { addOutput: (type: 'stdout', content: string) => void }
   return { stream, write: content => output.addOutput('stdout', content) }
 }
+
+describe('DevtoolCommandStream start', () => {
+  it('starts no process in a folder where the server lets no command start, telling why, in a terminal or detached', async () => {
+    const refusal = 'Not started: the worktree /work/feature is being removed'
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: {} },
+      http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+      removeCommandStream: () => undefined,
+      startRefusal: vi.fn<(folder: string) => string | null>(() => refusal)
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown, detached?: boolean) => Promise<DevtoolCommandStream>
+    const data = { projectSlug: null, args: ['node', '-e', ''], options: { cwd: '/work/feature/apps' } }
+
+    const stream = await create(server, data)
+    expect(stream.running).toBe(false)
+    expect(stream.exitCode).toBe(127)
+    expect(JSON.stringify(stream.output)).toContain(refusal)
+    expect(server.startRefusal).toHaveBeenCalledWith('/work/feature/apps')
+    await expect(create(server, data, true)).rejects.toThrow(refusal)
+
+    server.startRefusal.mockReset().mockReturnValueOnce(null).mockReturnValue(refusal)
+    const late = await create(server, data)
+    expect(server.startRefusal).toHaveBeenCalledTimes(2)
+    expect(late.running).toBe(false)
+    expect(late.exitCode).toBe(127)
+  })
+})
 
 describe('DevtoolCommandStream screen', () => {
   it('renders the screen again after it was dropped for output left unread, from the output kept', async () => {

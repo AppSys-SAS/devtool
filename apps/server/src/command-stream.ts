@@ -647,6 +647,10 @@ export class DevtoolCommandStream {
    * @throws When no shell can start it.
    */
   private startDetached (): void {
+    const refusal = this.server.startRefusal(this.cwd)
+    if (refusal) {
+      throw new Error(refusal)
+    }
     const finalArgs = this.replaceVariables(expandCommandArgs(this._template ?? this.args, this._inputs))
     const env = { ...process.env, ...this.defaultEnv, ...this.env }
     let child = null as ReturnType<typeof spawnDetached> | null
@@ -732,6 +736,10 @@ export class DevtoolCommandStream {
     if (this.proc) {
       throw new Error('Command already running')
     }
+    if (this.refuseStart()) {
+      await this.sendUpdate()
+      return
+    }
 
     const secrets = new CommandSecrets({
       account: this.automation?.opAccount ?? null,
@@ -763,6 +771,11 @@ export class DevtoolCommandStream {
         await this.sendUpdate()
         return
       }
+    }
+    if (this.refuseStart()) {
+      secrets.close()
+      await this.sendUpdate()
+      return
     }
 
     this.addOutput('info', finalArgs.length ? `Execute Command: ${finalArgs.join(' ')}\n` : 'Execute Shell\n')
@@ -975,6 +988,18 @@ export class DevtoolCommandStream {
     } catch (error) {
       this.addOutput('info', `${error instanceof Error ? error.message : String(error)}\n`)
     }
+  }
+
+  /**
+   * Marks the command as failed when no command may start in its folder, showing why.
+   * @returns True when it may not start.
+   */
+  private refuseStart (): boolean {
+    const refusal = this.server.startRefusal(this.cwd)
+    if (refusal) {
+      this.handleStartFailure(new Error(refusal))
+    }
+    return refusal !== null
   }
 
   /**

@@ -30,14 +30,25 @@ function git (cwd: string, ...args: string[]): string {
 }
 
 /**
- * Builds a terminal of a section.
+ * Builds a running terminal of a section, its command no longer running once stopped.
  * @param name - Its name.
  * @param projectSlug - The section it belongs to.
  * @param cwd - Its folder.
  * @returns The terminal.
  */
 function streamOf (name: string, projectSlug: string, cwd: string): FakeStream {
-  return { name, projectSlug, cwd, running: true, update: vi.fn<(update: { action: string }) => Promise<void>>(async () => undefined) }
+  const stream: FakeStream = {
+    name,
+    projectSlug,
+    cwd,
+    running: true,
+    update: vi.fn<(update: { action: string }) => Promise<void>>(async ({ action }) => {
+      if (action === 'stop') {
+        stream.running = false
+      }
+    })
+  }
+  return stream
 }
 
 /**
@@ -127,6 +138,7 @@ describe('removing a worktree', () => {
     shop.update.mockImplementation(async ({ action }: { action: string }) => {
       if (action === 'stop') {
         await fs.writeFile(path.join(feature, 'recovery.json'), '{}\n')
+        shop.running = false
       }
     })
     const server = serverWith([shop])
@@ -171,6 +183,52 @@ describe('removing a worktree', () => {
     finish()
     await Promise.all([first, second])
     expect(shop.update.mock.calls).toEqual([[{ action: 'stop' }], [{ action: 'close' }]])
+  })
+
+  it('lets no command start in the worktree while it is removed, nor a second removal run, until the removal ends', async () => {
+    let finish!: () => void
+    const shop = streamOf('Shop', 'main@feature', feature)
+    shop.update.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'stop') {
+        await new Promise<void>(resolve => {
+          finish = resolve
+        })
+        shop.running = false
+      }
+    })
+    const server = serverWith([shop])
+    expect(server.startRefusal(path.join(feature, 'apps'))).toBeNull()
+    const shown = await server.worktreeRemoval('main@feature')
+    const removal = server.removeWorktree('main@feature', shown)
+    await vi.waitFor(() => expect(shop.update).toHaveBeenCalledTimes(1))
+
+    expect(server.startRefusal(path.join(feature, 'apps'))).toBe(`Not started: the worktree ${feature} is being removed`)
+    expect(server.startRefusal(feature)).not.toBeNull()
+    expect(server.startRefusal(repository)).toBeNull()
+    expect(server.startRefusal(`${feature}-other`)).toBeNull()
+    expect(await server.removeWorktree('main@feature', shown)).toMatchObject({ removed: false, error: 'The worktree is already being removed' })
+    finish()
+    expect(await removal).toMatchObject({ removed: true, error: null })
+    expect(server.startRefusal(path.join(feature, 'apps'))).toBeNull()
+  })
+
+  it('keeps the worktree when a command runs in it once the others stopped', async () => {
+    const shop = streamOf('Shop', 'main@feature', feature)
+    const streams = [shop]
+    shop.update.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'stop') {
+        shop.running = false
+        streams.push(streamOf('Late', 'global', feature))
+      }
+    })
+    const server = serverWith(streams)
+    expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({
+      removed: false,
+      running: ['Late'],
+      error: 'The worktree changed while its commands stopped: check what is lost again'
+    })
+    await expect(fs.stat(feature)).resolves.toBeDefined()
+    expect(server.startRefusal(feature)).toBeNull()
   })
 
   it('tells a removal whose configuration cannot be applied afterwards', async () => {
