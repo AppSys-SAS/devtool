@@ -5,6 +5,7 @@ import type { ForgeRepository } from './repository.js'
 
 export * from './forge.js'
 export * from './repository.js'
+export * from './worktrees.js'
 
 /** The forges whose pull requests the devtool reads, in the order they are guessed from a host. */
 export const FORGES: GitForge[] = [github, gitlab]

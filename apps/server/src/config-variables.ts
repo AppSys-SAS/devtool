@@ -12,6 +12,8 @@ export interface VariableOwner {
   root: string | null
   /** The branch checked out in its repository, empty when HEAD is detached or outside git, null when unknown. */
   branch: string | null
+  /** The repository whose worktrees hold copies of it, its folder shared by every worktree, null when none does. */
+  repository: string | null
 }
 
 /** One view of the configuration: the folder of each section, or one worktree of their repositories. */

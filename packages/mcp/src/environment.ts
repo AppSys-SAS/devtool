@@ -122,7 +122,7 @@ export function environmentTools (host: McpHost): McpTool[] {
       name: 'list_projects',
       title: 'List sections and projects',
       description:
-        'Lists the sections and projects of the devtool: folders, missing folders and their restore, services of the load balancer (hosts, URLs, targets and whether they listen), file spaces, plus the integrations, DNS records and configuration warnings.',
+        'Lists the sections and projects of the devtool: folders, missing folders and their restore, ports, services of the load balancer (hosts, URLs, targets and whether they listen), file spaces, plus the integrations, DNS records and configuration warnings. A section named `<section>@<worktree>` is the copy of a section in a git worktree, its projects running in the folders of the worktree on ports of their own: find yours by its path.',
       input: { section: z.string().optional().describe('Only this section') },
       readOnly: true,
       run: async ({ section }) => {
@@ -137,6 +137,7 @@ export function environmentTools (host: McpHost): McpTool[] {
               path: item.path,
               missing: item.missing,
               restore: item.restore?.name ?? null,
+              worktree: item.worktree ? { name: item.worktree.name, branch: item.worktree.branch, path: item.worktree.path, section: item.worktree.base } : null,
               projects: await Promise.all(
                 Object.values(item.directories)
                   .filter(project => project.mcp.read.level !== 'deny')
@@ -147,11 +148,14 @@ export function environmentTools (host: McpHost): McpTool[] {
                     path: project.path,
                     missing: project.missing,
                     restore: project.restore?.name ?? null,
+                    ports: project.ports,
                     services: await Promise.all(
                       Object.values(project.loadBalancer).map(async rule => ({
                         service: rule.slug,
                         urls: rule.hosts.map(name => `${serviceUrl(name, loadBalancer)}${rule.prefix ?? ''}`),
-                        targets: await describeTargets(rule.targets)
+                        targets: await describeTargets(rule.targets),
+                        servedBy: rule.servedBy,
+                        sharedHosts: rule.sharedHosts
                       }))
                     ),
                     files: Object.keys(project.files).map(slug => `${item.slug}/${project.slug}/${slug}`)

@@ -4,7 +4,7 @@ import https from 'node:https'
 import { logger } from '@appsys-sas/devtool-shared'
 import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http'
 import type { Socket } from 'node:net'
-import type { HostAccess, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { DirectoryLoadBalancerRule, HostAccess, ProjectDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { allows, clientAddressOf } from './access.js'
 import { serviceKey } from './configure.js'
 import { IDENTITY_PATH } from './instance-registry.js'
@@ -31,6 +31,31 @@ function addedFor (target: string, added: ServiceHeaders): ServiceHeaders {
 }
 
 /** Headers describing a single connection, never forwarded from one connection to another. */
+/**
+ * Gives the hosts the load balancer routes to a service, lower case: a host the sections themselves and a copy in a
+ * worktree both serve goes to the service of the sections themselves, unless that service is served by the worktree.
+ * @param config The configuration.
+ * @param project The section of the service, or its copy in a worktree.
+ * @param directorySlug The directory of the service.
+ * @param serviceSlug The slug of the service.
+ * @param service The service.
+ * @returns The hosts.
+ */
+function routedHosts (config: RuntimeConfig, project: ProjectDefinition, directorySlug: string, serviceSlug: string, service: DirectoryLoadBalancerRule): string[] {
+  const lower = (hosts: string[]): string[] => hosts.map(host => host.toLowerCase())
+  if (project.worktree) {
+    const base = config.projects[project.worktree.base]?.directories[directorySlug]?.loadBalancer[serviceSlug] as DirectoryLoadBalancerRule | undefined
+    const shared = new Set(base?.servedBy === project.worktree.name ? [] : lower(service.sharedHosts))
+    return lower(service.hosts).filter(host => !shared.has(host))
+  }
+  if (!service.servedBy) {
+    return lower(service.hosts)
+  }
+  const copy = Object.values(config.projects).find(candidate => candidate.worktree?.base === project.slug && candidate.worktree.name === service.servedBy)
+  const served = new Set(lower(copy?.directories[directorySlug]?.loadBalancer[serviceSlug]?.sharedHosts ?? []))
+  return lower(service.hosts).filter(host => !served.has(host))
+}
+
 const CONNECTION_HEADERS = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'http2-settings', 'host'])
 
 /** A request the load balancer receives, over HTTP/1.1 or HTTP/2. */
@@ -198,15 +223,16 @@ export class DevtoolProxy {
       for (const [directorySlug, directory] of Object.entries(project.directories)) {
         for (const [serverSlug, server] of Object.entries(directory.loadBalancer)) {
           const targets = server.targets.map(url => ({ url, tls: server.tls || url.startsWith('https://') }))
+          const hosts = routedHosts(config, project, directorySlug, serverSlug, server)
 
-          if (!targets.length) {
+          if (!targets.length || !hosts.length) {
             continue
           }
 
           const slug = serviceKey(projectSlug, directorySlug, serverSlug)
           nextServers.push({
             slug,
-            hosts: server.hosts.map(host => host.toLowerCase()),
+            hosts,
             targets,
             path: server.path,
             prefix: server.prefix,

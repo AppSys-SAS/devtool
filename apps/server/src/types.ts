@@ -167,6 +167,16 @@ export type ConnectionMessage
     data: { changes: SidebarOrderChange[] }
   }
   | {
+    /** `copy`: copies the files missing, else only lists them. */
+    type: 'worktreeFiles'
+    data: { section: string, copy: boolean }
+  }
+  | {
+    /** `section`: the copy of the section in the worktree serving the shared hosts of the service, null to give them back. */
+    type: 'worktreeServe'
+    data: { section: string, directory: string, service: string, worktree: string | null }
+  }
+  | {
     type: 'envRefresh'
     data: Record<string, never>
   }

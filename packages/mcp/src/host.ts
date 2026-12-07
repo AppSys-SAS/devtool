@@ -9,6 +9,7 @@ import type {
   FileEntryPayload,
   FilePayload,
   FileTreePayload,
+  WorktreeFilesPayload,
   McpAction,
   McpAnswer,
   McpLevel,
@@ -167,6 +168,22 @@ export interface McpHost {
   reconfigure(): Promise<void>
   notifyUser(message: McpMessagePayload): Promise<void>
   portOwners(port: number): Promise<PortOwner[]>
+  /**
+   * Lists the local files a worktree is missing, or copies them, from the working tree of the sections themselves.
+   * @param section The copy of a section in the worktree.
+   * @param copy Whether the files missing are copied, else only listed.
+   * @returns The files, or why they could not be listed.
+   */
+  worktreeFiles(section: string, copy: boolean): Promise<WorktreeFilesPayload>
+  /**
+   * Makes the copy of a service in a worktree serve the hosts it shares with the service of the section itself, or
+   * gives them back to the section.
+   * @param section The section itself.
+   * @param directory The directory of the service.
+   * @param service The slug of the service.
+   * @param worktree The name of the worktree, null to give the hosts back.
+   */
+  serveFromWorktree(section: string, directory: string, service: string, worktree: string | null): Promise<void>
 }
 
 /** A level of an MCP setting changed from an interface, written to the personal override or the file declaring it. */

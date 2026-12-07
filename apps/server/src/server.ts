@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { type FSWatcher, watch } from 'node:fs'
+import { existsSync, type FSWatcher, watch } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { ConfigFileState } from '@appsys-sas/devtool-config'
+import path from 'node:path'
+import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
 import { SKILLS_FOLDER } from '@appsys-sas/devtool-skills'
-import type { FilePayload, FileTreePayload, McpMessagePayload, PortOwner, RuntimeConfig, SidebarOrderChange } from '@appsys-sas/devtool-shared'
+import type { FilePayload, FileTreePayload, McpMessagePayload, PortOwner, RuntimeConfig, SidebarOrderChange, WorktreeFilesPayload } from '@appsys-sas/devtool-shared'
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { DevtoolAuthSession } from './auth-session.js'
@@ -11,7 +12,7 @@ import type { CommandAutomation } from './command-automation.js'
 import { DevtoolCertificates } from './certificates.js'
 import { type CommandStreamHooks, DevtoolCommandStream } from './command-stream.js'
 import { acceptsMcpLevel, writeMcpLevel, writeSetting } from './config-edit.js'
-import { agentAutomationKey, DevtoolConfigure } from './configure.js'
+import { agentAutomationKey, DevtoolConfigure, serviceKey } from './configure.js'
 import type { ServiceHeadersReader } from './service-headers.js'
 import { DevtoolEnvironment } from './environment.js'
 import { applyAgentChange, changeUnlessConfigChanges, sameConfigFiles, UndoError } from './config-guard.js'
@@ -23,6 +24,8 @@ import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange,
 import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
 import { SecretPrompts } from './secret-prompts.js'
+import { copyWorktreeFiles, listWorktreeFiles, type WorktreeFilesPlace } from './worktree-files.js'
+import { WorktreeState } from './worktree-state.js'
 import type {
   AgentStartPayload,
   CommandStreamCreatePayload,
@@ -35,6 +38,10 @@ import type {
 } from './types.js'
 
 const SCRIPT_CHANGE_DELAY_MS = 300
+/** The file of the configuration folder keeping the ports given to the git worktrees. */
+export const WORKTREE_STATE_FILE = 'worktrees.json'
+/** The folder of a git repository listing its worktrees. */
+const WORKTREES_FOLDER = 'worktrees'
 
 /**
  * Describes a file asked for in a file space that does not exist.
@@ -81,6 +88,12 @@ export class DevtoolServer implements McpServerHost {
   private readonly mcp: DevtoolMcp
 
   private _scriptWatchers: FSWatcher[] = []
+
+  /** Watch the repositories whose worktrees hold copies of sections. */
+  private _worktreeWatchers: FSWatcher[] = []
+
+  /** Keeps the ports given to the git worktrees and the worktree serving each service, between two runs. */
+  readonly worktreeState = new WorktreeState(path.join(resolveConfigFolder(), WORKTREE_STATE_FILE))
 
   private readonly _instances = new InstanceRegistry()
 
@@ -377,6 +390,19 @@ export class DevtoolServer implements McpServerHost {
 
     if (message.type === 'sidebarSetOrder') {
       await this.setSidebarOrder(message.data.changes)
+      return
+    }
+
+    if (message.type === 'worktreeFiles') {
+      await this.http.sendToWsConnections('worktreeFiles', await this.worktreeFiles(message.data.section, message.data.copy === true), ws)
+      return
+    }
+
+    if (message.type === 'worktreeServe') {
+      const { section, directory, service, worktree } = message.data
+      await this.serveFromWorktree(section, directory, service, worktree).catch((error: unknown) => {
+        logger.warn('Server', 'Worktrees', error instanceof Error ? error.message : String(error))
+      })
       return
     }
 
@@ -695,19 +721,108 @@ export class DevtoolServer implements McpServerHost {
     )
     this._scriptWatchers = [...folders].map(folder =>
       watch(folder, event => {
-        if (event !== 'rename') {
-          return
+        if (event === 'rename') {
+          this.reconfigureSoon('Scripts')
         }
-        if (this._scriptChangeTimer) {
-          clearTimeout(this._scriptChangeTimer)
-        }
-        this._scriptChangeTimer = setTimeout(() => {
-          this.reconfigure().catch((error: unknown) => {
-            logger.warn('Server', 'Scripts', error instanceof Error ? error.message : String(error))
-          })
-        }, SCRIPT_CHANGE_DELAY_MS)
       }).on('error', error => logger.warn('Server', 'Scripts', `${folder}: ${error.message}`))
     )
+  }
+
+  /**
+   * Watches the repositories whose worktrees hold copies of sections, reloading the configuration shortly after a
+   * worktree is added or removed: git lists each worktree as a folder of `worktrees` in the folder of the repository.
+   * @param repositories The folders of the repositories, shared by their worktrees.
+   */
+  private watchWorktrees (repositories: string[]): void {
+    for (const watcher of this._worktreeWatchers) {
+      watcher.close()
+    }
+    this._worktreeWatchers = repositories.flatMap(repository => {
+      const worktrees = path.join(repository, WORKTREES_FOLDER)
+      const watched: [string, (name: string) => boolean][] = [[repository, name => name.split(path.sep)[0] === WORKTREES_FOLDER && name.split(path.sep).length <= 2]]
+      if (existsSync(worktrees)) {
+        watched.push([worktrees, name => !name.includes(path.sep)])
+      }
+      return watched.flatMap(([folder, matches]) => {
+        try {
+          return [watch(folder, (_event, name) => {
+            if (name && matches(name)) {
+              this.reconfigureSoon('Worktrees')
+            }
+          }).on('error', error => logger.warn('Server', 'Worktrees', `${folder}: ${error.message}`))]
+        } catch (error) {
+          logger.warn('Server', 'Worktrees', `${folder} cannot be watched: ${error instanceof Error ? error.message : String(error)}`)
+          return []
+        }
+      })
+    })
+  }
+
+  /**
+   * Lists the local files a worktree is missing, or copies them, from the working tree of the sections themselves,
+   * as the copy of a section in the worktree names them.
+   * @param section The copy of a section in the worktree.
+   * @param copy Whether the files missing are copied, else only listed.
+   * @returns The files, or why they could not be listed.
+   */
+  async worktreeFiles (section: string, copy: boolean): Promise<WorktreeFilesPayload> {
+    const empty: WorktreeFilesPayload = { section, missing: [], present: [], copied: [], failed: [], error: null }
+    const worktree = this.config.projects[section]?.worktree
+    if (!worktree) {
+      return { ...empty, error: `${section} is not the copy of a section in a worktree` }
+    }
+    const place: WorktreeFilesPlace = {
+      source: worktree.source,
+      worktree: worktree.path,
+      patterns: worktree.copy,
+      skipped: [...new Set(Object.values(this.config.projects).flatMap(project => (project.worktree?.repository === worktree.repository ? [project.worktree.path] : [])))]
+    }
+    try {
+      return { ...empty, ...(copy ? await copyWorktreeFiles(place) : await listWorktreeFiles(place)) }
+    } catch (error) {
+      return { ...empty, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  /**
+   * Makes the copy of a service in a worktree serve the hosts it shares with the service of the section itself, or
+   * gives them back to the section, then applies the configuration.
+   * @param section The section itself.
+   * @param directory The directory of the service.
+   * @param service The slug of the service.
+   * @param worktree The name of the worktree, null to give the hosts back.
+   * @throws When the service has no copy in the worktree sharing hosts with it.
+   */
+  async serveFromWorktree (section: string, directory: string, service: string, worktree: string | null): Promise<void> {
+    const key = serviceKey(section, directory, service)
+    if (!this.config.projects[section]?.directories[directory]?.loadBalancer[service]) {
+      throw new Error(`${key} names no service`)
+    }
+    if (worktree === null) {
+      await this.worktreeState.serve(key, null)
+    } else {
+      const copy = Object.values(this.config.projects).find(project => project.worktree?.base === section && project.worktree.name === worktree)
+      if (!copy?.worktree || !copy.directories[directory]?.loadBalancer[service]?.sharedHosts.length) {
+        throw new Error(`${key} has no copy in the worktree ${worktree} sharing its hosts`)
+      }
+      await this.worktreeState.serve(key, { repository: copy.worktree.repository, worktree: copy.worktree.path })
+    }
+    await this.reconfigure()
+  }
+
+  /**
+   * Reads the configuration again shortly, once a burst of changes ends.
+   * @param origin Names what changed in the log of a failure.
+   */
+  private reconfigureSoon (origin: string): void {
+    if (this._scriptChangeTimer) {
+      clearTimeout(this._scriptChangeTimer)
+    }
+    this._scriptChangeTimer = setTimeout(() => {
+      this.reconfigure().catch((error: unknown) => {
+        logger.warn('Server', origin, error instanceof Error ? error.message : String(error))
+      })
+    }, SCRIPT_CHANGE_DELAY_MS)
   }
 
   /**
@@ -915,7 +1030,7 @@ export class DevtoolServer implements McpServerHost {
   private async loadConfig (): Promise<void> {
     const readFiles = await this.fileSpaces.configSnapshot()
     const nextConfig = await this.configProvider()
-    const configWrapper = new DevtoolConfigure(nextConfig.raw, nextConfig.origin)
+    const configWrapper = new DevtoolConfigure(nextConfig.raw, nextConfig.origin, this.worktreeState)
     await configWrapper.reconfigure()
     this.configWrapper = configWrapper
     this.config = configWrapper.runtimeConfig
@@ -928,6 +1043,7 @@ export class DevtoolServer implements McpServerHost {
     this._readConfigFiles = readFiles
     await this.mcp.configure()
     this.watchScriptFolders()
+    this.watchWorktrees(configWrapper.worktreeRepositories)
 
     if (nextConfig.loadedPaths.length) {
       logger.info('Server', 'Config', `Loaded: ${nextConfig.loadedPaths.join(', ')}`)
