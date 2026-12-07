@@ -88,7 +88,14 @@ describe('removing a worktree', () => {
     await fs.writeFile(path.join(feature, 'notes.txt'), 'mine\n')
     await fs.writeFile(path.join(feature, '.env'), 'SECRET=1\n')
     const stopped = { ...streamOf('Build', 'main@feature', feature), running: false }
-    const server = serverWith([streamOf('Shop', 'main@feature', feature), stopped, streamOf('Shell', 'global', path.join(feature, 'apps')), streamOf('Base', 'main', repository)])
+    const server = serverWith([
+      streamOf('Shop', 'main@feature', feature),
+      stopped,
+      streamOf('Shell', 'global', path.join(feature, 'apps')),
+      streamOf('Cache', 'global', path.join(feature, '..cache')),
+      streamOf('Base', 'main', repository),
+      streamOf('Sibling', 'global', `${feature}-other`)
+    ])
 
     expect(await server.worktreeRemoval('main@feature')).toEqual({
       section: 'main@feature',
@@ -97,7 +104,7 @@ describe('removing a worktree', () => {
       changes: [{ status: ' M', path: 'a.txt' }, { status: '??', path: 'notes.txt' }],
       ignored: 1,
       fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/) as string,
-      running: ['Shop', 'Shell'],
+      running: ['Shop', 'Shell', 'Cache'],
       removable: true,
       removed: false,
       error: null
@@ -204,6 +211,7 @@ describe('removing a worktree', () => {
 
     expect(server.startRefusal(path.join(feature, 'apps'))).toBe(`Not started: the worktree ${feature} is being removed`)
     expect(server.startRefusal(feature)).not.toBeNull()
+    expect(server.startRefusal(path.join(feature, '..cache'))).not.toBeNull()
     expect(server.startRefusal(repository)).toBeNull()
     expect(server.startRefusal(`${feature}-other`)).toBeNull()
     expect(await server.removeWorktree('main@feature', shown)).toMatchObject({ removed: false, error: 'The worktree is already being removed' })

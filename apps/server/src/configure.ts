@@ -17,7 +17,7 @@ import { listScripts } from './scripts.js'
 import { type DeclaredServiceHeaders, exposesServiceHeaders, type ServiceHeaderEntry, type ServiceHeaderKind, serviceHeaderNameProblem, ServiceHeadersSource, serviceHeaderTextProblem } from './service-headers.js'
 import type { ConfigOrigin } from './types.js'
 import type { PortRequest, ServingWorktree, WorktreePorts, WorktreeState } from './worktree-state.js'
-import { isObject, toCommandArgsArray, toRecord, toStringArray, toStringRecord } from './utils.js'
+import { isInFolder, isObject, toCommandArgsArray, toRecord, toStringArray, toStringRecord } from './utils.js'
 
 const SLUG_REGEXP = /^[a-zA-Z0-9\-/_.]+$/i
 /** Options of `lego run` the devtool sets itself. */
@@ -1072,7 +1072,7 @@ export class DevtoolConfigure {
     const real = await fs.realpath(folder).catch(() => folder)
     const relative = path.relative(entry.source, real)
     const inside = path.join(entry.worktree.path, relative)
-    return !relative.startsWith('..') && !path.isAbsolute(relative) && await isDirectory(inside) ? inside : entry.worktree.path
+    return isInFolder(entry.source, real) && await isDirectory(inside) ? inside : entry.worktree.path
   }
 
   /**

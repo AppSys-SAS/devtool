@@ -1003,7 +1003,7 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Marks the command as failed before it could start, showing why.
+   * Marks the command as failed before it could start, showing why, and tells its end to whoever follows it.
    * @param error Why it could not start.
    */
   private handleStartFailure (error: unknown): void {
@@ -1016,6 +1016,7 @@ export class DevtoolCommandStream {
     const message = error instanceof Error ? error.message : 'Unable to start process'
     this.addOutput('stderr', `${message}\r\n`)
     this.addOutput('info', 'Process failed to start')
+    this._onExit?.(this.exitCode)
   }
 
   private resolveKillSignalFromConfig (): string | null {
