@@ -1,0 +1,91 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { McpHost } from '../../src/host.js'
+import { terminalTools } from '../../src/terminals.js'
+import type { McpCall } from '../../src/tool.js'
+
+const RULE = { level: 'ask', from: 'test' }
+const WORKTREE = { name: 'feature', branch: 'feature', path: '/work/.worktrees/feature', repository: '/work/.git', base: 'main', source: '/work', copy: ['**/.env'] }
+
+/**
+ * Builds a server holding the section `main`, its project `api` serving `web`, and its copy in the worktree `feature`.
+ * @param files - What listing or copying the local files of the worktree gives.
+ * @returns The server.
+ */
+function hostOf (files: (section: string, copy: boolean) => Promise<unknown> = async () => ({})): McpHost {
+  return {
+    config: {
+      projects: {
+        'main': { name: 'Main', worktree: null, restoreRule: RULE, directories: { api: { name: 'API', mcp: { control: RULE }, loadBalancer: { web: { hosts: ['ws.example.dev'] } } } } },
+        'main@feature': { name: 'Main', worktree: WORKTREE, restoreRule: RULE, directories: {} }
+      }
+    },
+    worktreeFiles: vi.fn(files),
+    serveFromWorktree: vi.fn(async () => undefined)
+  } as unknown as McpHost
+}
+
+/**
+ * Builds a call whose requests are all accepted.
+ * @returns The call.
+ */
+function acceptingCall (): McpCall {
+  return { describe: vi.fn(), authorize: vi.fn(async () => ({ decision: 'allow', inputs: null })), client: null } as unknown as McpCall
+}
+
+/**
+ * Finds a tool.
+ * @param host - The server.
+ * @param name - The name of the tool.
+ * @returns The tool.
+ */
+function tool (host: McpHost, name: string): ReturnType<typeof terminalTools>[number] {
+  return terminalTools(host).find(candidate => candidate.name === name)!
+}
+
+describe('copy_worktree_files', () => {
+  it('asks to copy the files the worktree is missing, listing them, then copies them', async () => {
+    const host = hostOf(async (section, copy) => ({ section, missing: copy ? [] : ['apps/api/.env'], present: [], copied: copy ? ['apps/api/.env'] : [], failed: [], error: null }))
+    const call = acceptingCall()
+    const result = await tool(host, 'copy_worktree_files').run({ section: 'main@feature' }, call)
+    expect(call.authorize).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'run',
+      rule: RULE,
+      title: 'Copy 1 local files to the worktree feature',
+      details: [{ label: 'From', value: '/work' }, { label: 'To', value: '/work/.worktrees/feature' }, { label: 'Files', value: 'apps/api/.env' }],
+      grantKey: 'run:worktree-files:main@feature'
+    }))
+    expect(host.worktreeFiles).toHaveBeenNthCalledWith(2, 'main@feature', true)
+    expect(result).toMatchObject({ copied: ['apps/api/.env'] })
+  })
+
+  it('asks nothing and copies nothing when no file is missing', async () => {
+    const host = hostOf(async section => ({ section, missing: [], present: ['apps/api/.env'], copied: [], failed: [], error: null }))
+    const call = acceptingCall()
+    await tool(host, 'copy_worktree_files').run({ section: 'main@feature' }, call)
+    expect(call.authorize).not.toHaveBeenCalled()
+    expect(host.worktreeFiles).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a section that is not a copy in a worktree, and reports a listing that fails', async () => {
+    await expect(tool(hostOf(), 'copy_worktree_files').run({ section: 'main' }, acceptingCall())).rejects.toThrow('main is not the copy of a section in a worktree')
+    const failing = hostOf(async section => ({ section, missing: [], present: [], copied: [], failed: [], error: 'the worktree is gone' }))
+    await expect(tool(failing, 'copy_worktree_files').run({ section: 'main@feature' }, acceptingCall())).rejects.toThrow('the worktree is gone')
+  })
+})
+
+describe('serve_from', () => {
+  it('asks with the control rule of the project, then has the worktree serve the shared hosts of the service', async () => {
+    const host = hostOf()
+    const call = acceptingCall()
+    expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'feature' }, call)).toEqual({ service: 'main/api/web', servedBy: 'feature' })
+    expect(call.authorize).toHaveBeenCalledWith(expect.objectContaining({ action: 'control', rule: RULE, grantKey: 'control:serve:main/api/web' }))
+    expect(host.serveFromWorktree).toHaveBeenCalledWith('main', 'api', 'web', 'feature')
+  })
+
+  it('refuses a service it cannot find, and reports a worktree that cannot serve it', async () => {
+    const host = hostOf()
+    await expect(tool(host, 'serve_from').run({ service: 'main/api', worktree: null }, acceptingCall())).rejects.toThrow('main/api names no service')
+    vi.mocked(host.serveFromWorktree).mockRejectedValueOnce(new Error('main:api:web has no copy in the worktree other sharing its hosts'))
+    await expect(tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'other' }, acceptingCall())).rejects.toThrow('has no copy in the worktree other')
+  })
+})

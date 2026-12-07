@@ -817,6 +817,76 @@ export function terminalTools (host: McpHost): McpTool[] {
         call.describe(target.name, stream.slug)
         return describeTerminal(stream)
       }
+    }),
+    defineTool({
+      name: 'copy_worktree_files',
+      title: 'Copy the local files of a worktree',
+      description: 'Copies to a git worktree the local files it is missing, such as files git ignores, from the working tree of the section itself, as its section lists them in worktrees.copy; a file already in the worktree is never written over.',
+      input: {
+        section: z.string().describe('Slug of the copy of a section in the worktree, `<section>@<worktree>`')
+      },
+      run: async ({ section }, call) => {
+        const target = host.config.projects[section]
+        if (!target?.worktree) {
+          throw new McpToolError(`${section} is not the copy of a section in a worktree`)
+        }
+        call.describe(section)
+        const listed = await host.worktreeFiles(section, false)
+        if (listed.error) {
+          throw new McpToolError(listed.error)
+        }
+        if (!listed.missing.length) {
+          return listed
+        }
+        await call.authorize({
+          action: 'run',
+          rule: target.restoreRule,
+          title: `Copy ${listed.missing.length} local files to the worktree ${target.worktree.name}`,
+          details: [
+            { label: 'From', value: target.worktree.source },
+            { label: 'To', value: target.worktree.path },
+            { label: 'Files', value: listed.missing.join('\n') }
+          ],
+          grantKey: `run:worktree-files:${section}`,
+          grantLabel: `Copy the local files of the worktree ${target.worktree.name}`
+        })
+        const copied = await host.worktreeFiles(section, true)
+        if (copied.error) {
+          throw new McpToolError(copied.error)
+        }
+        return copied
+      }
+    }),
+    defineTool({
+      name: 'serve_from',
+      title: 'Serve shared hosts from a worktree',
+      description: 'Makes the copy of a service in a git worktree serve the hosts it shares with the service of the section itself, such as hosts the apps call each other by, or gives them back to the section with worktree null.',
+      input: {
+        service: z.string().describe('The service of the section itself, `<section>/<project>/<service>`'),
+        worktree: z.string().nullable().describe('Name of the worktree serving the hosts, null to give them back to the section')
+      },
+      run: async ({ service, worktree }, call) => {
+        const [section, project, slug] = service.split('/')
+        const directory = host.config.projects[section]?.directories[project]
+        if (!directory?.loadBalancer[slug] || service.split('/').length !== 3) {
+          throw new McpToolError(`${service} names no service, expected <section>/<project>/<service>`)
+        }
+        call.describe(service)
+        await call.authorize({
+          action: 'control',
+          rule: directory.mcp.control,
+          title: worktree ? `Serve the shared hosts of ${service} from the worktree ${worktree}` : `Serve the shared hosts of ${service} from ${section}`,
+          details: [{ label: 'Hosts', value: directory.loadBalancer[slug].hosts.join(', ') }],
+          grantKey: `control:serve:${service}`,
+          grantLabel: `Choose who serves the hosts of ${service}`
+        })
+        try {
+          await host.serveFromWorktree(section, project, slug, worktree)
+        } catch (error) {
+          throw new McpToolError(error instanceof Error ? error.message : String(error))
+        }
+        return { service, servedBy: worktree }
+      }
     })
   ]
 }

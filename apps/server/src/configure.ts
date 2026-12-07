@@ -1,6 +1,7 @@
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import net from 'node:net'
+import type { DirectoryLoadBalancerRule, WorktreeDefinition } from '@appsys-sas/devtool-shared'
 import type { AgentDefinition, CertificateAcme, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemState, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
 import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, defaultAppearance, FORGE_ITEM_STATES, OPEN_ITEMS, defaultMcpRules, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
 import { filePatternProblem } from '@appsys-sas/devtool-shared/file-filter'
@@ -8,13 +9,14 @@ import { type AuthOptions, readAuthOptions } from '@appsys-sas/devtool-auth'
 import { readBackends } from '@appsys-sas/devtool-environment'
 import { type LegoOptionValue, legoRunArgs } from '@appsys-sas/devtool-certs'
 import { configSourceKey, resolveAppIdentity, resolveCacheFolder } from '@appsys-sas/devtool-config'
-import { FORGES, findForge, originUrl, repositoryOf } from '@appsys-sas/devtool-git'
+import { FORGES, findForge, type GitFolder, type GitWorktree, listGitWorktrees, originUrl, readGitFolder, repositoryOf, worktreeNames } from '@appsys-sas/devtool-git'
 import { type AuthReader, type CommandAnswer, type CommandAutomation, findInvalidValueBlocks } from './command-automation.js'
 import { expandVariables, type VariableOwner, type VariableView } from './config-variables.js'
 import { readAppearance, readPaletteColors } from './palettes.js'
 import { listScripts } from './scripts.js'
 import { type DeclaredServiceHeaders, exposesServiceHeaders, type ServiceHeaderEntry, type ServiceHeaderKind, serviceHeaderNameProblem, ServiceHeadersSource, serviceHeaderTextProblem } from './service-headers.js'
 import type { ConfigOrigin } from './types.js'
+import type { PortRequest, ServingWorktree, WorktreeState } from './worktree-state.js'
 import { isObject, toCommandArgsArray, toRecord, toStringArray, toStringRecord } from './utils.js'
 
 const SLUG_REGEXP = /^[a-zA-Z0-9\-/_.]+$/i
@@ -80,7 +82,16 @@ const DEFAULT_AGENT_ICON = 'lucide:bot'
 const MAX_SHOWN_PATTERN = 80
 const INTEGRATION_TYPES: readonly IntegrationType[] = ['web', ...FORGE_KINDS]
 /** The optional parts of the sidebar, each shown or hidden. */
-const SIDEBAR_PARTS = ['environment', 'configs', 'login'] as const satisfies readonly (keyof SidebarSettings)[]
+const SIDEBAR_PARTS = ['environment', 'configs', 'login', 'worktrees'] as const satisfies readonly (keyof SidebarSettings)[]
+/** The ports given to the git worktrees when the configuration names none. */
+const DEFAULT_WORKTREE_PORTS = { from: 20000, to: 29999 }
+const PORT_RANGE_REGEXP = /^(\d{1,5})-(\d{1,5})$/
+/** The most git commands run at once when the configuration is read. */
+const GIT_CONCURRENCY = 8
+/** Separates the slug of a section from the name of a worktree in the slug of its copy, a character slugs never hold. */
+const WORKTREE_SEPARATOR = '@'
+/** The kinds of integrations a copy of a project in a worktree leaves to the project itself. */
+const SHARED_INTEGRATION_TYPES: readonly string[] = ['pullRequests', 'issues']
 const MEGABYTE = 1024 * 1024
 const DEFAULT_TERMINAL_HISTORY_MB = 8
 const MAX_TERMINAL_HISTORY_MB = 32
@@ -104,12 +115,13 @@ function defaultAdt (): AdtDefinition {
     notifications: true,
     exposeToDesktop: true,
     access: 'local',
-    sidebar: { environment: false, configs: false, login: false, sort: 'config', order: [], sections: [], icons: [], lines: [] },
+    sidebar: { environment: false, configs: false, login: false, worktrees: true, sort: 'config', order: [], sections: [], icons: [], lines: [] },
     mcp: defaultMcpSettings(true),
     agents: [],
     terminals: { history: DEFAULT_TERMINAL_HISTORY_MB * MEGABYTE, scrollback: DEFAULT_TERMINAL_SCROLLBACK, colors: 'palette' },
     editor: { colors: 'palette' },
-    appearance: defaultAppearance()
+    appearance: defaultAppearance(),
+    worktrees: { ports: { ...DEFAULT_WORKTREE_PORTS } }
   }
 }
 
@@ -167,6 +179,83 @@ interface McpLayer {
   value: unknown
   fromPath: string[]
 }
+
+/** A raw directory of a section whose folder is known. */
+interface RawDirectory {
+  sectionSlug: string
+  sectionPath: string
+  slug: string
+  directory: Record<string, unknown>
+  /** Its folder, as the configuration resolves it. */
+  dir: string
+  /** Whether copies of it run in the worktrees of its repository. */
+  worktrees: boolean
+  /** Patterns of the local files its section copies to the worktrees, relative to the root of the repository. */
+  copy: string[]
+}
+
+/** Where a folder sits in git. */
+interface FolderInGit {
+  /** The folder, its links resolved, null when it is missing. */
+  real: string | null
+  /** Its working tree and repository, null outside git. */
+  git: GitFolder | null
+  /** Whether git could not tell. */
+  failed: boolean
+}
+
+/** A worktree holding copies of directories, with the directories it holds. */
+interface WorktreeCopies {
+  worktree: GitWorktree
+  name: string
+  repository: string
+  /** The working tree of the repository the sections themselves are in. */
+  source: string
+  /** Patterns of the local files copied to the worktree, relative to the root of the repository. */
+  copy: string[]
+  /** The directories, each with its folder in the worktree. */
+  directories: { raw: RawDirectory, dir: string }[]
+}
+
+/**
+ * Tells whether a folder exists.
+ * @param folder The folder.
+ * @returns True when it is a folder.
+ */
+async function isDirectory (folder: string): Promise<boolean> {
+  return fs.stat(folder).then(stat => stat.isDirectory(), () => false)
+}
+
+/**
+ * Gives the raw copy of a directory in a worktree: its folder there, without the command bringing it back, and
+ * without the integrations listing the pull requests and issues of the repository, which stay with the directory itself.
+ * @param directory The raw directory.
+ * @param dir Its folder in the worktree.
+ * @returns The raw copy.
+ */
+function worktreeDirectory (directory: Record<string, unknown>, dir: string): Record<string, unknown> {
+  const { restore: _restore, integrations, ...copy } = directory
+  if (integrations === undefined) {
+    return { ...copy, path: dir }
+  }
+  return {
+    ...copy,
+    path: dir,
+    integrations: Object.fromEntries(Object.entries(toRecord(integrations)).filter(([, integration]) => !SHARED_INTEGRATION_TYPES.includes(toRecord(integration).type as string)))
+  }
+}
+
+/**
+ * Gives what `%{ADT:ROOT}` and `%{ADT:BRANCH}` stand for in a folder.
+ * @param folder Where it sits in git, undefined when nothing names them.
+ * @returns The root of its working tree, its own folder outside git, and its branch, empty outside git; null when unknown.
+ */
+function gitVariables (folder: FolderInGit | undefined): Pick<VariableOwner, 'root' | 'branch'> {
+  if (!folder?.real || folder.failed) {
+    return { root: null, branch: null }
+  }
+  return { root: folder.git?.toplevel ?? folder.real, branch: folder.git?.branch ?? '' }
+}
 const SIGNAL_REGEXP = /^SIG[A-Z0-9]+$/
 /** The names of the ports of a project, without the `:` separating the parts of a variable. */
 const PORT_NAME_REGEXP = /^[a-zA-Z0-9_.-]+$/
@@ -208,13 +297,25 @@ export class DevtoolConfigure {
   /** Where the settings of the configuration come from. */
   private readonly origin: ConfigOrigin
 
+  /** The repositories whose worktrees hold copies of sections, their folder shared by every worktree. */
+  public worktreeRepositories: string[]
+
+  /** Keeps the ports given to the worktrees and the worktree serving each service, null to read no worktree. */
+  private readonly _worktreeState: WorktreeState | null
+
+  /** Whether warnings are left out, while a copy of a section is read from settings already read for the section. */
+  private _muted = false
+
   /**
    * @param config The raw configuration.
    * @param origin Where its settings come from, for the settings changed from the interface.
+   * @param worktreeState Keeps the ports given to the git worktrees, null to read no worktree.
    */
-  constructor (config: Record<string, unknown>, origin: ConfigOrigin = { sources: {}, localPath: null, sharedPath: null }) {
+  constructor (config: Record<string, unknown>, origin: ConfigOrigin = { sources: {}, localPath: null, sharedPath: null }, worktreeState: WorktreeState | null = null) {
     this.initialConfig = config
     this.origin = origin
+    this._worktreeState = worktreeState
+    this.worktreeRepositories = []
     this.adt = defaultAdt()
     this.loadBalancers = {}
     this.passthrough = []
@@ -359,6 +460,7 @@ export class DevtoolConfigure {
     this.projects = {}
     this.automations = {}
     this.warnings = []
+    this.worktreeRepositories = []
 
     try {
       await this.reconfigureAdt()
@@ -392,20 +494,27 @@ export class DevtoolConfigure {
     this.passthrough = this.readPassthrough('passthrough', this.initialConfig.passthrough)
     this.dns = this.readDns('dns', this.initialConfig.dns)
     const sections = toRecord(this.initialConfig.projects)
-    const view = this.readVariableView(sections, null, true)
+    const directories = this.listRawDirectories(sections)
+    const folders = await this.readGitFolders(sections, directories)
+    const view = this.readVariableView(directories, folders)
     this.integrations = this.readIntegrations('integrations', this.expandOwned('integrations', this.initialConfig.integrations, view, null), null)
     const sidebar = toRecord(toRecord(this.initialConfig.adt).sidebar)
     this.adt.sidebar.icons = this.readShortcuts('adt.sidebar.icons', { integrations: this.integrations }, sidebar.icons, 'the configuration')
     this.adt.sidebar.lines = this.readShortcuts('adt.sidebar.lines', { integrations: this.integrations }, sidebar.lines, 'the configuration')
 
     try {
-      await this.reconfigureProjects(this.expandSections(sections, view), view)
+      await this.reconfigureProjects(this.expandSections(sections, view, folder => gitVariables(folders.get(folder))), view)
     } catch (error) {
       this.addWarning('projects', error instanceof Error ? error.message : 'Unknown projects error')
     }
+    try {
+      await this.reconfigureWorktrees(sections, directories, view, folders)
+    } catch (error) {
+      this.addWarning('worktrees', error instanceof Error ? error.message : String(error))
+    }
     this.adt.sidebar.sections = this.sortItems(
       'adt.sidebar.order',
-      Object.values(this.projects).map(project => ({ key: project.slug, name: project.name })),
+      Object.values(this.projects).filter(project => !project.worktree).map(project => ({ key: project.slug, name: project.name })),
       this.adt.sidebar
     )
   }
@@ -478,6 +587,7 @@ export class DevtoolConfigure {
     }
     this.adt.terminals = this.readTerminals(adt.terminals)
     this.adt.editor = this.readEditor(adt.editor)
+    this.adt.worktrees = { ports: this.readPortRange('adt.worktrees.ports', toRecord(adt.worktrees).ports) }
 
     this.adt.access = this.readAccess('adt.access', adt.access)
 
@@ -825,77 +935,310 @@ export class DevtoolConfigure {
   }
 
   /**
-   * Reads what the variables of the configuration stand for in one view of it: the folder and ports of each
-   * project, then the hosts of its services, which may name the folders and ports of any project.
+   * Reads the copies of the sections in the git worktrees of the repositories of their directories: each worktree
+   * other than the one holding a directory gets a copy of every section holding a directory of its repository,
+   * holding those directories with their folder in the worktree, their own ports and hosts, the settings and rules
+   * of the sections and directories themselves. The warnings of the settings are those of the sections themselves.
    * @param sections The raw sections, by slug.
-   * @param worktree The name of the worktree, null for the folders of the sections themselves.
-   * @param warn Whether invalid settings become warnings, false when the same settings were read for another view.
-   * @returns The view.
+   * @param directories Their directories.
+   * @param base What the variables stand for in the folders of the sections themselves.
+   * @param folders Where the folders sit in git.
    */
-  private readVariableView (sections: Record<string, unknown>, worktree: string | null, warn: boolean): VariableView {
-    const view: VariableView = { worktree, projects: {}, loadBalancer: loadBalancerAddress(this) }
-    const directories = Object.entries(sections).flatMap(([sectionSlug, sectionRaw]) => {
+  private async reconfigureWorktrees (sections: Record<string, unknown>, directories: RawDirectory[], base: VariableView, folders: Map<string, FolderInGit>): Promise<void> {
+    const state = this._worktreeState
+    if (!state) {
+      return
+    }
+    const repositories = new Map<string, { toplevel: string, copy: Set<string>, directories: { raw: RawDirectory, real: string, toplevel: string }[] }>()
+    for (const raw of directories.filter(directory => directory.worktrees)) {
+      const folder = folders.get(raw.dir)
+      if (!folder?.real || !folder.git) {
+        continue
+      }
+      const repository = repositories.get(folder.git.commonDir) ?? { toplevel: folder.git.toplevel, copy: new Set<string>(), directories: [] }
+      repository.directories.push({ raw, real: folder.real, toplevel: folder.git.toplevel })
+      raw.copy.forEach(pattern => repository.copy.add(pattern))
+      repositories.set(folder.git.commonDir, repository)
+    }
+    this.worktreeRepositories = [...repositories.keys()]
+
+    const live = new Map<string, Set<string>>()
+    const found: { repository: string, worktree: GitWorktree }[] = []
+    for (const [repository, { toplevel, directories: held }] of repositories) {
+      let worktrees: GitWorktree[]
+      try {
+        worktrees = await listGitWorktrees(toplevel)
+      } catch (error) {
+        this.addWarning(`projects[${held[0].raw.sectionSlug}].worktrees`, `the worktrees of ${toplevel} cannot be listed: ${error instanceof Error ? error.message : String(error)}`)
+        continue
+      }
+      const present: GitWorktree[] = []
+      for (const worktree of worktrees.filter(candidate => !candidate.bare && !candidate.prunable)) {
+        if (await isDirectory(worktree.path)) {
+          present.push(worktree)
+        }
+      }
+      live.set(repository, new Set(present.map(worktree => worktree.path)))
+      const bases = new Set(held.map(directory => directory.toplevel))
+      found.push(...present.filter(worktree => !bases.has(worktree.path)).map(worktree => ({ repository, worktree })))
+    }
+    const names = worktreeNames(found.map(({ worktree }) => worktree.path))
+
+    const copies: WorktreeCopies[] = []
+    const requests: PortRequest[] = []
+    for (const { repository, worktree } of found) {
+      const { toplevel, copy, directories: held } = repositories.get(repository)!
+      const entry: WorktreeCopies = { worktree, name: names.get(worktree.path)!, repository, source: toplevel, copy: [...copy], directories: [] }
+      for (const directory of held) {
+        const dir = path.join(worktree.path, path.relative(directory.toplevel, directory.real))
+        if (!(await isDirectory(dir))) {
+          continue
+        }
+        entry.directories.push({ raw: directory.raw, dir })
+        for (const name of Object.keys(base.projects[directory.raw.slug].ports)) {
+          requests.push({ repository, worktree: worktree.path, key: `${directory.raw.slug}:${name}` })
+        }
+      }
+      if (entry.directories.length) {
+        copies.push(entry)
+      }
+    }
+    const reserved = new Set([this.adt.ports.server, this.adt.ports.loadBalancer, ...Object.values(base.projects).flatMap(project => Object.values(project.ports))])
+    const ports = await state.allocate(this.adt.worktrees.ports, live, requests, reserved)
+    for (const entry of copies) {
+      await this.reconfigureWorktree(sections, base, entry, ports[entry.repository]?.[entry.worktree.path] ?? {})
+    }
+    this.markSharedHosts(await state.servedBy())
+  }
+
+  /**
+   * Reads the copies of the sections in one worktree, a directory whose ports could not all be given left out.
+   * @param sections The raw sections, by slug.
+   * @param base What the variables stand for in the folders of the sections themselves.
+   * @param entry The worktree and the directories it holds.
+   * @param held The ports given to the worktree, by `<project>:<name>`.
+   */
+  private async reconfigureWorktree (sections: Record<string, unknown>, base: VariableView, entry: WorktreeCopies, held: Record<string, number>): Promise<void> {
+    const { worktree, name } = entry
+    const view: VariableView = { worktree: name, projects: { ...base.projects }, loadBalancer: base.loadBalancer }
+    const kept: WorktreeCopies['directories'] = []
+    for (const { raw, dir } of entry.directories) {
+      const ports = Object.fromEntries(Object.keys(base.projects[raw.slug].ports).map(port => [port, held[`${raw.slug}:${port}`]]))
+      if (Object.values(ports).some(port => port === undefined)) {
+        this.addWarning(`projects[${raw.sectionSlug}].directories[${raw.slug}]`, `no port of adt.worktrees.ports is left for the worktree ${name}, the project is left out of it`)
+        continue
+      }
+      view.projects[raw.slug] = { dir, ports, hosts: {}, root: worktree.path, branch: worktree.branch, repository: entry.repository }
+      kept.push({ raw, dir })
+    }
+
+    this._muted = true
+    try {
+      for (const { raw } of kept) {
+        this.readHosts(view, raw.slug, raw.directory, new Set())
+      }
+      for (const sectionSlug of new Set(kept.map(({ raw }) => raw.sectionSlug))) {
+        const { directories: _directories, integrations: _integrations, icons: _icons, lines: _lines, restore: _restore, worktrees: _worktrees, ...section } = toRecord(sections[sectionSlug])
+        const copySlug = `${sectionSlug}${WORKTREE_SEPARATOR}${name}`
+        const copy = {
+          ...section,
+          path: await this.worktreeFolder(typeof section.path === 'string' ? section.path : '', entry),
+          directories: Object.fromEntries(kept.filter(({ raw }) => raw.sectionSlug === sectionSlug).map(({ raw, dir }) => [raw.slug, worktreeDirectory(raw.directory, dir)]))
+        }
+        const expanded = this.expandSections({ [copySlug]: copy }, view, () => ({ root: worktree.path, branch: worktree.branch }))
+        const definition: WorktreeDefinition = { name, branch: worktree.branch, path: worktree.path, repository: entry.repository, base: sectionSlug, source: entry.source, copy: entry.copy }
+        await this.reconfigureProject(`projects[${copySlug}]`, copySlug, toRecord(expanded[copySlug]), view, definition)
+      }
+    } finally {
+      this._muted = false
+    }
+  }
+
+  /**
+   * Gives the folder of a section in a worktree: the same place in the worktree when the section is in its
+   * repository and that place exists, else the root of the worktree.
+   * @param folder The folder of the section itself.
+   * @param entry The worktree.
+   * @returns The folder.
+   */
+  private async worktreeFolder (folder: string, entry: WorktreeCopies): Promise<string> {
+    const real = await fs.realpath(folder).catch(() => folder)
+    const relative = path.relative(entry.source, real)
+    const inside = path.join(entry.worktree.path, relative)
+    return !relative.startsWith('..') && !path.isAbsolute(relative) && await isDirectory(inside) ? inside : entry.worktree.path
+  }
+
+  /**
+   * Tells each service of a worktree which of its hosts the sections themselves serve too, and each service of the
+   * sections themselves the worktree serving those hosts, when it still has a copy of the service sharing them.
+   * @param servedBy The worktree serving the shared hosts of each service, by key of the service of the sections themselves.
+   */
+  private markSharedHosts (servedBy: Record<string, ServingWorktree>): void {
+    const projects = Object.values(this.projects)
+    const baseHosts = new Set(projects.filter(project => !project.worktree).flatMap(project => Object.values(project.directories).flatMap(directory => Object.values(directory.loadBalancer).flatMap(rule => rule.hosts.map(host => host.toLowerCase())))))
+    for (const project of projects.filter(candidate => candidate.worktree)) {
+      for (const directory of Object.values(project.directories)) {
+        for (const rule of Object.values(directory.loadBalancer)) {
+          rule.sharedHosts = rule.hosts.filter(host => baseHosts.has(host.toLowerCase()))
+        }
+      }
+    }
+    for (const [key, serving] of Object.entries(servedBy)) {
+      const [sectionSlug, directorySlug, serviceSlug] = key.split(':')
+      const rule = this.projects[sectionSlug]?.directories[directorySlug]?.loadBalancer[serviceSlug] as DirectoryLoadBalancerRule | undefined
+      const copy = projects.find(project => project.worktree?.base === sectionSlug && project.worktree.repository === serving.repository && project.worktree.path === serving.worktree)
+      if (rule && copy?.worktree && copy.directories[directorySlug]?.loadBalancer[serviceSlug]?.sharedHosts.length) {
+        rule.servedBy = copy.worktree.name
+      }
+    }
+  }
+
+  /**
+   * Lists the directories of the sections whose folder is known, with their folder.
+   * @param sections The raw sections, by slug.
+   * @returns The directories, in the order of the configuration.
+   */
+  private listRawDirectories (sections: Record<string, unknown>): RawDirectory[] {
+    return Object.entries(sections).flatMap(([sectionSlug, sectionRaw]) => {
       const section = toRecord(sectionRaw)
       if (typeof section.path !== 'string' || !path.isAbsolute(section.path)) {
         return []
       }
       const sectionPath = section.path
-      return Object.entries(toRecord(section.directories)).map(([slug, raw]) => ({ sectionSlug, sectionPath, slug, directory: toRecord(raw) }))
+      const worktrees = this.readWorktreeSetting(`projects[${sectionSlug}].worktrees`, section.worktrees)
+      return Object.entries(toRecord(section.directories)).map(([slug, raw]) => {
+        const directory = toRecord(raw)
+        const own = directory.worktrees
+        if (own !== undefined && own !== false && own !== true) {
+          this.addWarning(`projects[${sectionSlug}].directories[${slug}].worktrees`, 'must be false, leaving the project out of the worktrees, or true')
+        }
+        return {
+          sectionSlug,
+          sectionPath,
+          slug,
+          directory,
+          dir: this.pathFrom(sectionPath, typeof directory.path === 'string' ? directory.path : slug),
+          worktrees: worktrees !== null && own !== false,
+          copy: worktrees ?? []
+        }
+      })
     })
-    for (const { sectionSlug, sectionPath, slug, directory } of directories) {
+  }
+
+  /**
+   * Reads where the folders needing it sit in git: those of the directories whose worktrees are read, and those
+   * of the sections and directories naming `%{ADT:BRANCH}` or `%{ADT:ROOT}`, a few git commands at once.
+   * @param sections The raw sections, by slug.
+   * @param directories Their directories.
+   * @returns Where each folder sits, by folder as the configuration resolves it.
+   */
+  private async readGitFolders (sections: Record<string, unknown>, directories: RawDirectory[]): Promise<Map<string, FolderInGit>> {
+    const namesGit = (value: unknown): boolean => /%\{ADT:(?:BRANCH|ROOT)[:}]/.test(JSON.stringify(value) ?? '')
+    const folders = new Set<string>()
+    for (const [, sectionRaw] of Object.entries(sections)) {
+      const { directories: _directories, ...section } = toRecord(sectionRaw)
+      if (typeof section.path === 'string' && path.isAbsolute(section.path) && namesGit(section)) {
+        folders.add(section.path)
+      }
+    }
+    for (const directory of directories) {
+      if ((directory.worktrees && this._worktreeState) || namesGit(directory.directory)) {
+        folders.add(directory.dir)
+      }
+    }
+    const result = new Map<string, FolderInGit>()
+    const queue = [...folders]
+    const failures: string[] = []
+    const work = async (): Promise<void> => {
+      for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) {
+        const real = await fs.realpath(folder).catch(() => null)
+        if (!real) {
+          result.set(folder, { real: null, git: null, failed: false })
+          continue
+        }
+        try {
+          result.set(folder, { real, git: await readGitFolder(real), failed: false })
+        } catch (error) {
+          failures.push(error instanceof Error ? error.message : String(error))
+          result.set(folder, { real, git: null, failed: true })
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(GIT_CONCURRENCY, queue.length) }, work))
+    if (failures.length) {
+      this.addWarning('git', `cannot tell where folders sit in git, their worktrees, branch and root are left out: ${failures[0]}`)
+    }
+    return result
+  }
+
+  /**
+   * Reads what the variables of the configuration stand for in the folders of the sections themselves: the folder,
+   * ports and git repository of each project, then the hosts of its services, which may name the folders and ports
+   * of any project.
+   * @param directories The raw directories of the sections.
+   * @param folders Where the folders sit in git.
+   * @returns The view.
+   */
+  private readVariableView (directories: RawDirectory[], folders: Map<string, FolderInGit>): VariableView {
+    const view: VariableView = { worktree: null, projects: {}, loadBalancer: loadBalancerAddress(this) }
+    for (const { sectionSlug, slug, directory, dir, worktrees } of directories) {
+      const folder = folders.get(dir)
       view.projects[slug] = {
-        dir: this.pathFrom(sectionPath, typeof directory.path === 'string' ? directory.path : slug),
-        ports: this.readPorts(`projects[${sectionSlug}].directories[${slug}].ports`, directory.ports, warn),
+        dir,
+        ports: this.readPorts(`projects[${sectionSlug}].directories[${slug}].ports`, directory.ports),
         hosts: {},
-        root: null,
-        branch: null
+        ...gitVariables(folder),
+        repository: worktrees && this._worktreeState ? folder?.git?.commonDir ?? null : null
       }
     }
     for (const { sectionSlug, slug, directory } of directories) {
-      const owner = view.projects[slug]
       const problems = new Set<string>()
-      for (const [serviceSlug, serviceRaw] of Object.entries(toRecord(directory.loadBalancer))) {
-        const service = toRecord(serviceRaw)
-        const rawHosts = service.hosts ?? service.host
-        const hosts = typeof rawHosts === 'string' ? [rawHosts] : toStringArray(rawHosts)
-        if (hosts?.length) {
-          owner.hosts[serviceSlug] = expandVariables(hosts, view, owner, problems, false) as string[]
-        }
-      }
-      if (warn) {
-        this.addProblems(`projects[${sectionSlug}].directories[${slug}]`, problems)
-      }
+      this.readHosts(view, slug, directory, problems)
+      this.addProblems(`projects[${sectionSlug}].directories[${slug}]`, problems)
     }
     return view
+  }
+
+  /**
+   * Reads the hosts of the services of a project in a view, their variables replaced.
+   * @param view The view, the hosts of the project written to it.
+   * @param slug The slug of the project.
+   * @param directory The raw project.
+   * @param problems Receives a line for each variable that has no value.
+   */
+  private readHosts (view: VariableView, slug: string, directory: Record<string, unknown>, problems: Set<string>): void {
+    const owner = view.projects[slug]
+    owner.hosts = {}
+    for (const [serviceSlug, serviceRaw] of Object.entries(toRecord(directory.loadBalancer))) {
+      const service = toRecord(serviceRaw)
+      const rawHosts = service.hosts ?? service.host
+      const hosts = typeof rawHosts === 'string' ? [rawHosts] : toStringArray(rawHosts)
+      if (hosts?.length) {
+        owner.hosts[serviceSlug] = expandVariables(hosts, view, owner, problems, false) as string[]
+      }
+    }
   }
 
   /**
    * Reads the ports of a project, `{ <name>: <port> }`.
    * @param slug Names the setting in warnings.
    * @param value The raw setting.
-   * @param warn Whether invalid ports become warnings.
    * @returns The valid ports, by name.
    */
-  private readPorts (slug: string, value: unknown, warn: boolean): Record<string, number> {
+  private readPorts (slug: string, value: unknown): Record<string, number> {
     if (value === undefined) {
       return {}
     }
     if (!isObject(value)) {
-      if (warn) {
-        this.addWarning(slug, 'must be a map of names to ports, such as { http: 3000 }')
-      }
+      this.addWarning(slug, 'must be a map of names to ports, such as { http: 3000 }')
       return {}
     }
     const ports: Record<string, number> = {}
     for (const [name, port] of Object.entries(value)) {
       if (!PORT_NAME_REGEXP.test(name)) {
-        if (warn) {
-          this.addWarning(`${slug}.${name}`, 'must be a name of letters, digits, -, _ or .')
-        }
+        this.addWarning(`${slug}.${name}`, 'must be a name of letters, digits, -, _ or .')
       } else if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > MAX_PORT) {
-        if (warn) {
-          this.addWarning(`${slug}.${name}`, 'must be a port between 1 and 65535')
-        }
+        this.addWarning(`${slug}.${name}`, 'must be a port between 1 and 65535')
       } else {
         ports[name] = port
       }
@@ -904,16 +1247,73 @@ export class DevtoolConfigure {
   }
 
   /**
+   * Reads whether a section offers the git worktrees of its repositories, `worktrees: true | false | { copy }`.
+   * @param slug Names the setting in warnings.
+   * @param value The raw setting.
+   * @returns The patterns of the local files copied to its worktrees, null when it offers none.
+   */
+  private readWorktreeSetting (slug: string, value: unknown): string[] | null {
+    if (value === undefined || value === false) {
+      return null
+    }
+    if (value === true) {
+      return []
+    }
+    if (!isObject(value)) {
+      this.addWarning(slug, 'must be true, false or { copy: [ <patterns> ] }')
+      return null
+    }
+    if (value.copy === undefined) {
+      return []
+    }
+    const patterns = toStringArray(value.copy)
+    if (!patterns) {
+      this.addWarning(`${slug}.copy`, 'must be a list of patterns, such as [ "apps/*/.env" ]')
+      return []
+    }
+    return patterns.filter(pattern => {
+      const problem = filePatternProblem(pattern)
+      if (problem) {
+        const shown = pattern.length > MAX_SHOWN_PATTERN ? `${pattern.slice(0, MAX_SHOWN_PATTERN)}...` : pattern
+        this.addWarning(`${slug}.copy`, `${JSON.stringify(shown)} ${problem}, it is left out`)
+      }
+      return !problem
+    })
+  }
+
+  /**
+   * Reads a range of ports, `<from>-<to>`.
+   * @param slug Names the setting in warnings.
+   * @param value The raw setting.
+   * @returns The range, the default one when none or an invalid one is given.
+   */
+  private readPortRange (slug: string, value: unknown): { from: number, to: number } {
+    if (value === undefined) {
+      return { ...DEFAULT_WORKTREE_PORTS }
+    }
+    const match = typeof value === 'string' ? PORT_RANGE_REGEXP.exec(value.trim()) : null
+    const from = Number(match?.[1])
+    const to = Number(match?.[2])
+    if (!match || from < 1 || to > MAX_PORT || from > to) {
+      this.addWarning(slug, `must be <from>-<to>, ports between 1 and 65535, ${DEFAULT_WORKTREE_PORTS.from}-${DEFAULT_WORKTREE_PORTS.to} is used`)
+      return { ...DEFAULT_WORKTREE_PORTS }
+    }
+    return { from, to }
+  }
+
+  /**
    * Replaces the variables of the sections and their directories, each directory with its own folder and
    * ports, the settings of a section with its folder, the hosts of the services with those of the view.
    * @param sections The raw sections, by slug.
    * @param view What the variables stand for.
+   * @param sectionGit What `%{ADT:ROOT}` and `%{ADT:BRANCH}` stand for in the settings of a section, from its folder.
    * @returns The raw sections, their variables replaced.
    */
-  private expandSections (sections: Record<string, unknown>, view: VariableView): Record<string, unknown> {
+  private expandSections (sections: Record<string, unknown>, view: VariableView, sectionGit: (folder: string) => Pick<VariableOwner, 'root' | 'branch'>): Record<string, unknown> {
     return Object.fromEntries(Object.entries(sections).map(([sectionSlug, sectionRaw]) => {
       const { directories, ...section } = toRecord(sectionRaw)
-      const sectionOwner: VariableOwner = { dir: typeof section.path === 'string' ? section.path : '', ports: {}, hosts: {}, root: null, branch: null }
+      const dir = typeof section.path === 'string' ? section.path : ''
+      const sectionOwner: VariableOwner = { dir, ports: {}, hosts: {}, ...sectionGit(dir), repository: null }
       const expanded = toRecord(this.expandOwned(`projects[${sectionSlug}]`, section, view, sectionOwner))
       if (directories === undefined) {
         return [sectionSlug, expanded]
@@ -963,13 +1363,16 @@ export class DevtoolConfigure {
    * @param projectSlug The slug of the section.
    * @param project The raw section, its variables replaced.
    * @param view What its variables stand for.
+   * @param worktree The worktree it is a copy of the section in, null for the section itself, whose settings and
+   * rules the copy shares.
    */
-  private async reconfigureProject (slug: string, projectSlug: string, project: Record<string, unknown>, view: VariableView): Promise<void> {
-    if (!this.checkSlug(slug, projectSlug)) {
+  private async reconfigureProject (slug: string, projectSlug: string, project: Record<string, unknown>, view: VariableView, worktree: WorktreeDefinition | null = null): Promise<void> {
+    const baseSlug = worktree?.base ?? projectSlug
+    if (!this.checkSlug(slug, baseSlug)) {
       return
     }
 
-    const projectName = this.readOptionalString(`${slug}.name`, project.name, projectSlug)
+    const projectName = this.readOptionalString(`${slug}.name`, project.name, baseSlug)
     if (!this.checkString(`${slug}.path`, project.path)) {
       return
     }
@@ -979,7 +1382,10 @@ export class DevtoolConfigure {
     }
 
     const projectPath = this.pathFrom(project.path as string)
-    const layers: McpLayer[] = [{ value: project.mcp, fromPath: ['sections', projectSlug] }]
+    const layers: McpLayer[] = [{ value: project.mcp, fromPath: ['sections', baseSlug] }]
+    if (project.collapsible !== undefined && typeof project.collapsible !== 'boolean') {
+      this.addWarning(`${slug}.collapsible`, 'must be true or false, true is used')
+    }
     const projectDefinition: ProjectDefinition = {
       slug: projectSlug,
       name: projectName,
@@ -989,14 +1395,16 @@ export class DevtoolConfigure {
       notifications: project.notifications === false ? false : this.adt.notifications,
       missing: false,
       restore: this.readRestore(`${slug}.restore`, project.restore),
-      mcp: this.readMcpRules(`${slug}.mcp`, project.mcp, this.adt.mcp.default, ['sections', projectSlug]),
-      mcpTarget: this.settingTarget(['sections', projectSlug, 'mcp']),
+      mcp: this.readMcpRules(`${slug}.mcp`, project.mcp, this.adt.mcp.default, ['sections', baseSlug]),
+      mcpTarget: this.settingTarget(['sections', baseSlug, 'mcp']),
       restoreRule: this.layeredRules(this.adt.mcp.commands, layers).run,
       integrations: [],
       icons: [],
       lines: [],
       ...this.readSort(slug, project, this.adt.sidebar.sort),
       content: [],
+      collapsible: project.collapsible !== false,
+      worktree,
       meta: project.meta
     }
 
@@ -1022,7 +1430,7 @@ export class DevtoolConfigure {
     for (const [directorySlug, directoryRaw] of Object.entries(directoriesRecord)) {
       const directory = toRecord(directoryRaw)
       try {
-        await this.reconfigureProjectDirectory(`${slug}.directories[${directorySlug}]`, projectDefinition, directorySlug, directory, layers, view.projects[directorySlug]?.ports ?? {})
+        await this.reconfigureProjectDirectory(`${slug}.directories[${directorySlug}]`, projectDefinition, directorySlug, directory, layers, view.projects[directorySlug])
       } catch (error) {
         this.addWarning(`${slug}.directories[${directorySlug}]`, error instanceof Error ? error.message : 'Invalid directory')
       }
@@ -1089,7 +1497,7 @@ export class DevtoolConfigure {
    * @param directorySlug The slug of the directory.
    * @param directory The raw directory, its variables replaced.
    * @param sectionLayers The `mcp` settings of its project, applied over the rules of each category.
-   * @param ports Its ports, by name, as its variables give them.
+   * @param owner What its variables stand for: its ports and the repository whose worktrees hold copies of it.
    */
   private async reconfigureProjectDirectory (
     slug: string,
@@ -1097,14 +1505,15 @@ export class DevtoolConfigure {
     directorySlug: string,
     directory: Record<string, unknown>,
     sectionLayers: McpLayer[],
-    ports: Record<string, number>
+    owner: VariableOwner | undefined
   ): Promise<void> {
     const layers: McpLayer[] = [...sectionLayers, { value: directory.mcp, fromPath: ['projects', directorySlug] }]
     if (!this.checkSlug(slug, directorySlug)) {
       return
     }
-    if (typeof directory.section === 'string' && directory.section !== projectDefinition.slug) {
-      this.addWarning(`${slug}.section`, `names no section, the project is under ${projectDefinition.slug}`)
+    const sectionSlug = projectDefinition.worktree?.base ?? projectDefinition.slug
+    if (typeof directory.section === 'string' && directory.section !== sectionSlug) {
+      this.addWarning(`${slug}.section`, `names no section, the project is under ${sectionSlug}`)
     }
 
     const directoryName = this.readOptionalString(`${slug}.name`, directory.name, directorySlug)
@@ -1123,7 +1532,8 @@ export class DevtoolConfigure {
       name: directoryName,
       description: typeof directory.description === 'string' ? directory.description : null,
       path: directoryPath,
-      ports,
+      ports: owner?.ports ?? {},
+      repository: owner?.repository ?? null,
       loadBalancer: {},
       args,
       extras: {},
@@ -1230,6 +1640,8 @@ export class DevtoolConfigure {
         pathNot: typeof lb.pathNot === 'string' ? lb.pathNot : null,
         preserveHost,
         access: this.readAccess(`${setting}.access`, lb.access),
+        servedBy: null,
+        sharedHosts: [],
         meta: lb.meta
       }
       const headers = this.readServiceHeaders(setting, lb, directoryPath)
@@ -2408,6 +2820,9 @@ export class DevtoolConfigure {
   }
 
   private addWarning (slug: string, message: string): false {
+    if (this._muted) {
+      return false
+    }
     logger.warn('Config', slug, message)
     this.warnings.push(`${slug}: ${message}.`)
     return false
