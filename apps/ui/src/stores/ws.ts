@@ -10,6 +10,7 @@ import environmentStore from './environment'
 import mcpStore from './mcp'
 import secretsStore from './secrets'
 import sessionStore from './session'
+import worktreesStore from './worktrees'
 
 /** How long a connection lost while the page is being left waits before being shown as lost. */
 const LEAVING_GRACE_MS = 3000
@@ -96,6 +97,9 @@ class WsStore {
             break
           case 'forgeTimeline':
             forgeItemsStore.loadTimeline(payload.data as never)
+            break
+          case 'worktreeFiles':
+            worktreesStore.loadFiles(payload.data as never)
             break
           case 'environmentKeys':
             environmentStore.loadKeys(payload.data as never)
@@ -305,6 +309,26 @@ class WsStore {
    */
   forgeTimelineRead (key: string, number: number, before: string | null = null): void {
     this.send('forgeTimelineRead', { key, number, before })
+  }
+
+  /**
+   * Asks the server for the local files a worktree is missing, or to copy them.
+   * @param section The copy of a section in the worktree.
+   * @param copy Whether the files missing are copied, else only listed.
+   */
+  worktreeFiles (section: string, copy: boolean): void {
+    this.send('worktreeFiles', { section, copy })
+  }
+
+  /**
+   * Asks the server to have a worktree serve the hosts a service shares with its copy there, or to give them back.
+   * @param section The section itself.
+   * @param directory The directory of the service.
+   * @param service The slug of the service.
+   * @param worktree The name of the worktree, null to give the hosts back to the section.
+   */
+  worktreeServe (section: string, directory: string, service: string, worktree: string | null): void {
+    this.send('worktreeServe', { section, directory, service, worktree })
   }
 
   /**

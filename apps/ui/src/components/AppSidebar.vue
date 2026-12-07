@@ -2,10 +2,12 @@
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { Icon } from '@iconify/vue'
-import { ArrowDownUp, Bookmark, Bot, Download, FileCog, FolderTree, FolderX, Play, RefreshCw, RotateCcw, Square, Trash2 } from '@lucide/vue'
+import { ArrowDownUp, Bookmark, Bot, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Download, FileCog, FolderTree, FolderX, GitBranch, Play, RefreshCw, RotateCcw, Square, Trash2, Waypoints } from '@lucide/vue'
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import AuthSession from '@/components/AuthSession.vue'
 import PaletteMenu from '@/components/PaletteMenu.vue'
 import SidebarStreamItem from '@/components/SidebarStreamItem.vue'
+import SidebarWorktreeMenu from '@/components/SidebarWorktreeMenu.vue'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
@@ -16,13 +18,24 @@ import { closeSection, iconFromMeta, startSection, stopSection } from '@/lib/dir
 import bookmarkStore from '@/stores/bookmark'
 import commandRunsStore from '@/stores/command-runs'
 import configStore from '@/stores/config'
+import layoutStore from '@/stores/layout'
 import mcpStore from '@/stores/mcp'
+import worktreesStore, { copySlug } from '@/stores/worktrees'
 import wsStore from '@/stores/ws'
 import type { CommandStream } from '@/types'
 
 interface SidebarDirectory {
   slug: string
+  /** The section the directory shown belongs to: the section itself, or its copy in the worktree shown. */
   projectSlug: string
+  /** The repository whose worktrees hold copies of the directory, null when none does. */
+  repository: string | null
+  /** The worktree shown for its repository when it holds no copy of the directory, null otherwise. */
+  absentFrom: string | null
+  /** While the directory itself is shown, its copies in worktrees running a command. */
+  runningCopies: string[]
+  /** The hosts of its services served by a worktree, with the worktree. */
+  servedBy: { host: string, worktree: string }[]
   name: string
   args: CommandArg[] | null
   /** What the directory does by default, `command` telling whether it is its main command. */
@@ -32,7 +45,7 @@ interface SidebarDirectory {
   /** Shortcuts shown as rows under the row of the directory. */
   lines: SidebarShortcut[]
   env: Record<string, string>
-  extras: Record<string, { name: string, args: CommandArg[], killSignal: string | null, meta?: unknown }>
+  extras: Record<string, { name: string, args: CommandArg[], killSignal: string | null, startWithSection: boolean, meta?: unknown }>
   killSignal: string | null
   notifications: boolean
   stream: CommandStream | null
@@ -63,6 +76,12 @@ interface SidebarProject {
   running: boolean
   /** Whether the section holds a terminal that does not run. */
   closable: boolean
+  /** The repositories whose worktrees hold copies of its directories. */
+  repositories: string[]
+  /** The sections whose directories are shown: the section itself and its copies in the worktrees shown. */
+  owners: string[]
+  /** Whether it may fold. */
+  collapsible: boolean
   meta?: unknown
 }
 
@@ -95,17 +114,27 @@ const sidebarData = computed(() => {
   if (configProjects) {
     for (const project of configStore.sidebar.value.sections.flatMap(slug => configProjects[slug] ?? [])) {
       const projectSlug = project.slug
+      const copies = Object.values(configProjects).filter(candidate => candidate.worktree?.base === projectSlug)
+      const variants = new Set([projectSlug, ...copies.map(copy => copy.slug)])
       const directories: SidebarDirectory[] = []
 
-      for (const [directorySlug, directory] of Object.entries(project.directories)) {
+      for (const [directorySlug, baseDirectory] of Object.entries(project.directories)) {
+        const shown = baseDirectory.repository && configStore.sidebar.value.worktrees ? worktreesStore.shown(baseDirectory.repository) : null
+        const copy = shown ? configProjects[copySlug(projectSlug, shown)]?.directories[directorySlug] : undefined
+        const ownerSlug = copy ? copySlug(projectSlug, shown!) : projectSlug
+        const directory = copy ?? baseDirectory
         const directoryItem: SidebarDirectory = {
           slug: directorySlug,
-          projectSlug,
+          projectSlug: ownerSlug,
+          repository: baseDirectory.repository,
+          absentFrom: shown && !copy ? shown : null,
+          runningCopies: shown ? [] : copies.filter(candidate => candidate.directories[directorySlug] && allStreams.value.some(stream => stream.projectSlug === candidate.slug && stream.directorySlug === directorySlug && stream.status === 'RUNNING')).map(candidate => candidate.worktree!.name),
+          servedBy: Object.values(baseDirectory.loadBalancer).flatMap(rule => (rule.servedBy ? rule.hosts.map(host => ({ host, worktree: rule.servedBy! })) : [])),
           name: directory.name || directorySlug,
           args: directory.args,
-          defaultAction: readDefaultAction(projectSlug, directory),
-          icons: directoryShortcuts(projectSlug, directory, directory.icons),
-          lines: directoryShortcuts(projectSlug, directory, directory.lines),
+          defaultAction: readDefaultAction(ownerSlug, directory),
+          icons: directoryShortcuts(ownerSlug, directory, directory.icons),
+          lines: directoryShortcuts(ownerSlug, directory, directory.lines),
           env: directory.env,
           killSignal: directory.killSignal,
           extras: directory.extras,
@@ -119,8 +148,11 @@ const sidebarData = computed(() => {
 
         const lineStreams = new Set(directoryItem.lines.map(line => line.command?.stream()?.slug))
         for (const stream of allStreams.value) {
-          if (stream.projectSlug === projectSlug && stream.directorySlug === directorySlug) {
+          if (stream.projectSlug !== null && variants.has(stream.projectSlug) && stream.directorySlug === directorySlug) {
             usedStreamSlugs.add(stream.slug)
+            if (stream.projectSlug !== ownerSlug) {
+              continue
+            }
             if (stream.primary) {
               directoryItem.stream = stream
             } else if (!lineStreams.has(stream.slug)) {
@@ -132,6 +164,8 @@ const sidebarData = computed(() => {
         directories.push(directoryItem)
       }
 
+      const owners = [...new Set(directories.map(directory => directory.projectSlug))]
+      const ownStreams = allStreams.value.filter(stream => stream.projectSlug !== null && owners.includes(stream.projectSlug))
       const projectItem: SidebarProject = {
         slug: projectSlug,
         name: project.name || projectSlug,
@@ -141,14 +175,17 @@ const sidebarData = computed(() => {
         icons: integrationShortcuts(project.integrations, project.icons, projectSlug),
         content: projectContent(project.content, integrationShortcuts(project.integrations, project.lines, projectSlug), directories),
         streams: [],
-        startable: Object.values(project.directories).some(directory => Object.values(directory.extras).some(command => command.startWithSection)),
-        running: allStreams.value.some(stream => stream.projectSlug === projectSlug && stream.status === 'RUNNING'),
-        closable: allStreams.value.some(stream => stream.projectSlug === projectSlug && stream.status !== 'RUNNING'),
+        startable: directories.some(directory => !directory.absentFrom && Object.values(directory.extras).some(command => command.startWithSection)),
+        running: ownStreams.some(stream => stream.status === 'RUNNING'),
+        closable: ownStreams.some(stream => stream.status !== 'RUNNING'),
+        repositories: [...new Set(directories.flatMap(directory => (directory.repository ? [directory.repository] : [])))],
+        owners,
+        collapsible: project.collapsible,
         meta: project.meta
       }
 
       for (const stream of allStreams.value) {
-        if (stream.projectSlug === projectSlug && stream.directorySlug === null) {
+        if (stream.projectSlug !== null && variants.has(stream.projectSlug) && stream.directorySlug === null) {
           usedStreamSlugs.add(stream.slug)
           projectItem.streams.push(stream)
         }
@@ -223,15 +260,84 @@ function streamUpdate (streamSlug: string, action: 'start' | 'stop' | 'restart' 
 }
 
 /**
- * Starts the commands of a section that start with it.
- * @param projectSlug The slug of the section.
+ * Starts the commands that start with a section among the directories it shows, each in the section itself or in
+ * its copy in the worktree shown.
+ * @param project The section as the sidebar shows it.
  */
-function startProject (projectSlug: string): void {
-  const project = configStore.projects.value?.[projectSlug]
-  if (project) {
-    startSection(project)
+function startProject (project: SidebarProject): void {
+  for (const owner of project.owners) {
+    const definition = configStore.projects.value?.[owner]
+    if (definition) {
+      const shown = new Set(project.directories.filter(directory => directory.projectSlug === owner && !directory.absentFrom).map(directory => directory.slug))
+      startSection({ ...definition, directories: Object.fromEntries(Object.entries(definition.directories).filter(([slug]) => shown.has(slug))) })
+    }
   }
 }
+
+/**
+ * Stops the running commands of the sections a section shows the directories of.
+ * @param project The section as the sidebar shows it.
+ */
+function stopProject (project: SidebarProject): void {
+  project.owners.forEach(stopSection)
+}
+
+/**
+ * Closes the stopped terminals of the sections a section shows the directories of.
+ * @param project The section as the sidebar shows it.
+ */
+function closeProject (project: SidebarProject): void {
+  project.owners.forEach(closeSection)
+}
+
+/** The section of the page open, itself even when the page shows its copy in a worktree. */
+const routedSection = computed(() => {
+  const slug = route.params.projectSlug
+  return typeof slug === 'string' ? configStore.projects.value?.[slug]?.worktree?.base ?? slug : null
+})
+
+/**
+ * Tells whether a section shows folded: folded by the user, unless it may not fold or holds the page open.
+ * @param project The section.
+ * @returns True when its rows are hidden.
+ */
+function isFolded (project: SidebarProject): boolean {
+  return project.collapsible && layoutStore.collapsedSections.value[project.slug] === true && routedSection.value !== project.slug
+}
+
+/**
+ * Folds or unfolds a section, remembered across reloads.
+ * @param slug The slug of the section.
+ */
+function toggleFolded (slug: string): void {
+  const collapsed = { ...layoutStore.collapsedSections.value }
+  if (collapsed[slug]) {
+    delete collapsed[slug]
+  } else {
+    collapsed[slug] = true
+  }
+  layoutStore.collapsedSections.value = collapsed
+}
+
+/**
+ * Folds or unfolds every section that may fold.
+ * @param fold Whether they fold.
+ */
+function foldAll (fold: boolean): void {
+  layoutStore.collapsedSections.value = fold ? Object.fromEntries(allProjects.value.filter(project => project.collapsible).map(project => [project.slug, true])) : {}
+}
+
+const foldable = computed(() => allProjects.value.some(project => project.collapsible))
+
+watch(
+  () => configStore.projects.value,
+  projects => {
+    const collapsed = layoutStore.collapsedSections.value
+    if (projects && Object.keys(collapsed).some(slug => !(slug in projects))) {
+      layoutStore.collapsedSections.value = Object.fromEntries(Object.entries(collapsed).filter(([slug]) => slug in projects))
+    }
+  }
+)
 
 /**
  * Brings back the missing folder of a project or of one of its directories in the background, its
@@ -406,6 +512,32 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
         </p>
 
         <div
+          v-if="foldable && projects.length"
+          class="-mb-3 flex justify-end gap-0.5"
+        >
+          <Button
+            size="icon"
+            variant="ghost"
+            class="size-6"
+            title="Fold every section"
+            aria-label="Fold every section"
+            @click="foldAll(true)"
+          >
+            <ChevronsDownUp class="size-3.5" />
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            class="size-6"
+            title="Unfold every section"
+            aria-label="Unfold every section"
+            @click="foldAll(false)"
+          >
+            <ChevronsUpDown class="size-3.5" />
+          </Button>
+        </div>
+
+        <div
           v-for="stream in globalStreams"
           :key="`global/${stream.slug}`"
           class="space-y-1"
@@ -447,11 +579,34 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
           </div>
           <RouterLink
             v-else
-            :to="{ name: 'project', params: { projectSlug: project.slug } }"
+            :to="{ name: 'project', params: { projectSlug: project.owners.length === 1 ? project.owners[0] : project.slug } }"
             class="group flex items-center gap-2 rounded-md px-2 py-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:bg-accent/50"
           >
-            <FolderTree class="size-3.5" />
+            <button
+              v-if="project.collapsible"
+              type="button"
+              class="-mx-1 flex size-4 shrink-0 items-center justify-center rounded hover:bg-accent hover:text-foreground"
+              :title="isFolded(project) ? 'Unfold the section' : 'Fold the section'"
+              :aria-label="`${isFolded(project) ? 'Unfold' : 'Fold'} ${project.name}`"
+              :aria-expanded="!isFolded(project)"
+              @click.prevent.stop="toggleFolded(project.slug)"
+            >
+              <ChevronRight
+                v-if="isFolded(project)"
+                class="size-3.5"
+              />
+              <ChevronDown
+                v-else
+                class="size-3.5"
+              />
+            </button>
+            <FolderTree class="size-3.5 shrink-0" />
             <span class="min-w-0 flex-1 truncate">{{ project.name }}</span>
+            <span
+              v-if="isFolded(project) && project.running"
+              class="size-2 shrink-0 rounded-full bg-valid"
+              title="A command of the section runs"
+            />
             <div class="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
               <Button
                 v-if="project.startable"
@@ -459,7 +614,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                 variant="ghost"
                 class="size-5"
                 title="Start the section"
-                @click.prevent.stop="startProject(project.slug)"
+                @click.prevent.stop="startProject(project)"
               >
                 <Play class="size-3" />
               </Button>
@@ -469,7 +624,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                 variant="ghost"
                 class="size-5"
                 title="Stop the section"
-                @click.prevent.stop="stopSection(project.slug)"
+                @click.prevent.stop="stopProject(project)"
               >
                 <Square class="size-3" />
               </Button>
@@ -480,11 +635,19 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                 class="size-5"
                 title="Close the stopped terminals of the section"
                 :aria-label="`Close the stopped terminals of ${project.name}`"
-                @click.prevent.stop="closeSection(project.slug)"
+                @click.prevent.stop="closeProject(project)"
               >
                 <Trash2 class="size-3" />
               </Button>
             </div>
+            <template v-if="sidebarSettings.worktrees">
+              <SidebarWorktreeMenu
+                v-for="repository in project.repositories"
+                :key="repository"
+                :section="project.slug"
+                :repository="repository"
+              />
+            </template>
             <ShortcutLine
               v-for="shortcut in project.icons"
               :key="shortcut.key"
@@ -493,7 +656,10 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
             />
           </RouterLink>
 
-          <div class="space-y-1 pl-2">
+          <div
+            v-if="!isFolded(project)"
+            class="space-y-1 pl-2"
+          >
             <SidebarStreamItem
               v-for="stream in project.streams"
               :key="`project/${project.slug}/stream/${stream.slug}`"
@@ -519,7 +685,16 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                 class="space-y-1"
               >
                 <div
-                  v-if="directory.missing"
+                  v-if="directory.absentFrom"
+                  class="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground/60"
+                  :title="`Not in the worktree ${directory.absentFrom}`"
+                >
+                  <FolderX class="size-3.5 shrink-0" />
+                  <span class="min-w-0 flex-1 truncate">{{ directory.name }}</span>
+                  <GitBranch class="size-3 shrink-0" />
+                </div>
+                <div
+                  v-else-if="directory.missing"
                   class="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground/60"
                   title="Missing on this machine"
                 >
@@ -538,7 +713,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                 </div>
                 <RouterLink
                   v-else
-                  :to="{ name: 'directory', params: { projectSlug: project.slug, directorySlug: directory.slug } }"
+                  :to="{ name: 'directory', params: { projectSlug: directory.projectSlug, directorySlug: directory.slug } }"
                   class="group relative flex items-center gap-2 rounded-md border px-2 py-1.5 text-sm transition-colors hover:bg-accent/60"
                   :class="{
                     'bg-accent/60': directory.stream?.status === 'RUNNING',
@@ -606,6 +781,45 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                       <RotateCcw class="size-3.5" />
                     </Button>
                   </div>
+                  <span
+                    v-if="directory.servedBy.length"
+                    class="flex shrink-0 text-primary"
+                    :title="directory.servedBy.map(served => `${served.host} served by ${served.worktree}`).join('\n')"
+                    :aria-label="directory.servedBy.map(served => `${served.host} served by ${served.worktree}`).join(', ')"
+                  >
+                    <Waypoints class="size-3.5" />
+                  </span>
+                  <DropdownMenuRoot v-if="directory.runningCopies.length && directory.repository">
+                    <DropdownMenuTrigger as-child>
+                      <button
+                        type="button"
+                        class="-my-1 flex h-5 shrink-0 items-center gap-0.5 rounded px-1 text-[11px] text-valid hover:bg-accent"
+                        :title="`Runs in ${directory.runningCopies.join(', ')}`"
+                        :aria-label="`Runs in the worktrees ${directory.runningCopies.join(', ')}`"
+                        @click.prevent.stop
+                      >
+                        <GitBranch class="size-3" />
+                        {{ directory.runningCopies.length }}
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuPortal>
+                      <DropdownMenuContent
+                        align="end"
+                        :side-offset="4"
+                        class="z-50 min-w-40 rounded-md border bg-popover p-1 text-popover-foreground shadow-md"
+                      >
+                        <DropdownMenuItem
+                          v-for="name in directory.runningCopies"
+                          :key="name"
+                          class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+                          @select="worktreesStore.choose(directory.repository, name)"
+                        >
+                          <GitBranch class="size-3.5" />
+                          {{ name }}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenuPortal>
+                  </DropdownMenuRoot>
                   <ShortcutLine
                     v-for="shortcut in directory.icons"
                     :key="shortcut.key"
@@ -636,7 +850,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                     nested
                     :route="{
                       name: 'directory-stream',
-                      params: { projectSlug: project.slug, directorySlug: directory.slug, streamSlug: stream.slug }
+                      params: { projectSlug: directory.projectSlug, directorySlug: directory.slug, streamSlug: stream.slug }
                     }"
                     @start="streamUpdate($event, 'start')"
                     @stop="streamUpdate($event, 'stop')"

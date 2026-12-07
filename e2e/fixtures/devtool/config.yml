@@ -7,6 +7,8 @@ adt:
     loadBalancer: 16731
   mcp:
     enabled: true
+  worktrees:
+    ports: 16750-16759
   sidebar:
     environment: true
     configs: true
@@ -33,6 +35,10 @@ sections:
   demo:
     name: Demo
     path: demo
+  repo:
+    name: Repo
+    path: repo
+    worktrees: { copy: [ shop/.env ] }
 
 projects:
   app:
@@ -56,3 +62,16 @@ projects:
   ghost:
     section: demo
     name: Ghost
+  shop:
+    section: repo
+    name: Shop
+    ports: { http: 16740 }
+    default: { action: command:serve }
+    commands:
+      serve:
+        name: Serve
+        args: [ node, -e, "require('node:http').createServer((request, response) => response.end(process.env.LABEL)).listen(Number(process.env.PORT), '127.0.0.1')" ]
+        env: { PORT: "%{ADT:PORT:http}", LABEL: "shop%{ADT:WORKTREE:-} on %{ADT:BRANCH}" }
+    services:
+      web: { host: "shop%{ADT:WORKTREE:-}.example.test", target: "%{ADT:PORT:http}" }
+      shared: { host: shared.example.test, target: "%{ADT:PORT:http}" }
