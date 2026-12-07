@@ -115,7 +115,7 @@ export class WorktreeState {
    */
   async allocate (range: PortRange, live: Map<string, Set<string>>, requests: PortRequest[], reserved: Set<number>): Promise<WorktreePorts> {
     if (!this._writable) {
-      return structuredClone((await this.load()).ports)
+      return this.ports()
     }
     return this.change(async state => {
       const ports = forgetGone(state, live)
@@ -151,6 +151,15 @@ export class WorktreeState {
       state.ports = ports
       return structuredClone(ports)
     })
+  }
+
+  /**
+   * Gives the ports the file holds, without giving any.
+   * @returns The ports, by repository, worktree folder and `<project>:<name>`.
+   * @throws When the file cannot be read.
+   */
+  async ports (): Promise<WorktreePorts> {
+    return structuredClone((await this.load()).ports)
   }
 
   /**

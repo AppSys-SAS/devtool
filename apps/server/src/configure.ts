@@ -1001,12 +1001,14 @@ export class DevtoolConfigure {
       }
     }
     const reserved = new Set([this.adt.ports.server, this.adt.ports.loadBalancer, ...Object.values(base.projects).flatMap(project => Object.values(project.ports))])
-    const ports = await state.allocate(this.adt.worktrees.ports, live, requests, reserved).catch((error: unknown): WorktreePorts => {
-      this.addWarning('adt.worktrees', `the ports of the worktrees cannot be given: ${error instanceof Error ? error.message : String(error)}`)
-      return {}
+    let given = true
+    const ports = await state.allocate(this.adt.worktrees.ports, live, requests, reserved).catch(async (error: unknown): Promise<WorktreePorts> => {
+      given = false
+      this.addWarning('adt.worktrees', `the ports of the worktrees cannot be given, those given before are used: ${error instanceof Error ? error.message : String(error)}`)
+      return state.ports().catch(() => ({}))
     })
     for (const entry of copies) {
-      await this.reconfigureWorktree(sections, base, entry, ports[entry.repository]?.[entry.worktree.path] ?? {})
+      await this.reconfigureWorktree(sections, base, entry, ports[entry.repository]?.[entry.worktree.path] ?? {}, given)
     }
     this.markSharedHosts(await state.servedBy().catch((error: unknown) => {
       this.addWarning('adt.worktrees', `the hosts served by worktrees cannot be read: ${error instanceof Error ? error.message : String(error)}`)
@@ -1020,15 +1022,16 @@ export class DevtoolConfigure {
    * @param base What the variables stand for in the folders of the sections themselves.
    * @param entry The worktree and the directories it holds.
    * @param held The ports given to the worktree, by `<project>:<name>`.
+   * @param given Whether ports could be given, a port missing then telling the range is full.
    */
-  private async reconfigureWorktree (sections: Record<string, unknown>, base: VariableView, entry: WorktreeCopies, held: Record<string, number>): Promise<void> {
+  private async reconfigureWorktree (sections: Record<string, unknown>, base: VariableView, entry: WorktreeCopies, held: Record<string, number>, given: boolean): Promise<void> {
     const { worktree, name } = entry
     const view: VariableView = { worktree: name, projects: { ...base.projects }, loadBalancer: base.loadBalancer }
     const kept: WorktreeCopies['directories'] = []
     for (const { raw, dir } of entry.directories) {
       const ports = Object.fromEntries(Object.keys(base.projects[raw.slug].ports).map(port => [port, held[`${raw.slug}:${port}`]]))
       if (Object.values(ports).some(port => port === undefined)) {
-        this.addWarning(`projects[${raw.sectionSlug}].directories[${raw.slug}]`, `no port of adt.worktrees.ports is left for the worktree ${name}, the project is left out of it`)
+        this.addWarning(`projects[${raw.sectionSlug}].directories[${raw.slug}]`, given ? `no port of adt.worktrees.ports is left for the worktree ${name}, the project is left out of it` : `no port is given yet for the worktree ${name}, the project is left out of it`)
         continue
       }
       view.projects[raw.slug] = { dir, ports, hosts: {}, root: worktree.path, branch: worktree.branch, repository: entry.repository }
