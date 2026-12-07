@@ -14,8 +14,14 @@ export interface ServingWorktree {
   repository: string
   /** The folder of the worktree. */
   worktree: string
-  /** Tells apart two choices of the same worktree, such as those of two processes. */
-  id?: string
+}
+
+/** A change of the worktree serving the shared hosts of a service. */
+export interface ServingChange {
+  /** The worktree serving the service before, null for none. */
+  previous: ServingWorktree | null
+  /** Names this change among those of the service, until the next one. */
+  revision: string
 }
 
 /** What the devtool keeps about the worktrees between two runs. */
@@ -23,6 +29,16 @@ interface StoredState {
   ports: WorktreePorts
   /** The worktree serving the shared hosts of each service, by key of the service of the sections themselves. */
   servedBy: Record<string, ServingWorktree>
+  /** The revision of the last change of the worktree serving each service, giving the hosts back included. */
+  revisions: Record<string, string>
+}
+
+/**
+ * Gives a state holding nothing.
+ * @returns The state.
+ */
+function emptyState (): StoredState {
+  return { ports: {}, servedBy: {}, revisions: {} }
 }
 
 /** A port a worktree asks for. */
@@ -87,7 +103,7 @@ export class WorktreeState {
   private readonly _isPortFree: (port: number) => Promise<boolean>
   private readonly _lockWaitMs: number
   /** The state of an instance keeping no file. */
-  private _memory: StoredState = { ports: {}, servedBy: {} }
+  private _memory: StoredState = emptyState()
   private _queue: Promise<unknown> = Promise.resolve()
   /** Whether the file could not be parsed last time, its warning given once. */
   private _unparsable = false
@@ -177,22 +193,24 @@ export class WorktreeState {
    * Makes a worktree serve the shared hosts of a service, or gives them back to the sections themselves.
    * @param service The key of the service of the sections themselves.
    * @param serving The worktree, null to give the hosts back.
-   * @param expected When given, the change is made only while this worktree serves the service, null for none.
-   * @returns The worktree serving the service before, null for none.
+   * @param after When given, the change is made only while the last change of the service is the one of this revision.
+   * @returns The change, null when it was not made as another change of the service came after the revision given.
    * @throws When the file cannot be read or written, or another process holds its lock.
    */
-  async serve (service: string, serving: ServingWorktree | null, expected?: ServingWorktree | null): Promise<ServingWorktree | null> {
+  async serve (service: string, serving: ServingWorktree | null, after?: string): Promise<ServingChange | null> {
     return this.change(state => {
-      const previous = state.servedBy[service] as ServingWorktree | undefined ?? null
-      if (expected !== undefined && !sameServing(previous, expected)) {
-        return previous
+      if (after !== undefined && state.revisions[service] !== after) {
+        return null
       }
+      const previous = state.servedBy[service] as ServingWorktree | undefined ?? null
       if (serving) {
         state.servedBy[service] = serving
       } else {
         delete state.servedBy[service]
       }
-      return previous
+      const revision = randomUUID()
+      state.revisions[service] = revision
+      return { previous, revision }
     })
   }
 
@@ -236,20 +254,24 @@ export class WorktreeState {
       text = await fs.readFile(this._file, 'utf8')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { ports: {}, servedBy: {} }
+        return emptyState()
       }
       throw new Error(`${this._file} cannot be read: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
     }
     try {
       const raw = JSON.parse(text) as Record<string, unknown>
       this._unparsable = false
-      return { ports: isRecord(raw.ports) ? raw.ports as WorktreePorts : {}, servedBy: isRecord(raw.servedBy) ? raw.servedBy as Record<string, ServingWorktree> : {} }
+      return {
+        ports: isRecord(raw.ports) ? raw.ports as WorktreePorts : {},
+        servedBy: isRecord(raw.servedBy) ? raw.servedBy as Record<string, ServingWorktree> : {},
+        revisions: isRecord(raw.revisions) ? raw.revisions as Record<string, string> : {}
+      }
     } catch (error) {
       if (!this._unparsable) {
         logger.warn('Server', 'Worktrees', `${this._file} is not JSON, its ports and served hosts are given again: ${error instanceof Error ? error.message : String(error)}`)
       }
       this._unparsable = true
-      return { ports: {}, servedBy: {} }
+      return emptyState()
     }
   }
 
@@ -296,16 +318,6 @@ function forgetGone (state: StoredState, live: Map<string, Set<string>>): Worktr
     }
   }
   return kept
-}
-
-/**
- * Tells whether two worktrees serving a service are the same.
- * @param left A worktree, null for none.
- * @param right Another one, null for none.
- * @returns True when both are none or the same choice of the same worktree.
- */
-function sameServing (left: ServingWorktree | null, right: ServingWorktree | null): boolean {
-  return left === right || (left !== null && right !== null && left.repository === right.repository && left.worktree === right.worktree && left.id === right.id)
 }
 
 /**

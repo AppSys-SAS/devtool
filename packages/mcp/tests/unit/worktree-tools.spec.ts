@@ -16,7 +16,8 @@ function hostOf (files: (section: string, copy: boolean) => Promise<unknown> = a
     config: {
       projects: {
         'main': { name: 'Main', worktree: null, restoreRule: RULE, directories: { api: { name: 'API', mcp: { control: RULE }, loadBalancer: { web: { hosts: ['ws.example.dev'] } } } } },
-        'main@feature': { name: 'Main', worktree: WORKTREE, restoreRule: RULE, directories: {} }
+        'main@feature': { name: 'Main', worktree: WORKTREE, restoreRule: RULE, directories: {} },
+        'main@other': { name: 'Main', worktree: { ...WORKTREE, name: 'other', path: '/work/.worktrees/other' }, restoreRule: RULE, directories: {} }
       }
     },
     worktreeFiles: vi.fn(files),
@@ -74,25 +75,32 @@ describe('copy_worktree_files', () => {
 })
 
 describe('serve_from', () => {
-  it('asks with the control rule of the project, then has the worktree serve the shared hosts of the service', async () => {
+  it('asks with the control rule of the project, showing the folder of the worktree, then has it serve the shared hosts of the service', async () => {
     const host = hostOf()
     const call = acceptingCall()
     expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'feature' }, call)).toEqual({ service: 'main/api/web', servedBy: 'feature' })
-    expect(call.authorize).toHaveBeenCalledWith(expect.objectContaining({ action: 'control', rule: RULE, grantKey: 'control:serve:main/api/web:feature' }))
-    expect(host.serveFromWorktree).toHaveBeenCalledWith('main', 'api', 'web', 'feature')
+    expect(call.authorize).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'control',
+      rule: RULE,
+      details: [{ label: 'Hosts', value: 'ws.example.dev' }, { label: 'Worktree', value: '/work/.worktrees/feature' }],
+      grantKey: 'control:serve:main/api/web:/work/.worktrees/feature'
+    }))
+    expect(host.serveFromWorktree).toHaveBeenCalledWith('main', 'api', 'web', 'feature', '/work/.worktrees/feature')
   })
 
-  it('asks again for another worktree or to give the hosts back, an answer for one never covering another', async () => {
+  it('asks again for another worktree or to give the hosts back, an answer for one folder never covering another', async () => {
     const host = hostOf()
     const call = acceptingCall()
     await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'other' }, call)
     await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: null }, call)
-    expect(vi.mocked(call.authorize).mock.calls.map(([request]) => (request as { grantKey: string }).grantKey)).toEqual(['control:serve:main/api/web:other', 'control:serve:main/api/web:'])
+    expect(vi.mocked(call.authorize).mock.calls.map(([request]) => (request as { grantKey: string }).grantKey)).toEqual(['control:serve:main/api/web:/work/.worktrees/other', 'control:serve:main/api/web:'])
+    expect(host.serveFromWorktree).toHaveBeenLastCalledWith('main', 'api', 'web', null, undefined)
   })
 
-  it('refuses a service it cannot find, and reports a worktree that cannot serve it', async () => {
+  it('refuses a service it cannot find or a worktree with no copy of its section, and reports a worktree that cannot serve it', async () => {
     const host = hostOf()
     await expect(tool(host, 'serve_from').run({ service: 'main/api', worktree: null }, acceptingCall())).rejects.toThrow('main/api names no service')
+    await expect(tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'missing' }, acceptingCall())).rejects.toThrow('main has no copy in the worktree missing')
     vi.mocked(host.serveFromWorktree).mockRejectedValueOnce(new Error('main:api:web has no copy in the worktree other sharing its hosts'))
     await expect(tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'other' }, acceptingCall())).rejects.toThrow('has no copy in the worktree other')
   })

@@ -41,7 +41,7 @@ describe('WorktreeState ports', () => {
     const state = new WorktreeState(file, true, async port => !taken.has(port))
     const ports = await state.allocate(RANGE, new Map([[REPO, new Set(['/wt/a'])]]), [request('/wt/a', 'api:http'), request('/wt/a', 'web:http')], new Set([21000]))
     expect(ports).toEqual({ [REPO]: { '/wt/a': { 'api:http': 21002, 'web:http': 21003 } } })
-    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ ports, servedBy: {} })
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ ports, servedBy: {}, revisions: {} })
 
     const again = new WorktreeState(file, true, async () => true)
     expect(await again.allocate(RANGE, new Map([[REPO, new Set(['/wt/a'])]]), [request('/wt/a', 'api:http')], new Set())).toEqual(ports)
@@ -79,7 +79,7 @@ describe('WorktreeState ports', () => {
     const ports = await state.allocate(RANGE, new Map(), [request('/wt/a', 'api:http')], new Set())
     expect(ports).toEqual({ [REPO]: { '/wt/a': { 'api:http': 21000 } } })
     expect(logger.warn).toHaveBeenCalledWith('Server', 'Worktrees', expect.stringContaining('is not JSON'))
-    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ ports, servedBy: {} })
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ ports, servedBy: {}, revisions: {} })
   })
 
   it('gives another port to a request holding a port now reserved, or out of the range', async () => {
@@ -178,16 +178,18 @@ describe('WorktreeState services', () => {
     expect(await state.servedBy()).toEqual({})
   })
 
-  it('gives the worktree serving before, and changes nothing once another one serves than the one expected', async () => {
+  it('gives the worktree serving before with the revision of the change, and changes nothing once another change came after the revision given', async () => {
     const state = new WorktreeState(null, true)
     const a = { repository: REPO, worktree: '/wt/a' }
     const b = { repository: REPO, worktree: '/wt/b' }
-    expect(await state.serve('main:api:web', a)).toBeNull()
-    expect(await state.serve('main:api:web', b)).toEqual(a)
-    expect(await state.serve('main:api:web', null, a)).toEqual(b)
-    expect(await state.servedBy()).toEqual({ 'main:api:web': b })
-    await state.serve('main:api:web', null, { ...b })
+    const first = await state.serve('main:api:web', a)
+    expect(first).toEqual({ previous: null, revision: expect.any(String) as string })
+    const second = await state.serve('main:api:web', null)
+    expect(second?.previous).toEqual(a)
+    expect(await state.serve('main:api:web', b, first!.revision)).toBeNull()
     expect(await state.servedBy()).toEqual({})
+    expect(await state.serve('main:api:web', b, second!.revision)).toMatchObject({ previous: null })
+    expect(await state.servedBy()).toEqual({ 'main:api:web': b })
   })
 })
 
@@ -213,16 +215,31 @@ describe('serving the hosts of a service from a worktree', () => {
     expect(reconfigure).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps a change made while the load balancer was failing to apply the previous one, even a choice of the same worktree', async () => {
-    for (const other of [{ repository: REPO, worktree: '/wt/other' }, { repository: REPO, worktree: '/wt/feature', id: 'another process' }]) {
+  it('keeps a change made while the load balancer was failing to apply the previous one, a choice of the same worktree or a give-back included', async () => {
+    const feature = { repository: REPO, worktree: '/wt/feature' }
+    const cases: { before: typeof feature | null, worktree: string | null, other: typeof feature | null }[] = [
+      { before: null, worktree: 'feature', other: { repository: REPO, worktree: '/wt/other' } },
+      { before: null, worktree: 'feature', other: feature },
+      { before: feature, worktree: null, other: null }
+    ]
+    for (const { before, worktree, other } of cases) {
       const state = new WorktreeState(null, true)
-      const reconfigure = vi.fn(async () => {
+      if (before) {
+        await state.serve('main:app:web', before)
+      }
+      const reconfigure = vi.fn<() => Promise<void>>().mockImplementationOnce(async () => {
         await state.serve('main:app:web', other)
         throw new Error('the load balancer cannot listen')
-      })
-      await expect(serverWith(state, reconfigure).serveFromWorktree('main', 'app', 'web', 'feature')).rejects.toThrow('the load balancer cannot listen')
-      expect(await state.servedBy()).toEqual({ 'main:app:web': other })
+      }).mockResolvedValue(undefined)
+      await expect(serverWith(state, reconfigure).serveFromWorktree('main', 'app', 'web', worktree)).rejects.toThrow('the load balancer cannot listen')
+      expect(await state.servedBy()).toEqual(other ? { 'main:app:web': other } : {})
     }
+  })
+
+  it('refuses a worktree whose name names another folder than the one allowed', async () => {
+    const state = new WorktreeState(null, true)
+    await expect(serverWith(state, vi.fn(async () => undefined)).serveFromWorktree('main', 'app', 'web', 'feature', '/wt/elsewhere')).rejects.toThrow('the worktree feature names another folder since it was allowed: ask again')
+    expect(await state.servedBy()).toEqual({})
   })
 })
 

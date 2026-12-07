@@ -813,9 +813,11 @@ export class DevtoolServer implements McpServerHost {
    * @param directory The directory of the service.
    * @param service The slug of the service.
    * @param worktree The name of the worktree, null to give the hosts back.
+   * @param folder When given, the folder the worktree was allowed with, the change being refused once its name names
+   * another folder.
    * @throws When the service has no copy in the worktree sharing hosts with it, or the load balancer fails.
    */
-  async serveFromWorktree (section: string, directory: string, service: string, worktree: string | null): Promise<void> {
+  async serveFromWorktree (section: string, directory: string, service: string, worktree: string | null, folder?: string): Promise<void> {
     const key = serviceKey(section, directory, service)
     if (!this.config.projects[section]?.directories[directory]?.loadBalancer[service]) {
       throw new Error(`${key} names no service`)
@@ -826,14 +828,17 @@ export class DevtoolServer implements McpServerHost {
       if (!copy?.worktree || !copy.directories[directory]?.loadBalancer[service]?.sharedHosts.length) {
         throw new Error(`${key} has no copy in the worktree ${worktree} sharing its hosts`)
       }
-      serving = { repository: copy.worktree.repository, worktree: copy.worktree.path, id: randomUUID() }
+      if (folder !== undefined && copy.worktree.path !== folder) {
+        throw new Error(`the worktree ${worktree} names another folder since it was allowed: ask again`)
+      }
+      serving = { repository: copy.worktree.repository, worktree: copy.worktree.path }
     }
-    const previous = await this.worktreeState.serve(key, serving)
+    const { previous, revision } = (await this.worktreeState.serve(key, serving))!
     try {
       await this.reconfigure()
     } catch (error) {
       try {
-        await this.worktreeState.serve(key, previous, serving)
+        await this.worktreeState.serve(key, previous, revision)
         await this.reconfigure()
       } catch (restoreError) {
         logger.warn('Server', 'Worktrees', `${key} cannot be put back: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`)
