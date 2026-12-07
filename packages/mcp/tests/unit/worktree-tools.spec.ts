@@ -53,11 +53,24 @@ describe('copy_worktree_files', () => {
       rule: RULE,
       title: 'Copy 1 local files to the worktree feature',
       details: [{ label: 'From', value: '/work' }, { label: 'To', value: '/work/.worktrees/feature' }, { label: 'Files', value: 'apps/api/.env' }],
-      grantKey: 'run:worktree-files:main@feature'
+      grantKey: 'run:worktree-files:main@feature:/work:/work/.worktrees/feature'
     }))
     expect(host.worktreeFiles).toHaveBeenNthCalledWith(1, 'main@feature', null)
     expect(host.worktreeFiles).toHaveBeenNthCalledWith(2, 'main@feature', { files: ['apps/api/.env'], source: '/work', worktree: '/work/.worktrees/feature' }, true)
     expect(result).toMatchObject({ copied: ['apps/api/.env'] })
+  })
+
+  it('asks again once the section names other folders, an answer for one folder never covering another', async () => {
+    let worktree = '/work/.worktrees/feature'
+    const host = hostOf(async (section, approved) => ({ section, source: '/work', worktree, missing: approved ? [] : ['apps/api/.env'], present: [], copied: approved ? ['apps/api/.env'] : [], failed: [], error: null }))
+    const call = acceptingCall()
+    await tool(host, 'copy_worktree_files').run({ section: 'main@feature' }, call)
+    worktree = '/elsewhere/feature'
+    await tool(host, 'copy_worktree_files').run({ section: 'main@feature' }, call)
+    expect(vi.mocked(call.authorize).mock.calls.map(([request]) => (request as { grantKey: string }).grantKey)).toEqual([
+      'run:worktree-files:main@feature:/work:/work/.worktrees/feature',
+      'run:worktree-files:main@feature:/work:/elsewhere/feature'
+    ])
   })
 
   it('asks nothing and copies nothing when no file is missing', async () => {
