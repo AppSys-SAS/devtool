@@ -53,7 +53,12 @@ if [ ! -f "$certs/ca.crt" ] || [ ! -f "$certs/ca.key" ] || [ "$(cat "$certs/ca.c
   printf '%s\n' "$constraints" > "$certs/ca.constraints.next"
   mv "$certs/ca.constraints.next" "$certs/ca.constraints"
 fi
-if [ ! -f "$certs/localhost.crt" ]; then
+covers_every_host() {
+  for host in $(sh "$stack/certificate.sh" --names); do
+    openssl x509 -noout -in "$certs/localhost.crt" -checkhost "$host" 2> /dev/null | grep -q 'does match' || return 1
+  done
+}
+if [ ! -f "$certs/localhost.crt" ] || ! covers_every_host; then
   sh "$stack/certificate.sh" "$certs/localhost.crt" "$certs/localhost.key"
 fi
 if [ ! -f "$certs/issuer.p12" ] || [ "$certs/issuer.crt" -nt "$certs/issuer.p12" ] \
@@ -108,20 +113,29 @@ fi
   fi
 done
 
+# The git repository of the shop and its worktree feature-login, each step done when it is missing, so that a setup
+# stopped midway is completed by the next one.
 shop="$data/shop"
-if [ ! -d "$shop/.git" ]; then
-  rm -rf "$shop"
-  mkdir -p "$shop/storefront"
-  printf '# Storefront\n' > "$shop/storefront/README.md"
-  printf '.env\n.worktrees/\n' > "$shop/.gitignore"
-  shop_git() {
+shop_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_PREFIX \
     GIT_CONFIG_GLOBAL="$data/gitconfig" GIT_CONFIG_NOSYSTEM=1 git -C "$shop" "$@"
-  }
-  quiet shop_git init -q -b main
-  quiet shop_git add .
+}
+mkdir -p "$shop/storefront"
+[ -f "$shop/storefront/README.md" ] || printf '# Storefront\n' > "$shop/storefront/README.md"
+[ -f "$shop/.gitignore" ] || printf '.env\n.worktrees/\n' > "$shop/.gitignore"
+[ -d "$shop/.git" ] || quiet shop_git init -q -b main
+if ! shop_git rev-parse -q --verify HEAD > /dev/null; then
+  quiet shop_git add .gitignore storefront/README.md
   quiet shop_git commit -q -m 'Storefront of the demo'
-  printf 'CART_SECRET=demo\n' > "$shop/storefront/.env"
-  quiet shop_git worktree add -q "$shop/.worktrees/feature-login" -b feat/login
+fi
+[ -f "$shop/storefront/.env" ] || printf 'CART_SECRET=demo\n' > "$shop/storefront/.env"
+if [ ! -d "$shop/.worktrees/feature-login" ]; then
+  quiet shop_git worktree prune
+  if shop_git rev-parse -q --verify refs/heads/feat/login > /dev/null; then
+    quiet shop_git worktree add -q "$shop/.worktrees/feature-login" feat/login
+  else
+    quiet shop_git worktree add -q "$shop/.worktrees/feature-login" -b feat/login
+  fi
 fi
 
 [ "$mode" != certs ] || exit 0

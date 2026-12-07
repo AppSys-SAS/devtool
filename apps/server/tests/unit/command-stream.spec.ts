@@ -88,7 +88,7 @@ async function write (terminal: InstanceType<typeof xtermHeadless.Terminal>, tex
 }
 
 describe('DevtoolCommandStream expected ports', () => {
-  it('watches the ports the directory declares and the local ports its services send requests to', () => {
+  it('watches the local ports its services send requests to, never the other ports the directory declares', () => {
     const server = {
       config: {
         adt: { cacheDir: '/tmp', terminals: { history: 1000, scrollback: 0 } },
@@ -107,7 +107,7 @@ describe('DevtoolCommandStream expected ports', () => {
     const stream = new (DevtoolCommandStream as unknown as new (owner: unknown) => DevtoolCommandStream)(server)
     stream.projectSlug = 'main'
     stream.directorySlug = 'api'
-    expect((stream as unknown as { expectedPorts: () => number[] }).expectedPorts()).toEqual([3000, 24678, 4000])
+    expect((stream as unknown as { expectedPorts: () => number[] }).expectedPorts()).toEqual([3000, 4000])
   })
 })
 

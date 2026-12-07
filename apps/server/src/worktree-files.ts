@@ -56,7 +56,7 @@ async function nearestExisting (folder: string): Promise<string> {
 
 /**
  * Lists the regular files of a working tree matching patterns, dependencies, the data of git and other worktrees
- * left out, links never followed nor listed.
+ * left out, links never followed nor listed, files reached through a linked folder left out.
  * @param place Where the files come from.
  * @returns The files, relative to the working tree, sorted.
  */
@@ -65,11 +65,14 @@ async function listSourceFiles (place: WorktreeFilesPlace): Promise<string[]> {
     return []
   }
   const skipped = new Set(place.skipped.map(folder => path.resolve(folder)))
+  const root = await fs.realpath(place.source)
   const files = new Set<string>()
   const exclude = (candidate: string): boolean => SKIPPED_FOLDERS.has(path.basename(candidate)) || skipped.has(path.resolve(place.source, candidate))
   for await (const file of fs.glob(place.patterns, { cwd: place.source, exclude })) {
-    const stat = await fs.lstat(path.join(place.source, file)).catch(() => null)
-    if (stat?.isFile()) {
+    const source = path.join(place.source, file)
+    const stat = await fs.lstat(source).catch(() => null)
+    const folder = stat?.isFile() ? await fs.realpath(path.dirname(source)).catch(() => null) : null
+    if (folder !== null && path.join(folder, path.basename(source)) === path.join(root, file)) {
       files.add(file)
     }
   }

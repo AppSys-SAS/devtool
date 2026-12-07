@@ -2,12 +2,19 @@
 # Issues a certificate for localhost and the hosts of the demo, signed by the certificate authority of the demo.
 #
 # Usage: certificate.sh <certificate> <key>
+#        certificate.sh --names
 #   certificate  file receiving the certificate
 #   key          file receiving its private key
+#   --names      prints the host names the certificate covers, one per line
 set -eu
 
+hosts='localhost issuer devtool.localhost app.localhost api.localhost s3.localhost issuer.localhost storefront.localhost storefront-feature-login.localhost cart.localhost'
+if [ "$#" -eq 1 ] && [ "$1" = --names ]; then
+  printf '%s\n' $hosts
+  exit 0
+fi
 if [ "$#" -ne 2 ]; then
-  echo 'Usage: certificate.sh <certificate> <key>' >&2
+  echo 'Usage: certificate.sh <certificate> <key> | --names' >&2
   exit 2
 fi
 certificate=$1
@@ -27,9 +34,9 @@ quiet() {
 }
 
 quiet openssl req -newkey rsa:2048 -nodes -subj /CN=localhost -keyout "$work/key.pem" -out "$work/request.csr"
-names=DNS:localhost,DNS:issuer,IP:127.0.0.1
-for host in devtool app api s3 issuer storefront storefront-feature-login cart; do
-  names="$names,DNS:$host.localhost"
+names=IP:127.0.0.1
+for host in $hosts; do
+  names="$names,DNS:$host"
 done
 printf 'subjectAltName=%s\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' "$names" > "$work/extensions"
 quiet openssl x509 -req -in "$work/request.csr" -CA "$authority/ca.crt" -CAkey "$authority/ca.key" -CAcreateserial \

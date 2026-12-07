@@ -54,7 +54,7 @@ describe('copy_worktree_files', () => {
       details: [{ label: 'From', value: '/work' }, { label: 'To', value: '/work/.worktrees/feature' }, { label: 'Files', value: 'apps/api/.env' }],
       grantKey: 'run:worktree-files:main@feature'
     }))
-    expect(host.worktreeFiles).toHaveBeenNthCalledWith(2, 'main@feature', true)
+    expect(host.worktreeFiles).toHaveBeenNthCalledWith(2, 'main@feature', true, true)
     expect(result).toMatchObject({ copied: ['apps/api/.env'] })
   })
 
@@ -78,8 +78,16 @@ describe('serve_from', () => {
     const host = hostOf()
     const call = acceptingCall()
     expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'feature' }, call)).toEqual({ service: 'main/api/web', servedBy: 'feature' })
-    expect(call.authorize).toHaveBeenCalledWith(expect.objectContaining({ action: 'control', rule: RULE, grantKey: 'control:serve:main/api/web' }))
+    expect(call.authorize).toHaveBeenCalledWith(expect.objectContaining({ action: 'control', rule: RULE, grantKey: 'control:serve:main/api/web:feature' }))
     expect(host.serveFromWorktree).toHaveBeenCalledWith('main', 'api', 'web', 'feature')
+  })
+
+  it('asks again for another worktree or to give the hosts back, an answer for one never covering another', async () => {
+    const host = hostOf()
+    const call = acceptingCall()
+    await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'other' }, call)
+    await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: null }, call)
+    expect(vi.mocked(call.authorize).mock.calls.map(([request]) => (request as { grantKey: string }).grantKey)).toEqual(['control:serve:main/api/web:other', 'control:serve:main/api/web:'])
   })
 
   it('refuses a service it cannot find, and reports a worktree that cannot serve it', async () => {

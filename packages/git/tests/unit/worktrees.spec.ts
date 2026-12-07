@@ -14,7 +14,8 @@ let folder: string
  * @returns What git wrote.
  */
 function git (cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } })
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+  return execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } })
 }
 
 /**
@@ -74,6 +75,14 @@ describe('worktreeNames', () => {
     expect(worktreeNames(['/a/api', '/b/API']).get('/a/api')).toBe(names.get('/a/api'))
   })
 
+  it('never gives one name twice, even when a suffixed name is the name of another folder', () => {
+    const colliding = worktreeNames(['/a/api', '/b/API']).get('/a/api')!
+    const names = worktreeNames(['/a/api', '/b/API', `/c/${colliding}`])
+    expect(new Set(names.values()).size).toBe(3)
+    expect(names.get(`/c/${colliding}`)).toBe(colliding)
+    expect(names.get('/a/api')).not.toBe(colliding)
+  })
+
   it('keeps names within 63 characters, suffix included', () => {
     const long = 'x'.repeat(80)
     const names = [...worktreeNames([`/a/${long}`, `/b/${long}`]).values()]
@@ -90,6 +99,12 @@ describe('git folders and worktrees', () => {
 
     expect(await readGitFolder(path.join(repository, 'apps', 'api'))).toEqual({ toplevel: repository, commonDir: path.join(repository, '.git'), branch: 'main' })
     expect(await readGitFolder(feature)).toEqual({ toplevel: feature, commonDir: path.join(repository, '.git'), branch: 'feat/login' })
+  })
+
+  it('gives the branch name as the worktree list does, even when a tag has the same name', async () => {
+    const repository = await createRepository()
+    git(repository, 'tag', 'main')
+    expect((await readGitFolder(repository))?.branch).toBe('main')
   })
 
   it('gives an empty branch on a detached HEAD, and nothing outside git or for a missing folder', async () => {

@@ -850,7 +850,7 @@ export function terminalTools (host: McpHost): McpTool[] {
           grantKey: `run:worktree-files:${section}`,
           grantLabel: `Copy the local files of the worktree ${target.worktree.name}`
         })
-        const copied = await host.worktreeFiles(section, true)
+        const copied = await host.worktreeFiles(section, true, true)
         if (copied.error) {
           throw new McpToolError(copied.error)
         }
@@ -877,8 +877,8 @@ export function terminalTools (host: McpHost): McpTool[] {
           rule: directory.mcp.control,
           title: worktree ? `Serve the shared hosts of ${service} from the worktree ${worktree}` : `Serve the shared hosts of ${service} from ${section}`,
           details: [{ label: 'Hosts', value: directory.loadBalancer[slug].hosts.join(', ') }],
-          grantKey: `control:serve:${service}`,
-          grantLabel: `Choose who serves the hosts of ${service}`
+          grantKey: `control:serve:${service}:${worktree ?? ''}`,
+          grantLabel: worktree ? `Serve the shared hosts of ${service} from the worktree ${worktree}` : `Give the shared hosts of ${service} back to ${section}`
         })
         try {
           await host.serveFromWorktree(section, project, slug, worktree)

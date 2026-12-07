@@ -1,14 +1,9 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { schemaKeys } from './schema-keys.js'
 
-type SchemaNode = Record<string, unknown>
-
-const docs = path.resolve(import.meta.dirname, '..')
-const schema = JSON.parse(await fs.readFile(path.resolve(docs, '../packages/config/schema/config.schema.json'), 'utf8')) as SchemaNode
-const definitions = schema.$defs as Record<string, SchemaNode>
-const reference = (await fs.readFile(path.join(docs, 'configuration/reference.md'), 'utf8')).replace(/```[\s\S]*?```/g, '')
-const BRANCHES = ['allOf', 'anyOf', 'oneOf'] as const
+const reference = (await fs.readFile(path.resolve(import.meta.dirname, '../configuration/reference.md'), 'utf8')).replace(/```[\s\S]*?```/g, '')
 
 /** Definitions whose keys another page lists in full, each with the page. */
 const LISTED_ELSEWHERE: Record<string, string> = {
@@ -20,67 +15,69 @@ const LISTED_ELSEWHERE: Record<string, string> = {
   '#/$defs/input': 'the inputs of the arguments of a command, listed on the page of the commands',
   '#/$defs/choice': 'the choices of an input, listed on the page of the commands',
   '#/$defs/answer': 'the answers of an automation, listed on the page of the automation',
-  '#/$defs/scriptSettings': 'the settings of one script, listed on the page of the commands'
+  '#/$defs/scriptSettings': 'the settings of one script, listed on the page of the commands',
+  '#/$defs/mcpRules': 'the levels of a rule by action, listed on the page of agent permissions',
+  '#/$defs/mcpFileRules': 'the levels of a rule on files by action, listed on the page of agent permissions'
 }
 
 /**
- * Follows the references of a node of the schema.
- * @param node - The node.
- * @param id - Where it is in the schema.
- * @returns The node referenced last, with where it is.
+ * Splits a key written on the page into the segments of its path, any <name> and every [] standing for any key.
+ * @param written - The key, such as `commands.<slug>.env` or `scripts[].path`.
+ * @returns Its segments.
  */
-function resolve (node: SchemaNode, id: string): { node: SchemaNode, id: string } {
-  let current = { node, id }
-  while (typeof current.node.$ref === 'string') {
-    const ref = current.node.$ref
-    current = { node: definitions[ref.replace('#/$defs/', '')], id: ref }
-  }
-  return current
+function segments (written: string): string[] {
+  return written.replaceAll('[]', '.*').split('.').filter(Boolean).map(segment => /^<[^>]+>$/.test(segment) ? '*' : segment)
 }
 
 /**
- * Lists the keys of the schema below a node, by the node declaring them.
- * @param node - The node.
- * @param id - Where it is in the schema.
- * @param keys - Receives the keys.
- * @returns The keys, by node.
+ * Lists the keys of the rows of the page, as paths from the root of the configuration. The keys of a row are the code
+ * spans of its first cell: a span starting with a dot replaces as many last segments of the key before it. The keys
+ * of a part titled with a key, such as `## projects.<slug>`, start with that key and with each key its "Also under"
+ * line names.
+ * @returns The segments of each key.
  */
-function schemaKeys (node: SchemaNode, id: string, keys = new Map<string, Set<string>>()): Map<string, Set<string>> {
-  const resolved = resolve(node, id)
-  if (keys.has(resolved.id)) {
-    return keys
-  }
-  keys.set(resolved.id, new Set())
-  for (const branch of BRANCHES) {
-    (resolved.node[branch] as SchemaNode[] | undefined)?.forEach((child, index) => schemaKeys(child, `${resolved.id}/${branch}/${index}`, keys))
-  }
-  for (const nested of ['then', 'additionalProperties', 'items'] as const) {
-    if (typeof resolved.node[nested] === 'object') {
-      schemaKeys(resolved.node[nested] as SchemaNode, `${resolved.id}/${nested}`, keys)
+function documentedKeys (): string[][] {
+  const documented: string[][] = []
+  let prefixes: string[][] = [[]]
+  for (const line of reference.split('\n')) {
+    const heading = /^## (.+)$/.exec(line)?.[1].replaceAll('&lt;', '<').replaceAll('&gt;', '>')
+    if (heading !== undefined) {
+      prefixes = heading.includes('<') ? [segments(heading)] : [[]]
+      continue
+    }
+    if (line.startsWith('Also under ')) {
+      prefixes.push(...[...line.matchAll(/`([^`]+)`/g)].map(([, written]) => segments(written)))
+      continue
+    }
+    const cell = /^\| (.+?) \|/.exec(line)?.[1]
+    if (cell === undefined) {
+      continue
+    }
+    let previous: string[] = []
+    for (const [, written] of cell.matchAll(/`([^`]+)`/g)) {
+      const key = segments(written)
+      previous = written.startsWith('.') ? [...previous.slice(0, -key.length), ...key] : key
+      documented.push(...prefixes.map(prefix => [...prefix, ...previous]))
     }
   }
-  for (const [key, child] of Object.entries((resolved.node.properties ?? {}) as Record<string, SchemaNode>)) {
-    keys.get(resolved.id)?.add(key)
-    schemaKeys(child, `${resolved.id}/properties/${key}`, keys)
-  }
-  return keys
+  return documented
 }
 
 /**
- * Tells whether the page of every key names a key in one of its code spans, alone or ending a path.
- * @param key - The key.
+ * Tells whether a key of the page names a key of the schema or a key below it: a * of the page stands for any
+ * segment, a * of the schema only for a * of the page.
+ * @param written - The segments of the key of the page.
+ * @param key - The segments of the key of the schema.
  * @returns True when it does.
  */
-function listed (key: string): boolean {
-  const pattern = new RegExp(`(^|[.\\s,(])${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^A-Za-z0-9])`)
-  return [...reference.matchAll(/`([^`]+)`/g)].some(([, span]) => pattern.test(span))
+function names (written: readonly string[], key: readonly string[]): boolean {
+  return written.length >= key.length && key.every((segment, index) => written[index] === '*' || written[index] === segment)
 }
 
 describe('the page of every key', () => {
-  it('lists every key of the configuration schema', () => {
-    const missing = [...schemaKeys(schema, '#')]
-      .filter(([id]) => !Object.keys(LISTED_ELSEWHERE).some(prefix => id === prefix || id.startsWith(`${prefix}/`)))
-      .flatMap(([id, keys]) => [...keys].filter(key => !listed(key)).map(key => `${id}/properties/${key}`))
+  it('lists every key of the configuration schema under its own path', () => {
+    const documented = documentedKeys()
+    const missing = schemaKeys(new Set(Object.keys(LISTED_ELSEWHERE))).filter(key => !documented.some(written => names(written, key.split('.'))))
     expect(missing).toEqual([])
   })
 })

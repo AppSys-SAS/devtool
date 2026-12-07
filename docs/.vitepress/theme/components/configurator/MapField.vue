@@ -26,7 +26,7 @@ const text = computed({
     const typed = new Map(next.split('\n').flatMap(line => {
       const separator = line.indexOf('=')
       const key = (separator < 0 ? line : line.slice(0, separator)).trim()
-      return key ? [[key, read(separator < 0 ? '' : line.slice(separator + 1).trim())] as const] : []
+      return key ? [[key, read(separator < 0 ? '' : line.slice(separator + 1))] as const] : []
     }))
     const current = asRecord(map.value)
     const kept = Object.entries(current).flatMap(([key, value]) => {
@@ -59,21 +59,25 @@ function format (value: unknown): string {
 
 /**
  * Reads the text after the = sign as a value of the map.
- * @param raw The text.
+ * @param raw The text, as typed.
  * @returns A number when the map holds numbers and the text is digits, the YAML value when values are read as
- * YAML and the text parses, else the text.
+ * YAML and the text parses, else the text as typed.
  */
 function read (raw: string): unknown {
-  if (props.field.numbers === true && /^\d+$/.test(raw)) {
-    return Number(raw)
+  const trimmed = raw.trim()
+  if (props.field.numbers === true && /^\d+$/.test(trimmed)) {
+    return Number(trimmed)
   }
-  if (!yamlValues.value || raw === '') {
+  if (!yamlValues.value) {
     return raw
+  }
+  if (trimmed === '') {
+    return trimmed
   }
   try {
-    return parse(raw) as unknown
+    return parse(trimmed) as unknown
   } catch {
-    return raw
+    return trimmed
   }
 }
 </script>

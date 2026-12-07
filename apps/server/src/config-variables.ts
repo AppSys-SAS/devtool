@@ -30,6 +30,20 @@ export interface VariableView {
 type Resolution = { value: string } | { problem: string }
 
 const HOST_INDEX_REGEXP = /^\d+$/
+/** The characters a branch name may hold to be inserted, none of them read by a shell nor by a value block. */
+const SAFE_BRANCH_REGEXP = /^[A-Za-z0-9._/+-]*$/
+/** The characters of value blocks, never inserted, so that a value read from git or the disk never becomes one. */
+const VALUE_BLOCK_CHARACTERS = /[{}]/
+
+/**
+ * Gives an own entry of a map, never one its prototype gives, such as `constructor`.
+ * @param map The map.
+ * @param key The key.
+ * @returns The entry, undefined when the map has none of its own.
+ */
+function own<T> (map: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(map, key) ? map[key] : undefined
+}
 
 /**
  * Finds a service of a project named by the parts of a variable, `<project>[:<service>[:<index>]]`.
@@ -42,7 +56,7 @@ function resolveHost (view: VariableView, parts: string[]): Resolution {
   if (!projectSlug || parts.length > 3) {
     return { problem: 'must be <project>[:<service>[:<index>]]' }
   }
-  const project = view.projects[projectSlug] as VariableOwner | undefined
+  const project = own(view.projects, projectSlug)
   if (!project) {
     return { problem: 'names no project' }
   }
@@ -50,7 +64,7 @@ function resolveHost (view: VariableView, parts: string[]): Resolution {
   if (serviceSlug === undefined && services.length !== 1) {
     return { problem: `names a project with ${services.length} services, name one: <project>:<service>` }
   }
-  const hosts = project.hosts[serviceSlug ?? services[0]] as string[] | undefined
+  const hosts = own(project.hosts, serviceSlug ?? services[0])
   if (!hosts) {
     return { problem: 'names no service of the project' }
   }
@@ -87,21 +101,24 @@ function resolveVariable (view: VariableView, owner: VariableOwner | null, name:
         return { problem: 'takes no part' }
       }
       const value = name === 'ROOT' ? owner?.root : owner?.branch
-      return value === null || value === undefined ? { problem: 'names nothing here' } : { value }
+      if (value === null || value === undefined) {
+        return { problem: 'names nothing here' }
+      }
+      return name === 'BRANCH' && !SAFE_BRANCH_REGEXP.test(value) ? { problem: 'names a branch holding characters a shell reads, it is left out' } : { value }
     }
     case 'DIR': {
       if (parts.length > 1) {
         return { problem: 'must be %{ADT:DIR} or %{ADT:DIR:<project>}' }
       }
-      const dir = parts.length ? view.projects[parts[0]]?.dir : owner?.dir
+      const dir = parts.length ? own(view.projects, parts[0])?.dir : owner?.dir
       return dir === undefined ? { problem: 'names no project' } : { value: dir }
     }
     case 'PORT': {
       if (parts.length < 1 || parts.length > 2) {
         return { problem: 'must be %{ADT:PORT:<name>} or %{ADT:PORT:<project>:<name>}' }
       }
-      const project = parts.length === 2 ? view.projects[parts[0]] as VariableOwner | undefined : owner
-      const port = project?.ports[parts.at(-1)!]
+      const project = parts.length === 2 ? own(view.projects, parts[0]) : owner
+      const port = project ? own(project.ports, parts.at(-1)!) : undefined
       return port === undefined ? { problem: project ? 'names no port' : 'names no project' } : { value: String(port) }
     }
     case 'HOST':
@@ -130,7 +147,8 @@ function resolveVariable (view: VariableView, owner: VariableOwner | null, name:
 export function expandVariables (value: unknown, view: VariableView, owner: VariableOwner | null, problems: Set<string>, hosts = true): unknown {
   if (typeof value === 'string') {
     return replaceConfigVariables(value, (name, parts) => {
-      const resolution = resolveVariable(view, owner, name, parts, hosts)
+      const found = resolveVariable(view, owner, name, parts, hosts)
+      const resolution = found && 'value' in found && VALUE_BLOCK_CHARACTERS.test(found.value) ? { problem: 'gives a value holding { or }, which value blocks use, it is left out' } : found
       if (resolution && 'problem' in resolution) {
         problems.add(`%{ADT:${[name, ...parts].join(':')}} ${resolution.problem}`)
         return undefined

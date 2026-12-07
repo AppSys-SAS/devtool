@@ -1,11 +1,22 @@
 import { execFileSync } from 'node:child_process'
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, rm, stat, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
 import { expect, type Page, test } from '@playwright/test'
 
-const repository = path.join(process.env.E2E_FOLDER ?? '', 'workspace', 'repo')
+const folder = process.env.E2E_FOLDER ?? ''
+const repository = path.join(folder, 'workspace', 'repo')
 const worktree = path.join(repository, '.worktrees', 'feature-login')
+const stateFile = path.join(folder, 'devtool', 'worktrees.json')
+const gitEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+
+/**
+ * Runs git in the repository of the fixture, without the git variables of the environment.
+ * @param args - The arguments of git.
+ */
+function git (...args: string[]): void {
+  execFileSync('git', args, { cwd: repository, stdio: 'ignore', env: gitEnv })
+}
 
 /**
  * Asks the load balancer of the devtool for a host.
@@ -33,6 +44,28 @@ async function openWorktreeMenu (page: Page): Promise<void> {
 test.describe.configure({ mode: 'serial' })
 
 test.describe('worktrees', () => {
+  test.beforeAll(async ({ browser }) => {
+    if (!await stat(worktree).then(() => true, () => false)) {
+      git('worktree', 'prune')
+      git('worktree', 'add', '-q', worktree, 'feat/login')
+    }
+    await rm(path.join(worktree, 'shop', '.env'), { force: true })
+    const state = await readFile(stateFile, 'utf8').then(text => JSON.parse(text) as Record<string, unknown>, () => null)
+    if (state) {
+      await writeFile(stateFile, `${JSON.stringify({ ...state, servedBy: {} })}\n`)
+    }
+
+    const page = await browser.newPage()
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
+    if ((await askHost('shop-feature-login.example.test')).status !== 503) {
+      await page.goto('/p/repo@feature-login/d/shop')
+      await page.getByRole('complementary').first().getByRole('button', { name: 'Stop the section' }).click({ force: true })
+      await expect.poll(async () => (await askHost('shop-feature-login.example.test')).status).toBe(503)
+    }
+    await page.close()
+  })
+
   test('offers the worktrees of the repository of a section, showing the projects of the one chosen with their own ports', async ({ page }) => {
     await page.goto('/')
     await openWorktreeMenu(page)
@@ -98,7 +131,7 @@ test.describe('worktrees', () => {
     await page.goto('/')
     await openWorktreeMenu(page)
     await page.getByRole('menuitem', { name: 'feature-login' }).click()
-    execFileSync('git', ['worktree', 'remove', '--force', worktree], { cwd: repository, stdio: 'ignore' })
+    git('worktree', 'remove', '--force', worktree)
     await expect(stat(worktree)).rejects.toThrow()
 
     const sidebar = page.getByRole('complementary').first()

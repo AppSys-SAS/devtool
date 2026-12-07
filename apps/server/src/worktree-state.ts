@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { logger } from '@appsys-sas/devtool-shared'
 
 /** The ports the worktrees of the repositories hold, by repository, worktree folder and `<project>:<name>`. */
@@ -34,6 +36,13 @@ export interface PortRange {
   from: number
   to: number
 }
+
+/** How long a step waits for the lock another process holds. */
+const LOCK_WAIT_MS = 5000
+/** How long a step waits between two tries of the lock. */
+const LOCK_RETRY_MS = 50
+/** The age past which a lock is left by a process that stopped, longer than any step takes. */
+const LOCK_STALE_MS = 30_000
 
 /** The addresses a port must be free on: every interface and the loopback, in IPv6 and IPv4. */
 const PROBED_HOSTS = ['::', '0.0.0.0', '127.0.0.1', '::1']
@@ -81,6 +90,8 @@ export class WorktreeState {
   private _queue: Promise<unknown> = Promise.resolve()
   /** Whether the file could not be read last time, its warning given once. */
   private _unreadable = false
+  /** Whether the state in memory holds a change the file misses, its last write having failed. */
+  private _unsaved = false
 
   /**
    * @param file The file keeping the state, null to keep it in memory only.
@@ -107,7 +118,10 @@ export class WorktreeState {
       const state = await this.load()
       const before = JSON.stringify(state)
       const ports = forgetGone(state, live)
-      for (const worktrees of Object.values(ports)) {
+      for (const [repository, worktrees] of Object.entries(ports)) {
+        if (!live.has(repository)) {
+          continue
+        }
         for (const keys of Object.values(worktrees)) {
           for (const [key, port] of Object.entries(keys)) {
             if (this._writable && (reserved.has(port) || port < range.from || port > range.to)) {
@@ -168,14 +182,63 @@ export class WorktreeState {
   }
 
   /**
-   * Runs a step after the steps called before it, whether they failed or not.
+   * Runs a step after the steps called before it, whether they failed or not, holding the lock of the file.
    * @param step The step.
    * @returns What the step returns.
    */
   private async serialize<T> (step: () => Promise<T>): Promise<T> {
-    const run = this._queue.then(step, step)
+    const locked = async (): Promise<T> => this.locked(step)
+    const run = this._queue.then(locked, locked)
     this._queue = run.catch(() => undefined)
     return run
+  }
+
+  /**
+   * Runs a step holding a lock file next to the file, so that another process sharing the configuration folder
+   * reads and writes it only between two steps of this one. A lock older than a step can take is left by a process
+   * that stopped and is taken over; a lock that cannot be made, or still held after a few seconds, is logged and the
+   * step runs without it. The lock is removed afterwards only while it is still the one this step made.
+   * @param step The step.
+   * @returns What the step returns.
+   */
+  private async locked<T> (step: () => Promise<T>): Promise<T> {
+    if (!this._file || !this._writable) {
+      return step()
+    }
+    const lock = `${this._file}.lock`
+    const token = `${process.pid} ${randomUUID()}\n`
+    const deadline = Date.now() + LOCK_WAIT_MS
+    const unlocked = async (error: unknown): Promise<T> => {
+      logger.warn('Server', 'Worktrees', `${lock} cannot be taken, the ports are given without it: ${error instanceof Error ? error.message : String(error)}`)
+      return step()
+    }
+    try {
+      await fs.mkdir(path.dirname(lock), { recursive: true })
+    } catch (error) {
+      return unlocked(error)
+    }
+    for (;;) {
+      try {
+        await fs.writeFile(lock, token, { flag: 'wx' })
+        break
+      } catch (error) {
+        const held = (error as NodeJS.ErrnoException).code === 'EEXIST' ? await readLock(lock) : undefined
+        if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS) {
+          await removeStaleLock(lock, held.content)
+        } else if (held === undefined || Date.now() > deadline) {
+          return unlocked(error)
+        } else if (held) {
+          await delay(LOCK_RETRY_MS)
+        }
+      }
+    }
+    try {
+      return await step()
+    } finally {
+      if ((await fs.readFile(lock, 'utf8').catch(() => null)) === token) {
+        await fs.rm(lock, { force: true }).catch(() => undefined)
+      }
+    }
   }
 
   /**
@@ -185,7 +248,7 @@ export class WorktreeState {
    */
   private async load (): Promise<StoredState> {
     const kept = structuredClone(this._state ?? { ports: {}, servedBy: {} })
-    if (!this._file) {
+    if (!this._file || this._unsaved) {
       return kept
     }
     try {
@@ -202,8 +265,9 @@ export class WorktreeState {
   }
 
   /**
-   * Writes the state to the file through a temporary file renamed over it, a failure only logged as the state
-   * stays in memory.
+   * Writes the state to the file through a temporary file of this process renamed over it. A failure is logged and
+   * the state kept in memory, read instead of the file until a later write succeeds, so a change made is never undone
+   * by reading the file as it was.
    * @param state The state.
    */
   private async save (state: StoredState): Promise<void> {
@@ -211,14 +275,16 @@ export class WorktreeState {
     if (!this._file || !this._writable) {
       return
     }
-    const temporary = `${this._file}.tmp`
+    const temporary = `${this._file}.${process.pid}.${randomUUID()}.tmp`
     try {
       await fs.mkdir(path.dirname(this._file), { recursive: true })
       await fs.writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`)
       await fs.rename(temporary, this._file)
+      this._unsaved = false
     } catch (error) {
+      this._unsaved = true
       await fs.rm(temporary, { force: true }).catch(() => undefined)
-      logger.warn('Server', 'Worktrees', `${this._file} cannot be written: ${error instanceof Error ? error.message : String(error)}`)
+      logger.warn('Server', 'Worktrees', `${this._file} cannot be written, the change is kept for this run: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 }
@@ -244,6 +310,37 @@ function forgetGone (state: StoredState, live: Map<string, Set<string>>): Worktr
     }
   }
   return kept
+}
+
+/**
+ * Reads a lock file another process holds.
+ * @param lock The lock file.
+ * @returns Its content and when it was made, null once it is gone.
+ */
+async function readLock (lock: string): Promise<{ content: string, mtimeMs: number } | null> {
+  try {
+    const [stat, content] = await Promise.all([fs.stat(lock), fs.readFile(lock, 'utf8')])
+    return { content, mtimeMs: stat.mtimeMs }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Removes a lock file left by a process that stopped, unless another process replaced it since it was read: the lock
+ * is moved aside first, then put back when it is not the one read.
+ * @param lock The lock file.
+ * @param content The content of the lock read as left by a process that stopped.
+ */
+export async function removeStaleLock (lock: string, content: string): Promise<void> {
+  const aside = `${lock}.${randomUUID()}.stale`
+  if (!await fs.rename(lock, aside).then(() => true, () => false)) {
+    return
+  }
+  if ((await fs.readFile(aside, 'utf8').catch(() => null)) !== content) {
+    await fs.link(aside, lock).catch(() => undefined)
+  }
+  await fs.rm(aside, { force: true }).catch(() => undefined)
 }
 
 /**
