@@ -1,6 +1,8 @@
+import os from 'node:os'
 import xtermHeadless from '@xterm/headless'
 import { describe, expect, it, vi } from 'vitest'
-import { DevtoolCommandStream, infoContent } from '../../src/command-stream.js'
+import type { CommandAutomation } from '../../src/command-automation.js'
+import { type CommandStreamHooks, DevtoolCommandStream, infoContent } from '../../src/command-stream.js'
 
 /** A stopped terminal whose output is written without running a command. */
 interface WrittenStream {
@@ -51,6 +53,27 @@ describe('DevtoolCommandStream start', () => {
     expect(server.startRefusal).toHaveBeenCalledTimes(2)
     expect(late.running).toBe(false)
     expect(late.exitCode).toBe(127)
+  })
+})
+
+describe('DevtoolCommandStream skip', () => {
+  it('tells whoever follows the command that its unless check skipped it, never that a process ended', async () => {
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: {} },
+      http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+      removeCommandStream: () => undefined,
+      startRefusal: () => null
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown, detached: boolean, hooks: CommandStreamHooks) => Promise<DevtoolCommandStream>
+    const onExit = vi.fn<(exitCode: number) => void>()
+    const onSkip = vi.fn<() => void>()
+
+    const stream = await create(server, { projectSlug: null, args: ['false'], options: { cwd: os.tmpdir() } }, false, { automation: { unless: ['true'], answers: [] } as unknown as CommandAutomation, onExit, onSkip })
+    expect(onSkip).toHaveBeenCalledTimes(1)
+    expect(onExit).not.toHaveBeenCalled()
+    expect(stream.running).toBe(false)
+    expect(stream.exitCode).toBe(0)
+    expect(JSON.stringify(stream.output)).toContain('Skipped: true succeeded')
   })
 })
 
