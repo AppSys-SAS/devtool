@@ -86,6 +86,10 @@ adt:
 `access` is checked against the address of the connection, never against a forwarded header. With
 `network`, anyone who can reach your machine can open the interface and run your commands. Keep `local`
 unless you need it.
+
+Whatever `access`, the interface talks to the devtool only from its own pages: on this machine at the
+port of the server or of the interface server, and on `host` through the load balancer, on its public
+port, its own port or the default port. A page of any other site open in your browser cannot drive it.
 :::
 
 ## The cache folder
