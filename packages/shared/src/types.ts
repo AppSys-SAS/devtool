@@ -243,6 +243,8 @@ export interface CertificatePayload {
   warnDays: number
   /** What its renewal is doing, null when none runs. */
   renewal: 'installing' | 'running' | null
+  /** Whether its last renewal was skipped, its `unless` check telling none was needed. */
+  skipped: boolean
   /** Paths of the environment holding the certificate and its key, offered for a push once renewed. */
   push: string[]
 }

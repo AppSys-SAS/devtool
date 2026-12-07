@@ -20,6 +20,8 @@ export interface CommandStreamHooks {
   automation?: CommandAutomation | null
   /** Called each time the process ends, with its exit code, -1 when it was stopped. */
   onExit?: (exitCode: number) => void
+  /** Called each time the command is skipped, the `unless` check of its automation succeeding. */
+  onSkip?: () => void
 }
 
 /** What a stream tells its listeners: each piece of output, each change of state, and its closing. */
@@ -202,6 +204,9 @@ export class DevtoolCommandStream {
   /** Called each time the process ends, with its exit code, -1 when it was stopped. */
   private _onExit: ((exitCode: number) => void) | null = null
 
+  /** Called each time the command is skipped, the `unless` check of its automation succeeding. */
+  private _onSkip: (() => void) | null = null
+
   public cwd: string
 
   public env: Record<string, string>
@@ -296,6 +301,7 @@ export class DevtoolCommandStream {
   static async create (server: DevtoolServer, data: CommandStreamCreatePayload, detached = false, hooks: CommandStreamHooks = {}, register: (stream: DevtoolCommandStream) => void = () => undefined): Promise<DevtoolCommandStream> {
     const instance = new DevtoolCommandStream(server)
     instance._onExit = hooks.onExit ?? null
+    instance._onSkip = hooks.onSkip ?? null
     instance.create(data)
     if (hooks.automation) {
       instance.automation = hooks.automation
@@ -743,6 +749,8 @@ export class DevtoolCommandStream {
     let resolvedEnv = this.env
     if (this.automation) {
       if (this.automation.unless && (await this.alreadyDone(this.automation.unless))) {
+        secrets.close()
+        this._onSkip?.()
         await this.sendUpdate()
         return
       }

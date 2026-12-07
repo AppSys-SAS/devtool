@@ -48,7 +48,7 @@ watch(certificates, items => {
     }
     return
   }
-  if (item.push.length) {
+  if (item.push.length && !item.skipped) {
     pushOffer.value = { name: item.name, paths: item.push, revision: environmentStore.state.value?.revision ?? 0 }
   }
 })
