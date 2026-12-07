@@ -988,7 +988,8 @@ export class DevtoolServer implements McpServerHost {
   /**
    * Makes the copy of a service in a worktree serve the hosts it shares with the service of the section itself, or
    * gives them back to the section, then applies the configuration. When it cannot be applied, the choice of the
-   * configuration the load balancer serves is put back, unless another change was made since.
+   * configuration the load balancer of this process serves is put back, or the choice kept before when the load
+   * balancer runs apart, unless another change was made since.
    * @param section The section itself.
    * @param directory The directory of the service.
    * @param service The slug of the service.
@@ -1016,12 +1017,12 @@ export class DevtoolServer implements McpServerHost {
       }
       serving = { repository: copy.worktree.repository, worktree: copy.worktree.path }
     }
-    const { revision } = (await this.worktreeState.serve(key, serving))!
+    const { previous, revision } = (await this.worktreeState.serve(key, serving))!
     try {
       await this.reconfigure()
     } catch (error) {
       try {
-        await this.worktreeState.serve(key, this.servingServed(section, directory, service), revision)
+        await this.worktreeState.serve(key, this.lb ? this.servingServed(section, directory, service) : previous, revision)
         await this.reconfigure()
       } catch (restoreError) {
         logger.warn('Server', 'Worktrees', `${key} cannot be put back: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`)

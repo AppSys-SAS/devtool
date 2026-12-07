@@ -290,6 +290,16 @@ describe('serving the hosts of a service from a worktree', () => {
     expect(await state.servedBy()).toEqual({ 'main:app:web': { repository: REPO, worktree: '/wt/feature' } })
   })
 
+  it('puts back the choice kept before when the load balancer runs apart, which this process never serves', async () => {
+    const state = new WorktreeState(null, true)
+    await state.serve('main:app:web', { repository: REPO, worktree: '/wt/feature' })
+    const reconfigure = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('the configuration cannot be read')).mockResolvedValue(undefined)
+    const server = serverWith(state, reconfigure)
+    Object.assign(server, { lb: null })
+    await expect(server.serveFromWorktree('main', 'app', 'web', null)).rejects.toThrow('the configuration cannot be read')
+    expect(await state.servedBy()).toEqual({ 'main:app:web': { repository: REPO, worktree: '/wt/feature' } })
+  })
+
   it('tells the interfaces why a service asked from an interface could not be served', async () => {
     const state = new WorktreeState(null, true)
     const reconfigure = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('the load balancer cannot listen')).mockResolvedValue(undefined)
