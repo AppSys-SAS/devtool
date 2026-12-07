@@ -293,6 +293,36 @@ describe('removing a worktree', () => {
     expect(server.startRefusal(feature)).toBeNull()
   })
 
+  it('gives up a terminal that never stops, keeping the worktree and letting commands start in it again', async () => {
+    const stuck = streamOf('Stuck', 'main@feature', feature)
+    stuck.update.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'stop') {
+        await new Promise<void>(() => {
+          stuck.running = true
+        })
+      }
+    })
+    const server = serverWith([stuck])
+    const shown = await server.worktreeRemoval('main@feature')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const removal = server.removeWorktree('main@feature', shown)
+      await vi.waitFor(() => expect(stuck.update).toHaveBeenCalledTimes(1))
+      expect(server.startRefusal(feature)).not.toBeNull()
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(await removal).toMatchObject({ removed: false, error: 'Not removed, these commands could not be stopped: Stuck: still running 30 s after it was asked to stop' })
+
+      const again = (server as unknown as { closeStreams: (streams: FakeStream[]) => Promise<string[]> }).closeStreams([stuck])
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(await again).toEqual(['Stuck: still running 30 s after it was asked to stop'])
+      expect(stuck.update).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(server.startRefusal(feature)).toBeNull()
+    await expect(fs.stat(feature)).resolves.toBeDefined()
+  })
+
   it('tells a removal whose configuration cannot be applied afterwards', async () => {
     const server = serverWith([])
     Object.assign(server, { reconfigure: vi.fn(async () => Promise.reject(new Error('the load balancer cannot listen'))) })
