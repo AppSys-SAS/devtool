@@ -37,8 +37,8 @@
     "auth": { "$ref": "#/$defs/auth" },
     "integrations": {
       "type": "object",
-      "description": "Web tools shown under Environment and Configs in the sidebar.",
-      "additionalProperties": { "$ref": "#/$defs/integration" }
+      "description": "Web tools shown under Environment and Configs in the sidebar. Pull requests and issues belong to a section or a project.",
+      "additionalProperties": { "allOf": [{ "$ref": "#/$defs/integration" }, { "properties": { "type": { "const": "web" } } }] }
     },
     "sections": {
       "type": "object",
@@ -165,8 +165,30 @@
     },
     "mcpLevel": {
       "type": "string",
+      "enum": ["allow", "ask", "deny"],
+      "description": "allow, ask (a dialog in the interface) or deny."
+    },
+    "mcpFileLevel": {
+      "type": "string",
       "enum": ["allow", "keys", "ask", "deny"],
-      "description": "allow, ask (a dialog in the interface), deny, or keys (files only: keys and value types, never values)."
+      "description": "allow, ask (a dialog in the interface), deny, or keys (keys and value types, never values)."
+    },
+    "mcpFileRules": {
+      "description": "Agent permission on files: one level for every action, or levels by action; keys applies to read and write.",
+      "anyOf": [
+        { "$ref": "#/$defs/mcpFileLevel" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "read": { "$ref": "#/$defs/mcpFileLevel" },
+            "run": { "$ref": "#/$defs/mcpLevel" },
+            "input": { "$ref": "#/$defs/mcpLevel" },
+            "control": { "$ref": "#/$defs/mcpLevel" },
+            "write": { "$ref": "#/$defs/mcpFileLevel" }
+          }
+        }
+      ]
     },
     "mcpRules": {
       "description": "Agent permission: one level for every action, or levels by action.",
@@ -209,8 +231,8 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "server": { "type": "integer", "minimum": 1, "default": 6730, "description": "Port of the server and the interface, on 127.0.0.1." },
-            "loadBalancer": { "type": "integer", "minimum": 1, "default": 6731, "description": "Port of the load balancer, on every interface." },
+            "server": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 6730, "description": "Port of the server and the interface, on 127.0.0.1." },
+            "loadBalancer": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 6731, "description": "Port of the load balancer, on every interface." },
             "public": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Port browsers reach the load balancer on, such as 443 with devtool proxy; the interface opens services on it. Default: the port of the load balancer." }
           }
         },
@@ -257,7 +279,16 @@
             "sort": { "type": "string", "enum": ["config", "name", "manual"], "default": "config", "description": "Order of the sections, and default order of their content." },
             "order": { "type": "array", "items": { "type": "string" }, "description": "With sort: manual, the section slugs shown first." },
             "icons": { "type": "array", "items": { "type": "string", "pattern": "^integration:[^:]+$" }, "description": "Root integrations shown as icons on rows under the Environment and Configs links." },
-            "lines": { "type": "array", "items": { "type": "string", "pattern": "^integration:[^:]+$" }, "description": "Root integrations shown as rows under the Environment and Configs links." }
+            "lines": { "type": "array", "items": { "type": "string", "pattern": "^integration:[^:]+$" }, "description": "Root integrations shown as rows under the Environment and Configs links." },
+            "worktrees": { "type": "boolean", "default": true, "description": "Offer the git worktrees of their repositories in the headers of the sections." }
+          }
+        },
+        "worktrees": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "How the projects of the git worktrees run.",
+          "properties": {
+            "ports": { "type": "string", "pattern": "^\\d{1,5}-\\d{1,5}$", "default": "20000-29999", "description": "The ports given to the worktrees, <from>-<to>, each kept while its worktree exists." }
           }
         },
         "agents": {
@@ -271,8 +302,8 @@
           "description": "Actions of agents of each kind of integration, offered by agentActions: true. A kind declared here replaces the actions of the devtool for it.",
           "additionalProperties": false,
           "properties": {
-            "pullRequests": { "$ref": "#/$defs/agentActionMap" },
-            "issues": { "$ref": "#/$defs/agentActionMap" }
+            "pullRequests": { "$ref": "#/$defs/pullRequestAgentActionMap" },
+            "issues": { "$ref": "#/$defs/issueAgentActionMap" }
           }
         },
         "mcp": { "$ref": "#/$defs/mcp" }
@@ -466,7 +497,7 @@
       "required": ["name"],
       "unevaluatedProperties": false,
       "properties": {
-        "name": { "type": "string", "minLength": 1, "description": "Name of the tab." },
+        "name": { "type": "string", "pattern": "\\S", "description": "Name of the tab." },
         "badge": { "type": "boolean", "default": false, "description": "Count the items it keeps in the sidebar." }
       }
     },
@@ -476,9 +507,9 @@
       "unevaluatedProperties": false,
       "description": "The criteria are the conditions of the items it is offered on. A default action keeps the fields not given; any other action needs name and prompt.",
       "properties": {
-        "name": { "type": "string", "minLength": 1, "description": "Name of the button." },
+        "name": { "type": "string", "pattern": "\\S", "description": "Name of the button." },
         "icon": { "$ref": "#/$defs/iconName", "default": "lucide:bot" },
-        "prompt": { "type": "string", "minLength": 1, "description": "Prompt of the agent: %{ADT:PR_URL}, %{ADT:ISSUE_URL} and the other variables of the item are replaced." }
+        "prompt": { "type": "string", "pattern": "\\S", "description": "Prompt of the agent: %{ADT:PR_URL}, %{ADT:ISSUE_URL} and the other variables of the item are replaced." }
       }
     },
     "agentActionMap": {
@@ -486,6 +517,38 @@
       "propertyNames": { "pattern": "^[a-zA-Z0-9\\-/_.]+$" },
       "description": "Actions of agents by slug, in order: true takes a default action as is.",
       "additionalProperties": { "oneOf": [{ "const": true }, { "$ref": "#/$defs/agentAction" }] }
+    },
+    "newAgentAction": {
+      "allOf": [{ "$ref": "#/$defs/agentAction" }],
+      "required": ["name", "prompt"],
+      "description": "An action that is not one of the defaults of its kind: it needs a name and a prompt."
+    },
+    "issueCriteria": {
+      "description": "What the criteria of an issue may be: no merged state, no reviewer nor draft.",
+      "properties": {
+        "state": { "oneOf": [{ "enum": ["open", "closed"] }, { "type": "array", "minItems": 1, "items": { "enum": ["open", "closed"] } }] }
+      },
+      "not": { "anyOf": [{ "required": ["reviewer"] }, { "required": ["draft"] }] }
+    },
+    "pullRequestAgentActionMap": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-zA-Z0-9\\-/_.]+$" },
+      "description": "Actions of agents on pull requests by slug, in order: true takes the default review or fix as is.",
+      "properties": {
+        "review": { "oneOf": [{ "const": true }, { "$ref": "#/$defs/agentAction" }] },
+        "fix": { "oneOf": [{ "const": true }, { "$ref": "#/$defs/agentAction" }] }
+      },
+      "additionalProperties": { "$ref": "#/$defs/newAgentAction" }
+    },
+    "issueAgentActionMap": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-zA-Z0-9\\-/_.]+$" },
+      "description": "Actions of agents on issues by slug, in order: true takes the default analyze or fix as is.",
+      "properties": {
+        "analyze": { "oneOf": [{ "const": true }, { "allOf": [{ "$ref": "#/$defs/agentAction" }, { "$ref": "#/$defs/issueCriteria" }] }] },
+        "fix": { "oneOf": [{ "const": true }, { "allOf": [{ "$ref": "#/$defs/agentAction" }, { "$ref": "#/$defs/issueCriteria" }] }] }
+      },
+      "additionalProperties": { "allOf": [{ "$ref": "#/$defs/newAgentAction" }, { "$ref": "#/$defs/issueCriteria" }] }
     },
     "mcp": {
       "type": "object",
@@ -500,7 +563,7 @@
         "default": { "$ref": "#/$defs/mcpRules", "description": "Levels every other setting inherits. Default: read allow, everything else ask." },
         "commands": { "$ref": "#/$defs/mcpRules" },
         "scripts": { "$ref": "#/$defs/mcpRules" },
-        "files": { "$ref": "#/$defs/mcpRules" },
+        "files": { "$ref": "#/$defs/mcpFileRules" },
         "terminals": { "$ref": "#/$defs/mcpRules", "description": "Terminals a person opened without a command." },
         "certificates": { "$ref": "#/$defs/mcpRules" },
         "devtool": { "$ref": "#/$defs/mcpRules", "description": "port_owners (read) and reload_config (control)." },
@@ -561,7 +624,7 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean", "default": true, "description": "Run the DNS; false in config.local.yml turns off a DNS of the shared configuration." },
-        "port": { "type": ["integer", "string"], "default": 53 },
+        "port": { "oneOf": [{ "type": "integer", "minimum": 1, "maximum": 65535 }, { "type": "string", "pattern": "^\\s*\\d{1,5}\\s*$" }], "default": 53, "description": "Port of the DNS, UDP and TCP, between 1 and 65535." },
         "upstream": {
           "type": "string",
           "description": "DNS server resolving the names without a record, <host>[:<port>] (port 53 by default), such as another devtool's DNS; the system's resolver when missing.",
@@ -604,7 +667,22 @@
     },
     "integration": {
       "type": "object",
-      "allOf": [{ "$ref": "#/$defs/automation" }],
+      "allOf": [
+        { "$ref": "#/$defs/automation" },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "issues" } } },
+          "then": {
+            "properties": {
+              "filters": { "additionalProperties": { "$ref": "#/$defs/issueCriteria" } },
+              "agentActions": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/issueAgentActionMap" }] }
+            }
+          }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "pullRequests" } } },
+          "then": { "properties": { "agentActions": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/pullRequestAgentActionMap" }] } } }
+        }
+      ],
       "required": ["name"],
       "unevaluatedProperties": false,
       "properties": {
@@ -649,6 +727,20 @@
         "lines": { "type": "array", "items": { "type": "string", "pattern": "^integration:[^:]+$" }, "description": "Integrations shown as rows under the header of the section." },
         "sort": { "type": "string", "enum": ["config", "name", "manual"], "description": "Order of the content. Default: adt.sidebar.sort." },
         "order": { "type": "array", "items": { "type": "string" }, "description": "With sort: manual, project slugs and rows (integration:<slug>) shown first." },
+        "collapsible": { "type": "boolean", "default": true, "description": "Whether the section folds in the sidebar." },
+        "worktrees": {
+          "description": "Run copies of the projects of the section in the git worktrees of their repositories, each with its folder there, its own ports and the hosts %{ADT:WORKTREE} builds.",
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "copy": { "type": "array", "items": { "$ref": "#/$defs/filePattern" }, "description": "Patterns of the local files copied on demand from the folder of the section to a worktree, relative to the root of the repository, such as files git ignores." }
+              }
+            }
+          ]
+        },
         "meta": { "$ref": "#/$defs/meta" }
       }
     },
@@ -682,6 +774,13 @@
         "integrations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/integration" } },
         "icons": { "type": "array", "items": { "$ref": "#/$defs/shortcut" }, "description": "Shortcuts shown as icons at the right of the project row." },
         "lines": { "type": "array", "items": { "$ref": "#/$defs/shortcut" }, "description": "Shortcuts shown as rows under the project." },
+        "ports": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-zA-Z0-9_.-]+$" },
+          "additionalProperties": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "description": "Ports of the project, by name, given by %{ADT:PORT:<name>}: the port written here in the folder of the section, a free port of adt.worktrees.ports in a worktree."
+        },
+        "worktrees": { "type": "boolean", "description": "false leaves the project out of the worktrees its section offers, such as a stack shared by every worktree." },
         "meta": { "$ref": "#/$defs/meta" }
       }
     },
@@ -751,7 +850,8 @@
     "target": {
       "anyOf": [
         { "type": "integer", "minimum": 1, "maximum": 65535 },
-        { "type": "string", "pattern": "^([0-9]{1,5}|.+:[0-9]{1,5}|https?://.+)$" }
+        { "type": "string", "pattern": "^([0-9]{1,5}|.+:[0-9]{1,5}|https?://.+)$" },
+        { "type": "string", "pattern": "%\\{ADT:[A-Z_]+(:[^:}]*)*\\}", "description": "A target naming a variable, such as %{ADT:PORT:http}, checked once the configuration is read." }
       ]
     },
     "service": {
@@ -822,7 +922,7 @@
         },
         "restore": { "type": "string", "description": "Slug of a command of the project restoring the folder." },
         "commands": { "type": "array", "items": { "type": "string" }, "description": "Slugs of commands of the project shown with the files." },
-        "mcp": { "$ref": "#/$defs/mcpRules" }
+        "mcp": { "$ref": "#/$defs/mcpFileRules" }
       }
     },
     "filePattern": {
@@ -999,7 +1099,7 @@
             }
           }
         },
-        "mcp": { "$ref": "#/$defs/mcpRules" },
+        "mcp": { "$ref": "#/$defs/mcpFileRules" },
         "files": {
           "type": "array",
           "items": {
@@ -1023,7 +1123,7 @@
                   },
                   "pull": { "$ref": "#/$defs/pull" },
                   "groups": { "$ref": "#/$defs/transferGroups", "description": "Who may pull and push it, replacing the groups of its backend direction by direction, except a direction the backend sets to false." },
-                  "mcp": { "$ref": "#/$defs/mcpRules" }
+                  "mcp": { "$ref": "#/$defs/mcpFileRules" }
                 }
               }
             ]

@@ -114,6 +114,50 @@ describe('config schema', () => {
     expect(validate({ environment: { databases: [{ path: 'a.gz', engine: 'mongodb', container: 'mongo', database: ' ' }] } })).toBe(false)
   })
 
+  it('accepts the worktrees, ports, folding and variables of sections and projects', () => {
+    expect(validate({
+      adt: { worktrees: { ports: '20000-29999' }, sidebar: { worktrees: false } },
+      sections: { api: { path: 'api', collapsible: false, worktrees: { copy: ['apps/*/.env'] } }, web: { worktrees: true } },
+      projects: {
+        api: { section: 'api', ports: { 'http': 3000, 'debug.port': 9229 }, services: { web: { host: 'api%{ADT:WORKTREE:-}.example.dev', target: '%{ADT:PORT:http}' } } },
+        stack: { section: 'api', worktrees: false }
+      }
+    }), JSON.stringify(validate.errors)).toBe(true)
+  })
+
+  it('rejects invalid worktrees, ports and ranges', () => {
+    expect(validate({ adt: { worktrees: { ports: '20000' } } })).toBe(false)
+    expect(validate({ sections: { api: { worktrees: { copy: ['../secret'] } } } })).toBe(false)
+    expect(validate({ sections: { api: { worktrees: 'yes' } } })).toBe(false)
+    expect(validate({ projects: { api: { ports: { http: 70000 } } } })).toBe(false)
+    expect(validate({ projects: { api: { ports: { 'a:b': 3000 } } } })).toBe(false)
+    expect(validate({ adt: { ports: { server: 70000 } } })).toBe(false)
+    expect(validate({ dns: { port: 0 } })).toBe(false)
+    expect(validate({ dns: { port: '5353' } })).toBe(true)
+  })
+
+  it('rejects what the devtool refuses in integrations: merged issues, pull request criteria on issues, pull requests at the root, blank names', () => {
+    const issues = (settings: object): object => ({ sections: { api: { integrations: { issues: { name: 'Issues', type: 'issues', ...settings } } } } })
+    expect(validate(issues({ filters: { mine: { name: 'Mine', state: ['open', 'closed'], assignee: true } } }))).toBe(true)
+    expect(validate(issues({ filters: { done: { name: 'Done', state: 'merged' } } }))).toBe(false)
+    expect(validate(issues({ filters: { mine: { name: 'Mine', reviewer: true } } }))).toBe(false)
+    expect(validate(issues({ agentActions: { analyze: { prompt: 'Look', draft: false } } }))).toBe(false)
+    expect(validate(issues({ agentActions: { analyze: true, triage: { name: 'Triage', prompt: 'Triage it' } } }))).toBe(true)
+    expect(validate(issues({ agentActions: { triage: true } }))).toBe(false)
+    expect(validate(issues({ agentActions: { triage: { prompt: 'Triage it' } } }))).toBe(false)
+    expect(validate({ integrations: { pulls: { name: 'Pulls', type: 'pullRequests' } } })).toBe(false)
+    expect(validate({ adt: { agentActions: { pullRequests: { review: true, merge: true } } } })).toBe(false)
+    expect(validate(issues({ filters: { blank: { name: '  ' } } }))).toBe(false)
+  })
+
+  it('accepts keys only in the settings of files', () => {
+    expect(validate({ adt: { mcp: { files: 'keys', default: { read: 'allow' } } }, environment: { mcp: { read: 'keys' } } })).toBe(true)
+    expect(validate({ projects: { api: { files: { data: { path: 'data', mcp: { read: 'keys', write: 'keys', control: 'deny' } } } } } })).toBe(true)
+    expect(validate({ adt: { mcp: { commands: 'keys' } } })).toBe(false)
+    expect(validate({ projects: { api: { mcp: { read: 'keys' } } } })).toBe(false)
+    expect(validate({ projects: { api: { files: { data: { path: 'data', mcp: { run: 'keys' } } } } } })).toBe(false)
+  })
+
   it('rejects unknown keys and invalid values', () => {
     expect(validate({ projects: { web: { comands: {} } } })).toBe(false)
     expect(validate({ adt: { sidebar: { sort: 'random' } } })).toBe(false)

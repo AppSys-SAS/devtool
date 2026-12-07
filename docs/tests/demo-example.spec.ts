@@ -68,6 +68,9 @@ function schemaKeys (node: SchemaNode, id: string, keys = new Map<string, Set<st
   for (const branch of BRANCHES) {
     (resolved.node[branch] as SchemaNode[] | undefined)?.forEach((child, index) => schemaKeys(child, `${resolved.id}/${branch}/${index}`, keys))
   }
+  if (typeof resolved.node.then === 'object') {
+    schemaKeys(resolved.node.then as SchemaNode, `${resolved.id}/then`, keys)
+  }
   for (const [key, child] of Object.entries((resolved.node.properties ?? {}) as Record<string, SchemaNode>)) {
     keys.get(resolved.id)?.add(key)
     schemaKeys(child, `${resolved.id}/properties/${key}`, keys)
@@ -98,6 +101,9 @@ function usedKeys (node: SchemaNode, id: string, value: unknown, used: Map<strin
         usedKeys(child, branchId, value, used)
       }
     })
+  }
+  if (typeof resolved.node.then === 'object' && typeof resolved.node.if === 'object' && accepts(`${resolved.id}/if`, value)) {
+    usedKeys(resolved.node.then as SchemaNode, `${resolved.id}/then`, value, used)
   }
   if (Array.isArray(value)) {
     if (typeof resolved.node.items === 'object') {

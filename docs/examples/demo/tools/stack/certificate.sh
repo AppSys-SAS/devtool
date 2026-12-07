@@ -28,7 +28,7 @@ quiet() {
 
 quiet openssl req -newkey rsa:2048 -nodes -subj /CN=localhost -keyout "$work/key.pem" -out "$work/request.csr"
 names=DNS:localhost,DNS:issuer,IP:127.0.0.1
-for host in devtool app api s3 issuer; do
+for host in devtool app api s3 issuer storefront storefront-feature-login cart; do
   names="$names,DNS:$host.localhost"
 done
 printf 'subjectAltName=%s\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' "$names" > "$work/extensions"

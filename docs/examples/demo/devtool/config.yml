@@ -129,9 +129,14 @@ adt:
     configs: true
     login: true
     sort: manual
-    order: [ apps, tools ]
+    order: [ apps, shop, tools ]
     icons: [ integration:issuer ]
     lines: [ integration:s3-console ]
+    worktrees: true
+
+  # The ports the projects of the git worktrees run on, each kept while its worktree exists.
+  worktrees:
+    ports: 17850-17869
 
   # Coding agents started from pull requests and issues.
   agents:
@@ -191,7 +196,7 @@ auth:
 
 # Pages of the Server page, shown in the sidebar too when adt.sidebar.icons or lines lists them.
 integrations:
-  s3-console: { name: S3 console, icon: lucide:database, url: "https://s3.localhost:17731" }
+  s3-console: { name: S3 console, type: web, icon: lucide:database, url: "https://s3.localhost:17731" }
   issuer: { name: Issuer, icon: lucide:key-round, url: "https://localhost:17780/devtool/.well-known/openid-configuration", embed: false }
 
 # HTTPS of the load balancer: localhost is renewed by a script, demo.test by lego from the local ACME authority.
