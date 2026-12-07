@@ -220,6 +220,30 @@ describe('removing a worktree', () => {
     expect(server.startRefusal(path.join(feature, 'apps'))).toBeNull()
   })
 
+  it('sees the terminals and the starts of the worktree through a link leading to it', async () => {
+    const alias = path.join(folder, 'alias')
+    await fs.symlink(feature, alias)
+    let finish!: () => void
+    const linked = streamOf('Linked', 'global', alias)
+    linked.update.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'stop') {
+        await new Promise<void>(resolve => {
+          finish = resolve
+        })
+        linked.running = false
+      }
+    })
+    const server = serverWith([linked])
+    const shown = await server.worktreeRemoval('main@feature')
+    expect(shown.running).toEqual(['Linked'])
+
+    const removal = server.removeWorktree('main@feature', shown)
+    await vi.waitFor(() => expect(linked.update).toHaveBeenCalledTimes(1))
+    expect(server.startRefusal(alias)).toBe(`Not started: the worktree ${feature} is being removed`)
+    finish()
+    expect(await removal).toMatchObject({ removed: true, error: null })
+  })
+
   it('keeps the worktree when a command runs in it once the others stopped', async () => {
     const shop = streamOf('Shop', 'main@feature', feature)
     const streams = [shop]
