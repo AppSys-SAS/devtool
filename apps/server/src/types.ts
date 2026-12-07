@@ -273,6 +273,8 @@ export type ConnectionMessage
 
 export interface ServerContextLike {
   config: RuntimeConfig
+  /** The configuration the load balancer serves: the last one it took, which a later one failing to apply leaves in place. */
+  servedConfig(): RuntimeConfig
   identity(): DevtoolIdentity | null
   onNewConnection(ws: WebSocket): Promise<void>
   onConnectionMessage(type: string, data: unknown, ws: WebSocket): Promise<void>

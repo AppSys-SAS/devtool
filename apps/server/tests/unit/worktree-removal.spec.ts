@@ -10,6 +10,7 @@ interface FakeStream {
   name: string
   projectSlug: string | null
   cwd: string
+  launchedIn: string | null
   running: boolean
   update: Mock<(update: { action: string }) => Promise<void>>
 }
@@ -41,6 +42,7 @@ function streamOf (name: string, projectSlug: string, cwd: string): FakeStream {
     name,
     projectSlug,
     cwd,
+    launchedIn: null,
     running: true,
     update: vi.fn<(update: { action: string }) => Promise<void>>(async ({ action }) => {
       if (action === 'stop') {
@@ -242,6 +244,34 @@ describe('removing a worktree', () => {
     expect(server.startRefusal(alias)).toBe(`Not started: the worktree ${feature} is being removed`)
     finish()
     expect(await removal).toMatchObject({ removed: true, error: null })
+  })
+
+  it('sees a terminal started in the worktree through a link pointing elsewhere since', async () => {
+    const moved = { ...streamOf('Moved', 'global', path.join(folder, 'elsewhere')), launchedIn: path.join(feature, 'apps') }
+    const server = serverWith([moved])
+    expect((await server.worktreeRemoval('main@feature')).running).toEqual(['Moved'])
+  })
+
+  it('keeps the worktree when its section names another one once its commands stopped', async () => {
+    const other = path.join(folder, 'other')
+    git(repository, 'worktree', 'add', '-q', other, '-b', 'feat/other')
+    const shop = streamOf('Shop', 'main@feature', feature)
+    const server = serverWith([shop])
+    shop.update.mockImplementation(async ({ action }: { action: string }) => {
+      if (action === 'stop') {
+        await fs.writeFile(path.join(feature, 'recovery.json'), '{}\n')
+        shop.running = false
+        const projects = (server as unknown as { config: { projects: Record<string, { worktree: Record<string, unknown> }> } }).config.projects
+        projects['main@feature'] = { worktree: { ...projects['main@feature'].worktree, name: 'other', branch: 'feat/other', path: other } }
+      }
+    })
+    expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({
+      removed: false,
+      path: other,
+      error: 'main@feature names another folder since its removal was asked: check what is lost again'
+    })
+    await expect(fs.stat(path.join(feature, 'recovery.json'))).resolves.toBeDefined()
+    await expect(fs.stat(other)).resolves.toBeDefined()
   })
 
   it('keeps the worktree when a command runs in it once the others stopped', async () => {

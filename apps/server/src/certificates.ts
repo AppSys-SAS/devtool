@@ -82,6 +82,8 @@ export class DevtoolCertificates {
   private readonly _errors = new Map<string, string>()
   /** The certificates whose last renewal its `unless` check skipped. */
   private readonly _skipped = new Set<string>()
+  /** The renewal running for each certificate, the end of another one never ending it. */
+  private readonly _attempts = new Map<string, symbol>()
   /** Date of the last automatic renewal of each certificate. */
   private readonly _automaticAttempts = new Map<string, number>()
   private _timer: NodeJS.Timeout | null = null
@@ -165,6 +167,8 @@ export class DevtoolCertificates {
       return
     }
 
+    const attempt = Symbol(name)
+    this._attempts.set(name, attempt)
     this._renewals.set(name, 'installing')
     this._errors.delete(name)
     this._skipped.delete(name)
@@ -177,11 +181,20 @@ export class DevtoolCertificates {
         { args: renewal.args, env: certificate.acme.env, name: `Renew ${name}`, notifications: true, options: { cwd: renewal.cwd, ...(tag ? { tag } : {}) } },
         {
           automation: this._automations[certificateAutomationKey(name)] ?? null,
-          onExit: exitCode => void this.finishRenewal(name, exitCode, renewal),
-          onSkip: () => void this.skipRenewal(name)
+          onExit: exitCode => {
+            if (this.mayEnd(name, attempt)) {
+              void this.finishRenewal(name, exitCode, renewal)
+            }
+          },
+          onSkip: () => {
+            if (this.mayEnd(name, attempt)) {
+              void this.skipRenewal(name)
+            }
+          }
         }
       )
     } catch (error) {
+      this._attempts.delete(name)
       this._renewals.delete(name)
       this._errors.set(name, error instanceof Error ? error.message : String(error))
       await this.publish()
@@ -189,10 +202,23 @@ export class DevtoolCertificates {
   }
 
   /**
+   * Tells whether the end of a renewal, or of its terminal started again, may end the renewal of its certificate:
+   * when it is the renewal running, or when none runs, never while another renewal of the certificate runs.
+   * @param name The name of the certificate in the configuration.
+   * @param attempt The renewal ending.
+   * @returns True when it may.
+   */
+  private mayEnd (name: string, attempt: symbol): boolean {
+    const running = this._attempts.get(name)
+    return running === undefined || running === attempt
+  }
+
+  /**
    * Ends a renewal its `unless` check skipped, the certificate kept as it is: nothing is put in place nor reloaded.
    * @param name The name of the certificate in the configuration.
    */
   private async skipRenewal (name: string): Promise<void> {
+    this._attempts.delete(name)
     this._renewals.delete(name)
     this._skipped.add(name)
     await this.publish()
@@ -206,6 +232,7 @@ export class DevtoolCertificates {
    * @param renewal The renewal.
    */
   private async finishRenewal (name: string, exitCode: number, renewal: CertificateRenewal): Promise<void> {
+    this._attempts.delete(name)
     this._renewals.delete(name)
     this._skipped.delete(name)
     if (exitCode !== 0) {

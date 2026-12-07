@@ -74,15 +74,17 @@ export class DevtoolHttp {
   }
 
   /**
-   * Opens a WebSocket connection for a page of the interface only, refusing any other origin, a request without one
-   * included, so that no other site open in a browser drives the devtool.
+   * Opens a WebSocket connection for a page of the interface only, as the configuration read and the one the load
+   * balancer still serves place it, refusing any other origin, a request without one included, so that no other site
+   * open in a browser drives the devtool.
    * @param req The request asking for the connection.
    * @param socket The socket of the request.
    * @param head The first bytes of the connection.
    */
   private onUpgrade (req: http.IncomingMessage, socket: Duplex, head: Buffer): void {
     const origin = req.headers.origin ?? null
-    if (origin === null || !interfaceOrigins(this.context.config, this.port() ?? this.context.config.adt.ports.server).has(origin)) {
+    const port = this.port() ?? this.context.config.adt.ports.server
+    if (origin === null || !(interfaceOrigins(this.context.config, port).has(origin) || interfaceOrigins(this.context.servedConfig(), port).has(origin))) {
       if (this._refusedOrigins.size < MAX_REFUSED_ORIGINS_LOGGED && !this._refusedOrigins.has(origin)) {
         this._refusedOrigins.add(origin)
         logger.warn('HTTP', 'WS connection', `Refused from ${origin ?? 'a client sending no origin'}: not a page of the devtool`)
