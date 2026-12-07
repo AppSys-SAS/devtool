@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import type { WorktreeFilesPayload } from '@appsys-sas/devtool-shared'
 import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { DialogPortal } from '@/components/ui/dialog'
@@ -18,13 +19,13 @@ const open = defineModel<boolean>('open', { required: true })
 /** Whether the files were asked to be copied, the answer then telling what was copied. */
 const copying = ref(false)
 
-const files = computed(() => (worktreesStore.files.value?.section === props.section ? worktreesStore.files.value : null))
+const files = computed(() => worktreesStore.files.value[props.section] as WorktreeFilesPayload | undefined ?? null)
 const copied = computed(() => copying.value && files.value !== null && files.value.missing.length === 0)
 
-watch(open, value => {
+watch([open, () => props.section], ([value]) => {
   if (value) {
     copying.value = false
-    worktreesStore.files.value = null
+    worktreesStore.forget(props.section)
     wsStore.worktreeFiles(props.section, false)
   }
 }, { immediate: true })
@@ -34,7 +35,7 @@ watch(open, value => {
  */
 function copy (): void {
   copying.value = true
-  worktreesStore.files.value = null
+  worktreesStore.forget(props.section)
   wsStore.worktreeFiles(props.section, true)
 }
 </script>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Check, ChevronDown, FileDown, GitBranch, Trash2, Undo2, Waypoints } from '@lucide/vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui'
 import WorktreeFilesDialog from '@/components/WorktreeFilesDialog.vue'
@@ -21,6 +21,11 @@ const removeOpen = ref(false)
 /** The worktrees of the repository holding a copy of the section. */
 const entries = computed<WorktreeEntry[]>(() => (worktreesStore.byRepository.value.get(props.repository) ?? []).filter(entry => configStore.projects.value?.[copySlug(props.section, entry.name)]))
 const shown = computed(() => worktreesStore.shown(props.repository))
+
+watch(shown, () => {
+  filesOpen.value = false
+  removeOpen.value = false
+})
 /** Whether something other than what is shown runs: the folder of the section itself or another worktree. */
 const elsewhere = computed(() => {
   const baseRunning = configStore.commandStreams.value.some(stream => stream.projectSlug === props.section && stream.status === 'RUNNING')

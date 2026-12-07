@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import type { WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { DialogPortal } from '@/components/ui/dialog'
@@ -24,18 +25,18 @@ const STATUSES: Record<string, string> = { 'M': 'modified', 'A': 'added', 'D': '
 /** Whether the removal was asked, the answer then telling what was done. */
 const removing = ref(false)
 
-const removal = computed(() => (worktreesStore.removal.value?.section === props.section ? worktreesStore.removal.value : null))
+const removal = computed(() => worktreesStore.removals.value[props.section] as WorktreeRemovalPayload | undefined ?? null)
 
-watch(open, value => {
+watch([open, () => props.section], ([value]) => {
   if (value) {
     removing.value = false
-    worktreesStore.removal.value = null
+    worktreesStore.forget(props.section)
     wsStore.worktreeRemove(props.section)
   }
 }, { immediate: true })
 
 watch(removal, value => {
-  if (value?.removed) {
+  if (value?.removed && !value.error) {
     open.value = false
   }
 })
@@ -58,9 +59,9 @@ function remove (): void {
     return
   }
   removing.value = true
-  const { path, changes, ignored } = removal.value
-  worktreesStore.removal.value = null
-  wsStore.worktreeRemove(props.section, { path, changes, ignored })
+  const { path, fingerprint, running } = removal.value
+  worktreesStore.forget(props.section)
+  wsStore.worktreeRemove(props.section, { path, fingerprint, running })
 }
 </script>
 

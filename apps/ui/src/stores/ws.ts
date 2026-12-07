@@ -326,10 +326,10 @@ class WsStore {
   /**
    * Asks the server what removing a worktree would lose and stop, or to remove it.
    * @param section The copy of a section in the worktree.
-   * @param removal The folder and what the worktree held when shown, to remove it; omitted to only read what removing
-   * it would lose.
+   * @param removal The folder, fingerprint and commands of the worktree when shown, to remove it; omitted to only read
+   * what removing it would lose.
    */
-  worktreeRemove (section: string, removal?: Pick<WorktreeRemovalPayload, 'path' | 'changes' | 'ignored'>): void {
+  worktreeRemove (section: string, removal?: Pick<WorktreeRemovalPayload, 'path' | 'fingerprint' | 'running'>): void {
     this.send('worktreeRemove', removal ? { section, removal } : { section })
   }
 

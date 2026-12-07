@@ -758,6 +758,8 @@ export interface WorktreeRemovalPayload {
   changes: { status: string, path: string }[]
   /** How many files or folders git ignores in it, removed with it. */
   ignored: number
+  /** Changes as soon as one of those files or folders does, telling the worktree still holds what was shown. */
+  fingerprint: string
   /** The commands running in it, stopped before it is removed. */
   running: string[]
   /** Whether what it holds could be read and nothing keeps it, its removal then being confirmable as shown. */

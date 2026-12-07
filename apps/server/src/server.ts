@@ -92,8 +92,8 @@ export class DevtoolServer implements McpServerHost {
 
   /** Watch the repositories whose worktrees hold copies of sections. */
   private _worktreeWatchers: FSWatcher[] = []
-  /** The terminals being stopped and closed, never closed twice at once. */
-  private _closingStreams?: Set<DevtoolCommandStream>
+  /** The terminals being stopped and closed, with why each could not be, null once it is, never closed twice at once. */
+  private _closingStreams?: Map<DevtoolCommandStream, Promise<string | null>>
 
   /** Keeps the ports given to the git worktrees and the worktree serving each service, between two runs. */
   readonly worktreeState = new WorktreeState(path.join(resolveConfigFolder(), WORKTREE_STATE_FILE))
@@ -403,7 +403,7 @@ export class DevtoolServer implements McpServerHost {
 
     if (message.type === 'worktreeRemove') {
       const { section, removal } = message.data
-      await this.http.sendToWsConnections('worktreeRemoval', removal ? await this.removeWorktree(section, removal.path, removal) : await this.worktreeRemoval(section), ws)
+      await this.http.sendToWsConnections('worktreeRemoval', removal ? await this.removeWorktree(section, removal) : await this.worktreeRemoval(section), ws)
       return
     }
 
@@ -822,7 +822,7 @@ export class DevtoolServer implements McpServerHost {
    */
   async worktreeRemoval (section: string): Promise<WorktreeRemovalPayload> {
     const worktree = this.config.projects[section]?.worktree
-    const removal: WorktreeRemovalPayload = { section, path: worktree?.path ?? '', branch: worktree?.branch ?? '', changes: [], ignored: 0, running: [], removable: false, removed: false, error: null }
+    const removal: WorktreeRemovalPayload = { section, path: worktree?.path ?? '', branch: worktree?.branch ?? '', changes: [], ignored: 0, fingerprint: '', running: [], removable: false, removed: false, error: null }
     if (!worktree) {
       return { ...removal, error: `${section} is not the copy of a section in a worktree` }
     }
@@ -838,38 +838,44 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Removes a worktree with its files, the changes it holds included, keeping its branch, once it is read again and
-   * still holds what was shown: the commands running in it are stopped and their terminals closed first.
+   * Removes a worktree with its files, the changes it holds included, keeping its branch, as long as it holds what
+   * was shown: the commands running in it are stopped and their terminals closed first, then it is read again, so a
+   * command writing as it stops is never lost without being shown; the removal is refused whenever one of these
+   * steps finds something else than what was shown or fails.
    * @param section The copy of a section in the worktree.
-   * @param folder The folder of the worktree shown when its removal was asked.
-   * @param shown What the worktree held when its removal was asked.
+   * @param shown The folder, the fingerprint and the commands running the worktree had when its removal was asked.
    * @returns What was removed, or what it now holds and why it was not removed.
    */
-  async removeWorktree (section: string, folder: string, shown: Pick<WorktreeRemovalPayload, 'changes' | 'ignored'>): Promise<WorktreeRemovalPayload> {
+  async removeWorktree (section: string, shown: Pick<WorktreeRemovalPayload, 'path' | 'fingerprint' | 'running'>): Promise<WorktreeRemovalPayload> {
     const removal = await this.worktreeRemoval(section)
     if (!removal.removable) {
       return removal
     }
-    if (removal.path !== folder) {
+    if (removal.path !== shown.path) {
       return { ...removal, error: `${section} names another folder since its removal was asked: check what is lost again` }
     }
-    if (JSON.stringify({ changes: removal.changes, ignored: removal.ignored }) !== JSON.stringify({ changes: shown.changes, ignored: shown.ignored })) {
+    if (removal.fingerprint !== shown.fingerprint || JSON.stringify(removal.running) !== JSON.stringify(shown.running)) {
       return { ...removal, error: 'The worktree changed since what it holds was shown: check what is lost again' }
     }
     const source = this.config.projects[section]?.worktree?.source
     if (!source) {
       return { ...removal, removable: false, error: `${section} is not the copy of a section in a worktree` }
     }
-    await this.closeStreams(this.streamsInWorktree(folder))
-    try {
-      await removeGitWorktree(source, folder)
-    } catch (error) {
-      return { ...removal, removable: false, error: error instanceof Error ? error.message : String(error) }
+    const failures = await this.closeStreams(this.streamsInWorktree(shown.path))
+    if (failures.length) {
+      return { ...(await this.worktreeRemoval(section)), error: `Not removed, these commands could not be stopped: ${failures.join('; ')}` }
     }
-    await this.reconfigure().catch((error: unknown) => {
-      logger.warn('Server', 'Worktrees', error instanceof Error ? error.message : String(error))
-    })
-    return { ...removal, removable: false, removed: true }
+    const stopped = await this.worktreeRemoval(section)
+    if (!stopped.removable || stopped.fingerprint !== shown.fingerprint) {
+      return { ...stopped, error: stopped.error ?? 'The worktree changed while its commands stopped: check what is lost again' }
+    }
+    try {
+      await removeGitWorktree(source, shown.path)
+    } catch (error) {
+      return { ...stopped, removable: false, error: error instanceof Error ? error.message : String(error) }
+    }
+    const applied = await this.reconfigure().then(() => null, (error: unknown) => error instanceof Error ? error.message : String(error))
+    return { ...stopped, removable: false, removed: true, error: applied && `Removed, but the configuration could not be applied: ${applied}` }
   }
 
   /**
@@ -894,23 +900,35 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Stops commands and closes their terminals, those already being closed left alone, a failure logged without
-   * stopping the others.
+   * Stops commands and closes their terminals, waiting for those already being closed rather than closing them again,
+   * a failure logged without stopping the others.
    * @param streams The terminals.
+   * @returns Why each terminal that could not be stopped and closed could not, empty once all are.
    */
-  private async closeStreams (streams: DevtoolCommandStream[]): Promise<void> {
-    const closing = this._closingStreams ??= new Set()
-    await Promise.all(streams.filter(stream => !closing.has(stream)).map(async stream => {
-      closing.add(stream)
-      try {
-        await stream.update({ action: 'stop' })
-        await stream.update({ action: 'close' })
-      } catch (error) {
-        logger.warn('Server', 'Worktrees', `${stream.name}: ${error instanceof Error ? error.message : String(error)}`)
-      } finally {
-        closing.delete(stream)
+  private async closeStreams (streams: DevtoolCommandStream[]): Promise<string[]> {
+    const closing = this._closingStreams ??= new Map<DevtoolCommandStream, Promise<string | null>>()
+    const results = await Promise.all(streams.map(async stream => {
+      const pending = closing.get(stream)
+      if (pending) {
+        return pending
       }
+      const close = (async (): Promise<string | null> => {
+        try {
+          await stream.update({ action: 'stop' })
+          await stream.update({ action: 'close' })
+          return null
+        } catch (error) {
+          const failure = `${stream.name}: ${error instanceof Error ? error.message : String(error)}`
+          logger.warn('Server', 'Worktrees', failure)
+          return failure
+        } finally {
+          closing.delete(stream)
+        }
+      })()
+      closing.set(stream, close)
+      return close
     }))
+    return results.filter(failure => failure !== null)
   }
 
   /**

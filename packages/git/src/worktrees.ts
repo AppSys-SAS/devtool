@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import fs from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
@@ -39,6 +40,8 @@ export interface WorktreeContent {
   changes: WorktreeChange[]
   /** How many files or folders git ignores in it, such as local configuration files. */
   ignored: number
+  /** Changes whenever one of those files or folders changes, its size, its times or its status. */
+  fingerprint: string
 }
 
 /** A worktree of a repository, as git lists it. */
@@ -137,16 +140,20 @@ export async function listGitWorktrees (folder: string): Promise<GitWorktree[]> 
 }
 
 /**
- * Tells what a worktree holds that its branch does not: the files changed, added, removed or not tracked, and how
- * many files or folders git ignores in it.
+ * Tells what a worktree holds that its branch does not: the files changed, added, removed or not tracked, how many
+ * files or folders git ignores in it, and a fingerprint of the entries git lists, each with its size and times.
  * @param folder The folder of the worktree.
  * @returns What it holds.
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function readWorktreeContent (folder: string): Promise<WorktreeContent> {
   const changes = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], WORKTREE_FILES_TIMEOUT_MS))
-  const ignored = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=traditional'], WORKTREE_FILES_TIMEOUT_MS))
-  return { changes, ignored: ignored.filter(change => change.status === '!!').length }
+  const ignored = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=traditional'], WORKTREE_FILES_TIMEOUT_MS)).filter(change => change.status === '!!')
+  const stamps = await Promise.all([...changes, ...ignored].map(async change => {
+    const stat = await fs.lstat(path.join(folder, change.path)).catch(() => null)
+    return `${change.status}${change.path}\0${stat ? `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` : '-'}`
+  }))
+  return { changes, ignored: ignored.length, fingerprint: createHash('sha256').update(stamps.join('\0')).digest('hex') }
 }
 
 /**
@@ -175,7 +182,7 @@ export function parseStatus (output: string): WorktreeChange[] {
     }
     const status = field.slice(0, 2)
     changes.push({ status, path: field.slice(3) })
-    if (status.startsWith('R') || status.startsWith('C')) {
+    if (/[RC]/.test(status)) {
       index++
     }
   }
