@@ -1,0 +1,200 @@
+---
+description: Run the projects of every git worktree next to those of your main folder, each on ports and hosts of its own.
+---
+
+# Worktrees
+
+A git worktree is a second working copy of a repository, on another branch, in another folder: you, or a
+coding agent, work on a feature there while the main folder stays on its own branch. The devtool runs the
+projects of each worktree next to those of the main folder: same commands, same services, each worktree on
+ports and hosts of its own, so two branches of an API run at the same time.
+
+## Offer the worktrees of a section
+
+```yaml [config.yml]
+sections:
+  acme:
+    path: acme
+    worktrees: true
+projects:
+  api:
+    section: acme
+    ports: { http: 3000 }
+    commands:
+      dev: { args: [ pnpm, dev ], env: { PORT: "%{ADT:PORT:http}" } }
+    services:
+      api: { host: "api%{ADT:WORKTREE:-}.example.dev", target: "%{ADT:PORT:http}" }
+```
+
+The devtool lists the worktrees of the repository of each project of the section, with
+`git worktree list`, and makes a copy of the section in each of them:
+
+- the copy holds the projects of that repository, each in its folder in the worktree;
+- each project of the copy gets its own ports, the hosts its variables build, and the settings, commands
+  and permissions of the project itself;
+- a worktree created or removed while the devtool runs shows or goes at once.
+
+The folder of the section is the one your configuration names: it is never listed as a worktree of its own.
+A project in no git repository, or whose folder is missing from a worktree (a project another branch adds
+or removes), has no copy there.
+
+### Several sections in one repository
+
+The projects of a monorepo are often spread over several sections. Their worktrees are those of the
+repository, whatever the section: every section of the repository declaring `worktrees` gets a copy in each
+worktree, and the sidebar switches them together. A project with a git repository of its own, such as a
+repository cloned inside another one, has the worktrees of its own repository.
+
+### Leave a project out
+
+A project every worktree shares, such as a stack of databases run by Docker, stays out of the worktrees
+with `worktrees: false`:
+
+```yaml [config.yml]
+projects:
+  stack:
+    section: acme
+    worktrees: false
+    commands:
+      up: { args: [ docker, compose, up ] }
+```
+
+## Ports
+
+A project declares its ports by name, and its settings name them with `%{ADT:PORT:<name>}`. In the folder
+of the section, a port is the one written. In a worktree, the devtool gives it a free port of
+`adt.worktrees.ports`, kept while the worktree exists, so a restart finds the same port.
+
+```yaml [config.yml]
+adt:
+  worktrees:
+    ports: 20000-29999
+```
+
+The app must take its port from what the devtool passes: an argument, such as `--port`, or a variable of its
+environment, such as `PORT`. An app reading its port from its own configuration only listens on the same port
+in every worktree: two copies cannot run at once, and the hosts of a worktree reach the wrong one.
+
+A project left without a port, the range being full, is left out of that worktree, with a warning.
+
+## Hosts
+
+The hosts of a worktree are built by the variable `%{ADT:WORKTREE:<prefix>:<suffix>}`: empty in the folder of
+the section, the prefix, the name of the worktree and the suffix in a worktree. You choose the form:
+
+| Host | Folder of the section | Worktree `feature-login` |
+|---|---|---|
+| `api%{ADT:WORKTREE:-}.example.dev` | `api.example.dev` | `api-feature-login.example.dev` |
+| `%{ADT:WORKTREE::-}api.example.dev` | `api.example.dev` | `feature-login-api.example.dev` |
+| `api%{ADT:WORKTREE:.}.example.dev` | `api.example.dev` | `api.feature-login.example.dev` |
+
+The name of a worktree is the name of its folder, made a host label: lower-case letters, digits and dashes.
+
+::: warning Certificates cover one level
+A certificate for `*.example.dev` serves `api-feature-login.example.dev`, not `api.feature-login.example.dev`.
+Prefer a separator keeping the hosts at the level your certificate covers, or add the names to it. The
+[local DNS](/configuration/network#the-local-dns) answers `*.example.dev` at any depth.
+:::
+
+## Services calling each other
+
+The projects of a worktree reach each other through variables, replaced in the worktree by the hosts and
+ports of its own copies:
+
+```yaml [config.yml]
+projects:
+  web:
+    section: acme
+    commands:
+      dev:
+        args: [ pnpm, dev ]
+        env:
+          API_URL: "%{ADT:URL:api}"
+          API_HOST: "%{ADT:HOST:api}"
+          API_PORT: "%{ADT:PORT:api:http}"
+```
+
+The app must read them: a URL written in its own configuration file keeps calling the main folder. For
+those apps, a worktree can serve the hosts of the section itself.
+
+## Serve the hosts of the section from a worktree
+
+A host written without `%{ADT:WORKTREE}` is shared: the folder of the section and every worktree declare it.
+It is served by the section, until you choose a worktree to serve it, from the page of the project in that
+worktree (**Serve here**) or from the worktree menu of the sidebar (**Serve every shared host here**).
+
+Say two apps call each other at `ws.example.dev` and `balancer.example.dev`, written in their own
+configuration files. Serve both hosts from the worktree `feature-login`: the apps of the worktree, and your
+browser, now reach the copies of that worktree, without changing the apps. **Give back** returns the hosts to
+the section; a worktree removed gives them back on its own.
+
+## Local files
+
+A worktree holds what git tracks, not the files git ignores, such as a `.env` or a local configuration file:
+the apps of a new worktree often cannot start without them. List them in `worktrees.copy`, relative to the
+root of the repository:
+
+```yaml [config.yml]
+sections:
+  acme:
+    path: acme
+    worktrees:
+      copy: [ "apps/*/.env", "apps/*/config/config.local.js" ]
+```
+
+**Copy the local files**, in the worktree menu of the sidebar, lists the files a worktree is missing, then
+copies them from the folder of the section. A file already in the worktree is never written over, links are
+never followed, and nothing is written outside the worktree.
+
+## In the sidebar
+
+The header of a section offering worktrees shows a menu, `base` until you choose a worktree. Choosing one
+shows the projects of the section in that worktree; the sections of the same repository switch with it, and
+the choice is remembered. A green dot on the menu tells another worktree, or the folder of the section,
+runs a command.
+
+While the folder of the section shows, a project running in worktrees shows how many, and a project whose
+host a worktree serves shows it too. Opening the page of a copy shows its worktree, its ports and its
+shared hosts. `adt.sidebar.worktrees: false` hides the menu.
+
+## Coding agents
+
+The MCP server lists the copies of the sections as `<section>@<worktree>`, with the folder of their worktree:
+an agent working in a worktree finds its own copy by its folder, then runs its commands, reads its terminals
+and learns its URLs like those of any section. `copy_worktree_files` copies the local files of a worktree and
+`serve_from` chooses who serves a shared host, each asking you first as the
+[permissions](/configuration/mcp) of the section say.
+
+## Things to know
+
+- Databases, caches and queues the projects use are shared by every worktree unless their names vary, such
+  as `"app%{ADT:WORKTREE:_}"`: a migration run in a worktree changes the data of every other one.
+- Apps checking the origin of requests (OAuth redirects, CORS, trusted origins) may refuse the hosts of a
+  worktree until you allow them.
+- The settings of a copy are those of the configuration the devtool reads: a project only declared on the
+  branch of a worktree has no copy until that configuration declares it.
+- The pull requests and issues of a project stay with the project itself, not its copies.
+
+## Reference
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `sections.<slug>.worktrees` | `true`, `false` or `{ copy }` | `false` | Copies of the section in the worktrees of the repositories of its projects. |
+| `sections.<slug>.worktrees.copy` | list of globs | none | Local files copied on demand to a worktree, relative to the root of the repository. |
+| `projects.<slug>.worktrees` | `false` | | Leaves the project out of the worktrees. |
+| `projects.<slug>.ports.<name>` | port | none | A port of the project, a free one of `adt.worktrees.ports` in a worktree. |
+| `adt.worktrees.ports` | `<from>-<to>` | `20000-29999` | Ports given to the worktrees. |
+| `adt.sidebar.worktrees` | boolean | `true` | The worktree menu of the sections. |
+
+The ports given are kept in `worktrees.json` of the configuration folder, with the worktree serving each
+shared host.
+
+### Warnings
+
+- `projects[<section>].worktrees: must be true, false or { copy: [ <patterns> ] }`
+- `projects[<section>].worktrees.copy: "<pattern>" <problem>, it is left out`
+- `projects[<section>].directories[<project>].worktrees: must be false, leaving the project out of the worktrees, or true`
+- `projects[<section>].directories[<project>]: no port of adt.worktrees.ports is left for the worktree <name>, the project is left out of it`
+- `projects[<section>].worktrees: the worktrees of <folder> cannot be listed: <error>`
+- `git: cannot tell where folders sit in git, their worktrees, branch and root are left out: <error>`
+- `adt.worktrees.ports: must be <from>-<to>, ports between 1 and 65535, 20000-29999 is used`

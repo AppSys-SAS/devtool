@@ -1,21 +1,19 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import SelectField from './SelectField.vue'
 import { useConfigurator } from './useConfigurator'
+import type { FieldDefinition, OptionValue } from './configFields'
 import type { ConfigPath } from './useConfigurator'
 
-const props = withDefaults(defineProps<{
+const props = defineProps<{
+  field: FieldDefinition
   path: ConfigPath
-  label: string
-  type?: 'text' | 'number' | 'checkbox' | 'select' | 'list'
-  options?: readonly string[]
-  placeholder?: string
-  hint?: string
-  defaultValue?: string | number | boolean
-}>(), { type: 'text', options: () => [], placeholder: undefined, hint: undefined, defaultValue: undefined })
+}>()
 
 const store = useConfigurator()
+const type = computed(() => props.field.type ?? 'text')
 
-const fallback = computed(() => props.type === 'checkbox' ? props.defaultValue ?? false : props.defaultValue)
+const fallback = computed(() => type.value === 'checkbox' ? props.field.defaultValue ?? false : props.field.defaultValue)
 
 const value = computed({
   get: () => store.get(props.path) ?? fallback.value,
@@ -24,10 +22,24 @@ const value = computed({
   }
 })
 
+const options = computed(() => {
+  const source = props.field.options ?? []
+  const listed: readonly OptionValue[] = typeof source === 'function' ? source(store.get, props.path) : source
+  const current = value.value
+  const isOption = typeof current === 'string' || typeof current === 'number' || typeof current === 'boolean'
+  const values = isOption && !listed.includes(current) ? [...listed, current] : listed
+  return [{ value: undefined, label: '-' }, ...values.map(option => ({ value: option, label: String(option) }))]
+})
+
 const listText = computed({
-  get: () => Array.isArray(value.value) ? value.value.join(', ') : '',
+  get: () => {
+    const current = value.value
+    if (Array.isArray(current)) return current.join(', ')
+    return typeof current === 'string' || typeof current === 'number' ? String(current) : ''
+  },
   set: (text: string) => {
-    value.value = text.split(',').map(item => item.trim()).filter(Boolean)
+    const items = text.split(',').map(item => item.trim()).filter(Boolean).map(item => props.field.numbers === true && /^\d+$/.test(item) ? Number(item) : item)
+    value.value = props.field.single === true && items.length === 1 ? items[0] : items
   }
 })
 
@@ -40,34 +52,35 @@ const numberValue = computed({
 </script>
 
 <template>
-  <label class="config-field" :class="{ inline: type === 'checkbox' }">
+  <SelectField
+    v-if="type === 'select'"
+    v-model="value"
+    :label="field.label"
+    :options="options"
+    :hint="field.hint"
+  />
+  <label v-else class="config-field" :class="{ inline: type === 'checkbox' }">
     <input v-if="type === 'checkbox'" v-model="value" type="checkbox">
-    <span class="label">{{ label }}</span>
-    <span v-if="type === 'select'" class="select">
-      <select v-model="value">
-        <option :value="undefined">-</option>
-        <option v-for="option in options" :key="option" :value="option">{{ option }}</option>
-      </select>
-    </span>
+    <span class="label">{{ field.label }}</span>
     <input
-      v-else-if="type === 'number'"
+      v-if="type === 'number'"
       v-model="numberValue"
       type="number"
-      :placeholder="placeholder"
+      :placeholder="field.placeholder"
     >
     <input
       v-else-if="type === 'list'"
       v-model.lazy="listText"
       type="text"
-      :placeholder="placeholder"
+      :placeholder="field.placeholder"
     >
     <input
       v-else-if="type !== 'checkbox'"
       v-model.lazy="value"
       type="text"
-      :placeholder="placeholder"
+      :placeholder="field.placeholder"
     >
-    <small v-if="hint" class="hint">{{ hint }}</small>
+    <small v-if="field.hint" class="hint">{{ field.hint }}</small>
   </label>
 </template>
 
@@ -102,8 +115,7 @@ const numberValue = computed({
 }
 
 input[type='text'],
-input[type='number'],
-select {
+input[type='number'] {
   box-sizing: border-box;
   width: 100%;
   height: 34px;
@@ -116,34 +128,9 @@ select {
 }
 
 input[type='text']:focus,
-input[type='number']:focus,
-select:focus {
+input[type='number']:focus {
   outline: 2px solid var(--vp-c-brand-soft);
   border-color: var(--vp-c-brand-1);
-}
-
-.select {
-  position: relative;
-  display: block;
-}
-
-.select select {
-  appearance: none;
-  padding-right: 32px;
-  cursor: pointer;
-}
-
-.select::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  right: 13px;
-  width: 7px;
-  height: 7px;
-  border-right: 2px solid var(--vp-c-text-2);
-  border-bottom: 2px solid var(--vp-c-text-2);
-  transform: translateY(-70%) rotate(45deg);
-  pointer-events: none;
 }
 
 input[type='checkbox'] {

@@ -84,6 +84,7 @@ export default defineConfig({
           { text: 'The devtool (adt)', link: '/configuration/devtool' },
           { text: 'Sections', link: '/configuration/sections' },
           { text: 'Projects', link: '/configuration/projects' },
+          { text: 'Worktrees', link: '/configuration/worktrees' },
           { text: 'Commands and scripts', link: '/configuration/commands' },
           { text: 'Automation and secrets', link: '/configuration/automation' },
           { text: 'Files', link: '/configuration/files' },
