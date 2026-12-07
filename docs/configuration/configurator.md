@@ -19,8 +19,9 @@ and checks for the rest of the settings.
   owns many projects.
 - Your workspace always goes to `config.local.yml`, the personal file that is never shared.
 
-The forms cover the settings most teams need. Inputs, automation, permissions by project and the other
-advanced settings are written by hand: use **Import** to load your file back and keep editing it here.
+The forms cover every setting of the configuration, the rarer ones under **More settings** in each form.
+Only the inputs of a command line are written by hand: use **Import** to load your file back and keep
+editing the rest here.
 
 <ClientOnly>
   <configurator />

@@ -118,6 +118,28 @@ sections:
 
 The Sidebar card of the Server page edits these orders by drag and drop.
 
+## Folding a section
+
+A click on the arrow of a section header folds it in the sidebar, or unfolds it; the buttons above the
+sections fold or unfold them all. Each browser remembers the sections it folded. A folded section keeps its
+start and stop buttons, and a dot tells when one of its commands runs; it shows unfolded while you are on one
+of its pages.
+
+A section that should always show its projects declares `collapsible: false`:
+
+```yaml [config.yml]
+sections:
+  acme:
+    path: acme
+    collapsible: false
+```
+
+## Worktrees
+
+`worktrees: true` runs the projects of the section in every git worktree of their repositories too, each on
+ports and hosts of its own, and offers a menu choosing the worktree the header shows. See
+[Worktrees](/configuration/worktrees).
+
 ## Projects without a section
 
 A project without `section` goes to a section called `Uncategorized`, slug `uncategorized`. Like any
@@ -159,6 +181,8 @@ sections:
 | `lines` | list of `integration:<slug>` | `[]` | Integrations shown as rows under the header. |
 | `sort` | `config`, `name` or `manual` | `adt.sidebar.sort` | Order of the content. |
 | `order` | list | `[]` | With `manual`: project slugs and line shortcuts shown first. |
+| `collapsible` | boolean | `true` | Whether the section folds in the sidebar. |
+| `worktrees` | `true`, `false` or `{ copy }` | `false` | Copies of the section in the worktrees of its repositories. See [Worktrees](/configuration/worktrees). |
 | `meta.icon` | Iconify name | `lucide:folder-tree` | Icon of the section. |
 
 ### Warnings
@@ -172,5 +196,6 @@ sections:
 - `projects[<slug>].sort: must be config, name, manual`
 - `projects[<slug>].order: must be a list`, or `<key> names nothing here`
 - `projects[<slug>].directories: contains no valid entries`: none of its projects could be read
+- `projects[<slug>].collapsible: must be true or false, true is used`
 
 A section holding no project is left out of the sidebar.

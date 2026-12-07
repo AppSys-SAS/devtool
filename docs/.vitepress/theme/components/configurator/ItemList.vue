@@ -6,7 +6,7 @@ import type { ConfigPath } from './useConfigurator'
 const props = defineProps<{
   path: ConfigPath
   addLabel: string
-  newItem: () => Record<string, unknown>
+  newItem: () => unknown
 }>()
 
 defineSlots<{

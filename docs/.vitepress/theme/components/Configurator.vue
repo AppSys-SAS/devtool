@@ -1,30 +1,13 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import BackendForm from './configurator/BackendForm.vue'
-import ConfigField from './configurator/ConfigField.vue'
 import ConfigGroup from './configurator/ConfigGroup.vue'
 import ConfigPreview from './configurator/ConfigPreview.vue'
-import EntryList from './configurator/EntryList.vue'
-import ItemList from './configurator/ItemList.vue'
-import ProjectForm from './configurator/ProjectForm.vue'
-import {
-  AGENT_FIELDS,
-  AUTH_FIELDS,
-  BUCKET_FIELDS,
-  CERTIFICATE_FIELDS,
-  DATABASE_FIELDS,
-  DEVTOOL_FIELDS,
-  ENVIRONMENT_FILE_FIELDS,
-  MACHINE_FIELDS,
-  S3_FIELDS,
-  SECTION_FIELDS
-} from './configurator/configFields'
-import { asRecord, buildFiles } from './configurator/configFiles'
+import FieldList from './configurator/FieldList.vue'
+import { CONFIG_GROUPS, keptObjectPaths } from './configurator/configFields'
+import { buildFiles } from './configurator/configFiles'
 import { validateConfig } from './configurator/configValidation'
 import { provideConfigurator } from './configurator/useConfigurator'
-import type { FieldDefinition } from './configurator/configFields'
 import type { SplitMode } from './configurator/configFiles'
-import type { ConfigPath } from './configurator/useConfigurator'
 
 const EXAMPLE: Record<string, unknown> = {
   workspace: '~/Workspace',
@@ -51,49 +34,10 @@ const EXAMPLE: Record<string, unknown> = {
   }
 }
 
-const ENVIRONMENT_LISTS: { title: string, path: ConfigPath, addLabel: string, fields: FieldDefinition[], newItem: () => Record<string, unknown> }[] = [
-  { title: 'Files', path: ['environment', 'files'], addLabel: 'Add a file', fields: ENVIRONMENT_FILE_FIELDS, newItem: () => ({ path: 'api/config.yml' }) },
-  { title: 'Databases', path: ['environment', 'databases'], addLabel: 'Add a database', fields: DATABASE_FIELDS, newItem: () => ({ path: 'api/db.gz', engine: 'postgres', container: 'postgres' }) },
-  { title: 'Buckets', path: ['environment', 'buckets'], addLabel: 'Add a bucket', fields: BUCKET_FIELDS, newItem: () => ({ path: 'api/s3.gz', bucket: 'uploads' }) }
-]
-
-const store = provideConfigurator(EXAMPLE)
+const store = provideConfigurator(EXAMPLE, keptObjectPaths())
 const mode = shallowRef<SplitMode>('single')
 const files = computed(() => buildFiles(store.config.value, mode.value))
 const problems = computed(() => validateConfig(store.config.value))
-const sections = computed(() => Object.keys(asRecord(store.config.value.sections)))
-
-/**
- * Creates a section entry.
- * @returns The new section.
- */
-function newSection (): Record<string, unknown> {
-  return { name: 'New section' }
-}
-
-/**
- * Creates a project entry, placed in the first section.
- * @returns The new project.
- */
-function newProject (): Record<string, unknown> {
-  return { name: 'New project', section: sections.value[0] }
-}
-
-/**
- * Creates a backend entry, a CDN by default.
- * @returns The new backend.
- */
-function newBackend (): Record<string, unknown> {
-  return { type: 'cdn', url: 'https://files.example.dev' }
-}
-
-/**
- * Creates a certificate entry.
- * @returns The new certificate.
- */
-function newCertificate (): Record<string, unknown> {
-  return { crt: 'certs/example.dev.crt', key: 'certs/example.dev.key' }
-}
 
 /**
  * Starts over from the example configuration.
@@ -116,99 +60,14 @@ function startFromExample (): void {
         </button>
       </div>
 
-      <ConfigGroup title="Your machine" description="Personal settings, written to config.local.yml and never shared." open>
-        <ConfigField v-for="field in MACHINE_FIELDS" :key="field.label" v-bind="field" />
-      </ConfigGroup>
-
-      <ConfigGroup title="Devtool" description="How the devtool names and shows itself, and its ports.">
-        <ConfigField v-for="field in DEVTOOL_FIELDS" :key="field.label" v-bind="field" />
-      </ConfigGroup>
-
-      <ConfigGroup title="Sections" description="Groups of projects in the sidebar, usually one per repository." open>
-        <EntryList
-          :path="['sections']"
-          base="section"
-          add-label="Add a section"
-          :new-entry="newSection"
-        >
-          <template #default="{ path }">
-            <ConfigField
-              v-for="field in SECTION_FIELDS"
-              :key="field.label"
-              v-bind="field"
-              :path="[...path, ...field.path]"
-            />
-          </template>
-        </EntryList>
-      </ConfigGroup>
-
-      <ConfigGroup title="Projects" description="Folders with their commands, services, files and integrations." open>
-        <EntryList
-          :path="['projects']"
-          base="project"
-          add-label="Add a project"
-          :new-entry="newProject"
-        >
-          <template #default="{ path }">
-            <ProjectForm :path="path" :sections="sections" />
-          </template>
-        </EntryList>
-      </ConfigGroup>
-
-      <ConfigGroup title="Certificates" description="HTTPS certificates of the load balancer, by domain.">
-        <EntryList
-          :path="['loadBalancers']"
-          base="example.dev"
-          add-label="Add a certificate"
-          :new-entry="newCertificate"
-        >
-          <template #default="{ path }">
-            <ConfigField
-              v-for="field in CERTIFICATE_FIELDS"
-              :key="field.label"
-              v-bind="field"
-              :path="[...path, ...field.path]"
-            />
-          </template>
-        </EntryList>
-      </ConfigGroup>
-
-      <ConfigGroup title="Environment" description="Files, databases and buckets shared through the backends.">
-        <template v-for="list in ENVIRONMENT_LISTS" :key="list.title">
-          <h4>{{ list.title }}</h4>
-          <ItemList :path="list.path" :add-label="list.addLabel" :new-item="list.newItem">
-            <template #default="{ path }">
-              <ConfigField
-                v-for="field in list.fields"
-                :key="field.label"
-                v-bind="field"
-                :path="[...path, ...field.path]"
-              />
-            </template>
-          </ItemList>
-        </template>
-        <ConfigField v-for="field in S3_FIELDS" :key="field.label" v-bind="field" />
-      </ConfigGroup>
-
-      <ConfigGroup title="Sign-in" description="The identity provider signing developers in, for the cdn backends and the auth:// value blocks.">
-        <ConfigField v-for="field in AUTH_FIELDS" :key="field.label" v-bind="field" />
-      </ConfigGroup>
-
-      <ConfigGroup title="Backends" description="Where the environment is stored: a CDN, S3, SFTP, git or your own scripts.">
-        <EntryList
-          :path="['environment', 'backends']"
-          base="team"
-          add-label="Add a backend"
-          :new-entry="newBackend"
-        >
-          <template #default="{ path }">
-            <BackendForm :path="path" />
-          </template>
-        </EntryList>
-      </ConfigGroup>
-
-      <ConfigGroup title="Agents" description="The MCP server coding agents connect to, and what they may do.">
-        <ConfigField v-for="field in AGENT_FIELDS" :key="field.label" v-bind="field" />
+      <ConfigGroup
+        v-for="group in CONFIG_GROUPS"
+        :key="group.title"
+        :title="group.title"
+        :description="group.description"
+        :open="group.open"
+      >
+        <FieldList :fields="group.fields" :base="[]" />
       </ConfigGroup>
     </div>
 
@@ -268,12 +127,5 @@ function startFromExample (): void {
 
 .start button:hover {
   border-color: var(--vp-c-brand-1);
-}
-
-h4 {
-  grid-column: 1 / -1;
-  margin: 8px 0 0;
-  font-family: var(--vp-font-family-heading);
-  font-size: 14px;
 }
 </style>

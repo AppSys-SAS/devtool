@@ -17,6 +17,13 @@ workspace: ~/Workspace
 
 The schema is also published with the npm package, as `@appsys-sas/devtool/dist/schema/config.schema.json`.
 
+A setting of type rules is one level for every action, or levels by action: `read`, `run`, `input`, `control`,
+`write`. A level is `allow`, `ask` or `deny`, and `keys` in the settings of files only, for `read` and `write`.
+See [Agent permissions](/configuration/mcp).
+
+Texts of the sections, projects and integrations may hold variables replaced when the configuration is read,
+such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/overview#variables).
+
 ## Root
 
 | Key | Type | Default | Page |
@@ -56,6 +63,14 @@ The schema is also published with the npm package, as `@appsys-sas/devtool/dist/
 | `adt.sidebar.sort` | `config`, `name`, `manual` | `config` | [The devtool](/configuration/devtool) |
 | `adt.sidebar.order` | list of section slugs | none | [The devtool](/configuration/devtool) |
 | `adt.sidebar.icons`, `adt.sidebar.lines` | list of `integration:<slug>` | none | [The devtool](/configuration/devtool#the-sidebar) |
+| `adt.sidebar.worktrees` | boolean | `true` | [Worktrees](/configuration/worktrees#in-the-sidebar) |
+| `adt.worktrees.ports` | `<from>-<to>` | `20000-29999` | [Worktrees](/configuration/worktrees#ports) |
+| `adt.terminals.history` | megabytes | `8` | [The devtool](/configuration/devtool) |
+| `adt.terminals.scrollback` | lines | `10000` | [The devtool](/configuration/devtool) |
+| `adt.terminals.colors`, `adt.editor.colors` | `palette` or a palette slug | `palette` | [The devtool](/configuration/devtool) |
+| `adt.palette` | palette slug | `default` | [The devtool](/configuration/devtool) |
+| `adt.builtinPalettes` | list of built-in palette slugs | every one | [The devtool](/configuration/devtool) |
+| `adt.palettes.<slug>.name`, `.family`, `.light`, `.dark` | | | [The devtool](/configuration/devtool) |
 | `adt.agents.<slug>.name` | string | required | [Coding agents](/agents/coding-agents#declare-an-agent) |
 | `adt.agents.<slug>.icon` | Iconify name | `lucide:bot` | [Coding agents](/agents/coding-agents#declare-an-agent) |
 | `adt.agents.<slug>.args` | list | none | [Coding agents](/agents/coding-agents#agents-by-tool) |
@@ -63,6 +78,7 @@ The schema is also published with the npm package, as `@appsys-sas/devtool/dist/
 | `adt.agents.<slug>.env` | map or list of maps | none | [Coding agents](/agents/coding-agents#api-keys-from-your-secrets) |
 | `adt.agents.<slug>.opAccount`, `.unless`, `.answers` | | | [Automation](/configuration/automation) |
 | `adt.agentActions.pullRequests.<slug>`, `adt.agentActions.issues.<slug>` | `true` or action | built-in | [Coding agents](/agents/coding-agents#prompts) |
+| `adt.agentActions.pullRequests.review`, `.fix`, `adt.agentActions.issues.analyze`, `.fix` | `true` or action | the default actions, the only ones `true` takes | [Coding agents](/agents/coding-agents#prompts) |
 | `adt.mcp.enabled` | boolean | `false` | [Agent permissions](/configuration/mcp) |
 | `adt.mcp.notifications` | boolean | `adt.notifications` | [Agent permissions](/configuration/mcp) |
 | `adt.mcp.skills` | boolean | `true` | [Agent skills](/agents/skills#serve-them-over-mcp) |
@@ -87,6 +103,9 @@ The schema is also published with the npm package, as `@appsys-sas/devtool/dist/
 | `icons`, `lines` | list of `integration:<slug>` | none | [Sections](/configuration/sections) |
 | `sort` | `config`, `name`, `manual` | `adt.sidebar.sort` | [Sections](/configuration/sections) |
 | `order` | list | none | [Sections](/configuration/sections) |
+| `collapsible` | boolean | `true` | [Sections](/configuration/sections#folding-a-section) |
+| `worktrees` | `true`, `false` or `{ copy }` | `false` | [Worktrees](/configuration/worktrees) |
+| `worktrees.copy` | list of globs | none | [Worktrees](/configuration/worktrees#local-files) |
 | `meta.icon` | Iconify name | `lucide:folder-tree` | [Sections](/configuration/sections) |
 
 ## projects.&lt;slug&gt;
@@ -107,6 +126,8 @@ The schema is also published with the npm package, as `@appsys-sas/devtool/dist/
 | `default.trigger` | `icon`, `row`, `row-icon` | `icon` | [Projects](/configuration/projects) |
 | `default.icon` | `own` or Iconify name | by type | [Projects](/configuration/projects) |
 | `icons`, `lines` | list of shortcuts | none | [Projects](/configuration/projects) |
+| `ports.<name>` | port | none | [Projects](/configuration/projects#ports) |
+| `worktrees` | `false` | `true` in a section offering worktrees | [Worktrees](/configuration/worktrees#leave-a-project-out) |
 | `meta.icon` | Iconify name | `lucide:folder-tree` | [Projects](/configuration/projects) |
 | `commands.<slug>.name` | string | the slug | [Commands and scripts](/configuration/commands) |
 | `commands.<slug>.args` | list of strings, numbers, inputs | required | [Commands and scripts](/configuration/commands) |
@@ -160,7 +181,12 @@ Also under `sections.<slug>.integrations` and `projects.<slug>.integrations`.
 | `refresh` | number | `5` | [Integrations](/configuration/integrations#what-you-see) |
 | `badge` | boolean | `true` | [Integrations](/configuration/integrations#tabs-and-the-sidebar-count) |
 | `filters.<slug>` | filter | Open, Review requested or Assigned, Mine, Draft | [Integrations](/configuration/integrations#filter) |
+| `filters.<slug>.name`, `.badge` | string, boolean | required, `false` | [Integrations](/configuration/integrations#filter) |
+| `filters.<slug>.state`, `.labels`, `.author`, `.reviewer`, `.assignee`, `.draft` | criteria | `state: open` | [Integrations](/configuration/integrations#filter) |
 | `agentActions` | `true`, `false` or map of actions | none | [Integrations](/configuration/integrations#action-of-agents) |
+| `agentActions.<slug>.name`, `.icon`, `.prompt` and criteria | | the default action | [Integrations](/configuration/integrations#action-of-agents) |
+| `mcp` | rules | `adt.mcp.integrations` | [Agent permissions](/configuration/mcp) |
+| `unless`, `answers` | | | [Automation](/configuration/automation) |
 
 ## loadBalancers.&lt;domain&gt;
 
@@ -198,6 +224,9 @@ Also under `sections.<slug>.integrations` and `projects.<slug>.integrations`.
 | `environment.backends.<name>.type` | `cdn`, `s3`, `sftp`, `git`, `scripts` | required | [Backends](/configuration/environment/backends) |
 | `environment.backends.<name>.default` | boolean | `false` | [Backends](/configuration/environment/backends#the-default-backend) |
 | `environment.backends.<name>.encryption` | `{ key }`, `{ password }`, `{ prompt: true }` | none | [Encryption](/configuration/environment/encryption) |
+| `environment.backends.<name>.groups.pull`, `.push` | list of groups or `false` | everyone | [Backends](/configuration/environment/backends) |
+| `environment.sections.by` | `folder`, `type` | `folder` | [Environment](/configuration/environment/) |
+| `environment.sections.names` | map of texts | none | [Environment](/configuration/environment/) |
 | `environment.backends.<name>.url` (cdn) | string | required | [CDN](/configuration/environment/cdn) |
 | `environment.backends.<name>.bucket`, `.prefix`, `.endpoint`, `.region`, `.accessKeyId`, `.secretAccessKey`, `.pathStyle` (s3) | | `bucket` required | [S3](/configuration/environment/s3) |
 | `environment.backends.<name>.host`, `.port`, `.username`, `.path`, `.privateKey`, `.passphrase`, `.password` (sftp) | | `host`, `username` required | [SFTP](/configuration/environment/sftp) |
@@ -210,7 +239,10 @@ Also under `sections.<slug>.integrations` and `projects.<slug>.integrations`.
 | `environment.files[].path`, `.display`, `.local`, `.sync` | | `true` | [Environment](/configuration/environment/#files) |
 | `environment.files[].ignore` | list of key paths | none | [Environment](/configuration/environment/#ignored-keys) |
 | `environment.databases[].path`, `.engine`, `.container` | | required | [Environment](/configuration/environment/#databases) |
+| `environment.databases[].database` | string | the database of the image | [Environment](/configuration/environment/#databases) |
+| `environment.databases[].format`, `environment.buckets[].format` | `devtool`, `native` | `devtool` | [Environment](/configuration/environment/#databases) |
 | `environment.buckets[].path`, `.bucket` | | required | [Environment](/configuration/environment/#buckets-and-s3) |
+| `environment.<list>[].groups.pull`, `.push` | list of groups or `false` | the backend | [Backends](/configuration/environment/backends) |
 | `environment.redis[].path`, `.url` | | required | [Environment](/configuration/environment/#redis) |
 | `environment.<list>[].pull.cron`, `.pull.startup` | string, boolean | none | [Environment](/configuration/environment/#pull-on-a-schedule) |
 | `environment.<list>[].backend` | string | the default backend | [Backends](/configuration/environment/backends#choose-the-backend-of-an-item) |
