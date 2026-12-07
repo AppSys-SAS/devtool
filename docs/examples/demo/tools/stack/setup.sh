@@ -129,12 +129,24 @@ if ! shop_git rev-parse -q --verify HEAD > /dev/null; then
   quiet shop_git commit -q -m 'Storefront of the demo'
 fi
 [ -f "$shop/storefront/.env" ] || printf 'CART_SECRET=demo\n' > "$shop/storefront/.env"
-# The worktree counts as made once `git worktree add` succeeded; a folder left by an add stopped midway is removed
-# and the worktree made again.
+# The worktree counts as made once `git worktree add` succeeded. A worktree found without that mark, made by an
+# older setup or by an add stopped midway, is kept: its missing tracked files are restored, none written over. A
+# folder without the .git file of a worktree is removed by git when git knows it, else the setup stops.
 feature="$shop/.worktrees/feature-login"
 feature_made="$data/shop-feature-login.made"
+feature_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_PREFIX \
+    GIT_CONFIG_GLOBAL="$data/gitconfig" GIT_CONFIG_NOSYSTEM=1 git -C "$feature" "$@"
+}
 if [ -d "$feature" ] && [ ! -f "$feature_made" ]; then
-  quiet shop_git worktree remove --force --force "$feature" || rm -rf "$feature"
+  if [ -f "$feature/.git" ] && feature_git rev-parse -q --verify HEAD > /dev/null 2>&1; then
+    [ -f "$(feature_git rev-parse --path-format=absolute --git-path index)" ] || quiet feature_git read-tree HEAD
+    feature_git ls-files -z --deleted | feature_git checkout-index -z --stdin
+    : > "$feature_made"
+  elif ! quiet shop_git worktree remove --force --force "$feature"; then
+    echo "$feature is not a worktree of the shop: remove it, then run the setup again" >&2
+    exit 1
+  fi
 fi
 if [ ! -d "$feature" ]; then
   rm -f "$feature_made"
