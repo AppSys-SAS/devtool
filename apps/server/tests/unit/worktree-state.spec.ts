@@ -195,16 +195,26 @@ describe('WorktreeState services', () => {
 
 describe('serving the hosts of a service from a worktree', () => {
   const copy = { worktree: { name: 'feature', repository: REPO, path: '/wt/feature', base: 'main' }, directories: { app: { loadBalancer: { web: { sharedHosts: ['shop.example.dev'] } } } } }
-  const projects = { 'main': { directories: { app: { loadBalancer: { web: {} } } } }, 'main@feature': copy }
+  const other = { ...copy, worktree: { ...copy.worktree, name: 'other', path: '/wt/other' } }
+  const projects = { 'main': { directories: { app: { loadBalancer: { web: {} } } } }, 'main@feature': copy, 'main@other': other }
 
   /**
-   * Builds a server holding the configuration of a section and its copy in a worktree.
+   * Builds a server holding the configuration of a section and its copies in worktrees, whose load balancer serves
+   * the worktree chosen for its service each time the configuration applies.
    * @param state - The state of the worktrees.
-   * @param reconfigure - Reads and applies the configuration.
+   * @param reconfigure - What applying the configuration does first, failing as the load balancer does.
    * @returns The server.
    */
   function serverWith (state: WorktreeState, reconfigure: () => Promise<void>): DevtoolServer {
-    return Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, { config: { projects }, worktreeState: state, reconfigure })
+    const server = Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, { config: { projects }, worktreeState: state, lb: {} })
+    return Object.assign(server, {
+      reconfigure: async () => {
+        await reconfigure()
+        const serving = (await state.servedBy())['main:app:web'] as { worktree: string } | undefined
+        const servedBy = [copy, other].find(candidate => candidate.worktree.path === serving?.worktree)?.worktree.name ?? null
+        Object.assign(server, { _servedConfig: { projects: { ...projects, main: { directories: { app: { loadBalancer: { web: { servedBy } } } } } } } })
+      }
+    })
   }
 
   it('puts back the worktree serving before when the load balancer cannot apply the change, and fails as it does', async () => {
@@ -241,16 +251,43 @@ describe('serving the hosts of a service from a worktree', () => {
     const reconfigure = vi.fn(async () => undefined)
     const server = serverWith(state, reconfigure)
     const internals = server as unknown as { lb: unknown }
-    internals.lb = {}
-    expect(await server.serveFromWorktree('main', 'app', 'web', 'feature')).toBe(true)
+    expect(await server.serveFromWorktree('main', 'app', 'web', 'feature')).toEqual({ applied: true, servedBy: 'feature' })
     internals.lb = null
-    expect(await server.serveFromWorktree('main', 'app', 'web', null)).toBe(false)
+    expect(await server.serveFromWorktree('main', 'app', 'web', null)).toEqual({ applied: false, servedBy: null })
     expect(await state.servedBy()).toEqual({})
 
     const notifyUser = vi.fn(async () => undefined)
     Object.assign(server, { notifyUser })
     await server.onConnectionMessage('worktreeServe', { section: 'main', directory: 'app', service: 'web', worktree: 'feature' }, {} as never)
     expect(notifyUser).toHaveBeenCalledWith(expect.objectContaining({ level: 'info', message: 'main:app:web: kept for the load balancer running apart, which serves it once it reads it and logs its own failures' }))
+  })
+
+  it('tells who the load balancer serves once another change was applied before it read the choice', async () => {
+    const state = new WorktreeState(null, true)
+    const reconfigure = vi.fn<() => Promise<void>>().mockImplementationOnce(async () => {
+      await state.serve('main:app:web', null)
+    }).mockResolvedValue(undefined)
+    const notifyUser = vi.fn(async () => undefined)
+    const server = Object.assign(serverWith(state, reconfigure), { notifyUser })
+    expect(await server.serveFromWorktree('main', 'app', 'web', 'feature')).toEqual({ applied: true, servedBy: null })
+
+    reconfigure.mockImplementationOnce(async () => {
+      await state.serve('main:app:web', { repository: REPO, worktree: '/wt/other' })
+    })
+    await server.onConnectionMessage('worktreeServe', { section: 'main', directory: 'app', service: 'web', worktree: 'feature' }, {} as never)
+    expect(notifyUser).toHaveBeenCalledWith(expect.objectContaining({ level: 'info', message: 'main:app:web: served by other, another change applied since' }))
+  })
+
+  it('puts back the worktree the load balancer serves, never a choice kept since that it never applied', async () => {
+    const state = new WorktreeState(null, true)
+    const reconfigure = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const server = serverWith(state, reconfigure)
+    expect(await server.serveFromWorktree('main', 'app', 'web', 'feature')).toEqual({ applied: true, servedBy: 'feature' })
+    await state.serve('main:app:web', { repository: REPO, worktree: '/wt/other' })
+
+    reconfigure.mockRejectedValueOnce(new Error('the load balancer cannot listen'))
+    await expect(server.serveFromWorktree('main', 'app', 'web', null)).rejects.toThrow('the load balancer cannot listen')
+    expect(await state.servedBy()).toEqual({ 'main:app:web': { repository: REPO, worktree: '/wt/feature' } })
   })
 
   it('tells the interfaces why a service asked from an interface could not be served', async () => {
