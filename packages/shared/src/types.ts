@@ -520,8 +520,8 @@ export interface DirectoryLoadBalancerRule {
   pathNot: string | null
   preserveHost: boolean
   access: HostAccess
-  /** For a service of the sections themselves: the worktree serving its shared hosts, null when it serves them itself. */
-  servedBy: string | null
+  /** For a service of the sections themselves: the worktree serving each of its shared hosts, by host in lower case, a host left out served by the service itself. */
+  servedBy: Record<string, string>
   /** For a service of a worktree: its hosts the sections themselves serve too, routed to it only while it serves them. */
   sharedHosts: string[]
   /** Display settings, such as its icon. */
@@ -776,12 +776,12 @@ export interface WorktreeRemovalPayload {
   error: string | null
 }
 
-/** Who serves the shared hosts of a service once a change of the worktree serving them was made. */
+/** Who serves shared hosts of a service once a change of the worktree serving them was made. */
 export interface WorktreeServing {
   /** Whether the load balancer of the devtool applied the configuration; false when one running apart applies it. */
   applied: boolean
-  /** The worktree the configuration applied serves them from, null for the section itself; another change can show. */
-  servedBy: string | null
+  /** The worktree the configuration applied serves each host changed from, by host in lower case, null for the section itself; another change can show. */
+  servedBy: Record<string, string | null>
 }
 
 /** The local files someone allowed to copy to a worktree, with the folders shown when they were allowed. */

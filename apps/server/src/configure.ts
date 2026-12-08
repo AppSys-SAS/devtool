@@ -11,12 +11,12 @@ import { type LegoOptionValue, legoRunArgs } from '@appsys-sas/devtool-certs'
 import { configSourceKey, resolveAppIdentity, resolveCacheFolder } from '@appsys-sas/devtool-config'
 import { FORGES, findForge, type GitFolder, type GitWorktree, listGitWorktrees, originUrl, readGitFolder, repositoryOf, stampCheckouts, worktreeNames } from '@appsys-sas/devtool-git'
 import { type AuthReader, type CommandAnswer, type CommandAutomation, findInvalidValueBlocks } from './command-automation.js'
-import { expandVariables, type VariableOwner, type VariableView } from './config-variables.js'
+import { expandVariables, sharedWorktreeHosts, type VariableOwner, type VariableView } from './config-variables.js'
 import { readAppearance, readPaletteColors } from './palettes.js'
 import { listScripts } from './scripts.js'
 import { type DeclaredServiceHeaders, exposesServiceHeaders, type ServiceHeaderEntry, type ServiceHeaderKind, serviceHeaderNameProblem, ServiceHeadersSource, serviceHeaderTextProblem } from './service-headers.js'
 import type { ConfigOrigin } from './types.js'
-import type { PortRequest, ServingWorktree, WorktreePorts, WorktreeState } from './worktree-state.js'
+import { parseSharedHostKey, type PortRequest, type ServingWorktree, type WorktreePorts, type WorktreeState } from './worktree-state.js'
 import { isInFolder, isObject, toCommandArgsArray, toRecord, toStringArray, toStringRecord } from './utils.js'
 
 const SLUG_REGEXP = /^[a-zA-Z0-9\-/_.]+$/i
@@ -1048,9 +1048,7 @@ export class DevtoolConfigure {
 
     this._muted = true
     try {
-      for (const { raw } of kept) {
-        this.readHosts(view, raw.slug, raw.directory, new Set())
-      }
+      const shared = new Map(kept.map(({ raw }) => [raw.slug, this.readHosts(view, raw.slug, raw.directory, new Set(), base.projects[raw.slug])]))
       for (const sectionSlug of new Set(kept.map(({ raw }) => raw.sectionSlug))) {
         const { directories: _directories, integrations: _integrations, icons: _icons, lines: _lines, restore: _restore, worktrees: _worktrees, ...section } = toRecord(sections[sectionSlug])
         const copySlug = `${sectionSlug}${WORKTREE_SEPARATOR}${name}`
@@ -1059,7 +1057,7 @@ export class DevtoolConfigure {
           path: await this.worktreeFolder(typeof section.path === 'string' ? section.path : '', entry),
           directories: Object.fromEntries(kept.filter(({ raw }) => raw.sectionSlug === sectionSlug).map(({ raw, dir }) => [raw.slug, worktreeDirectory(raw.directory, dir)]))
         }
-        const expanded = this.expandSections({ [copySlug]: copy }, view, () => ({ root: worktree.path, branch: worktree.branch }))
+        const expanded = this.expandSections({ [copySlug]: copy }, view, () => ({ root: worktree.path, branch: worktree.branch }), shared)
         const patterns = kept.find(({ raw }) => raw.sectionSlug === sectionSlug)?.raw.copy ?? []
         const definition: WorktreeDefinition = { name, branch: worktree.branch, path: worktree.path, repository: entry.repository, base: sectionSlug, source: entry.source, copy: patterns }
         await this.reconfigureProject(`projects[${copySlug}]`, copySlug, toRecord(expanded[copySlug]), view, definition)
@@ -1085,10 +1083,10 @@ export class DevtoolConfigure {
 
   /**
    * Tells each service of a worktree which of its hosts the sections themselves serve too, and each service of the
-   * sections themselves the worktree serving those hosts, when it still has a copy of the service sharing them. A
-   * host of a copy that another service of the sections serves is left out of the copy, with a warning, as the
+   * sections themselves the worktree serving each of those hosts, when it still has a copy of the service sharing
+   * it. A host of a copy that another service of the sections serves is left out of the copy, with a warning, as the
    * requests sent to it reach that service.
-   * @param servedBy The worktree serving the shared hosts of each service, by key of the service of the sections themselves.
+   * @param servedBy The worktree serving each shared host, by key of the host.
    */
   private markSharedHosts (servedBy: Record<string, ServingWorktree>): void {
     const projects = Object.values(this.projects)
@@ -1106,11 +1104,14 @@ export class DevtoolConfigure {
       }
     }
     for (const [key, serving] of Object.entries(servedBy)) {
-      const [sectionSlug, directorySlug, serviceSlug] = key.split(':')
-      const rule = this.projects[sectionSlug]?.directories[directorySlug]?.loadBalancer[serviceSlug] as DirectoryLoadBalancerRule | undefined
-      const copy = projects.find(project => project.worktree?.base === sectionSlug && project.worktree.repository === serving.repository && project.worktree.path === serving.worktree)
-      if (rule && copy?.worktree && copy.directories[directorySlug]?.loadBalancer[serviceSlug]?.sharedHosts.length) {
-        rule.servedBy = copy.worktree.name
+      const shared = parseSharedHostKey(key)
+      if (!shared) {
+        continue
+      }
+      const rule = this.projects[shared.section]?.directories[shared.directory]?.loadBalancer[shared.slug] as DirectoryLoadBalancerRule | undefined
+      const copy = projects.find(project => project.worktree?.base === shared.section && project.worktree.repository === serving.repository && project.worktree.path === serving.worktree)
+      if (rule && copy?.worktree && copy.directories[shared.directory]?.loadBalancer[shared.slug]?.sharedHosts.some(host => host.toLowerCase() === shared.host)) {
+        rule.servedBy[shared.host] = copy.worktree.name
       }
     }
   }
@@ -1227,18 +1228,24 @@ export class DevtoolConfigure {
    * @param slug The slug of the project.
    * @param directory The raw project.
    * @param problems Receives a line for each variable that has no value.
+   * @param base The project in the sections themselves, given when the view is a worktree.
+   * @returns The hosts of the sections themselves each service of a worktree shares with them, by service.
    */
-  private readHosts (view: VariableView, slug: string, directory: Record<string, unknown>, problems: Set<string>): void {
+  private readHosts (view: VariableView, slug: string, directory: Record<string, unknown>, problems: Set<string>, base?: VariableOwner): Map<string, string[]> {
     const owner = view.projects[slug]
     owner.hosts = {}
+    const shared = new Map<string, string[]>()
     for (const [serviceSlug, serviceRaw] of Object.entries(toRecord(directory.loadBalancer))) {
       const service = toRecord(serviceRaw)
       const rawHosts = service.hosts ?? service.host
       const hosts = typeof rawHosts === 'string' ? [rawHosts] : toStringArray(rawHosts)
       if (hosts?.length) {
         owner.hosts[serviceSlug] = expandVariables(hosts, view, owner, problems, false) as string[]
+        const baseHosts = base && Object.hasOwn(base.hosts, serviceSlug) ? base.hosts[serviceSlug] : []
+        shared.set(serviceSlug, sharedWorktreeHosts(hosts, owner.hosts[serviceSlug], baseHosts))
       }
     }
+    return shared
   }
 
   /**
@@ -1329,9 +1336,11 @@ export class DevtoolConfigure {
    * @param sections The raw sections, by slug.
    * @param view What the variables stand for.
    * @param sectionGit What `%{ADT:ROOT}` and `%{ADT:BRANCH}` stand for in the settings of a section, from its folder.
+   * @param shared The hosts of the sections themselves each service shares with them, by project then service, added
+   * after its own hosts.
    * @returns The raw sections, their variables replaced.
    */
-  private expandSections (sections: Record<string, unknown>, view: VariableView, sectionGit: (folder: string) => Pick<VariableOwner, 'root' | 'branch'>): Record<string, unknown> {
+  private expandSections (sections: Record<string, unknown>, view: VariableView, sectionGit: (folder: string) => Pick<VariableOwner, 'root' | 'branch'>, shared = new Map<string, Map<string, string[]>>()): Record<string, unknown> {
     return Object.fromEntries(Object.entries(sections).map(([sectionSlug, sectionRaw]) => {
       const { directories, ...section } = toRecord(sectionRaw)
       const dir = typeof section.path === 'string' ? section.path : ''
@@ -1345,7 +1354,7 @@ export class DevtoolConfigure {
         const directory = toRecord(this.expandOwned(`projects[${sectionSlug}].directories[${slug}]`, raw, view, owner ?? null))
         for (const [serviceSlug, hosts] of Object.entries(owner?.hosts ?? {})) {
           const { host: _host, ...service } = toRecord(toRecord(directory.loadBalancer)[serviceSlug])
-          directory.loadBalancer = { ...toRecord(directory.loadBalancer), [serviceSlug]: { ...service, hosts } }
+          directory.loadBalancer = { ...toRecord(directory.loadBalancer), [serviceSlug]: { ...service, hosts: [...hosts, ...shared.get(slug)?.get(serviceSlug) ?? []] } }
         }
         return [slug, directory]
       }))
@@ -1662,7 +1671,7 @@ export class DevtoolConfigure {
         pathNot: typeof lb.pathNot === 'string' ? lb.pathNot : null,
         preserveHost,
         access: this.readAccess(`${setting}.access`, lb.access),
-        servedBy: null,
+        servedBy: {},
         sharedHosts: [],
         meta: lb.meta
       }

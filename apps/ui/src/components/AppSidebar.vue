@@ -130,9 +130,7 @@ const sidebarData = computed(() => {
           repository: baseDirectory.repository,
           absentFrom: absent ? shown : null,
           runningCopies: shown ? [] : copies.filter(candidate => candidate.directories[directorySlug] && allStreams.value.some(stream => stream.projectSlug === candidate.slug && stream.directorySlug === directorySlug && stream.status === 'RUNNING')).map(candidate => candidate.worktree!.name),
-          servedBy: Object.values(baseDirectory.loadBalancer).flatMap(rule => (rule.servedBy
-            ? (configProjects[copySlug(projectSlug, rule.servedBy)]?.directories[directorySlug]?.loadBalancer[rule.slug]?.sharedHosts ?? []).map(host => ({ host, worktree: rule.servedBy! }))
-            : [])),
+          servedBy: Object.values(baseDirectory.loadBalancer).flatMap(rule => Object.entries(rule.servedBy).map(([host, worktree]) => ({ host, worktree }))),
           name: directory.name || directorySlug,
           args: directory.args,
           defaultAction: absent ? null : readDefaultAction(ownerSlug, directory),

@@ -21,7 +21,7 @@ function hostOf (files: (section: string, approved: unknown) => Promise<unknown>
       }
     },
     worktreeFiles: vi.fn(files),
-    serveFromWorktree: vi.fn(async (_section: string, _directory: string, _service: string, worktree: string | null) => ({ applied: true, servedBy: worktree }))
+    serveFromWorktree: vi.fn(async (_section: string, _directory: string, _service: string, _hosts: string[] | null, worktree: string | null) => ({ applied: true, servedBy: { 'ws.example.dev': worktree } }))
   } as unknown as McpHost
 }
 
@@ -92,14 +92,22 @@ describe('serve_from', () => {
   it('asks with the control rule of the project, showing the folder of the worktree, then has it serve the shared hosts of the service', async () => {
     const host = hostOf()
     const call = acceptingCall()
-    expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'feature' }, call)).toEqual({ service: 'main/api/web', servedBy: 'feature', applied: true })
+    expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'feature' }, call)).toEqual({ service: 'main/api/web', servedBy: { 'ws.example.dev': 'feature' }, applied: true })
     expect(call.authorize).toHaveBeenCalledWith(expect.objectContaining({
       action: 'control',
       rule: RULE,
       details: [{ label: 'Hosts', value: 'ws.example.dev' }, { label: 'Worktree', value: '/work/.worktrees/feature' }],
       grantKey: 'control:serve:main/api/web:/work/.worktrees/feature'
     }))
-    expect(host.serveFromWorktree).toHaveBeenCalledWith('main', 'api', 'web', 'feature', '/work/.worktrees/feature')
+    expect(host.serveFromWorktree).toHaveBeenCalledWith('main', 'api', 'web', null, 'feature', '/work/.worktrees/feature')
+  })
+
+  it('serves only the hosts named, showing them when it asks', async () => {
+    const host = hostOf()
+    const call = acceptingCall()
+    await tool(host, 'serve_from').run({ service: 'main/api/web', hosts: ['api.example.dev', 'ws.example.dev'], worktree: 'feature' }, call)
+    expect(call.authorize).toHaveBeenCalledWith(expect.objectContaining({ details: [{ label: 'Hosts', value: 'api.example.dev, ws.example.dev' }, { label: 'Worktree', value: '/work/.worktrees/feature' }] }))
+    expect(host.serveFromWorktree).toHaveBeenCalledWith('main', 'api', 'web', ['api.example.dev', 'ws.example.dev'], 'feature', '/work/.worktrees/feature')
   })
 
   it('asks again for another worktree or to give the hosts back, an answer for one folder never covering another', async () => {
@@ -108,15 +116,15 @@ describe('serve_from', () => {
     await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'other' }, call)
     await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: null }, call)
     expect(vi.mocked(call.authorize).mock.calls.map(([request]) => (request as { grantKey: string }).grantKey)).toEqual(['control:serve:main/api/web:/work/.worktrees/other', 'control:serve:main/api/web:'])
-    expect(host.serveFromWorktree).toHaveBeenLastCalledWith('main', 'api', 'web', null, undefined)
+    expect(host.serveFromWorktree).toHaveBeenLastCalledWith('main', 'api', 'web', null, null, undefined)
   })
 
   it('tells who serves the hosts once applied, a choice only kept for a load balancer running apart, and another change applied since', async () => {
     const host = hostOf()
-    vi.mocked(host.serveFromWorktree).mockResolvedValueOnce({ applied: false, servedBy: null })
-    expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: null }, acceptingCall())).toEqual({ service: 'main/api/web', servedBy: null, applied: false })
-    vi.mocked(host.serveFromWorktree).mockResolvedValueOnce({ applied: true, servedBy: 'other' })
-    expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'feature' }, acceptingCall())).toEqual({ service: 'main/api/web', servedBy: 'other', applied: true })
+    vi.mocked(host.serveFromWorktree).mockResolvedValueOnce({ applied: false, servedBy: { 'ws.example.dev': null } })
+    expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: null }, acceptingCall())).toEqual({ service: 'main/api/web', servedBy: { 'ws.example.dev': null }, applied: false })
+    vi.mocked(host.serveFromWorktree).mockResolvedValueOnce({ applied: true, servedBy: { 'ws.example.dev': 'other' } })
+    expect(await tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'feature' }, acceptingCall())).toEqual({ service: 'main/api/web', servedBy: { 'ws.example.dev': 'other' }, applied: true })
   })
 
   it('refuses a service it cannot find or a worktree with no copy of its section, and reports a worktree that cannot serve it', async () => {

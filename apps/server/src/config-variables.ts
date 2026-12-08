@@ -29,6 +29,8 @@ export interface VariableView {
 /** A value of a variable, or why it has none. */
 type Resolution = { value: string } | { problem: string }
 
+/** The variable giving what `%{ADT:WORKTREE}` gives, a host naming it in a worktree sharing the host of the sections too. */
+const SHARED_WORKTREE_VARIABLE = 'WORKTREE_SHARED'
 const HOST_INDEX_REGEXP = /^\d+$/
 /** The characters a branch name may hold to be inserted, none of them read by a shell nor by a value block. */
 const SAFE_BRANCH_REGEXP = /^[A-Za-z0-9._/+-]*$/
@@ -86,7 +88,8 @@ function resolveHost (view: VariableView, parts: string[]): Resolution {
  */
 function resolveVariable (view: VariableView, owner: VariableOwner | null, name: string, parts: string[], hosts: boolean): Resolution | undefined {
   switch (name) {
-    case 'WORKTREE': {
+    case 'WORKTREE':
+    case SHARED_WORKTREE_VARIABLE: {
       if (parts.length > 2) {
         return { problem: 'takes at most a prefix and a suffix' }
       }
@@ -132,6 +135,32 @@ function resolveVariable (view: VariableView, owner: VariableOwner | null, name:
     default:
       return undefined
   }
+}
+
+/**
+ * Gives the hosts of the sections themselves that a service of a worktree shares with them: for each host it
+ * declares naming `%{ADT:WORKTREE_SHARED}`, the host the same declaration gives in the sections themselves, unless
+ * the service already has it.
+ * @param declared The hosts the service declares, as written.
+ * @param hosts The hosts of the service in the worktree, one per declaration.
+ * @param baseHosts The hosts of the service in the sections themselves, one per declaration.
+ * @returns The shared hosts, in the order of their declarations.
+ */
+export function sharedWorktreeHosts (declared: string[], hosts: string[], baseHosts: string[]): string[] {
+  const known = new Set(hosts.map(host => host.toLowerCase()))
+  return declared.flatMap((text, index) => {
+    let shares = false
+    replaceConfigVariables(text, name => {
+      shares ||= name === SHARED_WORKTREE_VARIABLE
+      return undefined
+    })
+    const host = baseHosts[index] as string | undefined
+    if (!shares || host === undefined || known.has(host.toLowerCase())) {
+      return []
+    }
+    known.add(host.toLowerCase())
+    return [host]
+  })
 }
 
 /**

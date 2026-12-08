@@ -31,8 +31,18 @@ function addedFor (target: string, added: ServiceHeaders): ServiceHeaders {
 }
 
 /**
+ * Gives the worktree serving a shared host of a service of the sections themselves.
+ * @param service The service of the sections themselves.
+ * @param host The host, lower case.
+ * @returns The name of the worktree, undefined when the service serves it itself.
+ */
+function servingWorktree (service: DirectoryLoadBalancerRule | undefined, host: string): string | undefined {
+  return service && Object.hasOwn(service.servedBy, host) ? service.servedBy[host] : undefined
+}
+
+/**
  * Gives the hosts the load balancer routes to a service, lower case: a host the sections themselves and a copy in a
- * worktree both serve goes to the service of the sections themselves, unless that service is served by the worktree.
+ * worktree both serve goes to the service of the sections themselves, unless the worktree serves that host.
  * @param config The configuration.
  * @param project The section of the service, or its copy in a worktree.
  * @param directorySlug The directory of the service.
@@ -43,16 +53,16 @@ function addedFor (target: string, added: ServiceHeaders): ServiceHeaders {
 function routedHosts (config: RuntimeConfig, project: ProjectDefinition, directorySlug: string, serviceSlug: string, service: DirectoryLoadBalancerRule): string[] {
   const lower = (hosts: string[]): string[] => hosts.map(host => host.toLowerCase())
   if (project.worktree) {
+    const name = project.worktree.name
     const base = config.projects[project.worktree.base]?.directories[directorySlug]?.loadBalancer[serviceSlug] as DirectoryLoadBalancerRule | undefined
-    const shared = new Set(base?.servedBy === project.worktree.name ? [] : lower(service.sharedHosts))
+    const shared = new Set(lower(service.sharedHosts).filter(host => servingWorktree(base, host) !== name))
     return lower(service.hosts).filter(host => !shared.has(host))
   }
-  if (!service.servedBy) {
-    return lower(service.hosts)
-  }
-  const copy = Object.values(config.projects).find(candidate => candidate.worktree?.base === project.slug && candidate.worktree.name === service.servedBy)
-  const served = new Set(lower(copy?.directories[directorySlug]?.loadBalancer[serviceSlug]?.sharedHosts ?? []))
-  return lower(service.hosts).filter(host => !served.has(host))
+  return lower(service.hosts).filter(host => {
+    const name = servingWorktree(service, host)
+    const copy = name === undefined ? undefined : Object.values(config.projects).find(candidate => candidate.worktree?.base === project.slug && candidate.worktree.name === name)
+    return !lower(copy?.directories[directorySlug]?.loadBalancer[serviceSlug]?.sharedHosts ?? []).includes(host)
+  })
 }
 
 /** Headers describing a single connection, never forwarded from one connection to another. */

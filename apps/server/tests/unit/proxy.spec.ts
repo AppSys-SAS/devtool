@@ -485,19 +485,20 @@ describe('interface of the devtool', () => {
 
 describe('DevtoolProxy hosts shared with a worktree', () => {
   /**
-   * Builds a section serving `ws.example.test` and its copy in the worktree `wt`, serving the same host and its own.
+   * Builds a section serving `ws.example.test` and `api.example.test`, and its copy in the worktree `wt`, serving the
+   * same hosts and its own.
    * @param basePort - The port of the service of the section.
    * @param copyPort - The port of its copy.
-   * @param servedBy - The worktree serving the shared host, null for the section itself.
+   * @param servedBy - The worktree serving each shared host, by host.
    * @returns The configuration.
    */
-  async function sharedConfig (basePort: number, copyPort: number, servedBy: string | null): Promise<RuntimeConfig> {
-    const configure = new DevtoolConfigure({ projects: { main: { name: 'Main', path: folder, directories: { app: { name: 'App', path: '.', loadBalancer: { ws: { host: 'ws.example.test', target: basePort } } } } } } })
+  async function sharedConfig (basePort: number, copyPort: number, servedBy: Record<string, string>): Promise<RuntimeConfig> {
+    const configure = new DevtoolConfigure({ projects: { main: { name: 'Main', path: folder, directories: { app: { name: 'App', path: '.', loadBalancer: { ws: { hosts: ['ws.example.test', 'API.example.test'], target: basePort } } } } } } })
     await configure.reconfigure()
     const config = configure.runtimeConfig
     const base = config.projects.main
     const baseRule = base.directories.app.loadBalancer.ws
-    const copyRule = { ...baseRule, hosts: ['ws.example.test', 'ws-wt.example.test'], targets: [`http://127.0.0.1:${copyPort}/`], sharedHosts: ['ws.example.test'] }
+    const copyRule = { ...baseRule, hosts: ['ws-wt.example.test', 'ws.example.test', 'API.example.test'], targets: [`http://127.0.0.1:${copyPort}/`], sharedHosts: ['ws.example.test', 'API.example.test'] }
     const copy = {
       ...base,
       slug: 'main@wt',
@@ -526,20 +527,25 @@ describe('DevtoolProxy hosts shared with a worktree', () => {
     })
   }
 
-  it('routes a shared host to the section until the worktree serves it, and the own hosts of the worktree to it', async () => {
+  it('routes each shared host to the section until the worktree serves it, and the own hosts of the worktree to it', async () => {
     const answering = (body: string): http.Server => http.createServer((_request, response) => {
       response.end(body)
     })
     const basePort = await listen(answering('section'))
     const copyPort = await listen(answering('worktree'))
     const proxy = new DevtoolProxy()
+    const routes = async (): Promise<string[]> => [await ask(proxy, 'ws.example.test'), await ask(proxy, 'api.example.test'), await ask(proxy, 'ws-wt.example.test')]
 
-    proxy.reload(await sharedConfig(basePort, copyPort, null))
-    expect(await ask(proxy, 'ws.example.test')).toBe('section')
-    expect(await ask(proxy, 'ws-wt.example.test')).toBe('worktree')
+    proxy.reload(await sharedConfig(basePort, copyPort, {}))
+    expect(await routes()).toEqual(['section', 'section', 'worktree'])
 
-    proxy.reload(await sharedConfig(basePort, copyPort, 'wt'))
-    expect(await ask(proxy, 'ws.example.test')).toBe('worktree')
-    expect(await ask(proxy, 'ws-wt.example.test')).toBe('worktree')
+    proxy.reload(await sharedConfig(basePort, copyPort, { 'api.example.test': 'wt' }))
+    expect(await routes()).toEqual(['section', 'worktree', 'worktree'])
+
+    proxy.reload(await sharedConfig(basePort, copyPort, { 'ws.example.test': 'wt', 'api.example.test': 'wt' }))
+    expect(await routes()).toEqual(['worktree', 'worktree', 'worktree'])
+
+    proxy.reload(await sharedConfig(basePort, copyPort, { 'ws.example.test': 'gone' }))
+    expect(await routes()).toEqual(['section', 'section', 'worktree'])
   })
 })

@@ -192,6 +192,7 @@ projects:
 | `%{ADT:ROOT}` | The root of the git repository of the project, its own folder outside git. |
 | `%{ADT:BRANCH}` | The branch checked out in that repository, empty on a detached HEAD or outside git. |
 | `%{ADT:WORKTREE}`, `%{ADT:WORKTREE:<prefix>:<suffix>}` | The name of the [worktree](/configuration/worktrees), with its prefix and suffix; empty in the folder of the section. |
+| `%{ADT:WORKTREE_SHARED:<prefix>:<suffix>}` | The same, a host written with it keeping in a worktree the host of the section as a [shared host](/configuration/worktrees#keep-the-host-of-the-section-too). |
 
 - Every text is replaced: arguments, environment, hosts, targets, headers, cookies, answers, URLs of
   integrations. A variable naming nothing, such as a port no project declares, stays as written with a

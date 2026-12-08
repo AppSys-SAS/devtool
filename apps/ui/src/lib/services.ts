@@ -1,4 +1,4 @@
-import { type DirectoryDefinition, type DirectoryLoadBalancerRule, type HostAccess, serviceUrl } from '@appsys-sas/devtool-shared'
+import { type DirectoryDefinition, type DirectoryLoadBalancerRule, type HostAccess, type ProjectDefinition, serviceUrl } from '@appsys-sas/devtool-shared'
 import { iconFromMeta } from '@/lib/directory-commands'
 import configStore from '@/stores/config'
 
@@ -11,6 +11,39 @@ export interface DirectoryService {
   /** Who reaches it, the widest access among the services serving it. */
   access: HostAccess
   url: string
+}
+
+/** A host a service of a worktree shares with its service in the section itself. */
+export interface WorktreeSharedHost {
+  /** The slug of the section itself. */
+  section: string
+  directory: string
+  /** The slug of the service. */
+  service: string
+  /** The host, lower case. */
+  host: string
+  /** The worktree serving it, null when the section serves it. */
+  servedBy: string | null
+}
+
+/**
+ * Lists the hosts the services of a copy of a section in a worktree share with the section itself, with the
+ * worktree serving each.
+ * @param copy The copy of the section.
+ * @returns The hosts, none for a section that is no copy.
+ */
+export function worktreeSharedHosts (copy: ProjectDefinition): WorktreeSharedHost[] {
+  const section = copy.worktree?.base
+  if (section === undefined) {
+    return []
+  }
+  return Object.values(copy.directories).flatMap(directory => Object.values(directory.loadBalancer).flatMap(rule => {
+    const servedBy = configStore.projects.value?.[section]?.directories[directory.slug]?.loadBalancer[rule.slug]?.servedBy ?? {}
+    return rule.sharedHosts.map(shared => {
+      const host = shared.toLowerCase()
+      return { section, directory: directory.slug, service: rule.slug, host, servedBy: Object.hasOwn(servedBy, host) ? servedBy[host] : null }
+    })
+  }))
 }
 
 /**

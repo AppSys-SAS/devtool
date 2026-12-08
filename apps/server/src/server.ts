@@ -27,7 +27,7 @@ import { DevtoolForgeItems } from './forge-items.js'
 import { SecretPrompts } from './secret-prompts.js'
 import { isInFolder, realPathOf } from './utils.js'
 import { copyWorktreeFiles, listWorktreeFiles, type WorktreeFilesPlace } from './worktree-files.js'
-import { type ServingChange, type ServingWorktree, WorktreeState } from './worktree-state.js'
+import { parseSharedHostKey, type ServingChange, type ServingWorktree, sharedHostKey, WorktreeState } from './worktree-state.js'
 import type {
   AgentStartPayload,
   CommandStreamCreatePayload,
@@ -421,19 +421,20 @@ export class DevtoolServer implements McpServerHost {
     }
 
     if (message.type === 'worktreeServe') {
-      const { section, directory, service, worktree } = message.data
-      const result = await this.serveFromWorktree(section, directory, service, worktree).catch(async (error: unknown) => {
+      const { section, directory, service, hosts, worktree } = message.data
+      const result = await this.serveFromWorktree(section, directory, service, hosts, worktree).catch(async (error: unknown) => {
         const failure = `Not served: ${error instanceof Error ? error.message : String(error)}`
         logger.warn('Server', 'Worktrees', failure)
         await this.notifyUser({ id: randomUUID(), client: 'devtool', message: failure, level: 'error', date: Date.now() })
         return null
       })
       const key = serviceKey(section, directory, service)
+      const changed = Object.entries(result?.servedBy ?? {}).filter(([, servedBy]) => servedBy !== worktree)
       let note: string | null = null
       if (result && !result.applied) {
         note = `${key}: kept for the load balancer running apart, which serves it once it reads it and logs its own failures`
-      } else if (result && result.servedBy !== worktree) {
-        note = `${key}: served by ${result.servedBy ?? section}, another change applied since`
+      } else if (changed.length) {
+        note = `${key}: ${changed.map(([host, servedBy]) => `${host} served by ${servedBy ?? section}`).join(', ')}, another change applied since`
       }
       if (note) {
         await this.notifyUser({ id: randomUUID(), client: 'devtool', message: note, level: 'info', date: Date.now() })
@@ -1005,11 +1006,11 @@ export class DevtoolServer implements McpServerHost {
    * @param folder The folder of the worktree.
    * @returns The changes made, to put back if the worktree is kept, or why the hosts could not be given back.
    */
-  private async giveBackSharedHosts (folder: string): Promise<{ changes: (ServingChange & { service: string })[], error: string | null }> {
+  private async giveBackSharedHosts (folder: string): Promise<{ changes: ServingChange[], error: string | null }> {
     const real = realPathOf(folder)
-    let changes: (ServingChange & { service: string })[] = []
+    let changes: ServingChange[] = []
     try {
-      changes = await this.worktreeState.giveBack(serving => realPathOf(serving.worktree) === real)
+      changes = await this.worktreeState.giveBack((_key, serving) => realPathOf(serving.worktree) === real)
       if (changes.length) {
         await this.reconfigure()
       }
@@ -1021,20 +1022,20 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Makes a worktree serve again the shared hosts given back from it, service by service, unless another change was
-   * made since, then applies the configuration once any was served again.
+   * Makes a worktree serve again the shared hosts given back from it, host by host, unless another change was made
+   * since, then applies the configuration once any was served again.
    * @param folder The folder of the worktree.
    * @param changes The changes that gave them back.
-   * @returns Why each service, or the configuration, could not be served again, empty once all are.
+   * @returns Why each host, or the configuration, could not be served again, empty once all are.
    */
-  private async restoreSharedHosts (folder: string, changes: (ServingChange & { service: string })[]): Promise<string[]> {
+  private async restoreSharedHosts (folder: string, changes: ServingChange[]): Promise<string[]> {
     const failures: string[] = []
     let restored = false
-    for (const { service, previous, revision } of changes) {
+    for (const { key, previous, revision } of changes) {
       try {
-        restored = await this.worktreeState.serve(service, previous, revision) !== null || restored
+        restored = await this.worktreeState.putBack(key, previous, revision) || restored
       } catch (error) {
-        failures.push(`${service}: ${error instanceof Error ? error.message : String(error)}`)
+        failures.push(`${key}: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
     if (restored) {
@@ -1144,31 +1145,39 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Makes the copy of a service in a worktree serve the hosts it shares with the service of the section itself, or
-   * gives them back to the section, then applies the configuration. When it cannot be applied, the choice of the
-   * configuration the load balancer of this process serves is put back, or the choice kept before when the load
-   * balancer runs apart, unless another change was made since.
+   * Makes the copy of a service in a worktree serve hosts it shares with the service of the section itself, or gives
+   * them back to the section, then applies the configuration. When it cannot be applied, the choice of the
+   * configuration the load balancer of this process serves is put back for each host, or the choice kept before when
+   * the load balancer runs apart, unless another change of the host was made since.
    * @param section The section itself.
    * @param directory The directory of the service.
    * @param service The slug of the service.
+   * @param hosts The hosts, null for every host the copy shares when serving, every host a worktree serves when
+   * giving back.
    * @param worktree The name of the worktree, null to give the hosts back.
    * @param folder When given, the folder the worktree was allowed with, the change being refused once its name names
    * another folder.
-   * @returns Who serves the hosts in the configuration the load balancer serves, another change made meanwhile
-   * showing, and whether the load balancer of this process applied it; false when no load balancer runs in this
-   * process, the choice then kept for a load balancer running apart, which applies it as it reads it.
-   * @throws When the service has no copy in the worktree sharing hosts with it, or the load balancer fails.
+   * @returns Who serves each host changed in the configuration the load balancer serves, another change made
+   * meanwhile showing, and whether the load balancer of this process applied it; false when no load balancer runs in
+   * this process, the choice then kept for a load balancer running apart, which applies it as it reads it.
+   * @throws When the copy of the service in the worktree does not share a host, or the load balancer fails.
    */
-  async serveFromWorktree (section: string, directory: string, service: string, worktree: string | null, folder?: string): Promise<WorktreeServing> {
+  async serveFromWorktree (section: string, directory: string, service: string, hosts: string[] | null, worktree: string | null, folder?: string): Promise<WorktreeServing> {
     const key = serviceKey(section, directory, service)
-    if (!this.config.projects[section]?.directories[directory]?.loadBalancer[service]) {
+    const rule = this.config.projects[section]?.directories[directory]?.loadBalancer[service]
+    if (!rule) {
       throw new Error(`${key} names no service`)
     }
-    let serving: ServingWorktree | null = null
+    let changes: ServingChange[]
     if (worktree !== null) {
       const copy = Object.values(this.config.projects).find(project => project.worktree?.base === section && project.worktree.name === worktree)
-      if (!copy?.worktree || !copy.directories[directory]?.loadBalancer[service]?.sharedHosts.length) {
+      const shared = (copy?.directories[directory]?.loadBalancer[service]?.sharedHosts ?? []).map(host => host.toLowerCase())
+      if (!copy?.worktree || !shared.length) {
         throw new Error(`${key} has no copy in the worktree ${worktree} sharing its hosts`)
+      }
+      const unshared = hosts?.find(host => !shared.includes(host.toLowerCase()))
+      if (unshared !== undefined) {
+        throw new Error(`${key} has no copy in the worktree ${worktree} sharing ${unshared}`)
       }
       if (folder !== undefined && copy.worktree.path !== folder) {
         throw new Error(`the worktree ${worktree} names another folder since it was allowed: ask again`)
@@ -1176,33 +1185,48 @@ export class DevtoolServer implements McpServerHost {
       if (this.removingWorktree(copy.worktree.path) !== null) {
         throw new Error(`the worktree ${worktree} is being removed`)
       }
-      serving = { repository: copy.worktree.repository, worktree: copy.worktree.path }
+      changes = await this.worktreeState.serve((hosts ?? shared).map(host => sharedHostKey(key, host)), { repository: copy.worktree.repository, worktree: copy.worktree.path })
+    } else if (hosts) {
+      const unknown = hosts.find(host => !rule.hosts.some(candidate => candidate.toLowerCase() === host.toLowerCase()))
+      if (unknown !== undefined) {
+        throw new Error(`${key} has no host ${unknown}`)
+      }
+      changes = await this.worktreeState.serve(hosts.map(host => sharedHostKey(key, host)), null)
+    } else {
+      changes = await this.worktreeState.giveBack(candidate => parseSharedHostKey(candidate)?.service === key)
     }
-    const { previous, revision } = (await this.worktreeState.serve(key, serving))!
     try {
       await this.reconfigure()
     } catch (error) {
       try {
-        await this.worktreeState.serve(key, this.lb ? this.servingServed(section, directory, service) : previous, revision)
+        for (const change of changes) {
+          await this.worktreeState.putBack(change.key, this.lb ? this.servingServed(section, directory, service, parseSharedHostKey(change.key)!.host) : change.previous, change.revision)
+        }
         await this.reconfigure()
       } catch (restoreError) {
         logger.warn('Server', 'Worktrees', `${key} cannot be put back: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`)
       }
       throw error
     }
-    return { applied: this.lb !== null, servedBy: this.servedConfig().projects[section]?.directories[directory]?.loadBalancer[service]?.servedBy ?? null }
+    const servedBy = this.servedConfig().projects[section]?.directories[directory]?.loadBalancer[service]?.servedBy ?? {}
+    return {
+      applied: this.lb !== null,
+      servedBy: Object.fromEntries(changes.map(change => parseSharedHostKey(change.key)!.host).map(host => [host, Object.hasOwn(servedBy, host) ? servedBy[host] : null]))
+    }
   }
 
   /**
-   * Gives the worktree serving the shared hosts of a service in the configuration the load balancer serves.
+   * Gives the worktree serving a shared host of a service in the configuration the load balancer serves.
    * @param section The section itself.
    * @param directory The directory of the service.
    * @param service The slug of the service.
-   * @returns The worktree, null when the section serves them itself.
+   * @param host The host, lower case.
+   * @returns The worktree, null when the section serves it itself.
    */
-  private servingServed (section: string, directory: string, service: string): ServingWorktree | null {
+  private servingServed (section: string, directory: string, service: string, host: string): ServingWorktree | null {
     const served = this.servedConfig()
-    const name = served.projects[section]?.directories[directory]?.loadBalancer[service]?.servedBy ?? null
+    const servedBy = served.projects[section]?.directories[directory]?.loadBalancer[service]?.servedBy ?? {}
+    const name = Object.hasOwn(servedBy, host) ? servedBy[host] : null
     const copy = name === null ? undefined : Object.values(served.projects).find(project => project.worktree?.base === section && project.worktree.name === name)
     return copy?.worktree ? { repository: copy.worktree.repository, worktree: copy.worktree.path } : null
   }
