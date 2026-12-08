@@ -13,6 +13,10 @@ const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 /** The variables git reads that carry configuration, kept as git keeps them in another repository. */
 const CONFIG_VARIABLES = new Set(['GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'])
 const BRANCH_PREFIX = 'refs/heads/'
+/** The folder of a git repository holding a folder of its own for each worktree but the main one. */
+export const WORKTREES_FOLDER = 'worktrees'
+/** The file git writes in the folder of a worktree in the repository once the files of the worktree are checked out. */
+export const WORKTREE_INDEX_FILE = 'index'
 const MAX_LABEL_LENGTH = 63
 const SUFFIX_LENGTH = 6
 
@@ -137,6 +141,26 @@ function isGitRefusal (error: unknown): boolean {
  */
 export async function listGitWorktrees (folder: string): Promise<GitWorktree[]> {
   return parseWorktreeList(await git(folder, ['worktree', 'list', '--porcelain', '-z']))
+}
+
+/**
+ * Lists the worktrees of a repository whose files are not all checked out: those being added, or added without
+ * checking out their files, git writing the index of a worktree once its files are.
+ * @param commonDir The folder shared by every worktree of the repository.
+ * @returns The folder of each of those worktrees in the repository, holding its index once written.
+ * @throws When the folders of the worktrees cannot be read.
+ */
+export async function listUnfinishedCheckouts (commonDir: string): Promise<string[]> {
+  const worktrees = path.join(commonDir, WORKTREES_FOLDER)
+  const entries = await fs.readdir(worktrees, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return []
+    }
+    throw error
+  })
+  const folders = entries.filter(entry => entry.isDirectory()).map(entry => path.join(worktrees, entry.name))
+  const indexed = await Promise.all(folders.map(async folder => fs.access(path.join(folder, WORKTREE_INDEX_FILE)).then(() => true, () => false)))
+  return folders.filter((_folder, index) => !indexed[index])
 }
 
 /**
