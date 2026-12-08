@@ -187,6 +187,38 @@ test.describe('worktrees', () => {
     expect((JSON.parse(await readFile(stateFile, 'utf8')) as { dependencies: unknown[] }).dependencies).toEqual([])
   })
 
+  test('tells a command whose inputs changed in the configuration, and starts it again with its inputs asked', async ({ page }) => {
+    const configPath = path.join(folder, 'devtool', 'config.yml')
+    const original = await readFile(configPath, 'utf8')
+    const call = `args: [ sh, -c, 'echo "calls $SHOP_URL"; sleep 60' ]`
+    expect(original).toContain(call)
+    try {
+      await page.goto('/p/repo/d/client')
+      await page.getByRole('complementary').last().getByRole('button', { name: /^Call/ }).locator('..').getByTitle('Start').click()
+      await expect(page.locator('.xterm-rows')).toContainText('calls http://shop.example.test:16731')
+      const terminal = page.url()
+
+      await writeFile(configPath, original.replace(call, `args: [ sh, -c, 'echo "calls $SHOP_URL in $0"; sleep 60', { name: mode, choices: [ fast, slow ] } ]`))
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
+      await page.goto(terminal)
+      await expect(page.getByTestId('stream-outdated')).toContainText('The inputs of this command changed in the configuration')
+      await expect(page.getByRole('button', { name: 'Restart with the new values' })).toHaveCount(0)
+
+      await page.getByRole('button', { name: 'Start it again' }).click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByRole('button', { name: 'slow', exact: true }).click()
+      await dialog.getByRole('button', { name: 'Run' }).click()
+      await expect(page.locator('.xterm-rows')).toContainText('calls http://shop.example.test:16731 in slow')
+    } finally {
+      await writeFile(configPath, original)
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
+      await page.goto('/p/repo/d/client')
+      await page.getByRole('complementary').first().getByRole('button', { name: 'Stop the section' }).click({ force: true })
+    }
+  })
+
   test('copies the local files the worktree is missing from the folder of the section', async ({ page }) => {
     await page.goto('/p/repo@feature-login/d/shop')
     await openWorktreeMenu(page)

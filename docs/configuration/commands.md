@@ -41,8 +41,9 @@ from its header.
 
 A command keeps the arguments, environment and [automation](/configuration/automation) it was started with. When
 the configuration gives it others, its terminal tells you, and starting or restarting it takes the new ones, the
-values typed for its [inputs](#ask-for-values-when-the-command-starts) kept. When its inputs themselves changed, the
-terminal asks you to start it again from its project instead.
+values typed for its [inputs](#ask-for-values-when-the-command-starts) kept. When its inputs themselves changed,
+restarting keeps the former values, and the terminal offers to start the command again in a new terminal, its inputs
+asked again.
 
 ::: warning `default` is not a command slug
 A command named `default` is refused, with the warning

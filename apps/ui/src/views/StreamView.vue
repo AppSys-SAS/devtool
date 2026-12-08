@@ -7,7 +7,7 @@ import SidebarToggle from '@/components/SidebarToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
-import { directoryCommandRoute } from '@/lib/directory-commands'
+import { runDirectoryCommand } from '@/lib/directory-commands'
 import { type StreamTerminal, streamTerminal, type TerminalSearchFlags } from '@/lib/stream-terminals'
 import { cn } from '@/lib/utils'
 import configStore from '@/stores/config'
@@ -310,12 +310,16 @@ function actionRestart (): void {
 }
 
 /**
- * Opens the page of the command of the configuration the stream runs, where it starts with its inputs asked again.
+ * Starts the command of the configuration the stream runs again, in a terminal of its own, its inputs asked again as
+ * the configuration declares them now; the stream itself is left as it is.
  */
-function openCommand (): void {
+function startAgain (): void {
   const current = stream.value
-  if (current?.projectSlug && current.directorySlug && current.command) {
-    void router.push(directoryCommandRoute(current.projectSlug, current.directorySlug, current.command))
+  const command = current?.projectSlug && current.directorySlug && current.command
+    ? configStore.getDirectory(current.projectSlug, current.directorySlug)?.directory.extras[current.command]
+    : undefined
+  if (command && current?.projectSlug && current.directorySlug) {
+    runDirectoryCommand(current.projectSlug, current.directorySlug, command)
   }
 }
 
@@ -525,16 +529,16 @@ watch(
       <Info class="size-4 shrink-0 text-sky-600 dark:text-sky-400" />
       <p class="min-w-0 flex-1">
         {{ stream.outdated === 'inputs'
-          ? 'The inputs of this command changed in the configuration: start it again from its project to take its new values.'
+          ? 'The inputs of this command changed in the configuration: start it again to type them and take its new values.'
           : 'The configuration gives this command other values than those it was started with.' }}
       </p>
       <Button
         v-if="stream.outdated === 'inputs'"
         size="sm"
         class="shrink-0"
-        @click="openCommand"
+        @click="startAgain"
       >
-        Open the command
+        Start it again
       </Button>
       <Button
         v-else
