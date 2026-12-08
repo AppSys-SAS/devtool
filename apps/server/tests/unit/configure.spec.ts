@@ -2914,17 +2914,20 @@ describe('worktrees', () => {
     expect(configure.projects.other.directories.api2.repository).toBeNull()
   })
 
-  it('notes the worktrees whose files are not checked out yet, giving them the projects whose folder is already there', async () => {
+  it('stamps what each worktree has checked out, giving a worktree whose files are not checked out yet the projects whose folder is already there', async () => {
     const pending = path.join(root, '.worktrees', 'pending')
+    const admin = path.join(root, '.git', 'worktrees', 'pending')
+    const feature = path.join(root, '.git', 'worktrees', 'Feature-Login')
     git(root, 'worktree', 'add', '-q', '--no-checkout', '--detach', pending, 'HEAD')
     await fs.mkdir(path.join(pending, 'api'))
     const reading = await loadWithWorktrees(worktreeConfig())
-    expect(reading.worktreeCheckouts).toEqual([path.join(root, '.git', 'worktrees', 'pending')])
+    expect(Object.keys(reading.worktreeCheckouts).sort()).toEqual([path.join(root, '.git'), feature, admin].sort())
     expect(Object.keys(reading.projects['main@pending'].directories)).toEqual(['api'])
 
     git(pending, 'reset', '-q', '--hard')
     const read = await loadWithWorktrees(worktreeConfig())
-    expect(read.worktreeCheckouts).toEqual([])
+    expect(read.worktreeCheckouts[admin]).not.toBe(reading.worktreeCheckouts[admin])
+    expect(read.worktreeCheckouts[feature]).toBe(reading.worktreeCheckouts[feature])
     expect(Object.keys(read.projects['main@pending'].directories)).toEqual(['api', 'web'])
   })
 
