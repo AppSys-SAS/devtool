@@ -860,12 +860,13 @@ export function terminalTools (host: McpHost): McpTool[] {
     defineTool({
       name: 'serve_from',
       title: 'Serve shared hosts from a worktree',
-      description: 'Makes the copy of a service in a git worktree serve the hosts it shares with the service of the section itself, such as hosts the apps call each other by, or gives them back to the section with worktree null. `servedBy` is the worktree the configuration applied serves them from, null for the section, another change made meanwhile showing; `applied` tells whether the load balancer of the devtool applied it, false meaning the choice is kept for a load balancer running apart, which applies it once it reads it, its failures in its own logs.',
+      description: 'Makes the copy of a service in a git worktree serve hosts it shares with the service of the section itself, such as hosts the apps call each other by, or gives them back to the section with worktree null; each shared host is served on its own. `servedBy` gives, for each host changed, the worktree the configuration applied serves it from, null for the section, another change made meanwhile showing; `applied` tells whether the load balancer of the devtool applied it, false meaning the choice is kept for a load balancer running apart, which applies it once it reads it, its failures in its own logs.',
       input: {
         service: z.string().describe('The service of the section itself, `<section>/<project>/<service>`'),
+        hosts: z.array(z.string()).min(1).optional().describe('The shared hosts to serve or give back; every shared host of the service when left out'),
         worktree: z.string().nullable().describe('Name of the worktree serving the hosts, null to give them back to the section')
       },
-      run: async ({ service, worktree }, call) => {
+      run: async ({ service, hosts, worktree }, call) => {
         const [section, project, slug] = service.split('/')
         const directory = host.config.projects[section]?.directories[project]
         if (!directory?.loadBalancer[slug] || service.split('/').length !== 3) {
@@ -880,12 +881,12 @@ export function terminalTools (host: McpHost): McpTool[] {
           action: 'control',
           rule: directory.mcp.control,
           title: worktree ? `Serve the shared hosts of ${service} from the worktree ${worktree}` : `Serve the shared hosts of ${service} from ${section}`,
-          details: [{ label: 'Hosts', value: directory.loadBalancer[slug].hosts.join(', ') }, ...folder === null ? [] : [{ label: 'Worktree', value: folder }]],
+          details: [{ label: 'Hosts', value: (hosts ?? directory.loadBalancer[slug].hosts).join(', ') }, ...folder === null ? [] : [{ label: 'Worktree', value: folder }]],
           grantKey: `control:serve:${service}:${folder ?? ''}`,
           grantLabel: worktree ? `Serve the shared hosts of ${service} from the worktree ${worktree}` : `Give the shared hosts of ${service} back to ${section}`
         })
         try {
-          return { service, ...(await host.serveFromWorktree(section, project, slug, worktree, folder ?? undefined)) }
+          return { service, ...(await host.serveFromWorktree(section, project, slug, hosts ?? null, worktree, folder ?? undefined)) }
         } catch (error) {
           throw new McpToolError(error instanceof Error ? error.message : String(error))
         }

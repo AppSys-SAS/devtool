@@ -177,9 +177,9 @@ export type ConnectionMessage
     data: { section: string, removal?: Pick<WorktreeRemovalPayload, 'path' | 'fingerprint' | 'running'> }
   }
   | {
-    /** `section`: the copy of the section in the worktree serving the shared hosts of the service, null to give them back. */
+    /** `worktree`: the worktree serving shared hosts of the service, null to give them back; `hosts`: those hosts, null for every one. */
     type: 'worktreeServe'
-    data: { section: string, directory: string, service: string, worktree: string | null }
+    data: { section: string, directory: string, service: string, hosts: string[] | null, worktree: string | null }
   }
   | {
     type: 'envRefresh'

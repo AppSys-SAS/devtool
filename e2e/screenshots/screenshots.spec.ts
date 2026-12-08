@@ -407,7 +407,7 @@ test('captures every page of the demo', async ({ page }) => {
   await page.waitForURL(url => url.pathname === '/p/shop@feature-login/d/storefront')
   await sidebar.locator('a[href="/p/shop@feature-login/d/storefront"]').getByRole('button', { name: 'Storefront', exact: true }).click()
   const details = page.getByRole('complementary').last()
-  await details.getByRole('button', { name: 'Serve here' }).click()
+  await details.getByRole('button', { name: 'Serve cart.localhost here' }).click()
   await expect(details.getByText('Served here')).toBeVisible({ timeout: 30_000 })
   await capture(page, 'worktree-project')
 

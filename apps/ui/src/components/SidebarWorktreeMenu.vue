@@ -4,6 +4,7 @@ import { Check, ChevronDown, FileDown, GitBranch, Trash2, Undo2, Waypoints } fro
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui'
 import WorktreeFilesDialog from '@/components/WorktreeFilesDialog.vue'
 import WorktreeRemoveDialog from '@/components/WorktreeRemoveDialog.vue'
+import { worktreeSharedHosts } from '@/lib/services'
 import configStore from '@/stores/config'
 import worktreesStore, { copySlug, type WorktreeEntry } from '@/stores/worktrees'
 import wsStore from '@/stores/ws'
@@ -32,30 +33,18 @@ const elsewhere = computed(() => {
   return entries.value.some(entry => entry.running && entry.name !== shown.value) || (shown.value !== null && baseRunning)
 })
 
-/** The services of the copies of the shown worktree in the repository sharing hosts with the sections themselves, served by it or not. */
-const sharedServices = computed(() => {
+/** The hosts the copies of the shown worktree in the repository share with the sections themselves, served by it or not. */
+const sharedHosts = computed(() => {
   const name = shown.value
-  if (!name) {
-    return []
-  }
-  return Object.values(configStore.projects.value ?? {})
-    .filter(project => project.worktree?.name === name && project.worktree.repository === props.repository)
-    .flatMap(project => Object.values(project.directories).flatMap(directory => Object.values(directory.loadBalancer)
-      .filter(rule => rule.sharedHosts.length)
-      .map(rule => {
-        const base = project.worktree!.base
-        return { base, directory: directory.slug, service: rule.slug, served: configStore.projects.value?.[base]?.directories[directory.slug]?.loadBalancer[rule.slug]?.servedBy === name }
-      })))
+  return name ? Object.values(configStore.projects.value ?? {}).filter(project => project.worktree?.name === name && project.worktree.repository === props.repository).flatMap(worktreeSharedHosts) : []
 })
 
 /**
- * Has the shown worktree serve every host its services share with the sections themselves, or gives them back.
+ * Has the shown worktree serve every host its services share with the sections themselves, or gives back those it serves.
  * @param serve Whether the worktree serves them, else they go back to the sections.
  */
 function serveAll (serve: boolean): void {
-  for (const service of sharedServices.value.filter(candidate => candidate.served !== serve)) {
-    wsStore.worktreeServe(service.base, service.directory, service.service, serve ? shown.value : null)
-  }
+  wsStore.worktreeServe(sharedHosts.value.filter(shared => (shared.servedBy === shown.value) !== serve), serve ? shown.value : null)
 }
 </script>
 
@@ -126,7 +115,7 @@ function serveAll (serve: boolean): void {
             Copy the local files
           </DropdownMenuItem>
           <DropdownMenuItem
-            v-if="sharedServices.some(service => !service.served)"
+            v-if="sharedHosts.some(shared => shared.servedBy !== shown)"
             class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
             title="The hosts its services share with the sections themselves go to it"
             @select="serveAll(true)"
@@ -135,7 +124,7 @@ function serveAll (serve: boolean): void {
             Serve every shared host here
           </DropdownMenuItem>
           <DropdownMenuItem
-            v-if="sharedServices.some(service => service.served)"
+            v-if="sharedHosts.some(shared => shared.servedBy === shown)"
             class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
             @select="serveAll(false)"
           >

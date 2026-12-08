@@ -98,21 +98,35 @@ test.describe('worktrees', () => {
     await expect(details.getByText('16750')).toBeVisible()
   })
 
-  test('runs a command in the worktree on its own port and host, a shared host going to it only while it serves it', async ({ page }) => {
+  test('runs a command in the worktree on its own port and host, each shared host going to it only while it serves it', async ({ page }) => {
     await page.goto('/p/repo@feature-login/d/shop')
     const sidebar = page.getByRole('complementary').first()
     await expect(sidebar.getByRole('button', { name: 'Worktree feature-login, choose another' })).toBeVisible()
     await sidebar.locator('a[href="/p/repo@feature-login/d/shop"]').getByRole('button', { name: 'Shop', exact: true }).click()
-    await expect.poll(async () => (await askHost('shop-feature-login.example.test')).body).toBe('shop-feature-login on feat/login')
+    const label = 'shop-feature-login on feat/login'
+    await expect.poll(async () => (await askHost('shop-feature-login.example.test')).body).toBe(label)
+    expect((await askHost('front-feature-login.example.test')).body).toBe(label)
     expect((await askHost('shared.example.test')).status).toBe(503)
+    expect((await askHost('front.example.test')).status).toBe(503)
 
     const details = page.getByRole('complementary').last()
-    await details.getByRole('button', { name: 'Serve here' }).click()
-    await expect.poll(async () => (await askHost('shared.example.test')).body).toBe('shop-feature-login on feat/login')
-    await expect(details.getByText('Served here')).toBeVisible()
+    await expect(details.getByRole('button', { name: 'Serve front-feature-login.example.test here' })).toHaveCount(0)
+    await details.getByRole('button', { name: 'Serve shared.example.test here' }).click()
+    await expect.poll(async () => (await askHost('shared.example.test')).body).toBe(label)
+    await expect(details.getByRole('button', { name: 'Give shared.example.test back' })).toBeVisible()
+    expect((await askHost('front.example.test')).status).toBe(503)
 
-    await details.getByRole('button', { name: 'Give back' }).click()
+    await details.getByRole('button', { name: 'Serve every shared host here' }).click()
+    await expect.poll(async () => (await askHost('front.example.test')).body).toBe(label)
+    await expect(details.getByRole('button', { name: 'Serve every shared host here' })).toHaveCount(0)
+
+    await details.getByRole('button', { name: 'Give shared.example.test back' }).click()
     await expect.poll(async () => (await askHost('shared.example.test')).status).toBe(503)
+    expect((await askHost('front.example.test')).body).toBe(label)
+
+    await details.getByRole('button', { name: 'Give the shared hosts back' }).click()
+    await expect.poll(async () => (await askHost('front.example.test')).status).toBe(503)
+    await expect(details.getByRole('button', { name: 'Give the shared hosts back' })).toHaveCount(0)
     await sidebar.getByRole('button', { name: 'Stop the section' }).click({ force: true })
     await expect.poll(async () => (await askHost('shop-feature-login.example.test')).status).toBe(503)
   })
