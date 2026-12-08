@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.3.1](https://github.com/AppSys-SAS/devtool/compare/v1.3.0...v1.3.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **worktrees:** follow the branch and commit each worktree checks out ([2cb9b76](https://github.com/AppSys-SAS/devtool/commit/2cb9b768dd4460470e4736bc588a3bdc6d3fc2cb))
+* **worktrees:** give a new worktree every project once git has checked out its files ([cf7b767](https://github.com/AppSys-SAS/devtool/commit/cf7b7673ee9501706ae0007c66aaaef6bb5c044f))
+* **worktrees:** read again a worktree added before the watch starts ([6428e55](https://github.com/AppSys-SAS/devtool/commit/6428e55de572f37e99cda2e29cd5dcdaf13c0595))
+
+
+### Miscellaneous Chores
+
+* release 1.3.1 ([1845ca3](https://github.com/AppSys-SAS/devtool/commit/1845ca351a90ccf3a50260355888cb131a5d7827))
+
 ## [1.3.0](https://github.com/AppSys-SAS/devtool/compare/v1.2.2...v1.3.0) (2026-12-07)
 
 
