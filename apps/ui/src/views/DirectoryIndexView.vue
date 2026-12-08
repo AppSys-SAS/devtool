@@ -66,11 +66,11 @@ function serve (hosts: WorktreeSharedHost[], served: boolean): void {
 /**
  * Tells who serves a host shared by one or several services.
  * @param shared The host, once for each service sharing it.
+ * @param servedHere Whether the worktree of the page serves it for every one of them.
  * @returns The text shown.
  */
-function servingText (shared: WorktreeSharedHost[]): string {
-  const servers = [...new Set(shared.map(candidate => candidate.servedBy ?? 'base'))]
-  return servers.length === 1 && servers[0] === worktree.value?.name ? 'Served here' : `Served by ${servers.join(', ')}`
+function servingText (shared: WorktreeSharedHost[], servedHere: boolean): string {
+  return servedHere ? 'Served here' : `Served by ${[...new Set(shared.map(candidate => candidate.servedBy ?? 'base'))].join(', ')}`
 }
 const isBookmarked = computed(() => bookmarkStore.slugs.value.includes(bookmarkSlug.value))
 
@@ -164,7 +164,7 @@ function toggleBookmark (): void {
                     class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
                   >
                     <Waypoints class="size-3 shrink-0" />
-                    <span class="truncate">{{ servingText(service.shared) }}</span>
+                    <span class="truncate">{{ servingText(service.shared, service.servedHere) }}</span>
                   </span>
                 </span>
               </a>
