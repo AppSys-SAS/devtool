@@ -585,7 +585,7 @@ export function terminalTools (host: McpHost): McpTool[] {
       name: 'run_command',
       title: 'Run a command or script',
       description:
-        'Runs a command or script of the configuration by its identifier from list_commands, its inputs given by name (defaults otherwise). The main command of a project restarts in its own terminal. Returns the terminal, and its output when `wait` is given. A command the configuration changes while it is asked is not run: run it again to be asked about it as it is then.',
+        'Runs a command or script of the configuration by its identifier from list_commands, its inputs given by name (defaults otherwise). The main command of a project restarts in its own terminal. Returns the terminal, and its output when `wait` is given. A command the configuration changes while it is asked is not run: run it again to run it as it is then.',
       input: {
         command: z.string().describe('Identifier `<section>/<project>/<slug>`'),
         inputs: z.record(z.string(), z.union([z.string(), z.boolean()])).optional().describe('Values of the inputs by name'),
@@ -599,6 +599,8 @@ export function terminalTools (host: McpHost): McpTool[] {
           throw new McpToolError(`Unknown inputs ${unknown.join(', ')}; inputs of ${command}: ${definitions.map(input => input.name).join(', ') || 'none'}`)
         }
         const proposed = definitions.map((input, index) => inputs?.[input.name] ?? defaultCommandInputs(target.command.args)[index])
+        const fingerprint = host.commandFingerprint(target.section.slug, target.project.slug, target.command.slug)
+        let approved = target
         call.describe(command)
         const authorization = await call.authorize({
           action: 'run',
@@ -614,12 +616,15 @@ export function terminalTools (host: McpHost): McpTool[] {
           command: definitions.length ? command : null,
           inputs: definitions.length ? proposed : null,
           grantKey: `run:${command}`,
-          grantLabel: `Run ${command}`
+          grantLabel: `Run ${command}`,
+          check: () => {
+            approved = findCommand(host.config, command)
+            const unchanged = host.commandFingerprint(approved.section.slug, approved.project.slug, approved.command.slug) === fingerprint
+            if (!unchanged || approved.project.path !== target.project.path || approved.main !== target.main) {
+              throw new McpToolError(`${command} changed in the configuration while it was asked and was not run: run it again to run it as it is now`)
+            }
+          }
         })
-        const approved = findCommand(host.config, command)
-        if (JSON.stringify(approved.command) !== JSON.stringify(target.command) || approved.project.path !== target.project.path || approved.main !== target.main) {
-          throw new McpToolError(`${command} changed in the configuration while it was asked: run it again to be asked about it as it is now`)
-        }
         const values = authorization.inputs ?? proposed
         const missing = missingCommandInputs(target.command.args, values)
         if (missing.length) {

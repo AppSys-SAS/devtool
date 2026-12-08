@@ -1,15 +1,15 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, type FSWatcher, watch } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
 import { listGitWorktrees, readWorktreeContent, removeGitWorktree, stampCheckout, stampCheckouts, WORKTREE_HEAD_FILE, WORKTREE_INDEX_FILE, WORKTREE_LOGS_FOLDER, WORKTREES_FOLDER } from '@appsys-sas/devtool-git'
 import { SKILLS_FOLDER } from '@appsys-sas/devtool-skills'
-import type { DirectoryDependency, FilePayload, FileTreePayload, McpMessagePayload, PortOwner, ProjectDefinition, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
+import type { DirectoryDependency, DirectoryExtra, FilePayload, FileTreePayload, McpMessagePayload, PortOwner, ProjectDefinition, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { DevtoolAuthSession } from './auth-session.js'
-import type { CommandAutomation } from './command-automation.js'
+import { automationValues, type CommandAutomation } from './command-automation.js'
 import { DevtoolCertificates } from './certificates.js'
 import { type CommandStreamHooks, DevtoolCommandStream } from './command-stream.js'
 import { acceptsMcpLevel, writeMcpLevel, writeSetting } from './config-edit.js'
@@ -1313,6 +1313,23 @@ export class DevtoolServer implements McpServerHost {
    */
   commandAutomation (projectSlug: string, directorySlug: string, commandSlug: string): CommandAutomation | null {
     return this.configWrapper.automations[`${projectSlug}/${directorySlug}/${commandSlug}`] ?? null
+  }
+
+  /**
+   * Gives what a command of the configuration is as the configuration read last declares it, its automation
+   * included, hashed so that it tells versions apart without showing their values.
+   * @param projectSlug The project of the command.
+   * @param directorySlug Its directory.
+   * @param commandSlug The command.
+   * @returns Its fingerprint, null when the configuration declares no such command.
+   */
+  commandFingerprint (projectSlug: string, directorySlug: string, commandSlug: string): string | null {
+    const command = this.config.projects[projectSlug]?.directories[directorySlug]?.extras[commandSlug] as DirectoryExtra | undefined
+    if (!command) {
+      return null
+    }
+    const automation = automationValues(this.commandAutomation(projectSlug, directorySlug, commandSlug))
+    return createHash('sha256').update(JSON.stringify({ command, automation })).digest('hex')
   }
 
   /**

@@ -144,7 +144,8 @@ adt:
 
 ## Grants and the Agents page
 
-When an agent asks, you answer for this session of the agent or always. The Agents page (robot icon next
+When an agent asks, you answer for this session of the agent or always. A command the configuration changes while
+you are asked about it is not run, and such an answer is then not kept. The Agents page (robot icon next
 to the bookmark icon of the sidebar) lists the sessions and clients, the requests waiting, the history of
 every call, the grants, and the effective level of every action with the setting it comes from.
 

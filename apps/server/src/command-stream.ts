@@ -7,7 +7,7 @@ import treeKill from 'tree-kill'
 import type { CommandArg, CommandInputValue, DirectoryExtra, PortConflict, PortConflictAction, StreamOutdated, StreamOutputLine, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
 import { commandInputs, expandCommandArgs, logger, missingCommandInputs, replaceVariables } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
-import { type CommandAutomation, CommandSecrets } from './command-automation.js'
+import { automationValues, type CommandAutomation, CommandSecrets } from './command-automation.js'
 import { killPortOwners } from './ports.js'
 import { type HostedPty, ptyHost } from './pty-host-client.js'
 import { TerminalViewers } from './terminal-viewers.js'
@@ -55,15 +55,7 @@ export function infoContent (content: string): string {
  * @returns Its arguments, environment and automation, its patterns by text and flags, as one text.
  */
 function takenValues (command: DirectoryExtra, automation: CommandAutomation | null): string {
-  return JSON.stringify({
-    args: command.args,
-    env: command.env,
-    automation: automation && {
-      unless: automation.unless,
-      opAccount: automation.opAccount,
-      answers: automation.answers.map(answer => [answer.pattern.source, answer.pattern.flags, answer.value])
-    }
-  })
+  return JSON.stringify({ args: command.args, env: command.env, automation: automationValues(automation) })
 }
 
 function randomSlug (): string {

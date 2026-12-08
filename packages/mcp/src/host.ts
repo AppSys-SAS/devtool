@@ -212,6 +212,16 @@ export interface McpHost {
    * @returns The dependency as the configuration read again lists it, null when it no longer does.
    */
   dependOn(section: string, directory: string, dependency: string, worktree: string | null, folder?: string): Promise<DirectoryDependency | null>
+
+  /**
+   * Gives what a command of the configuration is as the configuration read last declares it, its automation
+   * included, in a form telling it apart from any other version of it without showing its values.
+   * @param section The section holding the command.
+   * @param directory The directory holding it.
+   * @param command The slug of the command.
+   * @returns Its fingerprint, null when the configuration declares no such command.
+   */
+  commandFingerprint(section: string, directory: string, command: string): string | null
 }
 
 /** A level of an MCP setting changed from an interface, written to the personal override or the file declaring it. */

@@ -45,6 +45,12 @@ export interface McpPermission {
   grantLabel?: string
   /** Whether the grant may outlive the session. */
   durable?: boolean
+  /**
+   * Checks, once the call is decided and before an answer for the session or always is kept, that what was asked
+   * about is still what the call acts on.
+   * @throws When it is not, the call then failing and nothing being granted.
+   */
+  check?: () => void
 }
 
 /** How a call was allowed, with the inputs a person may have changed. */
@@ -238,13 +244,15 @@ export class DevtoolApprovals {
 
   /**
    * Decides a call: the agent accepted first, then the rule of what it acts on, a grant or the answer
-   * of a person when the rule asks.
+   * of a person when the rule asks; its check runs once it is decided, before an answer for the session or always is
+   * kept.
    * @param sessionId The session making the call.
    * @param tool The tool called.
    * @param permission The call.
    * @param signal Aborted when the agent abandons the call, withdrawing its request.
    * @returns How it was allowed, with the inputs a person may have changed.
    * @throws {McpRefusal} When the call is refused or abandoned.
+   * @throws What its check throws, nothing being granted.
    */
   async authorize (sessionId: string, tool: string, permission: McpPermission, signal?: AbortSignal): Promise<McpAuthorization> {
     const session = await this.accept(sessionId, tool)
@@ -254,13 +262,16 @@ export class DevtoolApprovals {
       throw new McpRefusal('config', `Refused: ${permission.rule.from} ${why}`, permission.rule.from)
     }
     if (level === 'allow' && !permission.confirm) {
+      permission.check?.()
       return { decision: 'auto', inputs: permission.inputs ?? null }
     }
     if (permission.grantKey && !permission.confirm) {
       if (session.grants.has(permission.grantKey)) {
+        permission.check?.()
         return { decision: 'session', inputs: permission.inputs ?? null }
       }
       if (this._grants.has(permission.grantKey)) {
+        permission.check?.()
         return { decision: 'always', inputs: permission.inputs ?? null }
       }
     }
@@ -292,6 +303,7 @@ export class DevtoolApprovals {
     if (answer === 'deny') {
       throw new McpRefusal('denied', 'Refused by the user')
     }
+    permission.check?.()
     if (grantKey && answer !== 'once') {
       this.addGrant(answer, grantKey, permission.grantLabel ?? permission.title, session)
     }
