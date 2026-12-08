@@ -34,7 +34,8 @@ The devtool lists the worktrees of the repository of each project of the section
   and permissions of the project itself;
 - a worktree created or removed while the devtool runs shows or goes at once, and its copy follows what
   git checks out in it, such as its first files, another branch or a pull: its branch and projects change
-  once git is done.
+  once git is done. A pull or reset that keeps the branch is seen through the reflog of the worktree: with
+  `core.logAllRefUpdates=false`, reload the configuration after one.
 
 The folder of the section is the one your configuration names: it is never listed as a worktree of its own.
 A project in no git repository, or whose folder is missing from a worktree (a project another branch adds

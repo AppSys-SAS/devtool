@@ -3,7 +3,7 @@ import { existsSync, type FSWatcher, watch } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
-import { listGitWorktrees, readWorktreeContent, removeGitWorktree, stampCheckout, WORKTREE_HEAD_FILE, WORKTREE_INDEX_FILE, WORKTREE_LOGS_FOLDER, WORKTREES_FOLDER } from '@appsys-sas/devtool-git'
+import { listGitWorktrees, readWorktreeContent, removeGitWorktree, stampCheckout, stampCheckouts, WORKTREE_HEAD_FILE, WORKTREE_INDEX_FILE, WORKTREE_LOGS_FOLDER, WORKTREES_FOLDER } from '@appsys-sas/devtool-git'
 import { SKILLS_FOLDER } from '@appsys-sas/devtool-skills'
 import type { FilePayload, FileTreePayload, McpMessagePayload, PortOwner, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
@@ -779,8 +779,8 @@ export class DevtoolServer implements McpServerHost {
    * Watches the repositories whose worktrees hold copies of sections, reloading the configuration shortly after a
    * worktree is added or removed, git listing each worktree as a folder of `worktrees` in the folder of the repository,
    * and once what a worktree has checked out is no longer what it was when read: another branch or commit, or files
-   * checked out since, as the files git keeps in that folder tell it. That is checked again once watched, for a change
-   * made in between.
+   * checked out since, as the files git keeps in that folder tell it. Once watched, the worktrees of each repository
+   * read are stamped again, for a worktree added, removed or changed in between.
    * @param repositories The folders of the repositories, shared by their worktrees.
    * @param checkouts What each worktree had checked out when read, stamped by the folder git keeps it in.
    */
@@ -799,7 +799,7 @@ export class DevtoolServer implements McpServerHost {
         watched.push({ folder: worktrees, matches: name => !name.includes(path.sep), changed: reload })
       }
     }
-    const compares = Object.entries(checkouts).map(([folder, stamp]) => {
+    for (const [folder, stamp] of Object.entries(checkouts)) {
       const compare = (): void => {
         void stampCheckout(folder).then(now => {
           if (now !== stamp) {
@@ -812,8 +812,7 @@ export class DevtoolServer implements McpServerHost {
       if (existsSync(logs)) {
         watched.push({ folder: logs, matches: name => name === WORKTREE_HEAD_FILE, changed: compare })
       }
-      return compare
-    })
+    }
     this._worktreeWatchers = watched.flatMap(({ folder, matches, changed }) => {
       try {
         return [watch(folder, (_event, name) => {
@@ -826,8 +825,15 @@ export class DevtoolServer implements McpServerHost {
         return []
       }
     })
-    for (const compare of compares) {
-      compare()
+    for (const repository of repositories.filter(candidate => Object.hasOwn(checkouts, candidate))) {
+      const read = Object.keys(checkouts).filter(folder => folder === repository || path.dirname(folder) === path.join(repository, WORKTREES_FOLDER))
+      void stampCheckouts(repository).then(now => {
+        if (read.length !== Object.keys(now).length || Object.entries(now).some(([folder, stamp]) => checkouts[folder] !== stamp)) {
+          reload()
+        }
+      }, (error: unknown) => {
+        logger.warn('Server', 'Worktrees', `${repository}: ${error instanceof Error ? error.message : String(error)}`)
+      })
     }
   }
 
