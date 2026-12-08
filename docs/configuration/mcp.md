@@ -100,7 +100,8 @@ The copies of a section in [worktrees](/configuration/worktrees) follow the rule
 and their commands: one setting covers every worktree, and a level changed from the Agents page on a copy is
 written to the section itself. An answer given for the session or always to a request of a copy covers that
 copy only. For `serve_from`, such an answer covers one service and one worktree: serving the same service from
-another worktree, or giving its hosts back to the section, is asked again.
+another worktree, or giving its hosts back to the section, is asked again. For `choose_dependency`, it covers one
+dependency of one project, taken from one worktree or from the section.
 
 ## Agents and shell commands
 
@@ -143,7 +144,8 @@ adt:
 
 ## Grants and the Agents page
 
-When an agent asks, you answer for this session of the agent or always. The Agents page (robot icon next
+When an agent asks, you answer for this session of the agent or always. A command the configuration changes while
+you are asked about it is not run, and such an answer is then not kept. The Agents page (robot icon next
 to the bookmark icon of the sidebar) lists the sessions and clients, the requests waiting, the history of
 every call, the grants, and the effective level of every action with the setting it comes from.
 

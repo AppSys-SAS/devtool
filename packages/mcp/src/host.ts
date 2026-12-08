@@ -2,6 +2,7 @@ import type { EventEmitter } from 'node:events'
 import type {
   CertificatePayload,
   CommandInputValue,
+  DirectoryDependency,
   ForgeItemsPayload,
   EnvironmentKeysPayload,
   EnvironmentPayload,
@@ -20,6 +21,7 @@ import type {
   PortConflictAction,
   PortOwner,
   RuntimeConfig,
+  StreamOutdated,
   StreamOutputLine
 } from '@appsys-sas/devtool-shared'
 
@@ -47,6 +49,8 @@ export interface McpTerminal {
   readonly cwd: string
   readonly args: string[]
   readonly runningArgs: string[] | null
+  /** How the configuration changed its command since it was started, null when it did not. */
+  readonly outdated: StreamOutdated | null
   readonly portConflict: PortConflict | null
   /** The output kept, the oldest pieces dropped beyond a limit. */
   readonly output: StreamOutputLine[]
@@ -196,6 +200,28 @@ export interface McpHost {
    * applied it.
    */
   serveFromWorktree(section: string, directory: string, service: string, hosts: string[] | null, worktree: string | null, folder?: string): Promise<WorktreeServing>
+
+  /**
+   * Chooses the copy of the project a dependency of a directory comes from, choosing the default forgetting the choice.
+   * @param section The section holding the directory, the copy of a section in a worktree included.
+   * @param directory The directory.
+   * @param dependency The key of the dependency, as the directory lists it.
+   * @param worktree The name of the worktree whose copy gives it, null for the sections themselves.
+   * @param folder When given, the folder the worktree was allowed with, the change being refused once its name names
+   * another folder.
+   * @returns The dependency as the configuration read again lists it, null when it no longer does.
+   */
+  dependOn(section: string, directory: string, dependency: string, worktree: string | null, folder?: string): Promise<DirectoryDependency | null>
+
+  /**
+   * Gives what a command of the configuration is as the configuration read last declares it, its automation
+   * included, in a form telling it apart from any other version of it without showing its values.
+   * @param section The section holding the command.
+   * @param directory The directory holding it.
+   * @param command The slug of the command.
+   * @returns Its fingerprint, null when the configuration declares no such command.
+   */
+  commandFingerprint(section: string, directory: string, command: string): string | null
 }
 
 /** A level of an MCP setting changed from an interface, written to the personal override or the file declaring it. */

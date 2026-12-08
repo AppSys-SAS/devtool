@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import xtermHeadless from '@xterm/headless'
 import { describe, expect, it, vi } from 'vitest'
+import type { StreamUpdatePayload } from '@appsys-sas/devtool-shared'
 import type { CommandAutomation } from '../../src/command-automation.js'
 import { type CommandStreamHooks, DevtoolCommandStream, infoContent } from '../../src/command-stream.js'
 import { ptyHost } from '../../src/pty-host-client.js'
@@ -80,6 +81,163 @@ describe('DevtoolCommandStream start', () => {
       await fs.rm(link, { force: true })
       await fs.rm(real, { recursive: true, force: true })
     }
+  })
+})
+
+describe('DevtoolCommandStream configuration changes', () => {
+  /**
+   * Builds the section `main` whose project `web` declares the command `dev`.
+   * @param env - The environment of the command.
+   * @returns The sections.
+   */
+  function projectsWith (env: Record<string, string>): Record<string, unknown> {
+    return { main: { directories: { web: { path: os.tmpdir(), extras: { dev: { slug: 'dev', args: ['node', '-e', ''], env } } } } } }
+  }
+
+  it('tells once the configuration gives its command other values than those it took, and takes them on its next start', async () => {
+    const sent: StreamUpdatePayload[] = []
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: projectsWith({ API: 'one' }) },
+      http: {
+        openConnections: () => [],
+        sendToWsConnections: async (type: string, data: unknown) => {
+          if (type === 'streamUpdate') {
+            sent.push(data as StreamUpdatePayload)
+          }
+        }
+      },
+      removeCommandStream: () => undefined,
+      startRefusal: vi.fn<() => string | null>(() => 'Not started'),
+      commandAutomation: () => null
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
+    const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: [], options: { command: 'dev' } })
+    expect(stream.outdated).toBeNull()
+    const told = sent.length
+    await stream.configChanged()
+    expect(sent).toHaveLength(told)
+
+    server.config.projects = projectsWith({ API: 'two' })
+    await stream.configChanged()
+    expect(sent.at(-1)).toMatchObject({ outdated: 'values', env: { API: 'one' } })
+    await stream.configChanged()
+    expect(sent).toHaveLength(told + 1)
+
+    server.startRefusal.mockReturnValue(null)
+    const spawn = vi.spyOn(ptyHost, 'spawn').mockReturnValue({ started: Promise.resolve(4242), errors: [], write: () => undefined, resize: () => undefined, remember: () => undefined, kill: () => undefined })
+    try {
+      await stream.update({ action: 'start' })
+      expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ env: expect.objectContaining({ API: 'two' }) as unknown }), expect.anything())
+      expect(stream.outdated).toBeNull()
+      expect(sent.at(-1)).toMatchObject({ outdated: null, env: { API: 'two' } })
+    } finally {
+      spawn.mockRestore()
+    }
+
+    server.config.projects = {}
+    expect(stream.outdated).toBeNull()
+  })
+
+  it('tells once the configuration gives its command another automation, its patterns compared with their flags, and takes it on its next start', async () => {
+    const answer = (pattern: RegExp, value: string): CommandAutomation => ({ unless: null, opAccount: null, answers: [{ pattern, value }] })
+    let automation = answer(/Name\?/, 'one')
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: projectsWith({ API: 'one' }) },
+      http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+      removeCommandStream: () => undefined,
+      startRefusal: () => 'Not started',
+      commandAutomation: () => automation
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
+    const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: [], options: { command: 'dev' } })
+    automation = answer(/Name\?/, 'one')
+    expect(stream.outdated).toBeNull()
+    automation = answer(/Name\?/i, 'one')
+    expect(stream.outdated).toBe('values')
+    automation = answer(/Name\?/, 'two')
+    expect(stream.outdated).toBe('values')
+
+    await stream.update({ action: 'start' })
+    expect(stream.outdated).toBeNull()
+    expect((stream as unknown as { automation: CommandAutomation }).automation).toBe(automation)
+  })
+
+  it('keeps what it took once the inputs of its command changed, telling its terminal to start it again from its project', async () => {
+    const choice = (choices: string[]): Record<string, unknown> => ({ name: 'mode', kind: 'choice', choices: choices.map(value => ({ value, label: value })), display: 'buttons', optional: false, default: null })
+    const projectsOf = (args: unknown[], env: Record<string, string>): Record<string, unknown> => ({ main: { directories: { web: { path: os.tmpdir(), extras: { dev: { slug: 'dev', args, env } } } } } })
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: projectsOf(['run', choice(['fast', 'slow'])], { API: 'one' }) },
+      http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+      removeCommandStream: () => undefined,
+      startRefusal: () => 'Not started',
+      commandAutomation: () => null
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
+    const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: [], options: { command: 'dev', inputs: ['slow'] } })
+    expect(stream.args).toEqual(['run', 'slow'])
+
+    server.config.projects = projectsOf(['run', choice(['fast'])], { API: 'two' })
+    expect(stream.outdated).toBe('inputs')
+    await stream.update({ action: 'start' })
+    expect(stream.outdated).toBe('inputs')
+    expect(stream.env).toEqual({ API: 'one' })
+    expect(JSON.stringify(stream.output)).toContain('The inputs of the command changed in the configuration: start it again from its project to take its new values.')
+
+    server.config.projects = projectsOf(['go', choice(['fast', 'slow'])], { API: 'two' })
+    await stream.update({ action: 'start' })
+    expect(stream.outdated).toBeNull()
+    expect(stream.args).toEqual(['go', 'slow'])
+    expect(stream.env).toEqual({ API: 'two' })
+  })
+
+  it('starts nothing more while a start is being prepared, that start keeping the values it began with', async () => {
+    const automation: CommandAutomation = { unless: ['check'], opAccount: null, answers: [] }
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: projectsWith({ API: 'one' }) },
+      http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+      removeCommandStream: () => undefined,
+      startRefusal: vi.fn<() => string | null>(() => 'Not started'),
+      commandAutomation: () => automation
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
+    const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: [], options: { command: 'dev' } })
+    server.startRefusal.mockReturnValue(null)
+    let checked = (_done: boolean): void => undefined
+    const check = vi.spyOn(stream as unknown as { alreadyDone: (unless: string[]) => Promise<boolean> }, 'alreadyDone').mockReturnValue(new Promise<boolean>(resolve => {
+      checked = resolve
+    }))
+    const spawn = vi.spyOn(ptyHost, 'spawn').mockReturnValue({ started: Promise.resolve(4242), errors: [], write: () => undefined, resize: () => undefined, remember: () => undefined, kill: () => undefined })
+    try {
+      const first = stream.update({ action: 'start' })
+      await vi.waitFor(() => expect(check).toHaveBeenCalled())
+      server.config.projects = projectsWith({ API: 'two' })
+      await stream.update({ action: 'start' })
+      await stream.update({ action: 'restart' })
+      expect(stream.env).toEqual({ API: 'one' })
+      expect(JSON.stringify(stream.output).match(/The command is already starting\./g)).toHaveLength(2)
+
+      checked(false)
+      await first
+      expect(spawn).toHaveBeenCalledTimes(1)
+      expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ env: expect.objectContaining({ API: 'one' }) as unknown }), expect.anything())
+      expect(stream.running).toBe(true)
+      expect(stream.outdated).toBe('values')
+    } finally {
+      spawn.mockRestore()
+    }
+  })
+
+  it('never tells a command started outside the configuration to take other values', async () => {
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: projectsWith({ API: 'one' }) },
+      http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+      removeCommandStream: () => undefined,
+      startRefusal: () => 'Not started'
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
+    const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: ['node'], env: { API: 'typed' } })
+    server.config.projects = projectsWith({ API: 'two' })
+    expect(stream.outdated).toBeNull()
   })
 })
 

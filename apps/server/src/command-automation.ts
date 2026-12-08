@@ -96,6 +96,19 @@ export interface CommandAutomation {
   answers: CommandAnswer[]
 }
 
+/**
+ * Gives an automation in a form JSON keeps whole, its patterns by text and flags, to tell two versions of it apart.
+ * @param automation The automation, null when the command declares none.
+ * @returns Its check, account and answers, null for none.
+ */
+export function automationValues (automation: CommandAutomation | null): unknown {
+  return automation && {
+    unless: automation.unless,
+    opAccount: automation.opAccount,
+    answers: automation.answers.map(answer => [answer.pattern.source, answer.pattern.flags, answer.value])
+  }
+}
+
 /** Runs a shell command and gives its standard output, failing when the command fails. */
 export type ShellRunner = (command: string) => Promise<string>
 

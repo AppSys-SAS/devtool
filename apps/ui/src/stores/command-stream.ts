@@ -1,4 +1,4 @@
-import type { PortConflict, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
+import type { PortConflict, StreamOutdated, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
 import type { CommandStream } from '@/types'
 
 export const STREAM_STATUS = {
@@ -42,6 +42,8 @@ export class CommandStreamStore implements CommandStream {
 
   runningArgs: string[] | null = null
 
+  outdated: StreamOutdated | null = null
+
   stoppedDate: number | null = null
 
   exitCode: number | null = null
@@ -70,6 +72,7 @@ export class CommandStreamStore implements CommandStream {
     this.creationDate = payload.creationDate
     this.runningDate = payload.runningDate
     this.runningArgs = payload.runningArgs
+    this.outdated = payload.outdated
     this.stoppedDate = payload.stoppedDate
     this.exitCode = payload.exitCode
     this.portConflict = payload.portConflict

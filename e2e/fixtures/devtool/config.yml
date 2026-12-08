@@ -79,3 +79,11 @@ projects:
       shared: { host: shared.example.test, target: "%{ADT:PORT:http}" }
       api: { host: shared.example.test, target: "%{ADT:PORT:http}", path: /api }
       front: { host: "front%{ADT:WORKTREE_SHARED:-}.example.test", target: "%{ADT:PORT:http}" }
+  client:
+    section: repo
+    name: Client
+    commands:
+      call:
+        name: Call
+        args: [ sh, -c, 'echo "calls $SHOP_URL"; sleep 60' ]
+        env: { SHOP_URL: "%{ADT:URL:shop:web}" }

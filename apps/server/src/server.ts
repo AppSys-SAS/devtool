@@ -1,15 +1,15 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, type FSWatcher, watch } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
 import { listGitWorktrees, readWorktreeContent, removeGitWorktree, stampCheckout, stampCheckouts, WORKTREE_HEAD_FILE, WORKTREE_INDEX_FILE, WORKTREE_LOGS_FOLDER, WORKTREES_FOLDER } from '@appsys-sas/devtool-git'
 import { SKILLS_FOLDER } from '@appsys-sas/devtool-skills'
-import type { FilePayload, FileTreePayload, McpMessagePayload, PortOwner, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
+import type { DirectoryDependency, DirectoryExtra, FilePayload, FileTreePayload, McpMessagePayload, PortOwner, ProjectDefinition, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { DevtoolAuthSession } from './auth-session.js'
-import type { CommandAutomation } from './command-automation.js'
+import { automationValues, type CommandAutomation } from './command-automation.js'
 import { DevtoolCertificates } from './certificates.js'
 import { type CommandStreamHooks, DevtoolCommandStream } from './command-stream.js'
 import { acceptsMcpLevel, writeMcpLevel, writeSetting } from './config-edit.js'
@@ -439,6 +439,16 @@ export class DevtoolServer implements McpServerHost {
       if (note) {
         await this.notifyUser({ id: randomUUID(), client: 'devtool', message: note, level: 'info', date: Date.now() })
       }
+      return
+    }
+
+    if (message.type === 'worktreeDepend') {
+      const { section, directory, dependency, worktree } = message.data
+      await this.dependOn(section, directory, dependency, worktree).catch(async (error: unknown) => {
+        const failure = `${section}/${directory}, ${dependency}: ${error instanceof Error ? error.message : String(error)}`
+        logger.warn('Server', 'Worktrees', failure)
+        await this.notifyUser({ id: randomUUID(), client: 'devtool', message: failure, level: 'error', date: Date.now() })
+      })
       return
     }
 
@@ -1234,6 +1244,52 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
+   * Chooses the copy of the project a dependency of a directory comes from, then reads the configuration again;
+   * choosing the default, the copy in the same worktree or the sections themselves without one, forgets the choice.
+   * @param section The section holding the directory, the copy of a section in a worktree included.
+   * @param directory The directory.
+   * @param dependency The key of the dependency, as the directory lists it.
+   * @param worktree The name of the worktree whose copy gives it, null for the sections themselves.
+   * @param folder When given, the folder the worktree was allowed with, the change being refused once its name names
+   * another folder.
+   * @returns The dependency as the configuration read again lists it, null when it no longer does.
+   * @throws When the directory does not list the dependency, the worktree holds no copy of its project or one of the
+   * worktrees is being removed, the choice cannot be kept, or the load balancer fails to apply the configuration.
+   */
+  async dependOn (section: string, directory: string, dependency: string, worktree: string | null, folder?: string): Promise<DirectoryDependency | null> {
+    const project = this.config.projects[section] as ProjectDefinition | undefined
+    const listed = project?.directories[directory]?.dependencies.find(candidate => candidate.key === dependency)
+    if (!project || !listed) {
+      throw new Error(`${section}/${directory} takes nothing named ${dependency}`)
+    }
+    const owner = project.worktree
+    if (owner && this.removingWorktree(owner.path) !== null) {
+      throw new Error(`the worktree ${owner.name} is being removed`)
+    }
+    let source: ServingWorktree | null = null
+    if (worktree !== null) {
+      const copy = Object.values(this.config.projects).find(candidate => candidate.worktree?.name === worktree && Object.hasOwn(candidate.directories, listed.project))?.worktree
+      if (!copy) {
+        throw new Error(`the worktree ${worktree} holds no copy of ${listed.project}`)
+      }
+      if (folder !== undefined && copy.path !== folder) {
+        throw new Error(`the worktree ${worktree} names another folder since it was allowed: ask again`)
+      }
+      if (this.removingWorktree(copy.path) !== null) {
+        throw new Error(`the worktree ${worktree} is being removed`)
+      }
+      source = { repository: copy.repository, worktree: copy.path }
+    }
+    const fallback = owner && listed.worktrees.includes(owner.name) ? owner.name : null
+    await this.worktreeState.depend(
+      { section: owner?.base ?? section, project: directory, owner: owner ? { repository: owner.repository, worktree: owner.path } : null, dependency },
+      worktree === fallback ? undefined : source
+    )
+    await this.reconfigure()
+    return this.config.projects[section]?.directories[directory]?.dependencies.find(candidate => candidate.key === dependency) ?? null
+  }
+
+  /**
    * Reads the configuration again shortly, once a burst of changes ends.
    * @param origin Names what changed in the log of a failure.
    */
@@ -1260,6 +1316,23 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
+   * Gives what a command of the configuration is as the configuration read last declares it, its automation
+   * included, hashed so that it tells versions apart without showing their values.
+   * @param projectSlug The project of the command.
+   * @param directorySlug Its directory.
+   * @param commandSlug The command.
+   * @returns Its fingerprint, null when the configuration declares no such command.
+   */
+  commandFingerprint (projectSlug: string, directorySlug: string, commandSlug: string): string | null {
+    const command = this.config.projects[projectSlug]?.directories[directorySlug]?.extras[commandSlug] as DirectoryExtra | undefined
+    if (!command) {
+      return null
+    }
+    const automation = automationValues(this.commandAutomation(projectSlug, directorySlug, commandSlug))
+    return createHash('sha256').update(JSON.stringify({ command, automation })).digest('hex')
+  }
+
+  /**
    * Forgets a closed terminal.
    * @param streamSlug The slug of the terminal.
    */
@@ -1282,8 +1355,9 @@ export class DevtoolServer implements McpServerHost {
    * it to the load balancer when it runs in this process, lists the interface addresses it serves once applied,
    * unless a later application was applied already, and sends the configuration to the interfaces, outside of the
    * turn of the changes of files as the load balancer may wait for its connections to end. The interfaces get the
-   * configuration even when the load balancer cannot take it. The commands of worktrees that are gone are stopped
-   * alongside.
+   * configuration even when the load balancer cannot take it, then each terminal whose command the configuration now
+   * gives other values than those it took, or again the same ones. The commands of worktrees that are gone are
+   * stopped alongside.
    * @returns Resolves once applied, rejects with the failure of the load balancer, if any.
    */
   private async applyConfig (): Promise<void> {
@@ -1307,6 +1381,9 @@ export class DevtoolServer implements McpServerHost {
       void this.publishInstance()
     }
     await this.http.sendToWsConnections('config', this.configWrapper.getForClient(this.version))
+    for (const stream of this.commandStreams) {
+      await stream.configChanged()
+    }
     await this.authSession.publish()
     if (loadBalancerFailure) {
       throw loadBalancerFailure.error

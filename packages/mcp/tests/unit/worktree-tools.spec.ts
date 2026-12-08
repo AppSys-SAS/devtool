@@ -4,7 +4,23 @@ import { terminalTools } from '../../src/terminals.js'
 import type { McpCall } from '../../src/tool.js'
 
 const RULE = { level: 'ask', from: 'test' }
+const READABLE = { read: { level: 'allow', from: 'test' }, control: RULE }
+const HIDDEN = { read: { level: 'deny', from: 'test' }, control: RULE }
 const WORKTREE = { name: 'feature', branch: 'feature', path: '/work/.worktrees/feature', repository: '/work/.git', base: 'main', source: '/work', copy: ['**/.env'] }
+/** The port `http` of the project `web` the project `api` takes. */
+const DEPENDENCY = { key: 'web:port:http', project: 'web', kind: 'port', name: 'http', value: '3000', from: null, chosen: false, worktrees: ['feature'], unavailable: null }
+/** The folder of the project `vault`, which agents may not read, the project `api` takes. */
+const HIDDEN_DEPENDENCY = { ...DEPENDENCY, key: 'vault:dir', project: 'vault', kind: 'dir', name: null, value: '/work/vault' }
+
+/**
+ * Builds a project of a section, agents reading it unless told otherwise.
+ * @param slug - The slug of the project.
+ * @param settings - Its other settings.
+ * @returns The project.
+ */
+function projectOf (slug: string, settings: Record<string, unknown> = {}): Record<string, unknown> {
+  return { slug, name: slug, mcp: READABLE, dependencies: [], ...settings }
+}
 
 /**
  * Builds a server holding the section `main`, its project `api` serving `web`, and its copy in the worktree `feature`.
@@ -15,13 +31,17 @@ function hostOf (files: (section: string, approved: unknown) => Promise<unknown>
   return {
     config: {
       projects: {
-        'main': { name: 'Main', worktree: null, restoreRule: RULE, directories: { api: { name: 'API', mcp: { control: RULE }, loadBalancer: { web: { hosts: ['ws.example.dev'] } } } } },
-        'main@feature': { name: 'Main', worktree: WORKTREE, restoreRule: RULE, directories: {} },
-        'main@other': { name: 'Main', worktree: { ...WORKTREE, name: 'other', path: '/work/.worktrees/other' }, restoreRule: RULE, directories: {} }
+        'main': { slug: 'main', name: 'Main', worktree: null, mcp: READABLE, restoreRule: RULE, directories: { api: projectOf('api', { loadBalancer: { web: { hosts: ['ws.example.dev'] } }, dependencies: [DEPENDENCY, HIDDEN_DEPENDENCY] }), vault: projectOf('vault', { mcp: HIDDEN }) } },
+        'main@feature': { slug: 'main@feature', name: 'Main', worktree: WORKTREE, mcp: READABLE, restoreRule: RULE, directories: { web: projectOf('web') } },
+        'main@other': { slug: 'main@other', name: 'Main', worktree: { ...WORKTREE, name: 'other', path: '/work/.worktrees/other' }, mcp: READABLE, restoreRule: RULE, directories: {} },
+        'x/y': { slug: 'x/y', name: 'XY', worktree: null, mcp: READABLE, restoreRule: RULE, directories: { z: projectOf('z', { dependencies: [DEPENDENCY] }) } },
+        'a/b': { slug: 'a/b', name: 'AB', worktree: null, mcp: READABLE, restoreRule: RULE, directories: { c: projectOf('c', { dependencies: [DEPENDENCY] }) } },
+        'a': { slug: 'a', name: 'A', worktree: null, mcp: READABLE, restoreRule: RULE, directories: { 'b/c': projectOf('b/c', { dependencies: [DEPENDENCY] }) } }
       }
     },
     worktreeFiles: vi.fn(files),
-    serveFromWorktree: vi.fn(async (_section: string, _directory: string, _service: string, _hosts: string[] | null, worktree: string | null) => ({ applied: true, servedBy: { 'ws.example.dev': worktree } }))
+    serveFromWorktree: vi.fn(async (_section: string, _directory: string, _service: string, _hosts: string[] | null, worktree: string | null) => ({ applied: true, servedBy: { 'ws.example.dev': worktree } })),
+    dependOn: vi.fn(async (_section: string, _directory: string, _dependency: string, worktree: string | null) => ({ ...DEPENDENCY, from: worktree, chosen: true }))
   } as unknown as McpHost
 }
 
@@ -133,5 +153,53 @@ describe('serve_from', () => {
     await expect(tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'missing' }, acceptingCall())).rejects.toThrow('main has no copy in the worktree missing')
     vi.mocked(host.serveFromWorktree).mockRejectedValueOnce(new Error('main:api:web has no copy in the worktree other sharing its hosts'))
     await expect(tool(host, 'serve_from').run({ service: 'main/api/web', worktree: 'other' }, acceptingCall())).rejects.toThrow('has no copy in the worktree other')
+  })
+})
+
+describe('choose_dependency', () => {
+  it('asks with the control rule of the project, showing the value taken now and the folder of the worktree, then chooses it', async () => {
+    const host = hostOf()
+    const call = acceptingCall()
+    expect(await tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web:port:http', worktree: 'feature' }, call)).toEqual({ project: 'main/api', dependency: { ...DEPENDENCY, from: 'feature', chosen: true } })
+    expect(call.authorize).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'control',
+      rule: RULE,
+      title: 'Take web:port:http of main/api from the worktree feature',
+      details: [{ label: 'Now', value: '3000 (the section itself)' }, { label: 'Worktree', value: '/work/.worktrees/feature' }],
+      grantKey: 'control:dependency:main/api:web:port:http:/work/.worktrees/feature'
+    }))
+    expect(host.dependOn).toHaveBeenCalledWith('main', 'api', 'web:port:http', 'feature', '/work/.worktrees/feature')
+  })
+
+  it('asks again to take it from the section itself, an answer for one folder never covering another', async () => {
+    const host = hostOf()
+    const call = acceptingCall()
+    await tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web:port:http', worktree: null }, call)
+    expect(vi.mocked(call.authorize).mock.calls.map(([request]) => (request as { grantKey: string }).grantKey)).toEqual(['control:dependency:main/api:web:port:http:'])
+    expect(host.dependOn).toHaveBeenCalledWith('main', 'api', 'web:port:http', null, undefined)
+  })
+
+  it('refuses a project it cannot find, a dependency the project does not list, or a worktree holding no copy of its project', async () => {
+    const host = hostOf()
+    await expect(tool(host, 'choose_dependency').run({ project: 'main', dependency: 'web:port:http', worktree: null }, acceptingCall())).rejects.toThrow('main names no project')
+    await expect(tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web:dir', worktree: null }, acceptingCall())).rejects.toThrow('main/api takes nothing named web:dir')
+    await expect(tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web:port:http', worktree: 'other' }, acceptingCall())).rejects.toThrow('the worktree other holds no copy of web')
+    expect(host.dependOn).not.toHaveBeenCalled()
+  })
+
+  it('answers for a dependency on a project agents may not read, or for that project, as for nothing, before asking', async () => {
+    const host = hostOf()
+    const call = acceptingCall()
+    await expect(tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'vault:dir', worktree: null }, call)).rejects.toThrow('main/api takes nothing named vault:dir')
+    await expect(tool(host, 'choose_dependency').run({ project: 'main/vault', dependency: 'web:port:http', worktree: null }, call)).rejects.toThrow('main/vault names no project')
+    expect(call.authorize).not.toHaveBeenCalled()
+    expect(host.dependOn).not.toHaveBeenCalled()
+  })
+
+  it('finds a project whose section holds /, and refuses a name two sections and projects give', async () => {
+    const host = hostOf()
+    await tool(host, 'choose_dependency').run({ project: 'x/y/z', dependency: 'web:port:http', worktree: null }, acceptingCall())
+    expect(host.dependOn).toHaveBeenCalledWith('x/y', 'z', 'web:port:http', null, undefined)
+    await expect(tool(host, 'choose_dependency').run({ project: 'a/b/c', dependency: 'web:port:http', worktree: null }, acceptingCall())).rejects.toThrow('a/b/c names several projects, as slugs hold /: c of a/b, b/c of a')
   })
 })

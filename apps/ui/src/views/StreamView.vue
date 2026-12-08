@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowDownToLine, CaseSensitive, Eraser, Play, Regex, RotateCcw, Search, Square, Trash2, WholeWord } from '@lucide/vue'
+import { ArrowDownToLine, CaseSensitive, Eraser, Info, Play, Regex, RotateCcw, Search, Square, Trash2, WholeWord } from '@lucide/vue'
 import router from '@/router'
 import PortConflictBanner from '@/components/PortConflictBanner.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
+import { runDirectoryCommand } from '@/lib/directory-commands'
 import { type StreamTerminal, streamTerminal, type TerminalSearchFlags } from '@/lib/stream-terminals'
 import { cn } from '@/lib/utils'
 import configStore from '@/stores/config'
@@ -309,6 +310,20 @@ function actionRestart (): void {
 }
 
 /**
+ * Starts the command of the configuration the stream runs again, in a terminal of its own, its inputs asked again as
+ * the configuration declares them now; the stream itself is left as it is.
+ */
+function startAgain (): void {
+  const current = stream.value
+  const command = current?.projectSlug && current.directorySlug && current.command
+    ? configStore.getDirectory(current.projectSlug, current.directorySlug)?.directory.extras[current.command]
+    : undefined
+  if (command && current?.projectSlug && current.directorySlug) {
+    runDirectoryCommand(current.projectSlug, current.directorySlug, command)
+  }
+}
+
+/**
  * Clears the terminal here at once, and asks the server to forget its output so that no reload nor other
  * interface shows it again.
  */
@@ -505,6 +520,35 @@ watch(
         </p>
       </div>
     </section>
+
+    <div
+      v-if="stream.outdated"
+      data-testid="stream-outdated"
+      class="mx-3 mt-2 flex flex-wrap items-center gap-3 rounded-md border border-sky-500/40 bg-sky-500/10 p-2 text-sm"
+    >
+      <Info class="size-4 shrink-0 text-sky-600 dark:text-sky-400" />
+      <p class="min-w-0 flex-1">
+        {{ stream.outdated === 'inputs'
+          ? 'The inputs of this command changed in the configuration: start it again to type them and take its new values.'
+          : 'The configuration gives this command other values than those it was started with.' }}
+      </p>
+      <Button
+        v-if="stream.outdated === 'inputs'"
+        size="sm"
+        class="shrink-0"
+        @click="startAgain"
+      >
+        Start it again
+      </Button>
+      <Button
+        v-else
+        size="sm"
+        class="shrink-0"
+        @click="stream.stoppedDate ? actionStart() : actionRestart()"
+      >
+        {{ stream.stoppedDate ? 'Start with the new values' : 'Restart with the new values' }}
+      </Button>
+    </div>
 
     <PortConflictBanner
       v-if="stream.portConflict"
