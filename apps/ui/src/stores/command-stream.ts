@@ -42,6 +42,8 @@ export class CommandStreamStore implements CommandStream {
 
   runningArgs: string[] | null = null
 
+  outdated = false
+
   stoppedDate: number | null = null
 
   exitCode: number | null = null
@@ -70,6 +72,7 @@ export class CommandStreamStore implements CommandStream {
     this.creationDate = payload.creationDate
     this.runningDate = payload.runningDate
     this.runningArgs = payload.runningArgs
+    this.outdated = payload.outdated
     this.stoppedDate = payload.stoppedDate
     this.exitCode = payload.exitCode
     this.portConflict = payload.portConflict

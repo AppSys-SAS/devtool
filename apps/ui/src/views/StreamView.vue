@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowDownToLine, CaseSensitive, Eraser, Play, Regex, RotateCcw, Search, Square, Trash2, WholeWord } from '@lucide/vue'
+import { ArrowDownToLine, CaseSensitive, Eraser, Info, Play, Regex, RotateCcw, Search, Square, Trash2, WholeWord } from '@lucide/vue'
 import router from '@/router'
 import PortConflictBanner from '@/components/PortConflictBanner.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
@@ -505,6 +505,24 @@ watch(
         </p>
       </div>
     </section>
+
+    <div
+      v-if="stream.outdated"
+      data-testid="stream-outdated"
+      class="mx-3 mt-2 flex flex-wrap items-center gap-3 rounded-md border border-sky-500/40 bg-sky-500/10 p-2 text-sm"
+    >
+      <Info class="size-4 shrink-0 text-sky-600 dark:text-sky-400" />
+      <p class="min-w-0 flex-1">
+        The configuration gives this command other values than those it was started with.
+      </p>
+      <Button
+        size="sm"
+        class="shrink-0"
+        @click="stream.stoppedDate ? actionStart() : actionRestart()"
+      >
+        {{ stream.stoppedDate ? 'Start with the new values' : 'Restart with the new values' }}
+      </Button>
+    </div>
 
     <PortConflictBanner
       v-if="stream.portConflict"

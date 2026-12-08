@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import xtermHeadless from '@xterm/headless'
 import { describe, expect, it, vi } from 'vitest'
+import type { StreamUpdatePayload } from '@appsys-sas/devtool-shared'
 import type { CommandAutomation } from '../../src/command-automation.js'
 import { type CommandStreamHooks, DevtoolCommandStream, infoContent } from '../../src/command-stream.js'
 import { ptyHost } from '../../src/pty-host-client.js'
@@ -80,6 +81,74 @@ describe('DevtoolCommandStream start', () => {
       await fs.rm(link, { force: true })
       await fs.rm(real, { recursive: true, force: true })
     }
+  })
+})
+
+describe('DevtoolCommandStream configuration changes', () => {
+  /**
+   * Builds the section `main` whose project `web` declares the command `dev`.
+   * @param env - The environment of the command.
+   * @returns The sections.
+   */
+  function projectsWith (env: Record<string, string>): Record<string, unknown> {
+    return { main: { directories: { web: { path: os.tmpdir(), extras: { dev: { slug: 'dev', args: ['node', '-e', ''], env } } } } } }
+  }
+
+  it('tells once the configuration gives its command other values than those it took, and takes them on its next start', async () => {
+    const sent: StreamUpdatePayload[] = []
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: projectsWith({ API: 'one' }) },
+      http: {
+        openConnections: () => [],
+        sendToWsConnections: async (type: string, data: unknown) => {
+          if (type === 'streamUpdate') {
+            sent.push(data as StreamUpdatePayload)
+          }
+        }
+      },
+      removeCommandStream: () => undefined,
+      startRefusal: vi.fn<() => string | null>(() => 'Not started'),
+      commandAutomation: () => null
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
+    const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: [], options: { command: 'dev' } })
+    expect(stream.outdated).toBe(false)
+    const told = sent.length
+    await stream.configChanged()
+    expect(sent).toHaveLength(told)
+
+    server.config.projects = projectsWith({ API: 'two' })
+    await stream.configChanged()
+    expect(sent.at(-1)).toMatchObject({ outdated: true, env: { API: 'one' } })
+    await stream.configChanged()
+    expect(sent).toHaveLength(told + 1)
+
+    server.startRefusal.mockReturnValue(null)
+    const spawn = vi.spyOn(ptyHost, 'spawn').mockReturnValue({ started: Promise.resolve(4242), errors: [], write: () => undefined, resize: () => undefined, remember: () => undefined, kill: () => undefined })
+    try {
+      await stream.update({ action: 'start' })
+      expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ env: expect.objectContaining({ API: 'two' }) as unknown }), expect.anything())
+      expect(stream.outdated).toBe(false)
+      expect(sent.at(-1)).toMatchObject({ outdated: false, env: { API: 'two' } })
+    } finally {
+      spawn.mockRestore()
+    }
+
+    server.config.projects = {}
+    expect(stream.outdated).toBe(false)
+  })
+
+  it('never tells a command started outside the configuration to take other values', async () => {
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: projectsWith({ API: 'one' }) },
+      http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+      removeCommandStream: () => undefined,
+      startRefusal: () => 'Not started'
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
+    const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: ['node'], env: { API: 'typed' } })
+    server.config.projects = projectsWith({ API: 'two' })
+    expect(stream.outdated).toBe(false)
   })
 })
 

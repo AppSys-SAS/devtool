@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
@@ -70,7 +70,7 @@ test.describe('worktrees', () => {
     await rm(path.join(worktree, 'notes.txt'), { force: true })
     const state = await readFile(stateFile, 'utf8').then(text => JSON.parse(text) as Record<string, unknown>, () => null)
     if (state) {
-      await writeFile(stateFile, `${JSON.stringify({ ...state, servedBy: {} })}\n`)
+      await writeFile(stateFile, `${JSON.stringify({ ...state, servedBy: {}, dependencies: [] })}\n`)
     }
 
     const page = await browser.newPage()
@@ -129,6 +129,42 @@ test.describe('worktrees', () => {
     await expect(details.getByRole('button', { name: 'Give the shared hosts back' })).toHaveCount(0)
     await sidebar.getByRole('button', { name: 'Stop the section' }).click({ force: true })
     await expect.poll(async () => (await askHost('shop-feature-login.example.test')).status).toBe(503)
+  })
+
+  test('takes a dependency of a project from the section for that project only, its running command told and restarted with it', async ({ page }) => {
+    await page.goto('/p/repo@feature-login/d/client')
+    const details = page.getByRole('complementary').last()
+    const dependency = details.getByTestId('dependency-shop/service/web')
+    await expect(dependency).toContainText('shop · service web')
+    await expect(dependency).toContainText('shop-feature-login.example.test')
+    await expect(dependency.getByRole('combobox')).toHaveText('feature-login (default)')
+
+    await details.getByRole('button', { name: /^Call/ }).locator('..').getByTitle('Start').click()
+    await expect(page.locator('.xterm-rows')).toContainText('calls http://shop-feature-login.example.test:16731')
+    await expect(page.getByTestId('stream-outdated')).toHaveCount(0)
+
+    await dependency.getByRole('combobox').click()
+    await page.getByRole('option', { name: 'base', exact: true }).click()
+    await expect(dependency).toContainText('shop.example.test')
+    await expect(page.getByTestId('stream-outdated')).toBeVisible()
+    await page.getByRole('button', { name: 'Restart with the new values' }).click()
+    await expect(page.locator('.xterm-rows')).toContainText('calls http://shop.example.test:16731')
+    await expect(page.getByTestId('stream-outdated')).toHaveCount(0)
+    expect((JSON.parse(await readFile(stateFile, 'utf8')) as { dependencies: unknown[] }).dependencies).toEqual([
+      { section: 'repo', project: 'client', owner: { repository: path.join(await realpath(repository), '.git'), worktree: await realpath(worktree) }, dependency: 'shop/service/web', source: null }
+    ])
+
+    await page.goto('/p/repo/d/client')
+    const base = page.getByRole('complementary').last().getByTestId('dependency-shop/service/web')
+    await expect(base).toContainText('shop.example.test')
+    await expect(base.getByRole('combobox')).toHaveText('base (default)')
+
+    await page.goto('/p/repo@feature-login/d/client')
+    await dependency.getByRole('combobox').click()
+    await page.getByRole('option', { name: 'feature-login (default)' }).click()
+    await expect(dependency).toContainText('shop-feature-login.example.test')
+    await expect.poll(async () => (JSON.parse(await readFile(stateFile, 'utf8')) as { dependencies: unknown[] }).dependencies).toEqual([])
+    await page.getByRole('complementary').first().getByRole('button', { name: 'Stop the section' }).click({ force: true })
   })
 
   test('copies the local files the worktree is missing from the folder of the section', async ({ page }) => {

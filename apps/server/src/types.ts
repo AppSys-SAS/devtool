@@ -182,6 +182,11 @@ export type ConnectionMessage
     data: { section: string, directory: string, service: string, hosts: string[] | null, worktree: string | null }
   }
   | {
+    /** `dependency`: the key of a dependency of the directory; `worktree`: the worktree whose copy gives it, null for the sections themselves. */
+    type: 'worktreeDepend'
+    data: { section: string, directory: string, dependency: string, worktree: string | null }
+  }
+  | {
     type: 'envRefresh'
     data: Record<string, never>
   }

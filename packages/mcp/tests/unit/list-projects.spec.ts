@@ -37,6 +37,7 @@ async function serviceUrls (port: number, certificates: string[]): Promise<strin
               restore: null,
               mcp: READABLE,
               files: {},
+              dependencies: [],
               loadBalancer: { web: { slug: 'web', hosts: ['web.example.dev'], targets: [], prefix: '/app' } }
             }
           }

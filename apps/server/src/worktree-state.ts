@@ -45,6 +45,69 @@ interface StoredState {
   servedBy: Record<string, ServingWorktree>
   /** The revision of the last change of the worktree serving each shared host, giving it back included. */
   revisions: Record<string, string>
+  /** Where the dependencies of projects come from, when chosen. */
+  dependencies: DependencyChoice[]
+}
+
+/** A dependency of a project, in the sections themselves or in a worktree. */
+export interface DependencyTarget {
+  /** The slug of the section itself holding the project. */
+  section: string
+  /** The slug of the project. */
+  project: string
+  /** The worktree of the copy of the project, null for the project in the sections themselves. */
+  owner: ServingWorktree | null
+  /** The dependency, `<project>/dir`, `<project>/port/<name>` or `<project>/service/<service>`. */
+  dependency: string
+}
+
+/** The copy of the project a dependency of a project comes from, chosen in place of the default. */
+export interface DependencyChoice extends DependencyTarget {
+  /** The worktree of the copy, null for the project in the sections themselves. */
+  source: ServingWorktree | null
+}
+
+/**
+ * Tells whether two worktrees are the same, null standing for the sections themselves.
+ * @param left A worktree.
+ * @param right Another one.
+ * @returns True when both are null or name the same folder of the same repository.
+ */
+function sameWorktree (left: ServingWorktree | null, right: ServingWorktree | null): boolean {
+  return left === null || right === null ? left === right : left.repository === right.repository && left.worktree === right.worktree
+}
+
+/**
+ * Tells whether two dependencies are the same.
+ * @param left A dependency.
+ * @param right Another one.
+ * @returns True when they name the same dependency of the same project in the same place.
+ */
+function sameTarget (left: DependencyTarget, right: DependencyTarget): boolean {
+  return left.section === right.section && left.project === right.project && left.dependency === right.dependency && sameWorktree(left.owner, right.owner)
+}
+
+/**
+ * Tells whether a value read from the file is a worktree.
+ * @param value The value.
+ * @returns True for a repository and a worktree folder.
+ */
+function isWorktree (value: unknown): value is ServingWorktree {
+  return isRecord(value) && typeof (value as ServingWorktree).repository === 'string' && typeof (value as ServingWorktree).worktree === 'string'
+}
+
+/**
+ * Tells whether a value read from the file is a choice of dependency.
+ * @param value The value.
+ * @returns True for a choice holding every field with its type.
+ */
+function isDependencyChoice (value: unknown): value is DependencyChoice {
+  if (!isRecord(value)) {
+    return false
+  }
+  const choice = value as DependencyChoice
+  const named = typeof choice.section === 'string' && typeof choice.project === 'string' && typeof choice.dependency === 'string'
+  return named && (choice.owner === null || isWorktree(choice.owner)) && (choice.source === null || isWorktree(choice.source))
 }
 
 /**
@@ -73,7 +136,7 @@ export function parseSharedHostKey (key: string): SharedHost | null {
  * @returns The state.
  */
 function emptyState (): StoredState {
-  return { ports: {}, servedBy: {}, revisions: {} }
+  return { ports: {}, servedBy: {}, revisions: {}, dependencies: [] }
 }
 
 /** A port a worktree asks for. */
@@ -128,7 +191,8 @@ export async function isPortFree (port: number): Promise<boolean> {
 
 /**
  * What the devtool keeps about the worktrees between two runs, in a file of its configuration folder: the ports
- * given to them and the worktree serving each shared host. The file is the only state: each change
+ * given to them, the worktree serving each shared host and the copies chosen for dependencies of projects. The file is
+ * the only state: each change
  * reads it again while holding a lock file shared with the other processes using the folder, then writes it through
  * a temporary file renamed over it, and fails when it cannot be written or the lock stays held.
  */
@@ -265,6 +329,31 @@ export class WorktreeState {
   }
 
   /**
+   * Gives where the dependencies of projects come from, when chosen.
+   * @returns The choices.
+   * @throws When the file cannot be read.
+   */
+  async dependencies (): Promise<DependencyChoice[]> {
+    return structuredClone((await this.load()).dependencies)
+  }
+
+  /**
+   * Chooses the copy of the project a dependency of a project comes from, or forgets the choice.
+   * @param target The dependency.
+   * @param source The worktree of the copy, null for the project in the sections themselves, undefined to forget the
+   * choice, the default then giving the dependency.
+   * @throws When the file cannot be read or written, or another process holds its lock.
+   */
+  async depend (target: DependencyTarget, source: ServingWorktree | null | undefined): Promise<void> {
+    await this.change(state => {
+      state.dependencies = state.dependencies.filter(choice => !sameTarget(choice, target))
+      if (source !== undefined) {
+        state.dependencies.push({ section: target.section, project: target.project, owner: target.owner, dependency: target.dependency, source })
+      }
+    })
+  }
+
+  /**
    * Changes the state after the changes asked before it, whether they failed or not: reads it while holding the
    * lock of the file, changes it, then writes it when it changed.
    * @param step Changes the state in place.
@@ -291,8 +380,8 @@ export class WorktreeState {
 
   /**
    * Reads the state from the file, a missing file giving an empty state and a file that does not parse an empty
-   * state too, logged once, as the next change writes it again. A worktree serving anything else than a shared host
-   * is left out.
+   * state too, logged once, as the next change writes it again. A worktree serving anything else than a shared host,
+   * and a choice of dependency missing a field, are left out.
    * @returns The state.
    * @throws When the file cannot be read.
    */
@@ -315,7 +404,8 @@ export class WorktreeState {
       return {
         ports: isRecord(raw.ports) ? raw.ports as WorktreePorts : {},
         servedBy: isRecord(raw.servedBy) ? Object.fromEntries(Object.entries(raw.servedBy as Record<string, ServingWorktree>).filter(([key]) => parseSharedHostKey(key))) : {},
-        revisions: isRecord(raw.revisions) ? raw.revisions as Record<string, string> : {}
+        revisions: isRecord(raw.revisions) ? raw.revisions as Record<string, string> : {},
+        dependencies: Array.isArray(raw.dependencies) ? raw.dependencies.filter(isDependencyChoice) : []
       }
     } catch (error) {
       if (!this._unparsable) {
@@ -368,8 +458,9 @@ function setServing (state: StoredState, key: string, serving: ServingWorktree |
 }
 
 /**
- * Forgets the ports and shared hosts of the worktrees that are gone, among the repositories listed.
- * @param state The state, its shared hosts changed in place.
+ * Forgets the ports, shared hosts and choices of dependencies of the worktrees that are gone, among the repositories
+ * listed, a choice made in such a worktree or naming one included.
+ * @param state The state, its shared hosts and choices of dependencies changed in place.
  * @param live The worktrees of each repository listed.
  * @returns The ports kept.
  */
@@ -380,6 +471,7 @@ function forgetGone (state: StoredState, live: Map<string, Set<string>>): Worktr
       delete state.servedBy[key]
     }
   }
+  state.dependencies = state.dependencies.filter(choice => ![choice.owner, choice.source].some(worktree => worktree && isGone(worktree.repository, worktree.worktree)))
   const kept: WorktreePorts = {}
   for (const [repository, worktrees] of Object.entries(state.ports)) {
     const live = Object.entries(worktrees).filter(([worktree]) => !isGone(repository, worktree))

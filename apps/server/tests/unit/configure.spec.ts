@@ -2906,6 +2906,74 @@ describe('worktrees', () => {
     expect(apiOf(configure).loadBalancer.web.servedBy).toEqual({})
   })
 
+  describe('dependencies of projects', () => {
+    const API_VARIABLES = { API_URL: '%{ADT:URL:api:web}', API_HOST: '%{ADT:HOST:api:web}', API_PORT: '%{ADT:PORT:api:http}', API_DIR: '%{ADT:DIR:api}', OWN: '%{ADT:DIR:web}' }
+
+    /**
+     * Builds the section `main` whose projects `web` and `app` both take values of `api`.
+     * @returns The raw configuration.
+     */
+    function dependentConfig (): Record<string, unknown> {
+      const config = worktreeConfig({}, { env: API_VARIABLES })
+      const section = (config.projects as Record<string, Record<string, Record<string, unknown>>>).main
+      section.directories.app = directory('app', { path: 'web', env: { API_URL: '%{ADT:URL:api:web}' } })
+      return config
+    }
+
+    it('lists each value a project takes from another project once, from the copy in the same worktree by default', async () => {
+      const configure = await loadWithWorktrees(dependentConfig())
+      const feature = path.join(root, '.worktrees', 'Feature Login')
+      const base = configure.projects.main.directories.web
+      expect(base.dependencies).toEqual([
+        { key: 'api/service/web', project: 'api', kind: 'service', name: 'web', value: 'api.example.dev', from: null, chosen: false, worktrees: ['feature-login'], unavailable: null },
+        { key: 'api/port/http', project: 'api', kind: 'port', name: 'http', value: '3000', from: null, chosen: false, worktrees: ['feature-login'], unavailable: null },
+        { key: 'api/dir', project: 'api', kind: 'dir', name: null, value: path.join(workspace, 'api'), from: null, chosen: false, worktrees: ['feature-login'], unavailable: null }
+      ])
+      const copy = configure.projects['main@feature-login'].directories.web
+      expect(copy.dependencies.map(dependency => [dependency.key, dependency.value, dependency.from])).toEqual([
+        ['api/service/web', 'api-feature-login.example.dev', 'feature-login'],
+        ['api/port/http', '20000', 'feature-login'],
+        ['api/dir', path.join(feature, 'api'), 'feature-login']
+      ])
+      expect(copy.env).toMatchObject({ API_HOST: 'api-feature-login.example.dev', API_PORT: '20000', API_DIR: path.join(feature, 'api') })
+      expect(configure.warnings).toEqual([])
+    })
+
+    it('takes a value from the copy chosen for that project and that place only, the other projects and values keeping theirs', async () => {
+      const state = new WorktreeState(null, true, async () => true)
+      const feature = { repository: path.join(root, '.git'), worktree: path.join(root, '.worktrees', 'Feature Login') }
+      await state.depend({ section: 'main', project: 'web', owner: feature, dependency: 'api/service/web' }, null)
+      await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api/port/http' }, feature)
+      const configure = await loadWithWorktrees(dependentConfig(), state)
+
+      const copy = configure.projects['main@feature-login'].directories
+      expect(copy.web.env).toMatchObject({ API_URL: 'http://api.example.dev:6731', API_HOST: 'api.example.dev', API_PORT: '20000' })
+      expect(copy.web.dependencies[0]).toMatchObject({ key: 'api/service/web', value: 'api.example.dev', from: null, chosen: true })
+      expect(copy.app.env).toEqual({ API_URL: 'http://api-feature-login.example.dev:6731' })
+
+      const base = configure.projects.main.directories
+      expect(base.web.env).toMatchObject({ API_URL: 'http://api.example.dev:6731', API_PORT: '20000', API_DIR: path.join(workspace, 'api') })
+      expect(base.web.dependencies[1]).toMatchObject({ key: 'api/port/http', value: '20000', from: 'feature-login', chosen: true })
+      expect(base.app.env).toEqual({ API_URL: 'http://api.example.dev:6731' })
+    })
+
+    it('gives the default value, telling the worktree chosen holds no copy of the project', async () => {
+      git(root, 'worktree', 'add', '-q', path.join(root, '.worktrees', 'other'), '-b', 'other')
+      await fs.rm(path.join(root, '.worktrees', 'other', 'api'), { recursive: true })
+      const state = new WorktreeState(null, true, async () => true)
+      const repository = path.join(root, '.git')
+      await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api/port/http' }, { repository, worktree: path.join(root, '.worktrees', 'other') })
+      await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api/dir' }, { repository: '/elsewhere/.git', worktree: '/elsewhere/wt' })
+      const configure = await loadWithWorktrees(dependentConfig(), state)
+      const web = configure.projects.main.directories.web
+      expect(web.env).toMatchObject({ API_PORT: '3000', API_DIR: path.join(workspace, 'api') })
+      expect(web.dependencies.slice(1)).toEqual([
+        expect.objectContaining({ key: 'api/port/http', from: null, chosen: false, worktrees: ['feature-login'], unavailable: 'other' }),
+        expect.objectContaining({ key: 'api/dir', from: null, chosen: false, unavailable: '/elsewhere/wt' })
+      ])
+    })
+  })
+
   describe('hosts naming %{ADT:WORKTREE_SHARED}', () => {
     /**
      * Builds the section `main` holding `api`, whose service `web` declares the hosts given, and `web` calling it.

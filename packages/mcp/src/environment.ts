@@ -122,7 +122,7 @@ export function environmentTools (host: McpHost): McpTool[] {
       name: 'list_projects',
       title: 'List sections and projects',
       description:
-        'Lists the sections and projects of the devtool: folders, missing folders and their restore, ports, services of the load balancer (hosts, URLs, targets and whether they listen), file spaces, plus the integrations, DNS records and configuration warnings. A section named `<section>@<worktree>` is the copy of a section in a git worktree, its projects running in the folders of the worktree on ports of their own: find yours by its path.',
+        'Lists the sections and projects of the devtool: folders, missing folders and their restore, ports, services of the load balancer (hosts, URLs, targets and whether they listen), file spaces, plus the integrations, DNS records and configuration warnings. A section named `<section>@<worktree>` is the copy of a section in a git worktree, its projects running in the folders of the worktree on ports of their own: find yours by its path. `dependencies` lists what the variables of a project take from other projects (`<project>/dir`, `<project>/port/<name>`, `<project>/service/<service>`), with the worktree whose copy gives it (`from`, null for the section itself) and the worktrees holding a copy (`worktrees`); `choose_dependency` changes it.',
       input: { section: z.string().optional().describe('Only this section') },
       readOnly: true,
       run: async ({ section }) => {
@@ -149,6 +149,7 @@ export function environmentTools (host: McpHost): McpTool[] {
                     missing: project.missing,
                     restore: project.restore?.name ?? null,
                     ports: project.ports,
+                    dependencies: project.dependencies.map(({ key, value, from, chosen, worktrees, unavailable }) => ({ dependency: key, value, from, chosen, worktrees, unavailable })),
                     services: await Promise.all(
                       Object.values(project.loadBalancer).map(async rule => ({
                         service: rule.slug,

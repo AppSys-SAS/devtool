@@ -100,7 +100,8 @@ The copies of a section in [worktrees](/configuration/worktrees) follow the rule
 and their commands: one setting covers every worktree, and a level changed from the Agents page on a copy is
 written to the section itself. An answer given for the session or always to a request of a copy covers that
 copy only. For `serve_from`, such an answer covers one service and one worktree: serving the same service from
-another worktree, or giving its hosts back to the section, is asked again.
+another worktree, or giving its hosts back to the section, is asked again. For `choose_dependency`, it covers one
+dependency of one project, taken from one worktree or from the section.
 
 ## Agents and shell commands
 

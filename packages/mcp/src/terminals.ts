@@ -162,6 +162,7 @@ export function describeTerminal (stream: McpTerminal): Record<string, unknown> 
     exitCode: stream.exitCode,
     cwd: stream.cwd,
     args: stream.runningArgs ?? stream.args,
+    outdated: stream.outdated,
     portConflict: stream.portConflict,
     cursor: stream.outputStart + stream.output.length
   }
@@ -887,6 +888,46 @@ export function terminalTools (host: McpHost): McpTool[] {
         })
         try {
           return { service, ...(await host.serveFromWorktree(section, project, slug, hosts ?? null, worktree, folder ?? undefined)) }
+        } catch (error) {
+          throw new McpToolError(error instanceof Error ? error.message : String(error))
+        }
+      }
+    }),
+    defineTool({
+      name: 'choose_dependency',
+      title: 'Choose where a dependency of a project comes from',
+      description: 'Chooses the copy of another project a value of a project comes from, as `list_projects` lists it in `dependencies`: by default the copy in the same git worktree, or the section itself when the worktree holds none. Only that project changes, not the other projects taking the same value. The commands of the project get the new value once started again: their terminals show they run with other values, and restarting them takes the new ones.',
+      input: {
+        project: z.string().describe('The project, `<section>/<project>`, the section being `<section>@<worktree>` for its copy in a worktree'),
+        dependency: z.string().describe('The dependency, as `list_projects` names it: `<project>/dir`, `<project>/port/<name>` or `<project>/service/<service>`'),
+        worktree: z.string().nullable().describe('Name of the worktree whose copy of the project gives the value, null for the section itself')
+      },
+      run: async ({ project, dependency, worktree }, call) => {
+        const [section, slug] = project.split('/')
+        const directory = host.config.projects[section]?.directories[slug]
+        const listed = directory?.dependencies.find(candidate => candidate.key === dependency)
+        if (!directory || project.split('/').length !== 2) {
+          throw new McpToolError(`${project} names no project, expected <section>/<project>`)
+        }
+        if (!listed) {
+          throw new McpToolError(`${project} takes nothing named ${dependency}; list_projects lists its dependencies`)
+        }
+        const folder = worktree === null ? null : Object.values(host.config.projects).find(candidate => candidate.worktree?.name === worktree && Object.hasOwn(candidate.directories, listed.project))?.worktree?.path
+        if (folder === undefined) {
+          throw new McpToolError(`the worktree ${worktree} holds no copy of ${listed.project}`)
+        }
+        call.describe(project)
+        const source = worktree === null ? 'the section itself' : `the worktree ${worktree}`
+        await call.authorize({
+          action: 'control',
+          rule: directory.mcp.control,
+          title: `Take ${dependency} of ${project} from ${source}`,
+          details: [{ label: 'Now', value: `${listed.value} (${listed.from === null ? 'the section itself' : `the worktree ${listed.from}`})` }, ...folder === null ? [] : [{ label: 'Worktree', value: folder }]],
+          grantKey: `control:dependency:${project}:${dependency}:${folder ?? ''}`,
+          grantLabel: `Take ${dependency} of ${project} from ${source}`
+        })
+        try {
+          return { project, dependency: await host.dependOn(section, slug, dependency, worktree, folder ?? undefined) }
         } catch (error) {
           throw new McpToolError(error instanceof Error ? error.message : String(error))
         }

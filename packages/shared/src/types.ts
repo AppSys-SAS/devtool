@@ -652,6 +652,30 @@ export interface DirectoryFiles {
   exclude: string[]
 }
 
+/** What a project takes from another one through a variable: its folder, one of its ports or the hosts of one of its services. */
+export type DependencyKind = 'dir' | 'port' | 'service'
+
+/** A value a project takes from another one through the variables of its settings, and the copy it comes from. */
+export interface DirectoryDependency {
+  /** Names it, `<project>/dir`, `<project>/port/<name>` or `<project>/service/<service>`. */
+  key: string
+  /** The slug of the project it comes from. */
+  project: string
+  kind: DependencyKind
+  /** The port or service, null for the folder. */
+  name: string | null
+  /** What the variables give: the folder, the port or the first host of the service. */
+  value: string
+  /** The worktree whose copy of the project gives it, null for the project in the sections themselves. */
+  from: string | null
+  /** Whether it was chosen, rather than given by the copy in the same worktree, or the sections themselves without one. */
+  chosen: boolean
+  /** The worktrees holding a copy of the project, by name; the sections themselves can always give it. */
+  worktrees: string[]
+  /** The worktree chosen when it holds no copy of the project anymore, by name or folder, the default then giving it. */
+  unavailable: string | null
+}
+
 export interface DirectoryDefinition {
   slug: string
   name: string
@@ -662,6 +686,8 @@ export interface DirectoryDefinition {
   /** The git repository whose worktrees hold copies of the directory, its folder shared by every worktree; null when none does. */
   repository: string | null
   loadBalancer: Record<string, DirectoryLoadBalancerRule>
+  /** The values its settings take from other projects, in the order they are named. */
+  dependencies: DirectoryDependency[]
   /** Arguments of the default command, its inputs included, null when the directory has none. */
   args: CommandArg[] | null
   extras: Record<string, DirectoryExtra>
@@ -892,6 +918,8 @@ export interface StreamUpdatePayload {
   creationDate: number
   runningDate: number | null
   runningArgs: string[] | null
+  /** Whether the configuration gives the command other arguments or another environment than those it was started with. */
+  outdated: boolean
   stoppedDate: number | null
   exitCode: number | null
   /** The port the command could not use because other processes hold it, null when none. */

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Icon } from '@iconify/vue'
+import type { DirectoryDependency } from '@appsys-sas/devtool-shared'
 import { Bookmark, FolderTree, GitBranch, Sparkles, Undo2, Waypoints } from '@lucide/vue'
 import { RouterLink, RouterView } from 'vue-router'
 import CommandItem from '@/components/CommandItem.vue'
@@ -9,6 +10,7 @@ import SidebarFrame from '@/components/SidebarFrame.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { Select } from '@/components/ui/select'
 import { directoryServices, type WorktreeSharedHost, worktreeSharedHosts } from '@/lib/services'
 import bookmarkStore from '@/stores/bookmark'
 import configStore from '@/stores/config'
@@ -75,6 +77,42 @@ function servingText (shared: WorktreeSharedHost): string {
   return shared.servedBy === worktree.value?.name ? 'Served here' : `Served by ${shared.servedBy}`
 }
 const isBookmarked = computed(() => bookmarkStore.slugs.value.includes(bookmarkSlug.value))
+
+/** The value of a choice of dependency naming the section itself, never a worktree name, which is a host label. */
+const SECTION_ITSELF = '@section'
+const dependencies = computed(() => directory.value?.dependencies ?? [])
+
+/**
+ * Names a dependency for a person.
+ * @param dependency The dependency.
+ * @returns Its project and what it takes from it.
+ */
+function dependencyLabel (dependency: DirectoryDependency): string {
+  return dependency.kind === 'dir' ? `${dependency.project} · folder` : `${dependency.project} · ${dependency.kind} ${dependency.name}`
+}
+
+/**
+ * Lists where a dependency can come from, the default marked.
+ * @param dependency The dependency.
+ * @returns The section itself, then each worktree holding a copy of its project.
+ */
+function dependencyOptions (dependency: DirectoryDependency): { label: string, value: string }[] {
+  const fallback = worktree.value && dependency.worktrees.includes(worktree.value.name) ? worktree.value.name : SECTION_ITSELF
+  return [{ label: 'base', value: SECTION_ITSELF }, ...dependency.worktrees.map(name => ({ label: name, value: name }))]
+    .map(option => (option.value === fallback ? { ...option, label: `${option.label} (default)` } : option))
+}
+
+/**
+ * Asks the server to take a dependency from another copy of its project.
+ * @param dependency The dependency.
+ * @param value The worktree chosen, or the value naming the section itself.
+ */
+function chooseDependency (dependency: DirectoryDependency, value: string | undefined): void {
+  if (value === undefined || value === (dependency.from ?? SECTION_ITSELF)) {
+    return
+  }
+  wsStore.worktreeDepend(props.projectSlug, props.directorySlug, dependency.key, value === SECTION_ITSELF ? null : value)
+}
 
 /**
  * Adds the directory to the bookmarks, or removes it.
@@ -224,6 +262,43 @@ function toggleBookmark (): void {
             >
               <span class="truncate">{{ name }}</span>
               <span class="font-mono text-xs text-muted-foreground">{{ port }}</span>
+            </div>
+          </div>
+        </section>
+
+        <section
+          v-if="dependencies.length"
+          class="mt-6"
+        >
+          <h3 class="mb-2 text-sm font-semibold">
+            Dependencies
+          </h3>
+          <div :class="GROUPED_LIST">
+            <div
+              v-for="dependency in dependencies"
+              :key="dependency.key"
+              :data-testid="`dependency-${dependency.key}`"
+              class="flex items-center gap-2 px-3 py-2 text-sm"
+            >
+              <span class="min-w-0 flex-1">
+                <strong class="block truncate">{{ dependencyLabel(dependency) }}</strong>
+                <span class="block truncate font-mono text-xs text-muted-foreground">{{ dependency.value }}</span>
+                <span
+                  v-if="dependency.unavailable"
+                  class="block truncate text-xs text-amber-600 dark:text-amber-400"
+                >{{ dependency.unavailable }} holds no copy of {{ dependency.project }}</span>
+              </span>
+              <Select
+                v-if="dependency.worktrees.length"
+                class="w-32 shrink-0"
+                :options="dependencyOptions(dependency)"
+                :model-value="dependency.from ?? SECTION_ITSELF"
+                @update:model-value="chooseDependency(dependency, $event)"
+              />
+              <span
+                v-else
+                class="shrink-0 text-xs text-muted-foreground"
+              >base</span>
             </div>
           </div>
         </section>

@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import xtermHeadless, { type Terminal as ScreenTerminal } from '@xterm/headless'
 import treeKill from 'tree-kill'
-import type { CommandArg, CommandInputValue, PortConflict, PortConflictAction, StreamOutputLine, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
+import type { CommandArg, CommandInputValue, DirectoryExtra, PortConflict, PortConflictAction, StreamOutputLine, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
 import { expandCommandArgs, logger, missingCommandInputs, replaceVariables } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { type CommandAutomation, CommandSecrets } from './command-automation.js'
@@ -46,6 +46,15 @@ const ANSI_INFO_PREFIX = '\u001b[38;5;195m\u001b[48;5;27m'
  */
 export function infoContent (content: string): string {
   return content.split(/(\r?\n)/).map(part => (part === '' || /^\r?\n$/.test(part) ? part : `${ANSI_INFO_PREFIX}${part}${ANSI_RESET}`)).join('')
+}
+
+/**
+ * Gives what a stream takes from a command of the configuration, to tell once the configuration gives it other values.
+ * @param command The command.
+ * @returns Its arguments and environment, as one text.
+ */
+function takenValues (command: DirectoryExtra): string {
+  return JSON.stringify({ args: command.args, env: command.env })
 }
 
 function randomSlug (): string {
@@ -198,6 +207,12 @@ export class DevtoolCommandStream {
 
   /** The values typed for the inputs of the template, in order. */
   private _inputs: CommandInputValue[]
+
+  /** The arguments and environment of the command of the configuration the stream took, null for any other command. */
+  private _taken: string | null = null
+
+  /** Whether the interfaces were last told the configuration gives the command other values than those taken. */
+  private _toldOutdated = false
 
   /** The values of the variables `%{ADT:<NAME>}` of its arguments, by name. */
   private _values: Record<string, string>
@@ -382,6 +397,7 @@ export class DevtoolCommandStream {
     this.primary = primary
     this.command = restoreArgs ? null : (command?.slug ?? null)
     this._template = restoreArgs ? null : (command?.args ?? null)
+    this._taken = command && !restoreArgs ? takenValues(command) : null
     this._inputs = inputs
     this._values = Object.fromEntries(Object.entries(options.values ?? {}).filter(([, value]) => typeof value === 'string'))
     this.args = restoreArgs ?? (this._template ? expandCommandArgs(this._template, inputs) : args)
@@ -418,6 +434,9 @@ export class DevtoolCommandStream {
     logger.info('Command', `${this.projectSlug ?? 'global'}/${this.directorySlug ?? '-'}`, `${action}: ${this.args.join(' ')}`)
 
     if (action === 'start') {
+      if (!this.proc) {
+        this.takeConfiguredCommand()
+      }
       await this.start({ args: options.args ?? this.args })
       return
     }
@@ -434,6 +453,54 @@ export class DevtoolCommandStream {
 
     if (action === 'close') {
       await this.close()
+    }
+  }
+
+  /**
+   * Gives the command of the configuration the stream runs, as the configuration read last declares it.
+   * @returns The command, undefined for any other command or one the configuration no longer declares.
+   */
+  private configuredCommand (): DirectoryExtra | undefined {
+    if (this._taken === null || !this.command || !this.projectSlug || !this.directorySlug) {
+      return undefined
+    }
+    return this.server.config.projects[this.projectSlug]?.directories[this.directorySlug]?.extras[this.command]
+  }
+
+  /**
+   * Whether the configuration read last gives the command of the configuration the stream runs other arguments or
+   * another environment than those it took.
+   * @returns True when the next start or restart takes other values.
+   */
+  get outdated (): boolean {
+    const command = this.configuredCommand()
+    return command !== undefined && takenValues(command) !== this._taken
+  }
+
+  /**
+   * Takes the arguments, environment and automation the configuration read last gives the command of the
+   * configuration the stream runs, the values typed for its inputs kept; a command asking for an input no value was
+   * typed for keeps what it took.
+   */
+  private takeConfiguredCommand (): void {
+    const command = this.configuredCommand()
+    if (!command || !this.outdated || missingCommandInputs(command.args, this._inputs).length) {
+      return
+    }
+    this._template = command.args
+    this._taken = takenValues(command)
+    this.args = expandCommandArgs(command.args, this._inputs)
+    this.env = command.env
+    this.automation = this.server.commandAutomation(this.projectSlug!, this.directorySlug!, command.slug)
+  }
+
+  /**
+   * Tells the interfaces whether the configuration gives the command other values than those it took, once that
+   * changes.
+   */
+  async configChanged (): Promise<void> {
+    if (this.outdated !== this._toldOutdated) {
+      await this.sendUpdate()
     }
   }
 
@@ -574,6 +641,10 @@ export class DevtoolCommandStream {
    * @param wsInstance The connection of the interface, every connection when null.
    */
   async sendUpdate (wsInstance: WebSocket | null = null): Promise<void> {
+    const outdated = this.outdated
+    if (!wsInstance) {
+      this._toldOutdated = outdated
+    }
     const payload: StreamUpdatePayload = {
       slug: this.slug,
       projectSlug: this.projectSlug,
@@ -592,6 +663,7 @@ export class DevtoolCommandStream {
       creationDate: this.creationDate,
       runningDate: this.runningDate,
       runningArgs: this.runningArgs,
+      outdated,
       stoppedDate: this.stoppedDate,
       exitCode: this.exitCode,
       portConflict: this.portConflict
@@ -1173,14 +1245,17 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Stops the process, waits for it to exit, then starts it again with the same arguments, the stream refusing to
-   * close meanwhile.
+   * Stops the process, waits for it to exit, then starts it again, the stream refusing to close meanwhile: a command
+   * of the configuration with the values the configuration read last gives it, any other with the same arguments.
    */
   private async restart (): Promise<void> {
     const args = this.runningArgs ?? this.args
     this._starting += 1
     try {
       await this.stop()
+      if (!this.proc) {
+        this.takeConfiguredCommand()
+      }
       this.addOutput('info', 'Restarting process...')
       await this.start({ args })
     } finally {
