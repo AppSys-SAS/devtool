@@ -138,6 +138,22 @@ describe('a worktree read while git checks out its files', () => {
 
     await expect.poll(projectsInWorktree, { timeout: 10_000 }).toEqual(['api', 'web'])
   }, 15_000)
+
+  it('shows a worktree added between the read of the configuration and the watch of the repository', async () => {
+    let added = false
+    server = serverReading({
+      afterRead: () => {
+        if (!added) {
+          added = true
+          git(repository, 'worktree', 'add', '-q', path.join(repository, '.worktrees', 'late'), '-b', 'late')
+        }
+      }
+    })
+    await server.reconfigure()
+    expect(server.config.projects['main@late']).toBeUndefined()
+
+    await expect.poll(() => Object.keys(server.config.projects['main@late']?.directories ?? {}), { timeout: 10_000 }).toEqual(['api', 'web'])
+  }, 15_000)
 })
 
 describe('a worktree checking out another branch or commit', () => {
