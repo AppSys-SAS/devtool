@@ -39,6 +39,12 @@ projects:
 `startWithSection: true` also starts it when you start the whole [section](/configuration/sections)
 from its header.
 
+A command keeps the arguments, environment and [automation](/configuration/automation) it was started with. When
+the configuration gives it others, its terminal tells you, and starting or restarting it takes the new ones, the
+values typed for its [inputs](#ask-for-values-when-the-command-starts) kept. When its inputs themselves changed,
+restarting keeps the former values, and the terminal offers to start the command again in a new terminal, its inputs
+asked again.
+
 ::: warning `default` is not a command slug
 A command named `default` is refused, with the warning
 `is replaced by default: { action: command:<slug> }`. Pick another slug and name it in the project's

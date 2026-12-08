@@ -19,6 +19,8 @@ const gitEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([name
 const git = (...args) => execFileSync('git', args, { cwd: repository, stdio: 'ignore', env: gitEnv })
 await mkdir(path.join(repository, 'shop'), { recursive: true })
 await writeFile(path.join(repository, 'shop', 'README.md'), '# Shop\n')
+await mkdir(path.join(repository, 'client'), { recursive: true })
+await writeFile(path.join(repository, 'client', 'README.md'), '# Client\n')
 await writeFile(path.join(repository, '.gitignore'), '.env\n.worktrees/\n')
 git('init', '-q', '-b', 'main')
 git('add', '.')

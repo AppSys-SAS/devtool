@@ -2,7 +2,7 @@ import path from 'node:path'
 import fs from 'node:fs/promises'
 import net from 'node:net'
 import type { DirectoryLoadBalancerRule, WorktreeDefinition } from '@appsys-sas/devtool-shared'
-import type { AgentDefinition, CertificateAcme, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemState, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
+import type { AgentDefinition, CertificateAcme, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemState, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryDependency, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
 import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, defaultAppearance, FORGE_ITEM_STATES, OPEN_ITEMS, defaultMcpRules, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
 import { filePatternProblem } from '@appsys-sas/devtool-shared/file-filter'
 import { type AuthOptions, readAuthOptions } from '@appsys-sas/devtool-auth'
@@ -11,12 +11,13 @@ import { type LegoOptionValue, legoRunArgs } from '@appsys-sas/devtool-certs'
 import { configSourceKey, resolveAppIdentity, resolveCacheFolder } from '@appsys-sas/devtool-config'
 import { FORGES, findForge, type GitFolder, type GitWorktree, listGitWorktrees, originUrl, readGitFolder, repositoryOf, stampCheckouts, worktreeNames } from '@appsys-sas/devtool-git'
 import { type AuthReader, type CommandAnswer, type CommandAutomation, findInvalidValueBlocks } from './command-automation.js'
-import { expandVariables, sharedWorktreeHosts, type VariableOwner, type VariableView } from './config-variables.js'
+import { type DependencyLookup, expandVariables, sharedWorktreeHosts, type VariableOwner, type VariableView } from './config-variables.js'
+import { type DependencyReader, ProjectDependencies, type WorktreeProjects } from './dependencies.js'
 import { readAppearance, readPaletteColors } from './palettes.js'
 import { listScripts } from './scripts.js'
 import { type DeclaredServiceHeaders, exposesServiceHeaders, type ServiceHeaderEntry, type ServiceHeaderKind, serviceHeaderNameProblem, ServiceHeadersSource, serviceHeaderTextProblem } from './service-headers.js'
 import type { ConfigOrigin } from './types.js'
-import { parseSharedHostKey, type PortRequest, type ServingWorktree, type WorktreePorts, type WorktreeState } from './worktree-state.js'
+import { type DependencyChoice, parseSharedHostKey, type PortRequest, type ServingWorktree, type WorktreePorts, type WorktreeState } from './worktree-state.js'
 import { isInFolder, isObject, toCommandArgsArray, toRecord, toStringArray, toStringRecord } from './utils.js'
 
 const SLUG_REGEXP = /^[a-zA-Z0-9\-/_.]+$/i
@@ -215,6 +216,23 @@ interface WorktreeCopies {
   directories: { raw: RawDirectory, dir: string }[]
 }
 
+/** A worktree holding copies of directories, with what the variables stand for there. */
+interface WorktreeView {
+  /** The worktree and the directories it holds a copy of. */
+  entry: WorktreeCopies
+  view: VariableView
+  /** The hosts of the sections themselves each service of the copies shares with them, by directory then service. */
+  shared: Map<string, Map<string, string[]>>
+  /** The copies of the directories, as the dependencies of projects pick them. */
+  projects: WorktreeProjects
+}
+
+/** The worktrees holding copies of directories, and the copies chosen for the dependencies of projects. */
+interface WorktreeViews {
+  copies: WorktreeView[]
+  choices: DependencyChoice[]
+}
+
 /**
  * Tells whether a folder exists.
  * @param folder The folder.
@@ -240,6 +258,28 @@ function worktreeDirectory (directory: Record<string, unknown>, dir: string): Re
     ...copy,
     path: dir,
     integrations: Object.fromEntries(Object.entries(toRecord(integrations)).filter(([, integration]) => !SHARED_INTEGRATION_TYPES.includes(toRecord(integration).type as string)))
+  }
+}
+
+/**
+ * Gives a raw directory without the hosts of the services whose hosts a view already holds, read on their own.
+ * @param directory The raw directory.
+ * @param owner What its variables stand for, its hosts by service.
+ * @returns The raw directory, those services without `host` nor `hosts`.
+ */
+function withoutHosts (directory: Record<string, unknown>, owner: VariableOwner): Record<string, unknown> {
+  if (!Object.keys(owner.hosts).length) {
+    return directory
+  }
+  return {
+    ...directory,
+    loadBalancer: Object.fromEntries(Object.entries(toRecord(directory.loadBalancer)).map(([slug, service]) => {
+      if (!Object.hasOwn(owner.hosts, slug)) {
+        return [slug, service]
+      }
+      const { host: _host, hosts: _hosts, ...rest } = toRecord(service)
+      return [slug, rest]
+    }))
   }
 }
 
@@ -306,6 +346,9 @@ export class DevtoolConfigure {
 
   /** Whether warnings are left out, while a copy of a section is read from settings already read for the section. */
   private _muted = false
+
+  /** What the variables of each directory took from other projects, by `<section>:<directory>`, the copies of sections included. */
+  private _dependencies = new Map<string, DirectoryDependency[]>()
 
   /**
    * @param config The raw configuration.
@@ -464,6 +507,7 @@ export class DevtoolConfigure {
     this.warnings = []
     this.worktreeRepositories = []
     this.worktreeCheckouts = {}
+    this._dependencies = new Map()
 
     try {
       await this.reconfigureAdt()
@@ -505,13 +549,21 @@ export class DevtoolConfigure {
     this.adt.sidebar.icons = this.readShortcuts('adt.sidebar.icons', { integrations: this.integrations }, sidebar.icons, 'the configuration')
     this.adt.sidebar.lines = this.readShortcuts('adt.sidebar.lines', { integrations: this.integrations }, sidebar.lines, 'the configuration')
 
+    const worktrees = await this.readWorktrees(directories, view, folders).catch((error: unknown) => {
+      this.addWarning('worktrees', error instanceof Error ? error.message : String(error))
+      return null
+    })
+    const dependencies = new ProjectDependencies(view, worktrees?.copies.map(copy => copy.projects) ?? [], worktrees?.choices ?? [])
     try {
-      await this.reconfigureProjects(this.expandSections(sections, view, folder => gitVariables(folders.get(folder))), view)
+      const expanded = this.expandSections(sections, view, folder => gitVariables(folders.get(folder)), (section, slug) => dependencies.of(section, slug, null, view))
+      await this.reconfigureProjects(expanded, view)
     } catch (error) {
       this.addWarning('projects', error instanceof Error ? error.message : 'Unknown projects error')
     }
     try {
-      await this.reconfigureWorktrees(sections, directories, view, folders)
+      if (worktrees) {
+        await this.reconfigureWorktrees(sections, worktrees, dependencies)
+      }
     } catch (error) {
       this.addWarning('worktrees', error instanceof Error ? error.message : String(error))
     }
@@ -938,20 +990,19 @@ export class DevtoolConfigure {
   }
 
   /**
-   * Reads the copies of the sections in the git worktrees of the repositories of their directories: each worktree
-   * other than the one holding a directory gets a copy of every section holding a directory of its repository,
-   * holding those directories with their folder in the worktree, their own ports and hosts, the settings and rules
-   * of the sections and directories themselves. The warnings of the settings are those of the sections themselves.
-   * What each worktree has checked out is stamped first, its copies being read again once that changes.
-   * @param sections The raw sections, by slug.
-   * @param directories Their directories.
+   * Reads the git worktrees of the repositories of the directories and what the variables stand for in each: every
+   * worktree other than the one holding a directory holds a copy of each directory of its repository whose folder it
+   * has, with its folder there, its own ports and hosts. What each worktree has checked out is stamped first, its
+   * copies being read again once that changes. The copies chosen for the dependencies of projects are read alongside.
+   * @param directories The raw directories of the sections.
    * @param base What the variables stand for in the folders of the sections themselves.
    * @param folders Where the folders sit in git.
+   * @returns The worktrees holding copies and the choices, null when no worktree is read.
    */
-  private async reconfigureWorktrees (sections: Record<string, unknown>, directories: RawDirectory[], base: VariableView, folders: Map<string, FolderInGit>): Promise<void> {
+  private async readWorktrees (directories: RawDirectory[], base: VariableView, folders: Map<string, FolderInGit>): Promise<WorktreeViews | null> {
     const state = this._worktreeState
     if (!state) {
-      return
+      return null
     }
     const repositories = new Map<string, { toplevel: string, directories: { raw: RawDirectory, real: string, toplevel: string }[] }>()
     for (const raw of directories.filter(directory => directory.worktrees)) {
@@ -1015,26 +1066,30 @@ export class DevtoolConfigure {
       this.addWarning('adt.worktrees', `the ports of the worktrees cannot be given, those given before are used: ${error instanceof Error ? error.message : String(error)}`)
       return state.ports().catch(() => ({}))
     })
-    for (const entry of copies) {
-      await this.reconfigureWorktree(sections, base, entry, ports[entry.repository]?.[entry.worktree.path] ?? {}, given)
+    const choices = await state.dependencies().catch((error: unknown) => {
+      this.addWarning('adt.worktrees', `the copies chosen for the dependencies of projects cannot be read, the default ones are used: ${error instanceof Error ? error.message : String(error)}`)
+      return []
+    })
+    return {
+      copies: copies.map(entry => this.readWorktreeView(base, entry, ports[entry.repository]?.[entry.worktree.path] ?? {}, given)).filter(copy => copy.entry.directories.length),
+      choices
     }
-    this.markSharedHosts(await state.servedBy().catch((error: unknown) => {
-      this.addWarning('adt.worktrees', `the hosts served by worktrees cannot be read: ${error instanceof Error ? error.message : String(error)}`)
-      return {}
-    }))
   }
 
   /**
-   * Reads the copies of the sections in one worktree, a directory whose ports could not all be given left out.
-   * @param sections The raw sections, by slug.
+   * Gives what the variables stand for in one worktree: the folders and ports of the directories it holds a copy of,
+   * then their hosts, which may name the folders and ports of any project; a directory whose ports could not all be
+   * given is left out.
    * @param base What the variables stand for in the folders of the sections themselves.
    * @param entry The worktree and the directories it holds.
    * @param held The ports given to the worktree, by `<project>:<name>`.
    * @param given Whether ports could be given, a port missing then telling the range is full.
+   * @returns The worktree, holding the directories kept.
    */
-  private async reconfigureWorktree (sections: Record<string, unknown>, base: VariableView, entry: WorktreeCopies, held: Record<string, number>, given: boolean): Promise<void> {
+  private readWorktreeView (base: VariableView, entry: WorktreeCopies, held: Record<string, number>, given: boolean): WorktreeView {
     const { worktree, name } = entry
     const view: VariableView = { worktree: name, projects: { ...base.projects }, loadBalancer: base.loadBalancer }
+    const projects: WorktreeProjects = { repository: entry.repository, path: worktree.path, name, projects: {} }
     const kept: WorktreeCopies['directories'] = []
     for (const { raw, dir } of entry.directories) {
       const ports = Object.fromEntries(Object.keys(base.projects[raw.slug].ports).map(port => [port, held[`${raw.slug}:${port}`]]))
@@ -1043,12 +1098,42 @@ export class DevtoolConfigure {
         continue
       }
       view.projects[raw.slug] = { dir, ports, hosts: {}, root: worktree.path, branch: worktree.branch, repository: entry.repository }
+      projects.projects[raw.slug] = view.projects[raw.slug]
       kept.push({ raw, dir })
     }
+    const shared = new Map(kept.map(({ raw }) => [raw.slug, this.readHosts(view, raw.slug, raw.directory, new Set(), base.projects[raw.slug])]))
+    return { entry: { ...entry, directories: kept }, view, shared, projects }
+  }
 
+  /**
+   * Reads the copies of the sections in the git worktrees, then tells the services which worktree serves their shared
+   * hosts: each worktree gets a copy of every section holding a directory it holds, with the settings and rules of
+   * the sections and directories themselves. The warnings of the settings are those of the sections themselves.
+   * @param sections The raw sections, by slug.
+   * @param worktrees The worktrees holding copies.
+   * @param dependencies Where the values the projects take from each other come from.
+   */
+  private async reconfigureWorktrees (sections: Record<string, unknown>, worktrees: WorktreeViews, dependencies: ProjectDependencies): Promise<void> {
+    for (const copy of worktrees.copies) {
+      await this.reconfigureWorktree(sections, copy, dependencies)
+    }
+    this.markSharedHosts(await this._worktreeState!.servedBy().catch((error: unknown) => {
+      this.addWarning('adt.worktrees', `the hosts served by worktrees cannot be read: ${error instanceof Error ? error.message : String(error)}`)
+      return {}
+    }))
+  }
+
+  /**
+   * Reads the copies of the sections in one worktree.
+   * @param sections The raw sections, by slug.
+   * @param worktreeView The worktree, the directories it holds and what their variables stand for.
+   * @param dependencies Where the values the projects take from each other come from.
+   */
+  private async reconfigureWorktree (sections: Record<string, unknown>, worktreeView: WorktreeView, dependencies: ProjectDependencies): Promise<void> {
+    const { entry, view, shared, projects } = worktreeView
+    const { worktree, name, directories: kept } = entry
     this._muted = true
     try {
-      const shared = new Map(kept.map(({ raw }) => [raw.slug, this.readHosts(view, raw.slug, raw.directory, new Set(), base.projects[raw.slug])]))
       for (const sectionSlug of new Set(kept.map(({ raw }) => raw.sectionSlug))) {
         const { directories: _directories, integrations: _integrations, icons: _icons, lines: _lines, restore: _restore, worktrees: _worktrees, ...section } = toRecord(sections[sectionSlug])
         const copySlug = `${sectionSlug}${WORKTREE_SEPARATOR}${name}`
@@ -1057,7 +1142,7 @@ export class DevtoolConfigure {
           path: await this.worktreeFolder(typeof section.path === 'string' ? section.path : '', entry),
           directories: Object.fromEntries(kept.filter(({ raw }) => raw.sectionSlug === sectionSlug).map(({ raw, dir }) => [raw.slug, worktreeDirectory(raw.directory, dir)]))
         }
-        const expanded = this.expandSections({ [copySlug]: copy }, view, () => ({ root: worktree.path, branch: worktree.branch }), shared)
+        const expanded = this.expandSections({ [copySlug]: copy }, view, () => ({ root: worktree.path, branch: worktree.branch }), (_section, slug) => dependencies.of(sectionSlug, slug, projects, view), shared)
         const patterns = kept.find(({ raw }) => raw.sectionSlug === sectionSlug)?.raw.copy ?? []
         const definition: WorktreeDefinition = { name, branch: worktree.branch, path: worktree.path, repository: entry.repository, base: sectionSlug, source: entry.source, copy: patterns }
         await this.reconfigureProject(`projects[${copySlug}]`, copySlug, toRecord(expanded[copySlug]), view, definition)
@@ -1336,11 +1421,19 @@ export class DevtoolConfigure {
    * @param sections The raw sections, by slug.
    * @param view What the variables stand for.
    * @param sectionGit What `%{ADT:ROOT}` and `%{ADT:BRANCH}` stand for in the settings of a section, from its folder.
+   * @param readers Gives what the variables of a directory take from other projects, by slug of the section and of
+   * the directory; what each directory took is kept for its definition.
    * @param shared The hosts of the sections themselves each service shares with them, by project then service, added
    * after its own hosts.
    * @returns The raw sections, their variables replaced.
    */
-  private expandSections (sections: Record<string, unknown>, view: VariableView, sectionGit: (folder: string) => Pick<VariableOwner, 'root' | 'branch'>, shared = new Map<string, Map<string, string[]>>()): Record<string, unknown> {
+  private expandSections (
+    sections: Record<string, unknown>,
+    view: VariableView,
+    sectionGit: (folder: string) => Pick<VariableOwner, 'root' | 'branch'>,
+    readers: (section: string, slug: string) => DependencyReader,
+    shared = new Map<string, Map<string, string[]>>()
+  ): Record<string, unknown> {
     return Object.fromEntries(Object.entries(sections).map(([sectionSlug, sectionRaw]) => {
       const { directories, ...section } = toRecord(sectionRaw)
       const dir = typeof section.path === 'string' ? section.path : ''
@@ -1350,9 +1443,14 @@ export class DevtoolConfigure {
         return [sectionSlug, expanded]
       }
       const expandedDirectories = Object.fromEntries(Object.entries(toRecord(directories)).map(([slug, raw]) => {
-        const owner = view.projects[slug] as VariableOwner | undefined
-        const directory = toRecord(this.expandOwned(`projects[${sectionSlug}].directories[${slug}]`, raw, view, owner ?? null))
-        for (const [serviceSlug, hosts] of Object.entries(owner?.hosts ?? {})) {
+        const owner = Object.hasOwn(view.projects, slug) ? view.projects[slug] : undefined
+        if (!owner) {
+          return [slug, toRecord(this.expandOwned(`projects[${sectionSlug}].directories[${slug}]`, raw, view, null))]
+        }
+        const reader = readers(sectionSlug, slug)
+        const directory = toRecord(this.expandOwned(`projects[${sectionSlug}].directories[${slug}]`, withoutHosts(toRecord(raw), owner), view, owner, reader.lookup))
+        this._dependencies.set(`${sectionSlug}:${slug}`, reader.list())
+        for (const [serviceSlug, hosts] of Object.entries(owner.hosts)) {
           const { host: _host, ...service } = toRecord(toRecord(directory.loadBalancer)[serviceSlug])
           directory.loadBalancer = { ...toRecord(directory.loadBalancer), [serviceSlug]: { ...service, hosts: [...hosts, ...shared.get(slug)?.get(serviceSlug) ?? []] } }
         }
@@ -1368,11 +1466,12 @@ export class DevtoolConfigure {
    * @param value The raw value.
    * @param view What the variables stand for.
    * @param owner The project or section the value belongs to, null for the configuration itself.
+   * @param lookup Picks the copy of a project named giving a value, the one of the view when not given.
    * @returns The value, its variables replaced.
    */
-  private expandOwned (slug: string, value: unknown, view: VariableView, owner: VariableOwner | null): unknown {
+  private expandOwned (slug: string, value: unknown, view: VariableView, owner: VariableOwner | null, lookup?: DependencyLookup): unknown {
     const problems = new Set<string>()
-    const expanded = expandVariables(value, view, owner, problems)
+    const expanded = expandVariables(value, view, owner, problems, true, lookup)
     this.addProblems(slug, problems)
     return expanded
   }
@@ -1566,6 +1665,7 @@ export class DevtoolConfigure {
       ports: owner?.ports ?? {},
       repository: owner?.repository ?? null,
       loadBalancer: {},
+      dependencies: this._dependencies.get(`${projectDefinition.slug}:${directorySlug}`) ?? [],
       args,
       extras: {},
       scripts: [],

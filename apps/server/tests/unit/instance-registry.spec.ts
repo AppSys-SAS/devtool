@@ -396,6 +396,7 @@ describe('listing of a running server', () => {
     const server = Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, {
       config: first,
       version: '1.2.0',
+      commandStreams: [],
       http: { port: () => 6730, sendToWsConnections: async () => undefined },
       lb: {
         reload: async (config: object) => {
@@ -463,6 +464,7 @@ describe('listing of a running server', () => {
     const server = Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, {
       config: { adt: { ...adt, host: 'new.example.dev' }, loadBalancers: {} },
       version: '1.2.0',
+      commandStreams: [],
       http: {
         port: () => 6730,
         sendToWsConnections: async (type: string) => {

@@ -354,6 +354,18 @@ class WsStore {
   }
 
   /**
+   * Asks the server to take a dependency of a project from the copy of its project in a worktree, or from the
+   * section itself.
+   * @param section The section holding the project, the copy of a section in a worktree included.
+   * @param directory The project.
+   * @param dependency The key of the dependency.
+   * @param worktree The name of the worktree, null for the section itself.
+   */
+  worktreeDepend (section: string, directory: string, dependency: string, worktree: string | null): void {
+    this.send('worktreeDepend', { section, directory, dependency, worktree })
+  }
+
+  /**
    * Asks the server to start an agent run by a command, in a terminal of a project or of one of its
    * directories, shown once started.
    * @param agent The slug of the agent.

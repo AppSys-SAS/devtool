@@ -19,6 +19,7 @@ import {
 } from '@appsys-sas/devtool-shared'
 import { z } from 'zod'
 import { patternRule } from './approvals.js'
+import { readableDependencies } from './environment.js'
 import type { McpHost, McpTerminal } from './host.js'
 import { defineTool, McpToolError, type McpCall, type McpTool } from './tool.js'
 
@@ -162,6 +163,7 @@ export function describeTerminal (stream: McpTerminal): Record<string, unknown> 
     exitCode: stream.exitCode,
     cwd: stream.cwd,
     args: stream.runningArgs ?? stream.args,
+    outdated: stream.outdated,
     portConflict: stream.portConflict,
     cursor: stream.outputStart + stream.output.length
   }
@@ -583,7 +585,7 @@ export function terminalTools (host: McpHost): McpTool[] {
       name: 'run_command',
       title: 'Run a command or script',
       description:
-        'Runs a command or script of the configuration by its identifier from list_commands, its inputs given by name (defaults otherwise). The main command of a project restarts in its own terminal. Returns the terminal, and its output when `wait` is given.',
+        'Runs a command or script of the configuration by its identifier from list_commands, its inputs given by name (defaults otherwise). The main command of a project restarts in its own terminal. Returns the terminal, and its output when `wait` is given. A command the configuration changes while it is asked is not run: run it again to run it as it is then.',
       input: {
         command: z.string().describe('Identifier `<section>/<project>/<slug>`'),
         inputs: z.record(z.string(), z.union([z.string(), z.boolean()])).optional().describe('Values of the inputs by name'),
@@ -597,6 +599,8 @@ export function terminalTools (host: McpHost): McpTool[] {
           throw new McpToolError(`Unknown inputs ${unknown.join(', ')}; inputs of ${command}: ${definitions.map(input => input.name).join(', ') || 'none'}`)
         }
         const proposed = definitions.map((input, index) => inputs?.[input.name] ?? defaultCommandInputs(target.command.args)[index])
+        const fingerprint = host.commandFingerprint(target.section.slug, target.project.slug, target.command.slug)
+        let approved = target
         call.describe(command)
         const authorization = await call.authorize({
           action: 'run',
@@ -612,14 +616,21 @@ export function terminalTools (host: McpHost): McpTool[] {
           command: definitions.length ? command : null,
           inputs: definitions.length ? proposed : null,
           grantKey: `run:${command}`,
-          grantLabel: `Run ${command}`
+          grantLabel: `Run ${command}`,
+          check: () => {
+            approved = findCommand(host.config, command)
+            const unchanged = host.commandFingerprint(approved.section.slug, approved.project.slug, approved.command.slug) === fingerprint
+            if (!unchanged || approved.project.path !== target.project.path || approved.main !== target.main) {
+              throw new McpToolError(`${command} changed in the configuration while it was asked and was not run: run it again to run it as it is now`)
+            }
+          }
         })
         const values = authorization.inputs ?? proposed
         const missing = missingCommandInputs(target.command.args, values)
         if (missing.length) {
           throw new McpToolError(`No value for ${missing.join(', ')}`)
         }
-        const stream = await startCommand(host, target, values, call.client)
+        const stream = await startCommand(host, approved, values, call.client)
         if (!stream) {
           return { detached: true, command }
         }
@@ -887,6 +898,52 @@ export function terminalTools (host: McpHost): McpTool[] {
         })
         try {
           return { service, ...(await host.serveFromWorktree(section, project, slug, hosts ?? null, worktree, folder ?? undefined)) }
+        } catch (error) {
+          throw new McpToolError(error instanceof Error ? error.message : String(error))
+        }
+      }
+    }),
+    defineTool({
+      name: 'choose_dependency',
+      title: 'Choose where a dependency of a project comes from',
+      description: 'Chooses the copy of another project a value of a project comes from, as `list_projects` lists it in `dependencies`: by default the copy in the same git worktree, or the section itself when the worktree holds none. Only that project changes, not the other projects taking the same value. The commands of the project get the new value once started again: their terminals show they run with other values, and restarting them takes the new ones.',
+      input: {
+        project: z.string().describe('The project, `<section>/<project>`, the section being `<section>@<worktree>` for its copy in a worktree'),
+        dependency: z.string().describe('The dependency, as `list_projects` names it: `<project>:dir`, `<project>:port:<name>` or `<project>:service:<service>`'),
+        worktree: z.string().nullable().describe('Name of the worktree whose copy of the project gives the value, null for the section itself')
+      },
+      run: async ({ project, dependency, worktree }, call) => {
+        const named = Object.values(host.config.projects)
+          .filter(item => item.mcp.read.level !== 'deny')
+          .flatMap(item => Object.values(item.directories).filter(candidate => candidate.mcp.read.level !== 'deny').map(candidate => ({ section: item.slug, directory: candidate })))
+          .filter(candidate => `${candidate.section}/${candidate.directory.slug}` === project)
+        if (named.length > 1) {
+          throw new McpToolError(`${project} names several projects, as slugs hold /: ${named.map(candidate => `${candidate.directory.slug} of ${candidate.section}`).join(', ')}`)
+        }
+        if (!named.length) {
+          throw new McpToolError(`${project} names no project, expected <section>/<project>`)
+        }
+        const [{ section, directory }] = named
+        const listed = readableDependencies(host.config, directory.dependencies).find(candidate => candidate.key === dependency)
+        if (!listed) {
+          throw new McpToolError(`${project} takes nothing named ${dependency}; list_projects lists its dependencies`)
+        }
+        const folder = worktree === null ? null : Object.values(host.config.projects).find(candidate => candidate.worktree?.name === worktree && Object.hasOwn(candidate.directories, listed.project))?.worktree?.path
+        if (folder === undefined) {
+          throw new McpToolError(`the worktree ${worktree} holds no copy of ${listed.project}`)
+        }
+        call.describe(project)
+        const source = worktree === null ? 'the section itself' : `the worktree ${worktree}`
+        await call.authorize({
+          action: 'control',
+          rule: directory.mcp.control,
+          title: `Take ${dependency} of ${project} from ${source}`,
+          details: [{ label: 'Now', value: `${listed.value} (${listed.from === null ? 'the section itself' : `the worktree ${listed.from}`})` }, ...folder === null ? [] : [{ label: 'Worktree', value: folder }]],
+          grantKey: `control:dependency:${project}:${dependency}:${folder ?? ''}`,
+          grantLabel: `Take ${dependency} of ${project} from ${source}`
+        })
+        try {
+          return { project, dependency: await host.dependOn(section, directory.slug, dependency, worktree, folder ?? undefined) }
         } catch (error) {
           throw new McpToolError(error instanceof Error ? error.message : String(error))
         }

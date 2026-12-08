@@ -143,6 +143,32 @@ projects:
 The app must read them: a URL written in its own configuration file keeps calling the main folder. For
 those apps, a worktree can serve the hosts of the section itself.
 
+## Choose where a dependency comes from
+
+Each variable naming another project is a dependency of the project: the folder of that project
+(`%{ADT:DIR:<project>}`), one of its ports (`%{ADT:PORT:<project>:<name>}`), or the hosts of one of its services
+(`%{ADT:HOST:<project>:<service>}` and `%{ADT:URL:<project>:<service>}`, one dependency for both). By default, its
+value comes from the copy of that project in the same worktree, or from the folder of the section when the worktree
+holds no copy of it.
+
+The page of a project lists its dependencies under **Dependencies**, with the value each one gives, and lets you
+take it from somewhere else: `base`, the folder of the section, or any worktree holding a copy of the project. The
+choice holds for that project, in that place, for that dependency only: another project taking the same value
+keeps its own. It works both ways: `web` in a worktree can call the `api` of the section, and `web` in the
+section can call the `api` of a worktree.
+
+Say `web`, in the worktree `feature-login`, must call the `balancer` of the section while `balancer` has a copy
+in `feature-login` too: on the page of `web` in `feature-login`, take `balancer · service balancer` from `base`.
+Unlike [serving a shared host](#serve-the-hosts-of-the-section-from-a-worktree), the other projects keep their
+values: only the settings of `web` change, the targets of its own services included, so a host of `web` whose
+target names a port of `balancer` reaches the copy chosen. The hosts of the services of `web` never change: they
+keep the values of its own place.
+
+A command running already keeps the values it was started with: its terminal tells you the configuration gives
+it others, and restarting it takes them. The choices are kept in `worktrees.json`, and forgotten with the worktree
+they were made in or name. A worktree chosen that no longer holds a copy of the project shows under the
+dependency, the default value being used, and **Reset** forgets the choice.
+
 ## Serve the hosts of the section from a worktree
 
 A host written without `%{ADT:WORKTREE}`, or the host of the section a host written with
@@ -217,7 +243,8 @@ and learns its URLs like those of any section. `copy_worktree_files` copies the 
 `serve_from` chooses who serves the shared hosts of a service, every one or those it names, each asking you first as the
 [permissions](/configuration/mcp) of the section say. `serve_from` answers `applied: true` once the load
 balancer of the devtool serves the change, and `false` when a load balancer running in another process is to
-apply it as it reads it.
+apply it as it reads it. `list_projects` gives the dependencies of each project, and `choose_dependency` chooses
+where one comes from, asking you first like `serve_from`.
 
 ## Things to know
 
@@ -242,7 +269,7 @@ apply it as it reads it.
 | `adt.sidebar.worktrees` | boolean | `true` | The worktree menu of the sections. |
 
 The ports given are kept in `worktrees.json` of the configuration folder, with the worktree serving each
-shared host; a worktree chosen for every host of a service at once, as older versions kept it, is forgotten: serve
+shared host and the copies chosen for dependencies; a worktree chosen for every host of a service at once, as older versions kept it, is forgotten: serve
 those hosts again. Devtools sharing the folder change it in turn through `worktrees.json.lock`: a change that cannot
 write the file, or finds the lock held for more than 5 seconds, fails and names the file; remove a lock no running
 devtool holds.
