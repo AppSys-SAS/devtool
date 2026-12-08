@@ -32,8 +32,9 @@ The devtool lists the worktrees of the repository of each project of the section
 - the copy holds the projects of that repository, each in its folder in the worktree;
 - each project of the copy gets its own ports, the hosts its variables build, and the settings, commands
   and permissions of the project itself;
-- a worktree created or removed while the devtool runs shows or goes at once, and its copy gets every
-  project once git has checked out its files.
+- a worktree created or removed while the devtool runs shows or goes at once, and its copy follows what
+  git checks out in it, such as its first files, another branch or a pull: its branch and projects change
+  once git is done.
 
 The folder of the section is the one your configuration names: it is never listed as a worktree of its own.
 A project in no git repository, or whose folder is missing from a worktree (a project another branch adds

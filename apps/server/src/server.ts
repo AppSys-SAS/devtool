@@ -3,7 +3,7 @@ import { existsSync, type FSWatcher, watch } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
-import { listGitWorktrees, readWorktreeContent, removeGitWorktree, WORKTREE_INDEX_FILE, WORKTREES_FOLDER } from '@appsys-sas/devtool-git'
+import { listGitWorktrees, readWorktreeContent, removeGitWorktree, stampCheckout, WORKTREE_HEAD_FILE, WORKTREE_INDEX_FILE, WORKTREE_LOGS_FOLDER, WORKTREES_FOLDER } from '@appsys-sas/devtool-git'
 import { SKILLS_FOLDER } from '@appsys-sas/devtool-skills'
 import type { FilePayload, FileTreePayload, McpMessagePayload, PortOwner, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
@@ -44,6 +44,16 @@ const SCRIPT_CHANGE_DELAY_MS = 300
 export const WORKTREE_STATE_FILE = 'worktrees.json'
 /** How long the terminals of a worktree get to stop and close: their stop, its kill and a margin. */
 const CLOSE_DEADLINE_MS = 30_000
+
+/** A folder watched for the worktrees of a repository. */
+interface WatchedFolder {
+  /** The folder. */
+  folder: string
+  /** Tells whether a change of an entry, named by its path in the folder, matters. */
+  matches: (name: string) => boolean
+  /** Runs when an entry that matters changes. */
+  changed: () => void
+}
 
 /**
  * Describes a file asked for in a file space that does not exist.
@@ -768,28 +778,47 @@ export class DevtoolServer implements McpServerHost {
   /**
    * Watches the repositories whose worktrees hold copies of sections, reloading the configuration shortly after a
    * worktree is added or removed, git listing each worktree as a folder of `worktrees` in the folder of the repository,
-   * and after the files of a worktree read before they were all checked out are, git then writing its index there.
+   * and once what a worktree has checked out is no longer what it was when read: another branch or commit, or files
+   * checked out since, as the files git keeps in that folder tell it. That is checked again once watched, for a change
+   * made in between.
    * @param repositories The folders of the repositories, shared by their worktrees.
-   * @param checkouts The folders, in their repository, of the worktrees whose files were not all checked out when read.
+   * @param checkouts What each worktree had checked out when read, stamped by the folder git keeps it in.
    */
-  private watchWorktrees (repositories: string[], checkouts: string[]): void {
+  private watchWorktrees (repositories: string[], checkouts: Record<string, string>): void {
     for (const watcher of this._worktreeWatchers) {
       watcher.close()
     }
-    const watched: [string, (name: string) => boolean][] = repositories.flatMap(repository => {
+    const reload = (): void => {
+      this.reconfigureSoon('Worktrees')
+    }
+    const watched: WatchedFolder[] = []
+    for (const repository of repositories) {
+      watched.push({ folder: repository, matches: name => name.split(path.sep)[0] === WORKTREES_FOLDER && name.split(path.sep).length <= 2, changed: reload })
       const worktrees = path.join(repository, WORKTREES_FOLDER)
-      const folders: [string, (name: string) => boolean][] = [[repository, name => name.split(path.sep)[0] === WORKTREES_FOLDER && name.split(path.sep).length <= 2]]
       if (existsSync(worktrees)) {
-        folders.push([worktrees, name => !name.includes(path.sep)])
+        watched.push({ folder: worktrees, matches: name => !name.includes(path.sep), changed: reload })
       }
-      return folders
+    }
+    const compares = Object.entries(checkouts).map(([folder, stamp]) => {
+      const compare = (): void => {
+        void stampCheckout(folder).then(now => {
+          if (now !== stamp) {
+            reload()
+          }
+        })
+      }
+      watched.push({ folder, matches: name => name === WORKTREE_HEAD_FILE || name === WORKTREE_INDEX_FILE, changed: compare })
+      const logs = path.join(folder, WORKTREE_LOGS_FOLDER)
+      if (existsSync(logs)) {
+        watched.push({ folder: logs, matches: name => name === WORKTREE_HEAD_FILE, changed: compare })
+      }
+      return compare
     })
-    watched.push(...checkouts.map((folder): [string, (name: string) => boolean] => [folder, name => name === WORKTREE_INDEX_FILE]))
-    this._worktreeWatchers = watched.flatMap(([folder, matches]) => {
+    this._worktreeWatchers = watched.flatMap(({ folder, matches, changed }) => {
       try {
         return [watch(folder, (_event, name) => {
           if (name && matches(name)) {
-            this.reconfigureSoon('Worktrees')
+            changed()
           }
         }).on('error', error => logger.warn('Server', 'Worktrees', `${folder}: ${error.message}`))]
       } catch (error) {
@@ -797,8 +826,8 @@ export class DevtoolServer implements McpServerHost {
         return []
       }
     })
-    if (checkouts.some(folder => existsSync(path.join(folder, WORKTREE_INDEX_FILE)))) {
-      this.reconfigureSoon('Worktrees')
+    for (const compare of compares) {
+      compare()
     }
   }
 
