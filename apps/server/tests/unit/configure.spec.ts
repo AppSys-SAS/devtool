@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { configSourceKey } from '@appsys-sas/devtool-config'
 import { BUILTIN_PALETTES, DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import type { DirectoryDefinition, McpRules } from '@appsys-sas/devtool-shared'
+import { dependencyKey } from '../../src/config-variables.js'
 import { agentAutomationKey, certificateAutomationKey, DevtoolConfigure, integrationAutomationKey } from '../../src/configure.js'
 import { DevtoolProxy } from '../../src/proxy.js'
 import type { ServiceHeaders } from '../../src/service-headers.js'
@@ -2925,15 +2926,15 @@ describe('worktrees', () => {
       const feature = path.join(root, '.worktrees', 'Feature Login')
       const base = configure.projects.main.directories.web
       expect(base.dependencies).toEqual([
-        { key: 'api/service/web', project: 'api', kind: 'service', name: 'web', value: 'api.example.dev', from: null, chosen: false, worktrees: ['feature-login'], unavailable: null },
-        { key: 'api/port/http', project: 'api', kind: 'port', name: 'http', value: '3000', from: null, chosen: false, worktrees: ['feature-login'], unavailable: null },
-        { key: 'api/dir', project: 'api', kind: 'dir', name: null, value: path.join(workspace, 'api'), from: null, chosen: false, worktrees: ['feature-login'], unavailable: null }
+        { key: 'api:service:web', project: 'api', kind: 'service', name: 'web', value: 'api.example.dev', from: null, chosen: false, worktrees: ['feature-login'], unavailable: null },
+        { key: 'api:port:http', project: 'api', kind: 'port', name: 'http', value: '3000', from: null, chosen: false, worktrees: ['feature-login'], unavailable: null },
+        { key: 'api:dir', project: 'api', kind: 'dir', name: null, value: path.join(workspace, 'api'), from: null, chosen: false, worktrees: ['feature-login'], unavailable: null }
       ])
       const copy = configure.projects['main@feature-login'].directories.web
       expect(copy.dependencies.map(dependency => [dependency.key, dependency.value, dependency.from])).toEqual([
-        ['api/service/web', 'api-feature-login.example.dev', 'feature-login'],
-        ['api/port/http', '20000', 'feature-login'],
-        ['api/dir', path.join(feature, 'api'), 'feature-login']
+        ['api:service:web', 'api-feature-login.example.dev', 'feature-login'],
+        ['api:port:http', '20000', 'feature-login'],
+        ['api:dir', path.join(feature, 'api'), 'feature-login']
       ])
       expect(copy.env).toMatchObject({ API_HOST: 'api-feature-login.example.dev', API_PORT: '20000', API_DIR: path.join(feature, 'api') })
       expect(configure.warnings).toEqual([])
@@ -2942,18 +2943,18 @@ describe('worktrees', () => {
     it('takes a value from the copy chosen for that project and that place only, the other projects and values keeping theirs', async () => {
       const state = new WorktreeState(null, true, async () => true)
       const feature = { repository: path.join(root, '.git'), worktree: path.join(root, '.worktrees', 'Feature Login') }
-      await state.depend({ section: 'main', project: 'web', owner: feature, dependency: 'api/service/web' }, null)
-      await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api/port/http' }, feature)
+      await state.depend({ section: 'main', project: 'web', owner: feature, dependency: 'api:service:web' }, null)
+      await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api:port:http' }, feature)
       const configure = await loadWithWorktrees(dependentConfig(), state)
 
       const copy = configure.projects['main@feature-login'].directories
       expect(copy.web.env).toMatchObject({ API_URL: 'http://api.example.dev:6731', API_HOST: 'api.example.dev', API_PORT: '20000' })
-      expect(copy.web.dependencies[0]).toMatchObject({ key: 'api/service/web', value: 'api.example.dev', from: null, chosen: true })
+      expect(copy.web.dependencies[0]).toMatchObject({ key: 'api:service:web', value: 'api.example.dev', from: null, chosen: true })
       expect(copy.app.env).toEqual({ API_URL: 'http://api-feature-login.example.dev:6731' })
 
       const base = configure.projects.main.directories
       expect(base.web.env).toMatchObject({ API_URL: 'http://api.example.dev:6731', API_PORT: '20000', API_DIR: path.join(workspace, 'api') })
-      expect(base.web.dependencies[1]).toMatchObject({ key: 'api/port/http', value: '20000', from: 'feature-login', chosen: true })
+      expect(base.web.dependencies[1]).toMatchObject({ key: 'api:port:http', value: '20000', from: 'feature-login', chosen: true })
       expect(base.app.env).toEqual({ API_URL: 'http://api.example.dev:6731' })
     })
 
@@ -2962,14 +2963,14 @@ describe('worktrees', () => {
       await fs.rm(path.join(root, '.worktrees', 'other', 'api'), { recursive: true })
       const state = new WorktreeState(null, true, async () => true)
       const repository = path.join(root, '.git')
-      await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api/port/http' }, { repository, worktree: path.join(root, '.worktrees', 'other') })
-      await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api/dir' }, { repository: '/elsewhere/.git', worktree: '/elsewhere/wt' })
+      await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api:port:http' }, { repository, worktree: path.join(root, '.worktrees', 'other') })
+      await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api:dir' }, { repository: '/elsewhere/.git', worktree: '/elsewhere/wt' })
       const configure = await loadWithWorktrees(dependentConfig(), state)
       const web = configure.projects.main.directories.web
       expect(web.env).toMatchObject({ API_PORT: '3000', API_DIR: path.join(workspace, 'api') })
       expect(web.dependencies.slice(1)).toEqual([
-        expect.objectContaining({ key: 'api/port/http', from: null, chosen: false, worktrees: ['feature-login'], unavailable: 'other' }),
-        expect.objectContaining({ key: 'api/dir', from: null, chosen: false, unavailable: '/elsewhere/wt' })
+        expect.objectContaining({ key: 'api:port:http', from: null, chosen: false, worktrees: ['feature-login'], unavailable: 'other' }),
+        expect.objectContaining({ key: 'api:dir', from: null, chosen: false, unavailable: '/elsewhere/wt' })
       ])
     })
   })
@@ -3179,6 +3180,24 @@ describe('worktrees', () => {
     } finally {
       process.env.PATH = pathVariable
     }
+  })
+})
+
+describe('dependency keys', () => {
+  it('names each dependency apart, whatever the slugs of the projects and services hold', () => {
+    expect(dependencyKey({ project: 'api', kind: 'service', name: 'v1/dir' })).not.toBe(dependencyKey({ project: 'api/service/v1', kind: 'dir', name: null }))
+    expect(dependencyKey({ project: 'api', kind: 'port', name: 'http' })).toBe('api:port:http')
+  })
+
+  it('keeps the dependencies of each project of each section apart, whatever their slugs hold', async () => {
+    const configure = await load({
+      projects: {
+        'a/b': { name: 'AB', path: workspace, directories: { c: directory('c', { path: '.', env: { PORT: '%{ADT:PORT:api:http}' } }) } },
+        'a': { name: 'A', path: workspace, directories: { 'b/c': directory('b/c', { path: '.' }), 'api': directory('api', { path: '.', ports: { http: 3000 } }) } }
+      }
+    })
+    expect(configure.projects['a/b'].directories.c.dependencies.map(dependency => dependency.key)).toEqual(['api:port:http'])
+    expect(configure.projects.a.directories['b/c'].dependencies).toEqual([])
   })
 })
 

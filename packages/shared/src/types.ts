@@ -657,7 +657,7 @@ export type DependencyKind = 'dir' | 'port' | 'service'
 
 /** A value a project takes from another one through the variables of its settings, and the copy it comes from. */
 export interface DirectoryDependency {
-  /** Names it, `<project>/dir`, `<project>/port/<name>` or `<project>/service/<service>`. */
+  /** Names it, `<project>:dir`, `<project>:port:<name>` or `<project>:service:<service>`. */
   key: string
   /** The slug of the project it comes from. */
   project: string

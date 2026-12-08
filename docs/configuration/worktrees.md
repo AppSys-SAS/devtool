@@ -159,13 +159,15 @@ section can call the `api` of a worktree.
 
 Say `web`, in the worktree `feature-login`, must call the `balancer` of the section while `balancer` has a copy
 in `feature-login` too: on the page of `web` in `feature-login`, take `balancer · service balancer` from `base`.
-Unlike [serving a shared host](#serve-the-hosts-of-the-section-from-a-worktree), browsers and the other projects
-see no change: only the values `web` receives change.
+Unlike [serving a shared host](#serve-the-hosts-of-the-section-from-a-worktree), the other projects keep their
+values: only the settings of `web` change, the targets of its own services included, so a host of `web` whose
+target names a port of `balancer` reaches the copy chosen. The hosts of the services of `web` never change: they
+keep the values of its own place.
 
 A command running already keeps the values it was started with: its terminal tells you the configuration gives
 it others, and restarting it takes them. The choices are kept in `worktrees.json`, and forgotten with the worktree
 they were made in or name. A worktree chosen that no longer holds a copy of the project shows under the
-dependency, and the default value is used.
+dependency, the default value being used, and **Reset** forgets the choice.
 
 ## Serve the hosts of the section from a worktree
 

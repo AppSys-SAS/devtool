@@ -224,7 +224,7 @@ describe('WorktreeState dependencies', () => {
 
   it('keeps one choice per project, place and dependency, replaced by the next one and forgotten when undefined', async () => {
     const state = new WorktreeState(file, true)
-    const target = { section: 'main', project: 'web', owner: a, dependency: 'api/service/web' }
+    const target = { section: 'main', project: 'web', owner: a, dependency: 'api:service:web' }
     await state.depend(target, null)
     await state.depend({ ...target, owner: null }, b)
     await state.depend(target, b)
@@ -236,28 +236,28 @@ describe('WorktreeState dependencies', () => {
   it('forgets the choices made in a worktree gone or naming one, among the repositories listed', async () => {
     const state = new WorktreeState(null, true, async () => true)
     const elsewhere = { repository: '/other/.git', worktree: '/wt/o' }
-    await state.depend({ section: 'main', project: 'web', owner: a, dependency: 'api/dir' }, null)
-    await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api/dir' }, a)
-    await state.depend({ section: 'main', project: 'web', owner: b, dependency: 'api/dir' }, null)
-    await state.depend({ section: 'main', project: 'app', owner: null, dependency: 'api/dir' }, elsewhere)
+    await state.depend({ section: 'main', project: 'web', owner: a, dependency: 'api:dir' }, null)
+    await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api:dir' }, a)
+    await state.depend({ section: 'main', project: 'web', owner: b, dependency: 'api:dir' }, null)
+    await state.depend({ section: 'main', project: 'app', owner: null, dependency: 'api:dir' }, elsewhere)
     await state.allocate(RANGE, new Map([[REPO, new Set(['/wt/b'])]]), [], new Set())
     expect(await state.dependencies()).toEqual([
-      { section: 'main', project: 'web', owner: b, dependency: 'api/dir', source: null },
-      { section: 'main', project: 'app', owner: null, dependency: 'api/dir', source: elsewhere }
+      { section: 'main', project: 'web', owner: b, dependency: 'api:dir', source: null },
+      { section: 'main', project: 'app', owner: null, dependency: 'api:dir', source: elsewhere }
     ])
   })
 
   it('leaves out a choice of the file missing a field', async () => {
     await fs.mkdir(path.dirname(file), { recursive: true })
-    const kept = { section: 'main', project: 'web', owner: null, dependency: 'api/dir', source: a }
-    await fs.writeFile(file, JSON.stringify({ dependencies: [kept, { ...kept, source: { repository: REPO } }, { ...kept, owner: undefined }, 'api/dir'] }))
+    const kept = { section: 'main', project: 'web', owner: null, dependency: 'api:dir', source: a }
+    await fs.writeFile(file, JSON.stringify({ dependencies: [kept, { ...kept, source: { repository: REPO } }, { ...kept, owner: undefined }, 'api:dir'] }))
     expect(await new WorktreeState(file, true).dependencies()).toEqual([kept])
   })
 })
 
 describe('choosing the copy a dependency of a project comes from', () => {
   const feature = { repository: REPO, worktree: '/wt/feature' }
-  const listed = { key: 'api/service/web', project: 'api', kind: 'service', name: 'web', value: '', chosen: false, worktrees: ['feature'], unavailable: null }
+  const listed = { key: 'api:service:web', project: 'api', kind: 'service', name: 'web', value: '', chosen: false, worktrees: ['feature'], unavailable: null }
   const worktreeOf = (name: string, folder: string): Record<string, unknown> => ({ name, repository: REPO, path: folder, base: 'main' })
   const projects = {
     'main': { worktree: null, directories: { web: { dependencies: [{ ...listed, from: null }] }, api: { dependencies: [] } } },
@@ -279,17 +279,17 @@ describe('choosing the copy a dependency of a project comes from', () => {
     const state = new WorktreeState(null, true)
     const reconfigure = vi.fn(async () => undefined)
     const server = serverWith(state, reconfigure)
-    expect(await server.dependOn('main@feature', 'web', 'api/service/web', null)).toMatchObject({ key: 'api/service/web' })
-    await server.dependOn('main', 'web', 'api/service/web', 'feature')
-    await server.dependOn('main@bare', 'web', 'api/service/web', 'feature')
+    expect(await server.dependOn('main@feature', 'web', 'api:service:web', null)).toMatchObject({ key: 'api:service:web' })
+    await server.dependOn('main', 'web', 'api:service:web', 'feature')
+    await server.dependOn('main@bare', 'web', 'api:service:web', 'feature')
     expect(await state.dependencies()).toEqual([
-      { section: 'main', project: 'web', owner: feature, dependency: 'api/service/web', source: null },
-      { section: 'main', project: 'web', owner: null, dependency: 'api/service/web', source: feature },
-      { section: 'main', project: 'web', owner: { repository: REPO, worktree: '/wt/bare' }, dependency: 'api/service/web', source: feature }
+      { section: 'main', project: 'web', owner: feature, dependency: 'api:service:web', source: null },
+      { section: 'main', project: 'web', owner: null, dependency: 'api:service:web', source: feature },
+      { section: 'main', project: 'web', owner: { repository: REPO, worktree: '/wt/bare' }, dependency: 'api:service:web', source: feature }
     ])
-    await server.dependOn('main@feature', 'web', 'api/service/web', 'feature')
-    await server.dependOn('main', 'web', 'api/service/web', null)
-    await server.dependOn('main@bare', 'web', 'api/service/web', null)
+    await server.dependOn('main@feature', 'web', 'api:service:web', 'feature')
+    await server.dependOn('main', 'web', 'api:service:web', null)
+    await server.dependOn('main@bare', 'web', 'api:service:web', null)
     expect(await state.dependencies()).toEqual([])
     expect(reconfigure).toHaveBeenCalledTimes(6)
   })
@@ -297,10 +297,10 @@ describe('choosing the copy a dependency of a project comes from', () => {
   it('refuses a dependency the project does not list, a worktree holding no copy of its project, or naming another folder', async () => {
     const state = new WorktreeState(null, true)
     const server = serverWith(state)
-    await expect(server.dependOn('main', 'web', 'api/dir', null)).rejects.toThrow('main/web takes nothing named api/dir')
-    await expect(server.dependOn('main', 'api', 'api/service/web', null)).rejects.toThrow('main/api takes nothing named api/service/web')
-    await expect(server.dependOn('main', 'web', 'api/service/web', 'bare')).rejects.toThrow('the worktree bare holds no copy of api')
-    await expect(server.dependOn('main', 'web', 'api/service/web', 'feature', '/wt/elsewhere')).rejects.toThrow('the worktree feature names another folder since it was allowed: ask again')
+    await expect(server.dependOn('main', 'web', 'api:dir', null)).rejects.toThrow('main/web takes nothing named api:dir')
+    await expect(server.dependOn('main', 'api', 'api:service:web', null)).rejects.toThrow('main/api takes nothing named api:service:web')
+    await expect(server.dependOn('main', 'web', 'api:service:web', 'bare')).rejects.toThrow('the worktree bare holds no copy of api')
+    await expect(server.dependOn('main', 'web', 'api:service:web', 'feature', '/wt/elsewhere')).rejects.toThrow('the worktree feature names another folder since it was allowed: ask again')
     expect(await state.dependencies()).toEqual([])
   })
 
@@ -308,16 +308,16 @@ describe('choosing the copy a dependency of a project comes from', () => {
     const state = new WorktreeState(null, true)
     const server = serverWith(state)
     Object.assign(server, { _removingWorktrees: new Set(['/wt/feature']) })
-    await expect(server.dependOn('main', 'web', 'api/service/web', 'feature')).rejects.toThrow('the worktree feature is being removed')
-    await expect(server.dependOn('main@feature', 'web', 'api/service/web', null)).rejects.toThrow('the worktree feature is being removed')
+    await expect(server.dependOn('main', 'web', 'api:service:web', 'feature')).rejects.toThrow('the worktree feature is being removed')
+    await expect(server.dependOn('main@feature', 'web', 'api:service:web', null)).rejects.toThrow('the worktree feature is being removed')
     expect(await state.dependencies()).toEqual([])
   })
 
   it('tells the interfaces why a choice asked from an interface was not made', async () => {
     const notifyUser = vi.fn(async () => undefined)
     const server = Object.assign(serverWith(new WorktreeState(null, true)), { notifyUser })
-    await server.onConnectionMessage('worktreeDepend', { section: 'main', directory: 'web', dependency: 'api/service/web', worktree: 'bare' }, {} as never)
-    expect(notifyUser).toHaveBeenCalledWith(expect.objectContaining({ client: 'devtool', level: 'error', message: 'main/web, api/service/web: the worktree bare holds no copy of api' }))
+    await server.onConnectionMessage('worktreeDepend', { section: 'main', directory: 'web', dependency: 'api:service:web', worktree: 'bare' }, {} as never)
+    expect(notifyUser).toHaveBeenCalledWith(expect.objectContaining({ client: 'devtool', level: 'error', message: 'main/web, api:service:web: the worktree bare holds no copy of api' }))
   })
 })
 

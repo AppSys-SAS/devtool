@@ -48,10 +48,10 @@ type Resolution = { value: string } | { problem: string }
 /**
  * Gives the key naming what a variable takes from a project.
  * @param dependency What it takes.
- * @returns `<project>/dir`, `<project>/port/<name>` or `<project>/service/<service>`.
+ * @returns `<project>:dir`, `<project>:port:<name>` or `<project>:service:<service>`, unambiguous as no slug holds `:`.
  */
 export function dependencyKey (dependency: DependencyName): string {
-  return dependency.name === null ? `${dependency.project}/${dependency.kind}` : `${dependency.project}/${dependency.kind}/${dependency.name}`
+  return dependency.name === null ? `${dependency.project}:${dependency.kind}` : `${dependency.project}:${dependency.kind}:${dependency.name}`
 }
 
 /** The variable giving what `%{ADT:WORKTREE}` gives, a host naming it in a worktree sharing the host of the sections too. */

@@ -134,7 +134,7 @@ test.describe('worktrees', () => {
   test('takes a dependency of a project from the section for that project only, its running command told and restarted with it', async ({ page }) => {
     await page.goto('/p/repo@feature-login/d/client')
     const details = page.getByRole('complementary').last()
-    const dependency = details.getByTestId('dependency-shop/service/web')
+    const dependency = details.getByTestId('dependency-shop:service:web')
     await expect(dependency).toContainText('shop · service web')
     await expect(dependency).toContainText('shop-feature-login.example.test')
     await expect(dependency.getByRole('combobox')).toHaveText('feature-login (default)')
@@ -151,11 +151,11 @@ test.describe('worktrees', () => {
     await expect(page.locator('.xterm-rows')).toContainText('calls http://shop.example.test:16731')
     await expect(page.getByTestId('stream-outdated')).toHaveCount(0)
     expect((JSON.parse(await readFile(stateFile, 'utf8')) as { dependencies: unknown[] }).dependencies).toEqual([
-      { section: 'repo', project: 'client', owner: { repository: path.join(await realpath(repository), '.git'), worktree: await realpath(worktree) }, dependency: 'shop/service/web', source: null }
+      { section: 'repo', project: 'client', owner: { repository: path.join(await realpath(repository), '.git'), worktree: await realpath(worktree) }, dependency: 'shop:service:web', source: null }
     ])
 
     await page.goto('/p/repo/d/client')
-    const base = page.getByRole('complementary').last().getByTestId('dependency-shop/service/web')
+    const base = page.getByRole('complementary').last().getByTestId('dependency-shop:service:web')
     await expect(base).toContainText('shop.example.test')
     await expect(base.getByRole('combobox')).toHaveText('base (default)')
 
@@ -165,6 +165,22 @@ test.describe('worktrees', () => {
     await expect(dependency).toContainText('shop-feature-login.example.test')
     await expect.poll(async () => (JSON.parse(await readFile(stateFile, 'utf8')) as { dependencies: unknown[] }).dependencies).toEqual([])
     await page.getByRole('complementary').first().getByRole('button', { name: 'Stop the section' }).click({ force: true })
+  })
+
+  test('tells a dependency chosen from a worktree holding no copy of its project, and forgets the choice on reset', async ({ page }) => {
+    const state = JSON.parse(await readFile(stateFile, 'utf8')) as Record<string, unknown>
+    const gone = { section: 'repo', project: 'client', owner: null, dependency: 'shop:service:web', source: { repository: '/elsewhere/.git', worktree: '/elsewhere/wt' } }
+    await writeFile(stateFile, `${JSON.stringify({ ...state, dependencies: [gone] })}\n`)
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
+
+    await page.goto('/p/repo/d/client')
+    const dependency = page.getByRole('complementary').last().getByTestId('dependency-shop:service:web')
+    await expect(dependency).toContainText('/elsewhere/wt holds no copy of shop')
+    await expect(dependency).toContainText('shop.example.test')
+    await dependency.getByRole('button', { name: 'Reset' }).click()
+    await expect(dependency).not.toContainText('holds no copy')
+    expect((JSON.parse(await readFile(stateFile, 'utf8')) as { dependencies: unknown[] }).dependencies).toEqual([])
   })
 
   test('copies the local files the worktree is missing from the folder of the section', async ({ page }) => {

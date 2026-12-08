@@ -6,7 +6,7 @@ import type { McpCall } from '../../src/tool.js'
 const RULE = { level: 'ask', from: 'test' }
 const WORKTREE = { name: 'feature', branch: 'feature', path: '/work/.worktrees/feature', repository: '/work/.git', base: 'main', source: '/work', copy: ['**/.env'] }
 /** The port `http` of the project `web` the project `api` takes. */
-const DEPENDENCY = { key: 'web/port/http', project: 'web', kind: 'port', name: 'http', value: '3000', from: null, chosen: false, worktrees: ['feature'], unavailable: null }
+const DEPENDENCY = { key: 'web:port:http', project: 'web', kind: 'port', name: 'http', value: '3000', from: null, chosen: false, worktrees: ['feature'], unavailable: null }
 
 /**
  * Builds a server holding the section `main`, its project `api` serving `web`, and its copy in the worktree `feature`.
@@ -143,30 +143,30 @@ describe('choose_dependency', () => {
   it('asks with the control rule of the project, showing the value taken now and the folder of the worktree, then chooses it', async () => {
     const host = hostOf()
     const call = acceptingCall()
-    expect(await tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web/port/http', worktree: 'feature' }, call)).toEqual({ project: 'main/api', dependency: { ...DEPENDENCY, from: 'feature', chosen: true } })
+    expect(await tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web:port:http', worktree: 'feature' }, call)).toEqual({ project: 'main/api', dependency: { ...DEPENDENCY, from: 'feature', chosen: true } })
     expect(call.authorize).toHaveBeenCalledWith(expect.objectContaining({
       action: 'control',
       rule: RULE,
-      title: 'Take web/port/http of main/api from the worktree feature',
+      title: 'Take web:port:http of main/api from the worktree feature',
       details: [{ label: 'Now', value: '3000 (the section itself)' }, { label: 'Worktree', value: '/work/.worktrees/feature' }],
-      grantKey: 'control:dependency:main/api:web/port/http:/work/.worktrees/feature'
+      grantKey: 'control:dependency:main/api:web:port:http:/work/.worktrees/feature'
     }))
-    expect(host.dependOn).toHaveBeenCalledWith('main', 'api', 'web/port/http', 'feature', '/work/.worktrees/feature')
+    expect(host.dependOn).toHaveBeenCalledWith('main', 'api', 'web:port:http', 'feature', '/work/.worktrees/feature')
   })
 
   it('asks again to take it from the section itself, an answer for one folder never covering another', async () => {
     const host = hostOf()
     const call = acceptingCall()
-    await tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web/port/http', worktree: null }, call)
-    expect(vi.mocked(call.authorize).mock.calls.map(([request]) => (request as { grantKey: string }).grantKey)).toEqual(['control:dependency:main/api:web/port/http:'])
-    expect(host.dependOn).toHaveBeenCalledWith('main', 'api', 'web/port/http', null, undefined)
+    await tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web:port:http', worktree: null }, call)
+    expect(vi.mocked(call.authorize).mock.calls.map(([request]) => (request as { grantKey: string }).grantKey)).toEqual(['control:dependency:main/api:web:port:http:'])
+    expect(host.dependOn).toHaveBeenCalledWith('main', 'api', 'web:port:http', null, undefined)
   })
 
   it('refuses a project it cannot find, a dependency the project does not list, or a worktree holding no copy of its project', async () => {
     const host = hostOf()
-    await expect(tool(host, 'choose_dependency').run({ project: 'main', dependency: 'web/port/http', worktree: null }, acceptingCall())).rejects.toThrow('main names no project')
-    await expect(tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web/dir', worktree: null }, acceptingCall())).rejects.toThrow('main/api takes nothing named web/dir')
-    await expect(tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web/port/http', worktree: 'other' }, acceptingCall())).rejects.toThrow('the worktree other holds no copy of web')
+    await expect(tool(host, 'choose_dependency').run({ project: 'main', dependency: 'web:port:http', worktree: null }, acceptingCall())).rejects.toThrow('main names no project')
+    await expect(tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web:dir', worktree: null }, acceptingCall())).rejects.toThrow('main/api takes nothing named web:dir')
+    await expect(tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web:port:http', worktree: 'other' }, acceptingCall())).rejects.toThrow('the worktree other holds no copy of web')
     expect(host.dependOn).not.toHaveBeenCalled()
   })
 })

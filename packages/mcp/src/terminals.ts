@@ -899,7 +899,7 @@ export function terminalTools (host: McpHost): McpTool[] {
       description: 'Chooses the copy of another project a value of a project comes from, as `list_projects` lists it in `dependencies`: by default the copy in the same git worktree, or the section itself when the worktree holds none. Only that project changes, not the other projects taking the same value. The commands of the project get the new value once started again: their terminals show they run with other values, and restarting them takes the new ones.',
       input: {
         project: z.string().describe('The project, `<section>/<project>`, the section being `<section>@<worktree>` for its copy in a worktree'),
-        dependency: z.string().describe('The dependency, as `list_projects` names it: `<project>/dir`, `<project>/port/<name>` or `<project>/service/<service>`'),
+        dependency: z.string().describe('The dependency, as `list_projects` names it: `<project>:dir`, `<project>:port:<name>` or `<project>:service:<service>`'),
         worktree: z.string().nullable().describe('Name of the worktree whose copy of the project gives the value, null for the section itself')
       },
       run: async ({ project, dependency, worktree }, call) => {

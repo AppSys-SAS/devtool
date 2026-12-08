@@ -347,7 +347,7 @@ export class DevtoolConfigure {
   /** Whether warnings are left out, while a copy of a section is read from settings already read for the section. */
   private _muted = false
 
-  /** What the variables of each directory took from other projects, by `<section>/<directory>`, the copies of sections included. */
+  /** What the variables of each directory took from other projects, by `<section>:<directory>`, the copies of sections included. */
   private _dependencies = new Map<string, DirectoryDependency[]>()
 
   /**
@@ -1449,7 +1449,7 @@ export class DevtoolConfigure {
         }
         const reader = readers(sectionSlug, slug)
         const directory = toRecord(this.expandOwned(`projects[${sectionSlug}].directories[${slug}]`, withoutHosts(toRecord(raw), owner), view, owner, reader.lookup))
-        this._dependencies.set(`${sectionSlug}/${slug}`, reader.list())
+        this._dependencies.set(`${sectionSlug}:${slug}`, reader.list())
         for (const [serviceSlug, hosts] of Object.entries(owner.hosts)) {
           const { host: _host, ...service } = toRecord(toRecord(directory.loadBalancer)[serviceSlug])
           directory.loadBalancer = { ...toRecord(directory.loadBalancer), [serviceSlug]: { ...service, hosts: [...hosts, ...shared.get(slug)?.get(serviceSlug) ?? []] } }
@@ -1665,7 +1665,7 @@ export class DevtoolConfigure {
       ports: owner?.ports ?? {},
       repository: owner?.repository ?? null,
       loadBalancer: {},
-      dependencies: this._dependencies.get(`${projectDefinition.slug}/${directorySlug}`) ?? [],
+      dependencies: this._dependencies.get(`${projectDefinition.slug}:${directorySlug}`) ?? [],
       args,
       extras: {},
       scripts: [],

@@ -57,7 +57,7 @@ export interface DependencyTarget {
   project: string
   /** The worktree of the copy of the project, null for the project in the sections themselves. */
   owner: ServingWorktree | null
-  /** The dependency, `<project>/dir`, `<project>/port/<name>` or `<project>/service/<service>`. */
+  /** The dependency, `<project>:dir`, `<project>:port:<name>` or `<project>:service:<service>`. */
   dependency: string
 }
 

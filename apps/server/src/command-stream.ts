@@ -5,7 +5,7 @@ import path from 'node:path'
 import xtermHeadless, { type Terminal as ScreenTerminal } from '@xterm/headless'
 import treeKill from 'tree-kill'
 import type { CommandArg, CommandInputValue, DirectoryExtra, PortConflict, PortConflictAction, StreamOutputLine, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
-import { expandCommandArgs, logger, missingCommandInputs, replaceVariables } from '@appsys-sas/devtool-shared'
+import { commandInputs, expandCommandArgs, logger, missingCommandInputs, replaceVariables } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { type CommandAutomation, CommandSecrets } from './command-automation.js'
 import { killPortOwners } from './ports.js'
@@ -51,10 +51,19 @@ export function infoContent (content: string): string {
 /**
  * Gives what a stream takes from a command of the configuration, to tell once the configuration gives it other values.
  * @param command The command.
- * @returns Its arguments and environment, as one text.
+ * @param automation What the server does on its own around the command, null when it declares nothing.
+ * @returns Its arguments, environment and automation, its patterns by text and flags, as one text.
  */
-function takenValues (command: DirectoryExtra): string {
-  return JSON.stringify({ args: command.args, env: command.env })
+function takenValues (command: DirectoryExtra, automation: CommandAutomation | null): string {
+  return JSON.stringify({
+    args: command.args,
+    env: command.env,
+    automation: automation && {
+      unless: automation.unless,
+      opAccount: automation.opAccount,
+      answers: automation.answers.map(answer => [answer.pattern.source, answer.pattern.flags, answer.value])
+    }
+  })
 }
 
 function randomSlug (): string {
@@ -397,7 +406,6 @@ export class DevtoolCommandStream {
     this.primary = primary
     this.command = restoreArgs ? null : (command?.slug ?? null)
     this._template = restoreArgs ? null : (command?.args ?? null)
-    this._taken = command && !restoreArgs ? takenValues(command) : null
     this._inputs = inputs
     this._values = Object.fromEntries(Object.entries(options.values ?? {}).filter(([, value]) => typeof value === 'string'))
     this.args = restoreArgs ?? (this._template ? expandCommandArgs(this._template, inputs) : args)
@@ -405,6 +413,7 @@ export class DevtoolCommandStream {
     this.tag = typeof options.tag === 'string' ? options.tag : null
     this.origin = typeof options.origin === 'string' ? options.origin : null
     this.automation = command && projectSlug && directorySlug ? this.server.commandAutomation(projectSlug, directorySlug, command.slug) : null
+    this._taken = command && !restoreArgs ? takenValues(command, this.automation) : null
     this.cwd = cwd
     this.env = command?.env ?? env ?? {}
     this.shell = normalizeShell(shell) ?? this.resolveShellFromConfig() ?? normalizeShell(this.server.config.adt.shell)
@@ -468,27 +477,40 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Whether the configuration read last gives the command of the configuration the stream runs other arguments or
-   * another environment than those it took.
+   * Gives what the configuration read last gives the command of the configuration the stream runs.
+   * @param command The command, as the configuration read last declares it.
+   * @returns Its arguments, environment and automation, as one text.
+   */
+  private configuredValues (command: DirectoryExtra): string {
+    return takenValues(command, this.server.commandAutomation(this.projectSlug!, this.directorySlug!, command.slug))
+  }
+
+  /**
+   * Whether the configuration read last gives the command of the configuration the stream runs other arguments,
+   * another environment or another automation than those it took.
    * @returns True when the next start or restart takes other values.
    */
   get outdated (): boolean {
     const command = this.configuredCommand()
-    return command !== undefined && takenValues(command) !== this._taken
+    return command !== undefined && this.configuredValues(command) !== this._taken
   }
 
   /**
    * Takes the arguments, environment and automation the configuration read last gives the command of the
-   * configuration the stream runs, the values typed for its inputs kept; a command asking for an input no value was
-   * typed for keeps what it took.
+   * configuration the stream runs, the values typed for its inputs kept. A command whose inputs changed keeps what it
+   * took, telling its terminal to start it again from its project, as the values typed fit its former inputs only.
    */
   private takeConfiguredCommand (): void {
     const command = this.configuredCommand()
-    if (!command || !this.outdated || missingCommandInputs(command.args, this._inputs).length) {
+    if (!command || !this.outdated) {
+      return
+    }
+    if (JSON.stringify(commandInputs(command.args)) !== JSON.stringify(commandInputs(this._template ?? []))) {
+      this.addOutput('info', 'The inputs of the command changed in the configuration: start it again from its project to take its new values.')
       return
     }
     this._template = command.args
-    this._taken = takenValues(command)
+    this._taken = this.configuredValues(command)
     this.args = expandCommandArgs(command.args, this._inputs)
     this.env = command.env
     this.automation = this.server.commandAutomation(this.projectSlug!, this.directorySlug!, command.slug)

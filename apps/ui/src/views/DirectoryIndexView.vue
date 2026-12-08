@@ -92,14 +92,32 @@ function dependencyLabel (dependency: DirectoryDependency): string {
 }
 
 /**
+ * Gives where a dependency comes from by default: the copy in the worktree of the page, else the section itself.
+ * @param dependency The dependency.
+ * @returns The worktree, or the value naming the section itself.
+ */
+function defaultSource (dependency: DirectoryDependency): string {
+  return worktree.value && dependency.worktrees.includes(worktree.value.name) ? worktree.value.name : SECTION_ITSELF
+}
+
+/**
  * Lists where a dependency can come from, the default marked.
  * @param dependency The dependency.
  * @returns The section itself, then each worktree holding a copy of its project.
  */
 function dependencyOptions (dependency: DirectoryDependency): { label: string, value: string }[] {
-  const fallback = worktree.value && dependency.worktrees.includes(worktree.value.name) ? worktree.value.name : SECTION_ITSELF
+  const fallback = defaultSource(dependency)
   return [{ label: 'base', value: SECTION_ITSELF }, ...dependency.worktrees.map(name => ({ label: name, value: name }))]
     .map(option => (option.value === fallback ? { ...option, label: `${option.label} (default)` } : option))
+}
+
+/**
+ * Asks the server to forget the choice of a dependency, its default giving it again.
+ * @param dependency The dependency.
+ */
+function resetDependency (dependency: DirectoryDependency): void {
+  const fallback = defaultSource(dependency)
+  wsStore.worktreeDepend(props.projectSlug, props.directorySlug, dependency.key, fallback === SECTION_ITSELF ? null : fallback)
 }
 
 /**
@@ -285,8 +303,18 @@ function toggleBookmark (): void {
                 <span class="block truncate font-mono text-xs text-muted-foreground">{{ dependency.value }}</span>
                 <span
                   v-if="dependency.unavailable"
-                  class="block truncate text-xs text-amber-600 dark:text-amber-400"
-                >{{ dependency.unavailable }} holds no copy of {{ dependency.project }}</span>
+                  class="flex min-w-0 items-center gap-1 text-xs text-amber-600 dark:text-amber-400"
+                >
+                  <span class="truncate">{{ dependency.unavailable }} holds no copy of {{ dependency.project }}</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    class="h-5 shrink-0 px-1.5 text-[11px]"
+                    @click="resetDependency(dependency)"
+                  >
+                    Reset
+                  </Button>
+                </span>
               </span>
               <Select
                 v-if="dependency.worktrees.length"

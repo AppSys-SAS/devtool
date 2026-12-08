@@ -138,6 +138,57 @@ describe('DevtoolCommandStream configuration changes', () => {
     expect(stream.outdated).toBe(false)
   })
 
+  it('tells once the configuration gives its command another automation, its patterns compared with their flags, and takes it on its next start', async () => {
+    const answer = (pattern: RegExp, value: string): CommandAutomation => ({ unless: null, opAccount: null, answers: [{ pattern, value }] })
+    let automation = answer(/Name\?/, 'one')
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: projectsWith({ API: 'one' }) },
+      http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+      removeCommandStream: () => undefined,
+      startRefusal: () => 'Not started',
+      commandAutomation: () => automation
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
+    const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: [], options: { command: 'dev' } })
+    automation = answer(/Name\?/, 'one')
+    expect(stream.outdated).toBe(false)
+    automation = answer(/Name\?/i, 'one')
+    expect(stream.outdated).toBe(true)
+    automation = answer(/Name\?/, 'two')
+    expect(stream.outdated).toBe(true)
+
+    await stream.update({ action: 'start' })
+    expect(stream.outdated).toBe(false)
+    expect((stream as unknown as { automation: CommandAutomation }).automation).toBe(automation)
+  })
+
+  it('keeps what it took once the inputs of its command changed, telling its terminal to start it again from its project', async () => {
+    const choice = (choices: string[]): Record<string, unknown> => ({ name: 'mode', kind: 'choice', choices: choices.map(value => ({ value, label: value })), display: 'buttons', optional: false, default: null })
+    const projectsOf = (args: unknown[], env: Record<string, string>): Record<string, unknown> => ({ main: { directories: { web: { path: os.tmpdir(), extras: { dev: { slug: 'dev', args, env } } } } } })
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: projectsOf(['run', choice(['fast', 'slow'])], { API: 'one' }) },
+      http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+      removeCommandStream: () => undefined,
+      startRefusal: () => 'Not started',
+      commandAutomation: () => null
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
+    const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: [], options: { command: 'dev', inputs: ['slow'] } })
+    expect(stream.args).toEqual(['run', 'slow'])
+
+    server.config.projects = projectsOf(['run', choice(['fast'])], { API: 'two' })
+    await stream.update({ action: 'start' })
+    expect(stream.outdated).toBe(true)
+    expect(stream.env).toEqual({ API: 'one' })
+    expect(JSON.stringify(stream.output)).toContain('The inputs of the command changed in the configuration: start it again from its project to take its new values.')
+
+    server.config.projects = projectsOf(['go', choice(['fast', 'slow'])], { API: 'two' })
+    await stream.update({ action: 'start' })
+    expect(stream.outdated).toBe(false)
+    expect(stream.args).toEqual(['go', 'slow'])
+    expect(stream.env).toEqual({ API: 'two' })
+  })
+
   it('never tells a command started outside the configuration to take other values', async () => {
     const server = {
       config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: projectsWith({ API: 'one' }) },
