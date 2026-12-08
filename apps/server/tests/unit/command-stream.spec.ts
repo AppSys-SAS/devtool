@@ -190,6 +190,43 @@ describe('DevtoolCommandStream configuration changes', () => {
     expect(stream.env).toEqual({ API: 'two' })
   })
 
+  it('starts nothing more while a start is being prepared, that start keeping the values it began with', async () => {
+    const automation: CommandAutomation = { unless: ['check'], opAccount: null, answers: [] }
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: projectsWith({ API: 'one' }) },
+      http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+      removeCommandStream: () => undefined,
+      startRefusal: vi.fn<() => string | null>(() => 'Not started'),
+      commandAutomation: () => automation
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
+    const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: [], options: { command: 'dev' } })
+    server.startRefusal.mockReturnValue(null)
+    let checked = (_done: boolean): void => undefined
+    const check = vi.spyOn(stream as unknown as { alreadyDone: (unless: string[]) => Promise<boolean> }, 'alreadyDone').mockReturnValue(new Promise<boolean>(resolve => {
+      checked = resolve
+    }))
+    const spawn = vi.spyOn(ptyHost, 'spawn').mockReturnValue({ started: Promise.resolve(4242), errors: [], write: () => undefined, resize: () => undefined, remember: () => undefined, kill: () => undefined })
+    try {
+      const first = stream.update({ action: 'start' })
+      await vi.waitFor(() => expect(check).toHaveBeenCalled())
+      server.config.projects = projectsWith({ API: 'two' })
+      await stream.update({ action: 'start' })
+      await stream.update({ action: 'restart' })
+      expect(stream.env).toEqual({ API: 'one' })
+      expect(JSON.stringify(stream.output).match(/The command is already starting\./g)).toHaveLength(2)
+
+      checked(false)
+      await first
+      expect(spawn).toHaveBeenCalledTimes(1)
+      expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ env: expect.objectContaining({ API: 'one' }) as unknown }), expect.anything())
+      expect(stream.running).toBe(true)
+      expect(stream.outdated).toBe('values')
+    } finally {
+      spawn.mockRestore()
+    }
+  })
+
   it('never tells a command started outside the configuration to take other values', async () => {
     const server = {
       config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: projectsWith({ API: 'one' }) },

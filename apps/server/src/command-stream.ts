@@ -262,6 +262,9 @@ export class DevtoolCommandStream {
   /** The starts in progress, during which the stream cannot be closed. */
   private _starting = 0
 
+  /** Whether a launch is being prepared, from reading what it needs until its process is given. */
+  private _launching = false
+
   private exited: Promise<void> | null
 
   private readonly defaultEnv: Record<string, string>
@@ -443,7 +446,7 @@ export class DevtoolCommandStream {
     logger.info('Command', `${this.projectSlug ?? 'global'}/${this.directorySlug ?? '-'}`, `${action}: ${this.args.join(' ')}`)
 
     if (action === 'start') {
-      if (!this.proc) {
+      if (!this.proc && !this._launching) {
         this.takeConfiguredCommand()
       }
       await this.start({ args: options.args ?? this.args })
@@ -822,13 +825,13 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Starts the process in a terminal and follows its output and exit, the values read hidden from its output
-   * even when split across chunks. The value blocks of the configuration are read in its own arguments only,
-   * never in the values typed for its inputs.
+   * Starts the process in a terminal, one launch at a time: a launch asked while another one is being prepared does
+   * nothing but tell the terminal.
    * @param options What to start.
    * @param options.withUpdate Whether the new state is sent to the interfaces once started.
    * @param options.args The arguments of the command, ignored for a command of the configuration.
    * @param options.notifications Whether the interfaces notify the end of the process.
+   * @throws When the process already runs.
    */
   private async launch ({
     withUpdate = true,
@@ -839,26 +842,50 @@ export class DevtoolCommandStream {
     args?: string[]
     notifications?: boolean
   } = {}): Promise<void> {
-    const template = this._template ?? args
-    const finalArgs = this.replaceVariables(expandCommandArgs(template, this._inputs))
     if (this.proc) {
       throw new Error('Command already running')
     }
+    if (this._launching) {
+      this.addOutput('info', 'The command is already starting.')
+      return
+    }
+    this._launching = true
+    try {
+      await this.prepareAndSpawn({ withUpdate, args, notifications })
+    } finally {
+      this._launching = false
+    }
+  }
+
+  /**
+   * Reads what the command needs, then starts its process in a terminal and follows its output and exit, with the
+   * arguments, inputs, environment and automation the stream holds when it begins, the values read hidden from its
+   * output even when split across chunks. The value blocks of the configuration are read in its own arguments only,
+   * never in the values typed for its inputs.
+   * @param options What to start.
+   * @param options.withUpdate Whether the new state is sent to the interfaces once started.
+   * @param options.args The arguments of the command, ignored for a command of the configuration.
+   * @param options.notifications Whether the interfaces notify the end of the process.
+   */
+  private async prepareAndSpawn ({ withUpdate, args, notifications }: { withUpdate: boolean, args: string[], notifications: boolean }): Promise<void> {
+    const template = this._template ?? args
+    const { env, automation, _inputs: inputs } = this
+    const finalArgs = this.replaceVariables(expandCommandArgs(template, inputs))
     if (this.refuseStart()) {
       await this.sendUpdate()
       return
     }
 
     const secrets = new CommandSecrets({
-      account: this.automation?.opAccount ?? null,
+      account: automation?.opAccount ?? null,
       folder: this.cwd,
       runShell: command => this.runInShell(command),
       readAuth: async value => this.server.authSession.value(value)
     })
     let resolvedArgs = finalArgs
-    let resolvedEnv = this.env
-    if (this.automation) {
-      if (this.automation.unless && (await this.alreadyDone(this.automation.unless))) {
+    let resolvedEnv = env
+    if (automation) {
+      if (automation.unless && (await this.alreadyDone(automation.unless))) {
         secrets.close()
         this._onSkip?.()
         await this.sendUpdate()
@@ -870,9 +897,9 @@ export class DevtoolCommandStream {
         for (const arg of template) {
           resolvedTemplate.push(typeof arg === 'string' ? await secrets.resolve(arg) : arg)
         }
-        resolvedArgs = this.replaceVariables(expandCommandArgs(resolvedTemplate, this._inputs))
+        resolvedArgs = this.replaceVariables(expandCommandArgs(resolvedTemplate, inputs))
         resolvedEnv = {}
-        for (const [key, value] of Object.entries(this.env)) {
+        for (const [key, value] of Object.entries(env)) {
           resolvedEnv[key] = await secrets.resolve(value)
         }
       } catch (error) {
@@ -917,7 +944,7 @@ export class DevtoolCommandStream {
     this.exitCode = null
     this.portConflict = null
 
-    const answers = this.automation?.answers ?? []
+    const answers = automation?.answers ?? []
     let exited = (): void => undefined
     this.exited = new Promise<void>(resolve => {
       exited = resolve
@@ -1273,8 +1300,13 @@ export class DevtoolCommandStream {
   /**
    * Stops the process, waits for it to exit, then starts it again, the stream refusing to close meanwhile: a command
    * of the configuration with the values the configuration read last gives it, any other with the same arguments.
+   * Nothing is stopped while a launch is being prepared, the terminal told.
    */
   private async restart (): Promise<void> {
+    if (this._launching) {
+      this.addOutput('info', 'The command is already starting.')
+      return
+    }
     const args = this.runningArgs ?? this.args
     this._starting += 1
     try {
