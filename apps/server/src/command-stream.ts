@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import xtermHeadless, { type Terminal as ScreenTerminal } from '@xterm/headless'
 import treeKill from 'tree-kill'
-import type { CommandArg, CommandInputValue, DirectoryExtra, PortConflict, PortConflictAction, StreamOutputLine, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
+import type { CommandArg, CommandInputValue, DirectoryExtra, PortConflict, PortConflictAction, StreamOutdated, StreamOutputLine, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
 import { commandInputs, expandCommandArgs, logger, missingCommandInputs, replaceVariables } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { type CommandAutomation, CommandSecrets } from './command-automation.js'
@@ -217,11 +217,11 @@ export class DevtoolCommandStream {
   /** The values typed for the inputs of the template, in order. */
   private _inputs: CommandInputValue[]
 
-  /** The arguments and environment of the command of the configuration the stream took, null for any other command. */
+  /** The arguments, environment and automation of the command of the configuration the stream took, null for any other command. */
   private _taken: string | null = null
 
-  /** Whether the interfaces were last told the configuration gives the command other values than those taken. */
-  private _toldOutdated = false
+  /** How the interfaces were last told the configuration changed the command since it was taken. */
+  private _toldOutdated: StreamOutdated | null = null
 
   /** The values of the variables `%{ADT:<NAME>}` of its arguments, by name. */
   private _values: Record<string, string>
@@ -486,13 +486,17 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Whether the configuration read last gives the command of the configuration the stream runs other arguments,
-   * another environment or another automation than those it took.
-   * @returns True when the next start or restart takes other values.
+   * Tells how the configuration read last changed the command of the configuration the stream runs since it was
+   * taken: other arguments, environment or automation, or other inputs, which the values typed no longer fit.
+   * @returns `values` when the next start or restart takes the new values, `inputs` when the command must be started
+   * again from its project, null when nothing changed.
    */
-  get outdated (): boolean {
+  get outdated (): StreamOutdated | null {
     const command = this.configuredCommand()
-    return command !== undefined && this.configuredValues(command) !== this._taken
+    if (!command || this.configuredValues(command) === this._taken) {
+      return null
+    }
+    return JSON.stringify(commandInputs(command.args)) === JSON.stringify(commandInputs(this._template ?? [])) ? 'values' : 'inputs'
   }
 
   /**
@@ -502,10 +506,11 @@ export class DevtoolCommandStream {
    */
   private takeConfiguredCommand (): void {
     const command = this.configuredCommand()
-    if (!command || !this.outdated) {
+    const outdated = this.outdated
+    if (!command || outdated === null) {
       return
     }
-    if (JSON.stringify(commandInputs(command.args)) !== JSON.stringify(commandInputs(this._template ?? []))) {
+    if (outdated === 'inputs') {
       this.addOutput('info', 'The inputs of the command changed in the configuration: start it again from its project to take its new values.')
       return
     }
@@ -517,8 +522,7 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Tells the interfaces whether the configuration gives the command other values than those it took, once that
-   * changes.
+   * Tells the interfaces how the configuration changed the command since it was taken, once that changes.
    */
   async configChanged (): Promise<void> {
     if (this.outdated !== this._toldOutdated) {

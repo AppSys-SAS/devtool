@@ -112,14 +112,14 @@ describe('DevtoolCommandStream configuration changes', () => {
     }
     const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
     const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: [], options: { command: 'dev' } })
-    expect(stream.outdated).toBe(false)
+    expect(stream.outdated).toBeNull()
     const told = sent.length
     await stream.configChanged()
     expect(sent).toHaveLength(told)
 
     server.config.projects = projectsWith({ API: 'two' })
     await stream.configChanged()
-    expect(sent.at(-1)).toMatchObject({ outdated: true, env: { API: 'one' } })
+    expect(sent.at(-1)).toMatchObject({ outdated: 'values', env: { API: 'one' } })
     await stream.configChanged()
     expect(sent).toHaveLength(told + 1)
 
@@ -128,14 +128,14 @@ describe('DevtoolCommandStream configuration changes', () => {
     try {
       await stream.update({ action: 'start' })
       expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ env: expect.objectContaining({ API: 'two' }) as unknown }), expect.anything())
-      expect(stream.outdated).toBe(false)
-      expect(sent.at(-1)).toMatchObject({ outdated: false, env: { API: 'two' } })
+      expect(stream.outdated).toBeNull()
+      expect(sent.at(-1)).toMatchObject({ outdated: null, env: { API: 'two' } })
     } finally {
       spawn.mockRestore()
     }
 
     server.config.projects = {}
-    expect(stream.outdated).toBe(false)
+    expect(stream.outdated).toBeNull()
   })
 
   it('tells once the configuration gives its command another automation, its patterns compared with their flags, and takes it on its next start', async () => {
@@ -151,14 +151,14 @@ describe('DevtoolCommandStream configuration changes', () => {
     const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
     const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: [], options: { command: 'dev' } })
     automation = answer(/Name\?/, 'one')
-    expect(stream.outdated).toBe(false)
+    expect(stream.outdated).toBeNull()
     automation = answer(/Name\?/i, 'one')
-    expect(stream.outdated).toBe(true)
+    expect(stream.outdated).toBe('values')
     automation = answer(/Name\?/, 'two')
-    expect(stream.outdated).toBe(true)
+    expect(stream.outdated).toBe('values')
 
     await stream.update({ action: 'start' })
-    expect(stream.outdated).toBe(false)
+    expect(stream.outdated).toBeNull()
     expect((stream as unknown as { automation: CommandAutomation }).automation).toBe(automation)
   })
 
@@ -177,14 +177,15 @@ describe('DevtoolCommandStream configuration changes', () => {
     expect(stream.args).toEqual(['run', 'slow'])
 
     server.config.projects = projectsOf(['run', choice(['fast'])], { API: 'two' })
+    expect(stream.outdated).toBe('inputs')
     await stream.update({ action: 'start' })
-    expect(stream.outdated).toBe(true)
+    expect(stream.outdated).toBe('inputs')
     expect(stream.env).toEqual({ API: 'one' })
     expect(JSON.stringify(stream.output)).toContain('The inputs of the command changed in the configuration: start it again from its project to take its new values.')
 
     server.config.projects = projectsOf(['go', choice(['fast', 'slow'])], { API: 'two' })
     await stream.update({ action: 'start' })
-    expect(stream.outdated).toBe(false)
+    expect(stream.outdated).toBeNull()
     expect(stream.args).toEqual(['go', 'slow'])
     expect(stream.env).toEqual({ API: 'two' })
   })
@@ -199,7 +200,7 @@ describe('DevtoolCommandStream configuration changes', () => {
     const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
     const stream = await create(server, { projectSlug: 'main', directorySlug: 'web', args: ['node'], env: { API: 'typed' } })
     server.config.projects = projectsWith({ API: 'two' })
-    expect(stream.outdated).toBe(false)
+    expect(stream.outdated).toBeNull()
   })
 })
 

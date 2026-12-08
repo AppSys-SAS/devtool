@@ -7,6 +7,7 @@ import SidebarToggle from '@/components/SidebarToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
+import { directoryCommandRoute } from '@/lib/directory-commands'
 import { type StreamTerminal, streamTerminal, type TerminalSearchFlags } from '@/lib/stream-terminals'
 import { cn } from '@/lib/utils'
 import configStore from '@/stores/config'
@@ -309,6 +310,16 @@ function actionRestart (): void {
 }
 
 /**
+ * Opens the page of the command of the configuration the stream runs, where it starts with its inputs asked again.
+ */
+function openCommand (): void {
+  const current = stream.value
+  if (current?.projectSlug && current.directorySlug && current.command) {
+    void router.push(directoryCommandRoute(current.projectSlug, current.directorySlug, current.command))
+  }
+}
+
+/**
  * Clears the terminal here at once, and asks the server to forget its output so that no reload nor other
  * interface shows it again.
  */
@@ -513,9 +524,20 @@ watch(
     >
       <Info class="size-4 shrink-0 text-sky-600 dark:text-sky-400" />
       <p class="min-w-0 flex-1">
-        The configuration gives this command other values than those it was started with.
+        {{ stream.outdated === 'inputs'
+          ? 'The inputs of this command changed in the configuration: start it again from its project to take its new values.'
+          : 'The configuration gives this command other values than those it was started with.' }}
       </p>
       <Button
+        v-if="stream.outdated === 'inputs'"
+        size="sm"
+        class="shrink-0"
+        @click="openCommand"
+      >
+        Open the command
+      </Button>
+      <Button
+        v-else
         size="sm"
         class="shrink-0"
         @click="stream.stoppedDate ? actionStart() : actionRestart()"

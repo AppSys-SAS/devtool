@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import net from 'node:net'
 import { SHARED_CONFIG_PATH } from '@appsys-sas/devtool-environment'
-import { environmentRules, type ForgeKind, integrationKey, loadBalancerAddress, logger, MCP_LEVELS, type McpAction, type McpRule, type McpRules, serviceUrl } from '@appsys-sas/devtool-shared'
+import { type DirectoryDependency, environmentRules, type ForgeKind, integrationKey, loadBalancerAddress, logger, MCP_LEVELS, type McpAction, type McpRule, type McpRules, type RuntimeConfig, serviceUrl } from '@appsys-sas/devtool-shared'
 import { z } from 'zod'
 import { maskValues } from './files.js'
 import type { McpHost } from './host.js'
@@ -112,6 +112,20 @@ function environmentRule (host: McpHost, action: McpAction, paths: string[]): Mc
 }
 
 /**
+ * Gives the dependencies of a project agents may see: those on projects whose section and the project itself let
+ * agents read them.
+ * @param config The configuration.
+ * @param dependencies The dependencies of a project.
+ * @returns The dependencies kept, in order.
+ */
+export function readableDependencies (config: RuntimeConfig, dependencies: DirectoryDependency[]): DirectoryDependency[] {
+  const hidden = new Set(Object.values(config.projects)
+    .filter(item => !item.worktree)
+    .flatMap(item => Object.values(item.directories).filter(project => item.mcp.read.level === 'deny' || project.mcp.read.level === 'deny').map(project => project.slug)))
+  return dependencies.filter(dependency => !hidden.has(dependency.project))
+}
+
+/**
  * Gives the tools of the projects, the environment, the certificates and the messages to the user.
  * @param host The server.
  * @returns The tools.
@@ -128,9 +142,6 @@ export function environmentTools (host: McpHost): McpTool[] {
       run: async ({ section }) => {
         const { config } = host
         const loadBalancer = loadBalancerAddress(config)
-        const hidden = new Set(Object.values(config.projects)
-          .filter(item => !item.worktree)
-          .flatMap(item => Object.values(item.directories).filter(project => item.mcp.read.level === 'deny' || project.mcp.read.level === 'deny').map(project => project.slug)))
         const sections = await Promise.all(
           Object.values(config.projects)
             .filter(item => (!section || item.slug === section) && item.mcp.read.level !== 'deny')
@@ -152,8 +163,7 @@ export function environmentTools (host: McpHost): McpTool[] {
                     missing: project.missing,
                     restore: project.restore?.name ?? null,
                     ports: project.ports,
-                    dependencies: project.dependencies
-                      .filter(dependency => !hidden.has(dependency.project))
+                    dependencies: readableDependencies(config, project.dependencies)
                       .map(({ key, value, from, chosen, worktrees, unavailable }) => ({ dependency: key, value, from, chosen, worktrees, unavailable })),
                     services: await Promise.all(
                       Object.values(project.loadBalancer).map(async rule => ({

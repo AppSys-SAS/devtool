@@ -21,6 +21,7 @@ import type {
   PortConflictAction,
   PortOwner,
   RuntimeConfig,
+  StreamOutdated,
   StreamOutputLine
 } from '@appsys-sas/devtool-shared'
 
@@ -48,8 +49,8 @@ export interface McpTerminal {
   readonly cwd: string
   readonly args: string[]
   readonly runningArgs: string[] | null
-  /** Whether the configuration gives its command other arguments or another environment than those it was started with. */
-  readonly outdated: boolean
+  /** How the configuration changed its command since it was started, null when it did not. */
+  readonly outdated: StreamOutdated | null
   readonly portConflict: PortConflict | null
   /** The output kept, the oldest pieces dropped beyond a limit. */
   readonly output: StreamOutputLine[]

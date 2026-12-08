@@ -897,6 +897,13 @@ export interface StreamOutputLine {
   rows: number
 }
 
+/**
+ * How the configuration changed the command of a terminal since it was taken: `values` when it gives other
+ * arguments, environment or automation, which the next start or restart takes; `inputs` when the inputs of the
+ * command changed too, the values typed no longer fitting them, so that it must be started again from its project.
+ */
+export type StreamOutdated = 'values' | 'inputs'
+
 export interface StreamUpdatePayload {
   slug: string
   projectSlug: string | null
@@ -918,8 +925,8 @@ export interface StreamUpdatePayload {
   creationDate: number
   runningDate: number | null
   runningArgs: string[] | null
-  /** Whether the configuration gives the command other arguments or another environment than those it was started with. */
-  outdated: boolean
+  /** How the configuration changed the command since it was taken, null when it did not. */
+  outdated: StreamOutdated | null
   stoppedDate: number | null
   exitCode: number | null
   /** The port the command could not use because other processes hold it, null when none. */

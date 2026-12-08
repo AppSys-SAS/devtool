@@ -19,6 +19,7 @@ import {
 } from '@appsys-sas/devtool-shared'
 import { z } from 'zod'
 import { patternRule } from './approvals.js'
+import { readableDependencies } from './environment.js'
 import type { McpHost, McpTerminal } from './host.js'
 import { defineTool, McpToolError, type McpCall, type McpTool } from './tool.js'
 
@@ -903,12 +904,18 @@ export function terminalTools (host: McpHost): McpTool[] {
         worktree: z.string().nullable().describe('Name of the worktree whose copy of the project gives the value, null for the section itself')
       },
       run: async ({ project, dependency, worktree }, call) => {
-        const [section, slug] = project.split('/')
-        const directory = host.config.projects[section]?.directories[slug]
-        const listed = directory?.dependencies.find(candidate => candidate.key === dependency)
-        if (!directory || project.split('/').length !== 2) {
+        const named = Object.values(host.config.projects)
+          .filter(item => item.mcp.read.level !== 'deny')
+          .flatMap(item => Object.values(item.directories).filter(candidate => candidate.mcp.read.level !== 'deny').map(candidate => ({ section: item.slug, directory: candidate })))
+          .filter(candidate => `${candidate.section}/${candidate.directory.slug}` === project)
+        if (named.length > 1) {
+          throw new McpToolError(`${project} names several projects, as slugs hold /: ${named.map(candidate => `${candidate.directory.slug} of ${candidate.section}`).join(', ')}`)
+        }
+        if (!named.length) {
           throw new McpToolError(`${project} names no project, expected <section>/<project>`)
         }
+        const [{ section, directory }] = named
+        const listed = readableDependencies(host.config, directory.dependencies).find(candidate => candidate.key === dependency)
         if (!listed) {
           throw new McpToolError(`${project} takes nothing named ${dependency}; list_projects lists its dependencies`)
         }
@@ -927,7 +934,7 @@ export function terminalTools (host: McpHost): McpTool[] {
           grantLabel: `Take ${dependency} of ${project} from ${source}`
         })
         try {
-          return { project, dependency: await host.dependOn(section, slug, dependency, worktree, folder ?? undefined) }
+          return { project, dependency: await host.dependOn(section, directory.slug, dependency, worktree, folder ?? undefined) }
         } catch (error) {
           throw new McpToolError(error instanceof Error ? error.message : String(error))
         }
