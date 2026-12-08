@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Check, ChevronDown, FileDown, GitBranch, Trash2, Undo2, Waypoints } from '@lucide/vue'
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui'
+import { FileDown, Trash2, Undo2, Waypoints } from '@lucide/vue'
+import { DropdownMenuItem, DropdownMenuSeparator } from 'reka-ui'
 import WorktreeFilesDialog from '@/components/WorktreeFilesDialog.vue'
+import WorktreePicker from '@/components/WorktreePicker.vue'
 import WorktreeRemoveDialog from '@/components/WorktreeRemoveDialog.vue'
 import { worktreeSharedHosts } from '@/lib/services'
 import configStore from '@/stores/config'
@@ -40,6 +41,14 @@ const sharedHosts = computed(() => {
 })
 
 /**
+ * Shows the projects of the sections of the repository in a worktree, or in the folders of the sections themselves.
+ * @param worktree The worktree, null for the folders of the sections themselves.
+ */
+function show (worktree: string | null): void {
+  worktreesStore.choose(props.repository, worktree)
+}
+
+/**
  * Has the shown worktree serve every host its services share with the sections themselves, or gives back those it serves.
  * @param serve Whether the worktree serves them, else they go back to the sections.
  */
@@ -49,101 +58,56 @@ function serveAll (serve: boolean): void {
 </script>
 
 <template>
-  <DropdownMenuRoot v-if="entries.length">
-    <DropdownMenuTrigger as-child>
-      <button
-        type="button"
-        class="relative -my-1 flex h-5 max-w-28 min-w-0 items-center gap-1 rounded px-1 text-[11px] font-medium normal-case tracking-normal text-muted-foreground hover:bg-accent hover:text-foreground"
-        :class="{ 'text-primary': shown !== null }"
-        :title="shown ? `Showing the worktree ${shown}` : 'Showing the folder of the section, choose a worktree'"
-        :aria-label="shown ? `Worktree ${shown}, choose another` : 'Choose a worktree'"
-        @click.stop.prevent
+  <WorktreePicker
+    v-if="entries.length"
+    :current="shown"
+    :worktrees="entries.map(entry => ({ name: entry.name, title: `${entry.branch || 'detached HEAD'}, ${entry.path}`, running: entry.running }))"
+    :highlighted="shown !== null"
+    :dot="elsewhere"
+    :label="shown ? `Worktree ${shown}, choose another` : 'Choose a worktree'"
+    :title="shown ? `Showing the worktree ${shown}` : 'Showing the folder of the section, choose a worktree'"
+    class="-my-1"
+    @choose="show"
+  >
+    <template
+      v-if="shown"
+      #actions
+    >
+      <DropdownMenuItem
+        class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+        @select="filesOpen = true"
       >
-        <GitBranch class="size-3 shrink-0" />
-        <span class="truncate">{{ shown ?? 'base' }}</span>
-        <ChevronDown class="size-3 shrink-0" />
-        <span
-          v-if="elsewhere"
-          class="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-valid"
-          title="Something else of the repository runs"
-        />
-      </button>
-    </DropdownMenuTrigger>
-    <DropdownMenuPortal>
-      <DropdownMenuContent
-        align="end"
-        :side-offset="4"
-        :collision-padding="8"
-        class="z-50 max-h-(--reka-dropdown-menu-content-available-height) max-w-80 min-w-56 overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md"
+        <FileDown class="size-3.5" />
+        Copy the local files
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        v-if="sharedHosts.some(shared => shared.servedBy !== shown)"
+        class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+        title="The hosts its services share with the sections themselves go to it"
+        @select="serveAll(true)"
       >
-        <DropdownMenuItem
-          class="relative flex cursor-pointer items-center gap-2 rounded-sm py-1.5 pr-2 pl-7 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
-          title="The folder of the section itself"
-          @select="worktreesStore.choose(repository, null)"
-        >
-          <Check
-            v-if="shown === null"
-            class="absolute left-2 size-3.5"
-          />
-          <span class="min-w-0 flex-1 truncate">base</span>
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          v-for="entry in entries"
-          :key="entry.name"
-          class="relative flex cursor-pointer items-center gap-2 rounded-sm py-1.5 pr-2 pl-7 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
-          :title="`${entry.branch || 'detached HEAD'}, ${entry.path}`"
-          @select="worktreesStore.choose(repository, entry.name)"
-        >
-          <Check
-            v-if="shown === entry.name"
-            class="absolute left-2 size-3.5"
-          />
-          <span class="min-w-0 flex-1 truncate">{{ entry.name }}</span>
-          <span
-            v-if="entry.running"
-            class="size-2 shrink-0 rounded-full bg-valid"
-            title="A command runs in it"
-          />
-        </DropdownMenuItem>
-        <template v-if="shown">
-          <DropdownMenuSeparator class="my-1 h-px bg-border" />
-          <DropdownMenuItem
-            class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
-            @select="filesOpen = true"
-          >
-            <FileDown class="size-3.5" />
-            Copy the local files
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            v-if="sharedHosts.some(shared => shared.servedBy !== shown)"
-            class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
-            title="The hosts its services share with the sections themselves go to it"
-            @select="serveAll(true)"
-          >
-            <Waypoints class="size-3.5" />
-            Serve every shared host here
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            v-if="sharedHosts.some(shared => shared.servedBy === shown)"
-            class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
-            @select="serveAll(false)"
-          >
-            <Undo2 class="size-3.5" />
-            Give the shared hosts back
-          </DropdownMenuItem>
-          <DropdownMenuSeparator class="my-1 h-px bg-border" />
-          <DropdownMenuItem
-            class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-destructive outline-none data-[highlighted]:bg-accent"
-            title="Removes its folder with what it holds, keeping its branch"
-            @select="removeOpen = true"
-          >
-            <Trash2 class="size-3.5" />
-            Remove the worktree…
-          </DropdownMenuItem>
-        </template>
-      </DropdownMenuContent>
-    </DropdownMenuPortal>
-  </DropdownMenuRoot>
+        <Waypoints class="size-3.5" />
+        Serve every shared host here
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        v-if="sharedHosts.some(shared => shared.servedBy === shown)"
+        class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+        @select="serveAll(false)"
+      >
+        <Undo2 class="size-3.5" />
+        Give the shared hosts back
+      </DropdownMenuItem>
+      <DropdownMenuSeparator class="my-1 h-px bg-border" />
+      <DropdownMenuItem
+        class="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-destructive outline-none data-[highlighted]:bg-accent"
+        title="Removes its folder with what it holds, keeping its branch"
+        @select="removeOpen = true"
+      >
+        <Trash2 class="size-3.5" />
+        Remove the worktree…
+      </DropdownMenuItem>
+    </template>
+  </WorktreePicker>
   <WorktreeFilesDialog
     v-if="shown && filesOpen"
     v-model:open="filesOpen"
