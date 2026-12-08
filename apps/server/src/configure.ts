@@ -9,7 +9,7 @@ import { type AuthOptions, readAuthOptions } from '@appsys-sas/devtool-auth'
 import { readBackends } from '@appsys-sas/devtool-environment'
 import { type LegoOptionValue, legoRunArgs } from '@appsys-sas/devtool-certs'
 import { configSourceKey, resolveAppIdentity, resolveCacheFolder } from '@appsys-sas/devtool-config'
-import { FORGES, findForge, type GitFolder, type GitWorktree, listGitWorktrees, originUrl, readGitFolder, repositoryOf, worktreeNames } from '@appsys-sas/devtool-git'
+import { FORGES, findForge, type GitFolder, type GitWorktree, listGitWorktrees, listUnfinishedCheckouts, originUrl, readGitFolder, repositoryOf, worktreeNames } from '@appsys-sas/devtool-git'
 import { type AuthReader, type CommandAnswer, type CommandAutomation, findInvalidValueBlocks } from './command-automation.js'
 import { expandVariables, type VariableOwner, type VariableView } from './config-variables.js'
 import { readAppearance, readPaletteColors } from './palettes.js'
@@ -298,6 +298,9 @@ export class DevtoolConfigure {
   /** The repositories whose worktrees hold copies of sections, their folder shared by every worktree. */
   public worktreeRepositories: string[]
 
+  /** The folders, in their repository, of the worktrees of those repositories whose files were not all checked out when read. */
+  public worktreeCheckouts: string[]
+
   /** Keeps the ports given to the worktrees and the worktree serving each service, null to read no worktree. */
   private readonly _worktreeState: WorktreeState | null
 
@@ -314,6 +317,7 @@ export class DevtoolConfigure {
     this.origin = origin
     this._worktreeState = worktreeState
     this.worktreeRepositories = []
+    this.worktreeCheckouts = []
     this.adt = defaultAdt()
     this.loadBalancers = {}
     this.passthrough = []
@@ -459,6 +463,7 @@ export class DevtoolConfigure {
     this.automations = {}
     this.warnings = []
     this.worktreeRepositories = []
+    this.worktreeCheckouts = []
 
     try {
       await this.reconfigureAdt()
@@ -937,6 +942,7 @@ export class DevtoolConfigure {
    * other than the one holding a directory gets a copy of every section holding a directory of its repository,
    * holding those directories with their folder in the worktree, their own ports and hosts, the settings and rules
    * of the sections and directories themselves. The warnings of the settings are those of the sections themselves.
+   * The worktrees whose files are not all checked out yet are noted first, their copies being read again once they are.
    * @param sections The raw sections, by slug.
    * @param directories Their directories.
    * @param base What the variables stand for in the folders of the sections themselves.
@@ -964,7 +970,9 @@ export class DevtoolConfigure {
     for (const [repository, { toplevel, directories: held }] of repositories) {
       let worktrees: GitWorktree[]
       try {
+        const unfinished = await listUnfinishedCheckouts(repository)
         worktrees = await listGitWorktrees(toplevel)
+        this.worktreeCheckouts.push(...unfinished)
       } catch (error) {
         this.addWarning(`projects[${held[0].raw.sectionSlug}].worktrees`, `the worktrees of ${toplevel} cannot be listed: ${error instanceof Error ? error.message : String(error)}`)
         continue

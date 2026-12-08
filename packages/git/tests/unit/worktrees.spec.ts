@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { listGitWorktrees, parseStatus, parseWorktreeList, readGitFolder, readWorktreeContent, removeGitWorktree, unlessAbsent, worktreeNames } from '../../src/worktrees.js'
+import { listGitWorktrees, listUnfinishedCheckouts, parseStatus, parseWorktreeList, readGitFolder, readWorktreeContent, removeGitWorktree, unlessAbsent, worktreeNames } from '../../src/worktrees.js'
 
 let folder: string
 
@@ -153,6 +153,20 @@ describe('git folders and worktrees', () => {
       { path: path.join(folder, 'Feature Été'), branch: 'feature', bare: false, prunable: false, locked: false },
       { path: path.join(folder, 'gone'), branch: 'gone', bare: false, prunable: true, locked: false }
     ])
+  })
+
+  it('lists the worktrees whose files are not checked out yet, until git checks them out', async () => {
+    const repository = await createRepository()
+    const common = path.join(repository, '.git')
+    expect(await listUnfinishedCheckouts(common)).toEqual([])
+
+    git(repository, 'worktree', 'add', '-q', path.join(folder, 'done'), '-b', 'done')
+    git(repository, 'worktree', 'add', '-q', '--no-checkout', path.join(folder, 'pending'), '-b', 'pending')
+    expect(await listUnfinishedCheckouts(common)).toEqual([path.join(common, 'worktrees', 'pending')])
+
+    git(path.join(folder, 'pending'), 'reset', '-q', '--hard')
+    expect(await listUnfinishedCheckouts(common)).toEqual([])
+    await expect(listUnfinishedCheckouts(path.join(repository, 'missing'))).resolves.toEqual([])
   })
 
   it('tells what a worktree holds that its branch does not, then removes it with its changes and keeps its branch', async () => {

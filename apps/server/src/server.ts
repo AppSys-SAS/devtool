@@ -3,7 +3,7 @@ import { existsSync, type FSWatcher, watch } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
-import { listGitWorktrees, readWorktreeContent, removeGitWorktree } from '@appsys-sas/devtool-git'
+import { listGitWorktrees, readWorktreeContent, removeGitWorktree, WORKTREE_INDEX_FILE, WORKTREES_FOLDER } from '@appsys-sas/devtool-git'
 import { SKILLS_FOLDER } from '@appsys-sas/devtool-skills'
 import type { FilePayload, FileTreePayload, McpMessagePayload, PortOwner, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
@@ -42,8 +42,6 @@ import type {
 const SCRIPT_CHANGE_DELAY_MS = 300
 /** The file of the configuration folder keeping the ports given to the git worktrees. */
 export const WORKTREE_STATE_FILE = 'worktrees.json'
-/** The folder of a git repository listing its worktrees. */
-const WORKTREES_FOLDER = 'worktrees'
 /** How long the terminals of a worktree get to stop and close: their stop, its kill and a margin. */
 const CLOSE_DEADLINE_MS = 30_000
 
@@ -769,32 +767,39 @@ export class DevtoolServer implements McpServerHost {
 
   /**
    * Watches the repositories whose worktrees hold copies of sections, reloading the configuration shortly after a
-   * worktree is added or removed: git lists each worktree as a folder of `worktrees` in the folder of the repository.
+   * worktree is added or removed, git listing each worktree as a folder of `worktrees` in the folder of the repository,
+   * and after the files of a worktree read before they were all checked out are, git then writing its index there.
    * @param repositories The folders of the repositories, shared by their worktrees.
+   * @param checkouts The folders, in their repository, of the worktrees whose files were not all checked out when read.
    */
-  private watchWorktrees (repositories: string[]): void {
+  private watchWorktrees (repositories: string[], checkouts: string[]): void {
     for (const watcher of this._worktreeWatchers) {
       watcher.close()
     }
-    this._worktreeWatchers = repositories.flatMap(repository => {
+    const watched: [string, (name: string) => boolean][] = repositories.flatMap(repository => {
       const worktrees = path.join(repository, WORKTREES_FOLDER)
-      const watched: [string, (name: string) => boolean][] = [[repository, name => name.split(path.sep)[0] === WORKTREES_FOLDER && name.split(path.sep).length <= 2]]
+      const folders: [string, (name: string) => boolean][] = [[repository, name => name.split(path.sep)[0] === WORKTREES_FOLDER && name.split(path.sep).length <= 2]]
       if (existsSync(worktrees)) {
-        watched.push([worktrees, name => !name.includes(path.sep)])
+        folders.push([worktrees, name => !name.includes(path.sep)])
       }
-      return watched.flatMap(([folder, matches]) => {
-        try {
-          return [watch(folder, (_event, name) => {
-            if (name && matches(name)) {
-              this.reconfigureSoon('Worktrees')
-            }
-          }).on('error', error => logger.warn('Server', 'Worktrees', `${folder}: ${error.message}`))]
-        } catch (error) {
-          logger.warn('Server', 'Worktrees', `${folder} cannot be watched: ${error instanceof Error ? error.message : String(error)}`)
-          return []
-        }
-      })
+      return folders
     })
+    watched.push(...checkouts.map((folder): [string, (name: string) => boolean] => [folder, name => name === WORKTREE_INDEX_FILE]))
+    this._worktreeWatchers = watched.flatMap(([folder, matches]) => {
+      try {
+        return [watch(folder, (_event, name) => {
+          if (name && matches(name)) {
+            this.reconfigureSoon('Worktrees')
+          }
+        }).on('error', error => logger.warn('Server', 'Worktrees', `${folder}: ${error.message}`))]
+      } catch (error) {
+        logger.warn('Server', 'Worktrees', `${folder} cannot be watched: ${error instanceof Error ? error.message : String(error)}`)
+        return []
+      }
+    })
+    if (checkouts.some(folder => existsSync(path.join(folder, WORKTREE_INDEX_FILE)))) {
+      this.reconfigureSoon('Worktrees')
+    }
   }
 
   /**
@@ -1412,7 +1417,7 @@ export class DevtoolServer implements McpServerHost {
     this._readConfigFiles = readFiles
     await this.mcp.configure()
     this.watchScriptFolders()
-    this.watchWorktrees(configWrapper.worktreeRepositories)
+    this.watchWorktrees(configWrapper.worktreeRepositories, configWrapper.worktreeCheckouts)
 
     if (nextConfig.loadedPaths.length) {
       logger.info('Server', 'Config', `Loaded: ${nextConfig.loadedPaths.join(', ')}`)

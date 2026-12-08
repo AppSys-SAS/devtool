@@ -2914,6 +2914,20 @@ describe('worktrees', () => {
     expect(configure.projects.other.directories.api2.repository).toBeNull()
   })
 
+  it('notes the worktrees whose files are not checked out yet, giving them the projects whose folder is already there', async () => {
+    const pending = path.join(root, '.worktrees', 'pending')
+    git(root, 'worktree', 'add', '-q', '--no-checkout', '--detach', pending, 'HEAD')
+    await fs.mkdir(path.join(pending, 'api'))
+    const reading = await loadWithWorktrees(worktreeConfig())
+    expect(reading.worktreeCheckouts).toEqual([path.join(root, '.git', 'worktrees', 'pending')])
+    expect(Object.keys(reading.projects['main@pending'].directories)).toEqual(['api'])
+
+    git(pending, 'reset', '-q', '--hard')
+    const read = await loadWithWorktrees(worktreeConfig())
+    expect(read.worktreeCheckouts).toEqual([])
+    expect(Object.keys(read.projects['main@pending'].directories)).toEqual(['api', 'web'])
+  })
+
   it('reads no worktree without a place keeping their ports', async () => {
     const configure = await load(worktreeConfig())
     expect(Object.keys(configure.projects)).toEqual(['main'])
