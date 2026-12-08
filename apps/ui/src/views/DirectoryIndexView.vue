@@ -70,7 +70,8 @@ function serve (hosts: WorktreeSharedHost[], served: boolean): void {
  * @returns The text shown.
  */
 function servingText (shared: WorktreeSharedHost[], servedHere: boolean): string {
-  return servedHere ? 'Served here' : `Served by ${[...new Set(shared.map(candidate => candidate.servedBy ?? 'base'))].join(', ')}`
+  const owners = [...new Set(shared.map(candidate => candidate.servedBy))]
+  return servedHere ? 'Served here' : `Served by ${owners.map(owner => (owner === null ? 'base' : `worktree ${owner}`)).join(', ')}`
 }
 const isBookmarked = computed(() => bookmarkStore.slugs.value.includes(bookmarkSlug.value))
 
@@ -161,10 +162,10 @@ function toggleBookmark (): void {
                   <span class="block truncate text-xs text-muted-foreground">{{ service.url }}</span>
                   <span
                     v-if="service.shared.length"
-                    class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
+                    class="flex min-w-0 items-start gap-1 text-xs text-muted-foreground"
                   >
-                    <Waypoints class="size-3 shrink-0" />
-                    <span class="truncate">{{ servingText(service.shared, service.servedHere) }}</span>
+                    <Waypoints class="mt-0.5 size-3 shrink-0" />
+                    <span class="min-w-0 wrap-anywhere">{{ servingText(service.shared, service.servedHere) }}</span>
                   </span>
                 </span>
               </a>
