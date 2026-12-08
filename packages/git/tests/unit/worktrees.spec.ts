@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { listGitWorktrees, listUnfinishedCheckouts, parseStatus, parseWorktreeList, readGitFolder, readWorktreeContent, removeGitWorktree, unlessAbsent, worktreeNames } from '../../src/worktrees.js'
+import { listGitWorktrees, parseStatus, parseWorktreeList, readGitFolder, readWorktreeContent, removeGitWorktree, stampCheckout, stampCheckouts, unlessAbsent, worktreeNames } from '../../src/worktrees.js'
 
 let folder: string
 
@@ -155,18 +155,36 @@ describe('git folders and worktrees', () => {
     ])
   })
 
-  it('lists the worktrees whose files are not checked out yet, until git checks them out', async () => {
+  it('stamps what each worktree has checked out, the stamp changing with its files checked out, its branch or its commit, never with a read of its files', async () => {
     const repository = await createRepository()
     const common = path.join(repository, '.git')
-    expect(await listUnfinishedCheckouts(common)).toEqual([])
+    const pending = path.join(folder, 'pending')
+    const admin = path.join(common, 'worktrees', 'pending')
+    const main = await stampCheckout(common)
+    expect(await stampCheckouts(common)).toEqual({ [common]: main })
+    git(repository, 'branch', 'other')
+    git(repository, 'worktree', 'add', '-q', '--no-checkout', pending, '-b', 'pending')
+    const listed = await stampCheckouts(common)
+    expect(Object.keys(listed)).toEqual([common, admin])
+    const stamps = [listed[admin]]
 
-    git(repository, 'worktree', 'add', '-q', path.join(folder, 'done'), '-b', 'done')
-    git(repository, 'worktree', 'add', '-q', '--no-checkout', path.join(folder, 'pending'), '-b', 'pending')
-    expect(await listUnfinishedCheckouts(common)).toEqual([path.join(common, 'worktrees', 'pending')])
+    git(pending, 'reset', '-q', '--hard')
+    stamps.push(await stampCheckout(admin))
+    await fs.writeFile(path.join(pending, 'notes.txt'), 'mine\n')
+    git(pending, 'status', '--porcelain')
+    git(pending, 'add', 'notes.txt')
+    expect(await stampCheckout(admin)).toBe(stamps[1])
 
-    git(path.join(folder, 'pending'), 'reset', '-q', '--hard')
-    expect(await listUnfinishedCheckouts(common)).toEqual([])
-    await expect(listUnfinishedCheckouts(path.join(repository, 'missing'))).resolves.toEqual([])
+    git(pending, '-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'notes')
+    stamps.push(await stampCheckout(admin))
+    git(pending, 'switch', '-q', 'other')
+    stamps.push(await stampCheckout(admin))
+    expect(new Set(stamps).size).toBe(4)
+    expect(await stampCheckout(common)).toBe(main)
+    git(repository, 'switch', '-q', '-c', 'next')
+    expect(await stampCheckout(common)).not.toBe(main)
+    expect(await stampCheckout(path.join(folder, 'missing'))).toBe('-\0-\0-')
+    await expect(stampCheckouts(path.join(repository, 'missing'))).resolves.toEqual({ [path.join(repository, 'missing')]: '-\0-\0-' })
   })
 
   it('tells what a worktree holds that its branch does not, then removes it with its changes and keeps its branch', async () => {

@@ -15,8 +15,12 @@ const CONFIG_VARIABLES = new Set(['GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'])
 const BRANCH_PREFIX = 'refs/heads/'
 /** The folder of a git repository holding a folder of its own for each worktree but the main one. */
 export const WORKTREES_FOLDER = 'worktrees'
-/** The file git writes in the folder of a worktree in the repository once the files of the worktree are checked out. */
+/** The file of the folder of a worktree in its repository naming the branch or commit it has checked out. */
+export const WORKTREE_HEAD_FILE = 'HEAD'
+/** The file git writes in the folder of a worktree in its repository once the files of the worktree are checked out. */
 export const WORKTREE_INDEX_FILE = 'index'
+/** The folder of the folder of a worktree in its repository whose `HEAD` file grows each time the worktree checks out another commit. */
+export const WORKTREE_LOGS_FOLDER = 'logs'
 const MAX_LABEL_LENGTH = 63
 const SUFFIX_LENGTH = 6
 
@@ -144,13 +148,30 @@ export async function listGitWorktrees (folder: string): Promise<GitWorktree[]> 
 }
 
 /**
- * Lists the worktrees of a repository whose files are not all checked out: those being added, or added without
- * checking out their files, git writing the index of a worktree once its files are.
+ * Stamps what a worktree has checked out, from the folder git keeps it in within its repository: the branch or commit
+ * named by its HEAD, whether git has written its index, which it does once the files are checked out, and how long the
+ * log of its HEAD is, which grows each time it checks out another commit. Reading the files of a worktree only changes
+ * its index, never its stamp; a file that cannot be read is stamped as such.
+ * @param folder The folder of the worktree in its repository.
+ * @returns The stamp.
+ */
+export async function stampCheckout (folder: string): Promise<string> {
+  const [head, index, log] = await Promise.all([
+    fs.readFile(path.join(folder, WORKTREE_HEAD_FILE), 'utf8').catch(() => '-'),
+    fs.access(path.join(folder, WORKTREE_INDEX_FILE)).then(() => 'index', () => '-'),
+    fs.stat(path.join(folder, WORKTREE_LOGS_FOLDER, WORKTREE_HEAD_FILE)).then(stat => String(stat.size), () => '-')
+  ])
+  return `${head.trim()}\0${index}\0${log}`
+}
+
+/**
+ * Stamps what each worktree of a repository has checked out, see {@link stampCheckout}, the main one being kept in the
+ * folder of the repository itself.
  * @param commonDir The folder shared by every worktree of the repository.
- * @returns The folder of each of those worktrees in the repository, holding its index once written.
+ * @returns The stamp of each worktree, by the folder git keeps it in within the repository.
  * @throws When the folders of the worktrees cannot be read.
  */
-export async function listUnfinishedCheckouts (commonDir: string): Promise<string[]> {
+export async function stampCheckouts (commonDir: string): Promise<Record<string, string>> {
   const worktrees = path.join(commonDir, WORKTREES_FOLDER)
   const entries = await fs.readdir(worktrees, { withFileTypes: true }).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -158,9 +179,8 @@ export async function listUnfinishedCheckouts (commonDir: string): Promise<strin
     }
     throw error
   })
-  const folders = entries.filter(entry => entry.isDirectory()).map(entry => path.join(worktrees, entry.name))
-  const indexed = await Promise.all(folders.map(async folder => fs.access(path.join(folder, WORKTREE_INDEX_FILE)).then(() => true, () => false)))
-  return folders.filter((_folder, index) => !indexed[index])
+  const folders = [commonDir, ...entries.filter(entry => entry.isDirectory()).map(entry => path.join(worktrees, entry.name))]
+  return Object.fromEntries(await Promise.all(folders.map(async folder => [folder, await stampCheckout(folder)] as const)))
 }
 
 /**
