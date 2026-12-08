@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { WorktreeSharedHost } from '@/lib/services'
 import configStore from './config'
 import { connectStreamOutput } from './command-stream-output'
 import filesStore from './files'
@@ -334,14 +335,22 @@ class WsStore {
   }
 
   /**
-   * Asks the server to have a worktree serve the hosts a service shares with its copy there, or to give them back.
-   * @param section The section itself.
-   * @param directory The directory of the service.
-   * @param service The slug of the service.
+   * Asks the server to have a worktree serve hosts services share with their copies there, or to give them back,
+   * one request per service.
+   * @param hosts The shared hosts.
    * @param worktree The name of the worktree, null to give the hosts back to the section.
    */
-  worktreeServe (section: string, directory: string, service: string, worktree: string | null): void {
-    this.send('worktreeServe', { section, directory, service, worktree })
+  worktreeServe (hosts: WorktreeSharedHost[], worktree: string | null): void {
+    const services = new Map<string, { section: string, directory: string, service: string, hosts: string[] }>()
+    for (const shared of hosts) {
+      const key = `${shared.section}:${shared.directory}:${shared.service}`
+      const entry = services.get(key) ?? { section: shared.section, directory: shared.directory, service: shared.service, hosts: [] }
+      entry.hosts.push(shared.host)
+      services.set(key, entry)
+    }
+    for (const service of services.values()) {
+      this.send('worktreeServe', { ...service, worktree })
+    }
   }
 
   /**

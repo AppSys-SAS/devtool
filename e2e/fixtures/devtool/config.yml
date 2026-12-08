@@ -77,3 +77,4 @@ projects:
     services:
       web: { host: "shop%{ADT:WORKTREE:-}.example.test", target: "%{ADT:PORT:http}" }
       shared: { host: shared.example.test, target: "%{ADT:PORT:http}" }
+      front: { host: "front%{ADT:WORKTREE_SHARED:-}.example.test", target: "%{ADT:PORT:http}" }

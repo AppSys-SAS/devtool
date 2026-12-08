@@ -93,6 +93,29 @@ the section, the prefix, the name of the worktree and the suffix in a worktree. 
 
 The name of a worktree is the name of its folder, made a host label: lower-case letters, digits and dashes.
 
+### Keep the host of the section too
+
+Browsers, mobile apps, OAuth redirects and cookies often know a single host. `%{ADT:WORKTREE_SHARED:<prefix>:<suffix>}`
+builds the same hosts as `%{ADT:WORKTREE}`, and in a worktree keeps the host of the section as a
+[shared host](#serve-the-hosts-of-the-section-from-a-worktree) of the service: the section serves it until the
+worktree does.
+
+```yaml [config.yml]
+projects:
+  api:
+    section: acme
+    ports: { http: 3000 }
+    services:
+      api: { host: "api%{ADT:WORKTREE_SHARED:-}.example.dev", target: "%{ADT:PORT:http}" }
+```
+
+| | Folder of the section | Worktree `feature-login` |
+|---|---|---|
+| Hosts of the service | `api.example.dev` | `api-feature-login.example.dev`, then `api.example.dev`, shared |
+| `%{ADT:HOST:api}`, `%{ADT:URL:api}` | `api.example.dev` | `api-feature-login.example.dev` |
+
+Outside the hosts of services, it gives what `%{ADT:WORKTREE}` gives.
+
 ::: warning Certificates cover one level
 A certificate for `*.example.dev` serves `api-feature-login.example.dev`, not `api.feature-login.example.dev`.
 Prefer a separator keeping the hosts at the level your certificate covers, or add the names to it. The
@@ -122,14 +145,18 @@ those apps, a worktree can serve the hosts of the section itself.
 
 ## Serve the hosts of the section from a worktree
 
-A host written without `%{ADT:WORKTREE}` is shared: the folder of the section and every worktree declare it.
-It is served by the section, until you choose a worktree to serve it, from the page of the project in that
-worktree (**Serve here**) or from the worktree menu of the sidebar (**Serve every shared host here**).
+A host written without `%{ADT:WORKTREE}`, or the host of the section a host written with
+`%{ADT:WORKTREE_SHARED}` keeps, is shared: the folder of the section and every worktree declare it. Each shared
+host is served by the section until you choose a worktree to serve it, in the page of the project in that worktree:
+**Serve here**, on the row of the host, serves that host alone; **Serve every shared host here**, under the
+services, serves every shared host of the project. The worktree menu of the sidebar serves every shared host of
+the worktree.
 
 Say two apps call each other at `ws.example.dev` and `balancer.example.dev`, written in their own
 configuration files. Serve both hosts from the worktree `feature-login`: the apps of the worktree, and your
-browser, now reach the copies of that worktree, without changing the apps. **Give back** returns the hosts to
-the section; a worktree removed gives them back on its own.
+browser, now reach the copies of that worktree, without changing the apps. **Give back** returns a host to the
+section, **Give the shared hosts back** every host the worktree serves; a worktree removed gives them back on its
+own.
 
 ## Local files
 
@@ -187,7 +214,7 @@ time the configuration is read.
 The MCP server lists the copies of the sections as `<section>@<worktree>`, with the folder of their worktree:
 an agent working in a worktree finds its own copy by its folder, then runs its commands, reads its terminals
 and learns its URLs like those of any section. `copy_worktree_files` copies the local files of a worktree and
-`serve_from` chooses who serves a shared host, each asking you first as the
+`serve_from` chooses who serves the shared hosts of a service, every one or those it names, each asking you first as the
 [permissions](/configuration/mcp) of the section say. `serve_from` answers `applied: true` once the load
 balancer of the devtool serves the change, and `false` when a load balancer running in another process is to
 apply it as it reads it.
@@ -197,7 +224,8 @@ apply it as it reads it.
 - Databases, caches and queues the projects use are shared by every worktree unless their names vary, such
   as `"app%{ADT:WORKTREE:_}"`: a migration run in a worktree changes the data of every other one.
 - Apps checking the origin of requests (OAuth redirects, CORS, trusted origins) may refuse the hosts of a
-  worktree until you allow them.
+  worktree until you allow them, or until the worktree serves the host of the section, kept with
+  `%{ADT:WORKTREE_SHARED}`.
 - The settings of a copy are those of the configuration the devtool reads: a project only declared on the
   branch of a worktree has no copy until that configuration declares it.
 - The pull requests and issues of a project stay with the project itself, not its copies.
@@ -214,7 +242,8 @@ apply it as it reads it.
 | `adt.sidebar.worktrees` | boolean | `true` | The worktree menu of the sections. |
 
 The ports given are kept in `worktrees.json` of the configuration folder, with the worktree serving each
-shared host. Devtools sharing the folder change it in turn through `worktrees.json.lock`: a change that cannot
+shared host; a worktree chosen for every host of a service at once, as older versions kept it, is forgotten: serve
+those hosts again. Devtools sharing the folder change it in turn through `worktrees.json.lock`: a change that cannot
 write the file, or finds the lock held for more than 5 seconds, fails and names the file; remove a lock no running
 devtool holds.
 

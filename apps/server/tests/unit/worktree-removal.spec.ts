@@ -17,6 +17,10 @@ interface FakeStream {
   update: Mock<(update: { action: string }) => Promise<void>>
 }
 
+/** The keys of shared hosts of the services of `app`. */
+const WEB = 'main:app:web:shop.example.dev'
+const API = 'main:app:api:api.example.dev'
+
 let folder: string
 let repository: string
 let feature: string
@@ -352,20 +356,20 @@ describe('removing a worktree', () => {
   it('gives the shared hosts of the worktree back before removing it, keeping it while the load balancer cannot', async () => {
     const server = serverWith([])
     const state = (server as unknown as { worktreeState: WorktreeState }).worktreeState
-    await state.serve('main:app:web', { repository: path.join(repository, '.git'), worktree: feature })
+    await state.serve([WEB], { repository: path.join(repository, '.git'), worktree: feature })
     vi.mocked(server.reconfigure).mockRejectedValueOnce(new Error('the load balancer cannot listen'))
     expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({
       removed: false,
       error: 'Not removed, the load balancer cannot stop serving its shared hosts: the load balancer cannot listen'
     })
-    expect(await state.servedBy()).toEqual({ 'main:app:web': { repository: path.join(repository, '.git'), worktree: feature } })
+    expect(await state.servedBy()).toEqual({ [WEB]: { repository: path.join(repository, '.git'), worktree: feature } })
     await expect(fs.stat(feature)).resolves.toBeDefined()
 
     expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({ removed: true, error: null })
     expect(await state.servedBy()).toEqual({})
   })
 
-  it('serves again every service it can, and tells those it cannot, when the worktree is kept after its hosts were given back', async () => {
+  it('serves again every host it can, and tells those it cannot, when the worktree is kept after its hosts were given back', async () => {
     const shop = streamOf('Shop', 'main@feature', feature)
     shop.update.mockImplementation(async ({ action }: { action: string }) => {
       if (action === 'stop') {
@@ -376,20 +380,19 @@ describe('removing a worktree', () => {
     const server = serverWith([shop])
     const state = (server as unknown as { worktreeState: WorktreeState }).worktreeState
     const serving = { repository: path.join(repository, '.git'), worktree: feature }
-    await state.serve('main:app:web', serving)
-    await state.serve('main:app:api', serving)
-    const serve = state.serve.bind(state)
-    vi.spyOn(state, 'serve').mockImplementation(async (service, chosen, after) => {
-      if (service === 'main:app:web' && after !== undefined) {
+    await state.serve([WEB, API], serving)
+    const putBack = state.putBack.bind(state)
+    vi.spyOn(state, 'putBack').mockImplementation(async (key, chosen, after) => {
+      if (key === WEB) {
         throw new Error('the state file cannot be written')
       }
-      return serve(service, chosen, after)
+      return putBack(key, chosen, after)
     })
     expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({
       removed: false,
-      error: 'The worktree changed while its commands stopped: check what is lost again; its shared hosts are not served from it again: main:app:web: the state file cannot be written'
+      error: `The worktree changed while its commands stopped: check what is lost again; its shared hosts are not served from it again: ${WEB}: the state file cannot be written`
     })
-    expect(await state.servedBy()).toEqual({ 'main:app:api': serving })
+    expect(await state.servedBy()).toEqual({ [API]: serving })
     expect(server.reconfigure).toHaveBeenCalledTimes(2)
   })
 
@@ -412,7 +415,7 @@ describe('removing a worktree', () => {
     await vi.waitFor(() => expect(shop.update).toHaveBeenCalledTimes(1))
 
     expect(await server.worktreeFiles('main@feature', { files: listed.missing, source: listed.source, worktree: listed.worktree })).toMatchObject({ copied: [], error: `the worktree ${feature} is being removed: nothing is copied` })
-    await expect(server.serveFromWorktree('main', 'app', 'web', 'feature')).rejects.toThrow('the worktree feature is being removed')
+    await expect(server.serveFromWorktree('main', 'app', 'web', null, 'feature')).rejects.toThrow('the worktree feature is being removed')
     finish()
     expect(await removal).toMatchObject({ removed: true, error: null })
     expect(await server.worktreeFiles('main@feature', { files: listed.missing, source: listed.source, worktree: listed.worktree })).toMatchObject({ copied: [], error: 'main@feature is not the copy of a section in a worktree' })
@@ -444,9 +447,9 @@ describe('removing a worktree', () => {
     const server = serverWith([shop])
     const state = (server as unknown as { worktreeState: WorktreeState }).worktreeState
     const serving = { repository: path.join(repository, '.git'), worktree: feature }
-    await state.serve('main:app:web', serving)
+    await state.serve([WEB], serving)
     expect(await server.removeWorktree('main@feature', await server.worktreeRemoval('main@feature'))).toMatchObject({ removed: false, error: 'The worktree changed while its commands stopped: check what is lost again' })
-    expect(await state.servedBy()).toEqual({ 'main:app:web': serving })
+    expect(await state.servedBy()).toEqual({ [WEB]: serving })
     expect(server.reconfigure).toHaveBeenCalledTimes(2)
   })
 

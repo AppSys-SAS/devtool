@@ -182,17 +182,20 @@ export interface McpHost {
    */
   worktreeFiles(section: string, approved: WorktreeFilesApproval | null, asAgent?: boolean): Promise<WorktreeFilesPayload>
   /**
-   * Makes the copy of a service in a worktree serve the hosts it shares with the service of the section itself, or
-   * gives them back to the section; when it cannot be applied, the choice the load balancer served is put back.
+   * Makes the copy of a service in a worktree serve hosts it shares with the service of the section itself, or gives
+   * them back to the section; when it cannot be applied, the choice the load balancer served is put back.
    * @param section The section itself.
    * @param directory The directory of the service.
    * @param service The slug of the service.
+   * @param hosts The hosts, null for every host the copy shares when serving, every host a worktree serves when
+   * giving back.
    * @param worktree The name of the worktree, null to give the hosts back.
    * @param folder When given, the folder the worktree was allowed with, the change being refused once its name names
    * another folder.
-   * @returns Who serves the hosts in the configuration applied, and whether the load balancer of the devtool applied it.
+   * @returns Who serves each host changed in the configuration applied, and whether the load balancer of the devtool
+   * applied it.
    */
-  serveFromWorktree(section: string, directory: string, service: string, worktree: string | null, folder?: string): Promise<WorktreeServing>
+  serveFromWorktree(section: string, directory: string, service: string, hosts: string[] | null, worktree: string | null, folder?: string): Promise<WorktreeServing>
 }
 
 /** A level of an MCP setting changed from an interface, written to the personal override or the file declaring it. */

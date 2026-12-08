@@ -8,7 +8,7 @@ import { logger } from '@appsys-sas/devtool-shared'
 /** The ports the worktrees of the repositories hold, by repository, worktree folder and `<project>:<name>`. */
 export type WorktreePorts = Record<string, Record<string, Record<string, number>>>
 
-/** A worktree serving the shared hosts of a service. */
+/** A worktree serving a shared host of a service. */
 export interface ServingWorktree {
   /** The repository of the worktree, its folder shared by every worktree. */
   repository: string
@@ -16,21 +16,56 @@ export interface ServingWorktree {
   worktree: string
 }
 
-/** A change of the worktree serving the shared hosts of a service. */
+/** A change of the worktree serving a shared host of a service. */
 export interface ServingChange {
-  /** The worktree serving the service before, null for none. */
+  /** The key of the shared host, see {@link sharedHostKey}. */
+  key: string
+  /** The worktree serving the host before, null for none. */
   previous: ServingWorktree | null
-  /** Names this change among those of the service, until the next one. */
+  /** Names this change among those of the host, until the next one. */
   revision: string
+}
+
+/** A shared host of a service of the sections themselves, as its key names it. */
+export interface SharedHost {
+  /** The key of the service, `<section>:<project>:<service>`. */
+  service: string
+  section: string
+  directory: string
+  /** The slug of the service. */
+  slug: string
+  /** The host, lower case. */
+  host: string
 }
 
 /** What the devtool keeps about the worktrees between two runs. */
 interface StoredState {
   ports: WorktreePorts
-  /** The worktree serving the shared hosts of each service, by key of the service of the sections themselves. */
+  /** The worktree serving each shared host, by key of the host, see {@link sharedHostKey}. */
   servedBy: Record<string, ServingWorktree>
-  /** The revision of the last change of the worktree serving each service, giving the hosts back included. */
+  /** The revision of the last change of the worktree serving each shared host, giving it back included. */
   revisions: Record<string, string>
+}
+
+/**
+ * Gives the key of a shared host of a service of the sections themselves, `<section>:<project>:<service>:<host>`.
+ * @param service The key of the service, `<section>:<project>:<service>`.
+ * @param host The host.
+ * @returns The key, its host in lower case.
+ */
+export function sharedHostKey (service: string, host: string): string {
+  return `${service}:${host.toLowerCase()}`
+}
+
+/**
+ * Reads the key of a shared host.
+ * @param key The key, see {@link sharedHostKey}.
+ * @returns The host and its service, null for a key of another form.
+ */
+export function parseSharedHostKey (key: string): SharedHost | null {
+  const [section, directory, slug, ...rest] = key.split(':')
+  const host = rest.join(':')
+  return section && directory && slug && host ? { service: `${section}:${directory}:${slug}`, section, directory, slug, host } : null
 }
 
 /**
@@ -93,7 +128,7 @@ export async function isPortFree (port: number): Promise<boolean> {
 
 /**
  * What the devtool keeps about the worktrees between two runs, in a file of its configuration folder: the ports
- * given to them and the worktree serving the shared hosts of each service. The file is the only state: each change
+ * given to them and the worktree serving each shared host. The file is the only state: each change
  * reads it again while holding a lock file shared with the other processes using the folder, then writes it through
  * a temporary file renamed over it, and fails when it cannot be written or the lock stays held.
  */
@@ -123,7 +158,7 @@ export class WorktreeState {
 
   /**
    * Gives the ports of the worktrees asking for them, giving a free port of the range to each request that has
-   * none, and forgets the ports and services of the worktrees of the repositories listed that are gone.
+   * none, and forgets the ports and shared hosts of the worktrees of the repositories listed that are gone.
    * @param range The ports given to worktrees.
    * @param live The worktrees of each repository listed, those of the other repositories kept as they are.
    * @param requests The ports asked for.
@@ -181,8 +216,8 @@ export class WorktreeState {
   }
 
   /**
-   * Gives the worktree serving the shared hosts of each service.
-   * @returns The worktrees, by key of the service of the sections themselves.
+   * Gives the worktree serving each shared host.
+   * @returns The worktrees, by key of the host, see {@link sharedHostKey}.
    * @throws When the file cannot be read.
    */
   async servedBy (): Promise<Record<string, ServingWorktree>> {
@@ -190,44 +225,43 @@ export class WorktreeState {
   }
 
   /**
-   * Makes a worktree serve the shared hosts of a service, or gives them back to the sections themselves.
-   * @param service The key of the service of the sections themselves.
+   * Makes a worktree serve shared hosts, or gives them back to the sections themselves, in one change.
+   * @param keys The keys of the hosts, see {@link sharedHostKey}.
    * @param serving The worktree, null to give the hosts back.
-   * @param after When given, the change is made only while the last change of the service is the one of this revision.
-   * @returns The change, null when it was not made as another change of the service came after the revision given.
+   * @returns The change made for each host.
    * @throws When the file cannot be read or written, or another process holds its lock.
    */
-  async serve (service: string, serving: ServingWorktree | null, after?: string): Promise<ServingChange | null> {
+  async serve (keys: string[], serving: ServingWorktree | null): Promise<ServingChange[]> {
+    return this.change(state => [...new Set(keys)].map(key => setServing(state, key, serving)))
+  }
+
+  /**
+   * Puts back the worktree serving a shared host, unless another change of the host came after a change made.
+   * @param key The key of the host, see {@link sharedHostKey}.
+   * @param serving The worktree, null for the sections themselves.
+   * @param after The revision of the change made.
+   * @returns Whether it was put back.
+   * @throws When the file cannot be read or written, or another process holds its lock.
+   */
+  async putBack (key: string, serving: ServingWorktree | null, after: string): Promise<boolean> {
     return this.change(state => {
-      if (after !== undefined && state.revisions[service] !== after) {
-        return null
+      if (state.revisions[key] !== after) {
+        return false
       }
-      const previous = state.servedBy[service] as ServingWorktree | undefined ?? null
-      if (serving) {
-        state.servedBy[service] = serving
-      } else {
-        delete state.servedBy[service]
-      }
-      const revision = randomUUID()
-      state.revisions[service] = revision
-      return { previous, revision }
+      setServing(state, key, serving)
+      return true
     })
   }
 
   /**
-   * Gives back to the sections themselves, in one change ordered after those asked before it, the shared hosts of
-   * every service a worktree serves.
-   * @param serves Tells whether a worktree serving a service is the one whose hosts are given back.
-   * @returns Each change made, with the service it was made for.
+   * Gives back to the sections themselves, in one change ordered after those asked before it, the shared hosts
+   * worktrees serve.
+   * @param serves Tells whether a host, by its key, and the worktree serving it are given back.
+   * @returns The change made for each host.
    * @throws When the file cannot be read or written, or another process holds its lock.
    */
-  async giveBack (serves: (serving: ServingWorktree) => boolean): Promise<(ServingChange & { service: string })[]> {
-    return this.change(state => Object.entries(state.servedBy).filter(([, serving]) => serves(serving)).map(([service, previous]) => {
-      delete state.servedBy[service]
-      const revision = randomUUID()
-      state.revisions[service] = revision
-      return { service, previous, revision }
-    }))
+  async giveBack (serves: (key: string, serving: ServingWorktree) => boolean): Promise<ServingChange[]> {
+    return this.change(state => Object.entries(state.servedBy).filter(([key, serving]) => serves(key, serving)).map(([key]) => setServing(state, key, null)))
   }
 
   /**
@@ -257,7 +291,8 @@ export class WorktreeState {
 
   /**
    * Reads the state from the file, a missing file giving an empty state and a file that does not parse an empty
-   * state too, logged once, as the next change writes it again.
+   * state too, logged once, as the next change writes it again. A worktree serving anything else than a shared host
+   * is left out.
    * @returns The state.
    * @throws When the file cannot be read.
    */
@@ -279,7 +314,7 @@ export class WorktreeState {
       this._unparsable = false
       return {
         ports: isRecord(raw.ports) ? raw.ports as WorktreePorts : {},
-        servedBy: isRecord(raw.servedBy) ? raw.servedBy as Record<string, ServingWorktree> : {},
+        servedBy: isRecord(raw.servedBy) ? Object.fromEntries(Object.entries(raw.servedBy as Record<string, ServingWorktree>).filter(([key]) => parseSharedHostKey(key))) : {},
         revisions: isRecord(raw.revisions) ? raw.revisions as Record<string, string> : {}
       }
     } catch (error) {
@@ -314,16 +349,35 @@ export class WorktreeState {
 }
 
 /**
- * Forgets the ports and services of the worktrees that are gone, among the repositories listed.
- * @param state The state, its services changed in place.
+ * Changes the worktree serving a shared host, giving the change a new revision.
+ * @param state The state, changed in place.
+ * @param key The key of the host.
+ * @param serving The worktree, null for the sections themselves.
+ * @returns The change.
+ */
+function setServing (state: StoredState, key: string, serving: ServingWorktree | null): ServingChange {
+  const previous = Object.hasOwn(state.servedBy, key) ? state.servedBy[key] : null
+  if (serving) {
+    state.servedBy[key] = serving
+  } else {
+    delete state.servedBy[key]
+  }
+  const revision = randomUUID()
+  state.revisions[key] = revision
+  return { key, previous, revision }
+}
+
+/**
+ * Forgets the ports and shared hosts of the worktrees that are gone, among the repositories listed.
+ * @param state The state, its shared hosts changed in place.
  * @param live The worktrees of each repository listed.
  * @returns The ports kept.
  */
 function forgetGone (state: StoredState, live: Map<string, Set<string>>): WorktreePorts {
   const isGone = (repository: string, worktree: string): boolean => live.has(repository) && !live.get(repository)!.has(worktree)
-  for (const [service, serving] of Object.entries(state.servedBy)) {
+  for (const [key, serving] of Object.entries(state.servedBy)) {
     if (isGone(serving.repository, serving.worktree)) {
-      delete state.servedBy[service]
+      delete state.servedBy[key]
     }
   }
   const kept: WorktreePorts = {}

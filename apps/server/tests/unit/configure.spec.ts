@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +9,7 @@ import { configSourceKey } from '@appsys-sas/devtool-config'
 import { BUILTIN_PALETTES, DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import type { DirectoryDefinition, McpRules } from '@appsys-sas/devtool-shared'
 import { agentAutomationKey, certificateAutomationKey, DevtoolConfigure, integrationAutomationKey } from '../../src/configure.js'
+import { DevtoolProxy } from '../../src/proxy.js'
 import type { ServiceHeaders } from '../../src/service-headers.js'
 import type { ConfigOrigin } from '../../src/types.js'
 import { WorktreeState } from '../../src/worktree-state.js'
@@ -1775,7 +1778,7 @@ describe('services', () => {
       pathNot: '/api',
       preserveHost: true,
       access: 'network',
-      servedBy: null,
+      servedBy: {},
       sharedHosts: [],
       meta: { icon: 'lucide:server' }
     })
@@ -1794,7 +1797,7 @@ describe('services', () => {
       pathNot: null,
       preserveHost: false,
       access: 'local',
-      servedBy: null,
+      servedBy: {},
       sharedHosts: []
     })
   })
@@ -2893,13 +2896,109 @@ describe('worktrees', () => {
     }
   })
 
-  it('tells the hosts a worktree shares with the section, and the worktree serving them', async () => {
+  it('tells the hosts a worktree shares with the section, and the worktree serving each of them', async () => {
     const state = new WorktreeState(null, true, async () => true)
-    await state.serve('main:api:shared', { repository: path.join(root, '.git'), worktree: path.join(root, '.worktrees', 'Feature Login') })
+    const serving = { repository: path.join(root, '.git'), worktree: path.join(root, '.worktrees', 'Feature Login') }
+    await state.serve(['main:api:shared:ws.example.dev', 'main:api:shared:other.example.dev', 'main:api:web:api.example.dev'], serving)
     const configure = await loadWithWorktrees(worktreeConfig(), state)
     expect(configure.projects['main@feature-login'].directories.api.loadBalancer.shared.sharedHosts).toEqual(['ws.example.dev'])
-    expect(apiOf(configure).loadBalancer.shared.servedBy).toBe('feature-login')
-    expect(apiOf(configure).loadBalancer.web.servedBy).toBeNull()
+    expect(apiOf(configure).loadBalancer.shared.servedBy).toEqual({ 'ws.example.dev': 'feature-login' })
+    expect(apiOf(configure).loadBalancer.web.servedBy).toEqual({})
+  })
+
+  describe('hosts naming %{ADT:WORKTREE_SHARED}', () => {
+    /**
+     * Builds the section `main` holding `api`, whose service `web` declares the hosts given, and `web` calling it.
+     * @param hosts - The hosts of the service, as written.
+     * @param env - The other variables of the environment of `web`.
+     * @param port - The port `http` of `api`.
+     * @param root - The other settings of the configuration.
+     * @returns The raw configuration.
+     */
+    function sharedConfig (hosts: string[], env: Record<string, string> = {}, port = 3000, root: Record<string, unknown> = {}): Record<string, unknown> {
+      return sectionConfig({
+        api: directory('api', {
+          ports: { http: port },
+          extras: { dev: { args: ['serve'], env: { NAME: '%{ADT:WORKTREE_SHARED:-}' } } },
+          loadBalancer: { web: { hosts, target: '%{ADT:PORT:http}' } }
+        }),
+        web: directory('web', { env: { HOST: '%{ADT:HOST:api:web}', URL: '%{ADT:URL:api:web}', ...env } })
+      }, { worktrees: true }, root)
+    }
+
+    it('gives the host once in the section, and in a worktree its own host first, then the host of the section, shared', async () => {
+      const configure = await loadWithWorktrees(sharedConfig(['api%{ADT:WORKTREE_SHARED:-}.example.dev']))
+      expect(apiOf(configure).loadBalancer.web).toMatchObject({ hosts: ['api.example.dev'], sharedHosts: [], servedBy: {} })
+      expect(apiOf(configure).extras.dev.env).toEqual({ NAME: '' })
+      expect(configure.projects.main.directories.web.env).toMatchObject({ HOST: 'api.example.dev', URL: 'http://api.example.dev:6731' })
+
+      const copy = configure.projects['main@feature-login'].directories
+      expect(copy.api.loadBalancer.web).toMatchObject({ hosts: ['api-feature-login.example.dev', 'api.example.dev'], sharedHosts: ['api.example.dev'] })
+      expect(copy.api.extras.dev.env).toEqual({ NAME: '-feature-login' })
+      expect(copy.web.env).toMatchObject({ HOST: 'api-feature-login.example.dev', URL: 'http://api-feature-login.example.dev:6731' })
+      expect(configure.warnings).toEqual([])
+    })
+
+    it('keeps one host per declaration for the variables, adds each host of the section once and keeps prefixes and suffixes', async () => {
+      const configure = await loadWithWorktrees(sharedConfig(['api%{ADT:WORKTREE_SHARED:-}.example.dev', 'api.example.dev', '%{ADT:WORKTREE_SHARED::-}docs.example.dev'], { LAST: '%{ADT:HOST:api:web:2}' }))
+      expect(apiOf(configure).loadBalancer.web.hosts).toEqual(['api.example.dev', 'api.example.dev', 'docs.example.dev'])
+      const copy = configure.projects['main@feature-login'].directories
+      expect(copy.api.loadBalancer.web).toMatchObject({
+        hosts: ['api-feature-login.example.dev', 'api.example.dev', 'feature-login-docs.example.dev', 'docs.example.dev'],
+        sharedHosts: ['api.example.dev', 'docs.example.dev']
+      })
+      expect(copy.web.env).toMatchObject({ LAST: 'feature-login-docs.example.dev' })
+      expect(configure.projects.main.directories.web.env).toMatchObject({ LAST: 'docs.example.dev' })
+    })
+
+    it('routes each host of the section to the section until the worktree serves it, and back once given back', async () => {
+      const servers: http.Server[] = []
+      const answering = async (body: string): Promise<number> => {
+        const server = http.createServer((_request, response) => {
+          response.end(body)
+        })
+        servers.push(server)
+        await new Promise<void>(resolve => {
+          server.listen(0, '127.0.0.1', resolve)
+        })
+        return (server.address() as AddressInfo).port
+      }
+      try {
+        const sectionPort = await answering('section')
+        const worktreePort = await answering('worktree')
+        const proxy = new DevtoolProxy()
+        const front = http.createServer((request, response) => {
+          proxy.proxyRequest(request, response)
+        })
+        servers.push(front)
+        const frontPort = await new Promise<number>(resolve => {
+          front.listen(0, '127.0.0.1', () => resolve((front.address() as AddressInfo).port))
+        })
+        const ask = async (host: string): Promise<string> => new Promise((resolve, reject) => {
+          http.get({ host: '127.0.0.1', port: frontPort, path: '/', headers: { host } }, response => {
+            let text = ''
+            response.on('data', (chunk: Buffer) => (text += chunk.toString()))
+            response.on('end', () => resolve(text))
+          }).on('error', reject)
+        })
+        const state = new WorktreeState(null, true, async () => true)
+        const raw = sharedConfig(['api%{ADT:WORKTREE_SHARED:-}.example.dev', 'docs%{ADT:WORKTREE_SHARED:-}.example.dev'], {}, sectionPort, { adt: { worktrees: { ports: `${worktreePort}-${worktreePort}` } } })
+        const route = async (): Promise<string[]> => {
+          proxy.reload((await loadWithWorktrees(raw, state)).runtimeConfig)
+          return [await ask('api.example.dev'), await ask('docs.example.dev'), await ask('api-feature-login.example.dev')]
+        }
+
+        expect(await route()).toEqual(['section', 'section', 'worktree'])
+        await state.serve(['main:api:web:api.example.dev'], { repository: path.join(root, '.git'), worktree: path.join(root, '.worktrees', 'Feature Login') })
+        expect(await route()).toEqual(['worktree', 'section', 'worktree'])
+        await state.serve(['main:api:web:api.example.dev'], null)
+        expect(await route()).toEqual(['section', 'section', 'worktree'])
+      } finally {
+        await Promise.all(servers.map(async server => new Promise(resolve => {
+          server.close(resolve)
+        })))
+      }
+    })
   })
 
   it('leaves out of the worktrees a project with worktrees: false, a project missing from a worktree and a section without worktrees', async () => {

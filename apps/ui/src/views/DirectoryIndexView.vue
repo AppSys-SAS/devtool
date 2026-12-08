@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Icon } from '@iconify/vue'
-import { Bookmark, FolderTree, GitBranch, Sparkles, Waypoints } from '@lucide/vue'
+import { Bookmark, FolderTree, GitBranch, Sparkles, Undo2, Waypoints } from '@lucide/vue'
 import { RouterLink, RouterView } from 'vue-router'
 import CommandItem from '@/components/CommandItem.vue'
 import IntegrationLink from '@/components/IntegrationLink.vue'
@@ -9,7 +9,7 @@ import SidebarFrame from '@/components/SidebarFrame.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { directoryServices } from '@/lib/services'
+import { directoryServices, type WorktreeSharedHost, worktreeSharedHosts } from '@/lib/services'
 import bookmarkStore from '@/stores/bookmark'
 import configStore from '@/stores/config'
 import layoutStore from '@/stores/layout'
@@ -32,27 +32,47 @@ const scripts = computed(() => Object.values(directory.value?.extras ?? {}).filt
 const services = computed(() => (directory.value ? directoryServices(directory.value) : []))
 const worktree = computed(() => directoryDefinition.value?.project.worktree ?? null)
 const ports = computed(() => Object.entries(directory.value?.ports ?? {}))
-/** The services sharing hosts with the section itself, in a worktree, or served by a worktree, in the section itself. */
-const sharedServices = computed(() => Object.values(directory.value?.loadBalancer ?? {}).flatMap((rule): { slug: string, hosts: string[], served: boolean, servedBy: string | null }[] => {
-  if (worktree.value) {
-    const owner = configStore.projects.value?.[worktree.value.base]?.directories[props.directorySlug]?.loadBalancer[rule.slug]?.servedBy ?? null
-    return rule.sharedHosts.length ? [{ slug: rule.slug, hosts: rule.sharedHosts, served: owner === worktree.value.name, servedBy: owner === worktree.value.name ? null : owner }] : []
+/** The shared hosts of the project: in a worktree, those it shares with the section itself; in the section itself, those a worktree serves. */
+const sharedHosts = computed((): WorktreeSharedHost[] => {
+  const project = directoryDefinition.value?.project
+  if (project?.worktree) {
+    return worktreeSharedHosts(project).filter(shared => shared.directory === props.directorySlug)
   }
-  const shared = rule.servedBy ? configStore.projects.value?.[`${props.projectSlug}@${rule.servedBy}`]?.directories[props.directorySlug]?.loadBalancer[rule.slug]?.sharedHosts ?? [] : []
-  return shared.length ? [{ slug: rule.slug, hosts: shared, served: false, servedBy: rule.servedBy }] : []
-}))
+  return Object.values(directory.value?.loadBalancer ?? {}).flatMap(rule => Object.entries(rule.servedBy).map(([host, servedBy]) => ({ section: props.projectSlug, directory: props.directorySlug, service: rule.slug, host, servedBy })))
+})
+/** The hosts of the services, each with how it is shared, null for a host of its own. */
+const serviceRows = computed(() => {
+  const shared = new Map(sharedHosts.value.map(candidate => [candidate.host, candidate]))
+  return services.value.map(service => ({ ...service, shared: shared.get(service.host.toLowerCase()) ?? null }))
+})
+/** Whether the worktree of the page serves some of the hosts it shares, and whether it leaves some to others. */
+const servesSome = computed(() => sharedHosts.value.some(shared => shared.servedBy === worktree.value?.name))
+const leavesSome = computed(() => sharedHosts.value.some(shared => shared.servedBy !== worktree.value?.name))
 
 const bookmarkSlug = computed(() => `${worktree.value?.base ?? props.projectSlug}/${props.directorySlug}`)
 
 /**
- * Has the worktree of the page serve the hosts a service shares with the section itself, or gives them back.
- * @param service The slug of the service.
- * @param serve Whether the worktree serves them.
+ * Has the worktree of the page serve shared hosts, or gives back those it serves.
+ * @param hosts The shared hosts.
+ * @param served Whether the worktree serves them.
  */
-function serve (service: string, serve: boolean): void {
-  if (worktree.value) {
-    wsStore.worktreeServe(worktree.value.base, props.directorySlug, service, serve ? worktree.value.name : null)
+function serve (hosts: WorktreeSharedHost[], served: boolean): void {
+  const name = worktree.value?.name
+  if (name) {
+    wsStore.worktreeServe(hosts.filter(shared => (shared.servedBy === name) !== served), served ? name : null)
   }
+}
+
+/**
+ * Tells who serves a shared host.
+ * @param shared The shared host.
+ * @returns The text shown.
+ */
+function servingText (shared: WorktreeSharedHost): string {
+  if (!shared.servedBy) {
+    return 'Served by base'
+  }
+  return shared.servedBy === worktree.value?.name ? 'Served here' : `Served by ${shared.servedBy}`
 }
 const isBookmarked = computed(() => bookmarkStore.slugs.value.includes(bookmarkSlug.value))
 
@@ -123,51 +143,69 @@ function toggleBookmark (): void {
             Services
           </h3>
           <div :class="GROUPED_LIST">
-            <a
-              v-for="service in services"
-              :key="service.host"
-              :href="service.url"
-              target="_blank"
-              rel="noopener"
-              class="flex w-full items-start gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent/60"
-            >
-              <Icon
-                :icon="service.icon"
-                class="mt-0.5 size-4 shrink-0 text-muted-foreground"
-              />
-              <span class="min-w-0 flex-1">
-                <strong class="block truncate">{{ service.host }}</strong>
-                <span class="block truncate text-xs text-muted-foreground">{{ service.url }}</span>
-              </span>
-            </a>
-          </div>
-          <div
-            v-if="sharedServices.length"
-            class="mt-2 space-y-1"
-          >
             <div
-              v-for="service in sharedServices"
-              :key="service.slug"
-              class="flex items-center gap-2 text-xs text-muted-foreground"
+              v-for="service in serviceRows"
+              :key="service.host"
+              class="flex w-full items-start gap-2 px-3 py-2 text-sm transition-colors hover:bg-accent/60"
             >
-              <Waypoints class="size-3.5 shrink-0" />
-              <span class="min-w-0 flex-1">
-                <span
-                  class="block truncate text-foreground"
-                  :title="service.hosts.join(', ')"
-                >{{ service.hosts.join(', ') }}</span>
-                <span class="block truncate">{{ service.servedBy ? `Served by ${service.servedBy}` : service.served ? 'Served here' : 'Served by the section' }}</span>
-              </span>
+              <a
+                :href="service.url"
+                target="_blank"
+                rel="noopener"
+                class="flex min-w-0 flex-1 items-start gap-2 text-left"
+              >
+                <Icon
+                  :icon="service.icon"
+                  class="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                />
+                <span class="min-w-0 flex-1">
+                  <strong class="block truncate">{{ service.host }}</strong>
+                  <span class="block truncate text-xs text-muted-foreground">{{ service.url }}</span>
+                  <span
+                    v-if="service.shared"
+                    class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
+                  >
+                    <Waypoints class="size-3 shrink-0" />
+                    <span class="truncate">{{ servingText(service.shared) }}</span>
+                  </span>
+                </span>
+              </a>
               <Button
-                v-if="worktree"
+                v-if="worktree && service.shared"
                 size="sm"
                 variant="outline"
-                class="h-6 px-2 text-[11px]"
-                @click="serve(service.slug, !service.served)"
+                class="h-6 shrink-0 px-2 text-[11px]"
+                :aria-label="service.shared.servedBy === worktree.name ? `Give ${service.host} back` : `Serve ${service.host} here`"
+                @click="serve([service.shared], service.shared.servedBy !== worktree.name)"
               >
-                {{ service.served ? 'Give back' : 'Serve here' }}
+                {{ service.shared.servedBy === worktree.name ? 'Give back' : 'Serve here' }}
               </Button>
             </div>
+          </div>
+          <div
+            v-if="worktree && sharedHosts.length"
+            class="mt-2 flex flex-wrap gap-2"
+          >
+            <Button
+              v-if="leavesSome"
+              size="sm"
+              variant="outline"
+              class="h-6 px-2 text-[11px]"
+              @click="serve(sharedHosts, true)"
+            >
+              <Waypoints class="size-3.5" />
+              Serve every shared host here
+            </Button>
+            <Button
+              v-if="servesSome"
+              size="sm"
+              variant="outline"
+              class="h-6 px-2 text-[11px]"
+              @click="serve(sharedHosts, false)"
+            >
+              <Undo2 class="size-3.5" />
+              Give the shared hosts back
+            </Button>
           </div>
         </section>
 
