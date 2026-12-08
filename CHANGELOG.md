@@ -1,5 +1,48 @@
 # Changelog
 
+## [1.3.0](https://github.com/AppSys-SAS/devtool/compare/v1.2.2...v1.3.0) (2026-12-07)
+
+
+### Features
+
+* **config:** named ports and variables naming folders, ports and hosts ([aeb2c13](https://github.com/AppSys-SAS/devtool/commit/aeb2c13bd5a01c8a646c4a39beee7827419ab670))
+* **config:** schema keys of the worktrees, aligned with what the server accepts ([9d93547](https://github.com/AppSys-SAS/devtool/commit/9d93547e76eac0f820dbfb070e9288452d780b25))
+* **ui:** choose the worktree each repository shows, and fold the sections ([4c9c258](https://github.com/AppSys-SAS/devtool/commit/4c9c2585599b7fc4feab7d00e4a369c56fdbb7cc))
+* **ui:** fold a section only when it declares collapsible, and show the worktrees in the screenshots ([adeab1b](https://github.com/AppSys-SAS/devtool/commit/adeab1b3b87cbea2961a79f4886d0d9df5c7e6e2))
+* **worktrees:** remove a worktree from the sidebar, stopping what runs in it ([f57c3ec](https://github.com/AppSys-SAS/devtool/commit/f57c3ecce8567177ea78534f05eec5aa79231196))
+* **worktrees:** run the projects of each git worktree on their own ports and hosts ([0eda460](https://github.com/AppSys-SAS/devtool/commit/0eda460eea43a17e841d0b2200894c1649e4f4b8))
+
+
+### Bug Fixes
+
+* **certificates:** end a renewal its unless check skips ([8eab70c](https://github.com/AppSys-SAS/devtool/commit/8eab70c3611da74c8735b73051b91e3a007a26ca))
+* **mcp:** tie a lasting copy of local files to the folders it was allowed between ([8446750](https://github.com/AppSys-SAS/devtool/commit/844675058be0bda240e703d36bc819af2f978fda))
+* **server:** open the WebSocket of the interface to its own pages only ([b5d325e](https://github.com/AppSys-SAS/devtool/commit/b5d325e0a5e1e05d19cd660c84fa526fb96971bc))
+* **worktrees:** address the review of the worktree support ([fbac7b6](https://github.com/AppSys-SAS/devtool/commit/fbac7b6c691721fbb0529cc402ca632f464ef805))
+* **worktrees:** bind the copy of local files to what was allowed ([8044cc6](https://github.com/AppSys-SAS/devtool/commit/8044cc64444389480d1ffb4818a1984238b0cded))
+* **worktrees:** copy only the local files shown, between the folders shown ([4d75d5e](https://github.com/AppSys-SAS/devtool/commit/4d75d5edb30cdf2d8d12a6ce41cc2acfc9e2a695))
+* **worktrees:** give up a terminal of a worktree that never stops ([56eab56](https://github.com/AppSys-SAS/devtool/commit/56eab562f8af98499ebc7cc48d8b26d2f1a9d44f))
+* **worktrees:** hold a child named with two dots in its folder ([f860d62](https://github.com/AppSys-SAS/devtool/commit/f860d62f69bcf5cae0f4eec7f12254182e8922bd))
+* **worktrees:** keep the worktree state in its file only ([260af05](https://github.com/AppSys-SAS/devtool/commit/260af052ed641f200a1abcefe297c85ce5d536ee))
+* **worktrees:** let nothing touch a worktree while it is removed ([d91e271](https://github.com/AppSys-SAS/devtool/commit/d91e271482760d55e1727b714e983c151015271f))
+* **worktrees:** name every change of a served host and bind it to its folder ([3fe2610](https://github.com/AppSys-SAS/devtool/commit/3fe26102ce611ac72dcc5f18dd9dbc580dbd87b8))
+* **worktrees:** put back the choice kept before when the load balancer runs apart ([e8fb50b](https://github.com/AppSys-SAS/devtool/commit/e8fb50b43534b118d83775234a2fd8c7db79a84b))
+* **worktrees:** read the ports other processes gave, give again a port now reserved, and check folders before creating them ([7595915](https://github.com/AppSys-SAS/devtool/commit/7595915df839af8b20feeb177a7b848aaea8810b))
+* **worktrees:** refuse a removal when git cannot tell what a worktree has checked out ([ad28163](https://github.com/AppSys-SAS/devtool/commit/ad281636d7406c63a6e07297f684c3638ecbe9ed))
+* **worktrees:** remove only the worktree that was confirmed ([264fd44](https://github.com/AppSys-SAS/devtool/commit/264fd446f2108884170dd8197f762ccc875e7f8b))
+* **worktrees:** remove only the worktree whose commands were stopped ([3e8cb73](https://github.com/AppSys-SAS/devtool/commit/3e8cb7350b3eec13610fdcde2789e44fb559d794))
+* **worktrees:** see the terminals of a worktree through the links leading to it ([689fd49](https://github.com/AppSys-SAS/devtool/commit/689fd49e2352cdaad43b1df73ac6622ad86a22f1))
+* **worktrees:** serve back each service and tell a worktree made again ([0318f67](https://github.com/AppSys-SAS/devtool/commit/0318f67b0940502cada2095fc42adb611d98e18f))
+* **worktrees:** show the folders of a copy, and whether a service change was applied ([e438e2c](https://github.com/AppSys-SAS/devtool/commit/e438e2c24814978cc10a0c551afc8b4820d3dded))
+* **worktrees:** start no command in a worktree being removed ([faab8bb](https://github.com/AppSys-SAS/devtool/commit/faab8bb229be5c0dfbbbb488e72420a6d9172a47))
+* **worktrees:** tell and keep what the load balancer serves for a service ([19d86f5](https://github.com/AppSys-SAS/devtool/commit/19d86f5727cf52e621138162b78254fbddd0c3ac))
+* **worktrees:** use the ports given before when no port can be given ([1caa19f](https://github.com/AppSys-SAS/devtool/commit/1caa19f77668d6d2d1e736fce9a898ae30b7ef3d))
+
+
+### Miscellaneous Chores
+
+* release 1.3.0 ([dc1009e](https://github.com/AppSys-SAS/devtool/commit/dc1009e5897de0499b1f914a5a8e81a31cca1a02))
+
 ## [1.2.2](https://github.com/AppSys-SAS/devtool/compare/v1.2.1...v1.2.2) (2026-12-05)
 
 
