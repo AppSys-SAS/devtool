@@ -22,11 +22,12 @@ function git (...args: string[]): void {
 /**
  * Asks the load balancer of the devtool for a host.
  * @param host - The host.
+ * @param requestPath - The path asked for.
  * @returns The status and body of the answer.
  */
-async function askHost (host: string): Promise<{ status: number, body: string }> {
+async function askHost (host: string, requestPath = '/'): Promise<{ status: number, body: string }> {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port: 16731, path: '/', headers: { host } }, response => {
+    http.get({ host: '127.0.0.1', port: 16731, path: requestPath, headers: { host } }, response => {
       let body = ''
       response.on('data', (chunk: Buffer) => (body += chunk.toString()))
       response.on('end', () => resolve({ status: response.statusCode ?? 0, body }))
@@ -111,8 +112,10 @@ test.describe('worktrees', () => {
 
     const details = page.getByRole('complementary').last()
     await expect(details.getByRole('button', { name: 'Serve front-feature-login.example.test here' })).toHaveCount(0)
+    expect((await askHost('shared.example.test', '/api')).status).toBe(503)
     await details.getByRole('button', { name: 'Serve shared.example.test here' }).click()
     await expect.poll(async () => (await askHost('shared.example.test')).body).toBe(label)
+    await expect.poll(async () => (await askHost('shared.example.test', '/api')).body).toBe(label)
     await expect(details.getByRole('button', { name: 'Give shared.example.test back' })).toBeVisible()
     expect((await askHost('front.example.test')).status).toBe(503)
 
@@ -122,6 +125,7 @@ test.describe('worktrees', () => {
 
     await details.getByRole('button', { name: 'Give shared.example.test back' }).click()
     await expect.poll(async () => (await askHost('shared.example.test')).status).toBe(503)
+    await expect.poll(async () => (await askHost('shared.example.test', '/api')).status).toBe(503)
     expect((await askHost('front.example.test')).body).toBe(label)
 
     await details.getByRole('button', { name: 'Give the shared hosts back' }).click()

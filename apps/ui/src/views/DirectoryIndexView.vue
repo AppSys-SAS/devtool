@@ -40,11 +40,11 @@ const sharedHosts = computed((): WorktreeSharedHost[] => {
   }
   return Object.values(directory.value?.loadBalancer ?? {}).flatMap(rule => Object.entries(rule.servedBy).map(([host, servedBy]) => ({ section: props.projectSlug, directory: props.directorySlug, service: rule.slug, host, servedBy })))
 })
-/** The hosts of the services, each with how it is shared, null for a host of its own. */
-const serviceRows = computed(() => {
-  const shared = new Map(sharedHosts.value.map(candidate => [candidate.host, candidate]))
-  return services.value.map(service => ({ ...service, shared: shared.get(service.host.toLowerCase()) ?? null }))
-})
+/** The hosts of the services, each with the services sharing it, none for a host of its own. */
+const serviceRows = computed(() => services.value.map(service => {
+  const shared = sharedHosts.value.filter(candidate => candidate.host === service.host.toLowerCase())
+  return { ...service, shared, servedHere: shared.length > 0 && shared.every(candidate => candidate.servedBy === worktree.value?.name) }
+}))
 /** Whether the worktree of the page serves some of the hosts it shares, and whether it leaves some to others. */
 const servesSome = computed(() => sharedHosts.value.some(shared => shared.servedBy === worktree.value?.name))
 const leavesSome = computed(() => sharedHosts.value.some(shared => shared.servedBy !== worktree.value?.name))
@@ -64,15 +64,13 @@ function serve (hosts: WorktreeSharedHost[], served: boolean): void {
 }
 
 /**
- * Tells who serves a shared host.
- * @param shared The shared host.
+ * Tells who serves a host shared by one or several services.
+ * @param shared The host, once for each service sharing it.
  * @returns The text shown.
  */
-function servingText (shared: WorktreeSharedHost): string {
-  if (!shared.servedBy) {
-    return 'Served by base'
-  }
-  return shared.servedBy === worktree.value?.name ? 'Served here' : `Served by ${shared.servedBy}`
+function servingText (shared: WorktreeSharedHost[]): string {
+  const servers = [...new Set(shared.map(candidate => candidate.servedBy ?? 'base'))]
+  return servers.length === 1 && servers[0] === worktree.value?.name ? 'Served here' : `Served by ${servers.join(', ')}`
 }
 const isBookmarked = computed(() => bookmarkStore.slugs.value.includes(bookmarkSlug.value))
 
@@ -162,7 +160,7 @@ function toggleBookmark (): void {
                   <strong class="block truncate">{{ service.host }}</strong>
                   <span class="block truncate text-xs text-muted-foreground">{{ service.url }}</span>
                   <span
-                    v-if="service.shared"
+                    v-if="service.shared.length"
                     class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
                   >
                     <Waypoints class="size-3 shrink-0" />
@@ -171,14 +169,14 @@ function toggleBookmark (): void {
                 </span>
               </a>
               <Button
-                v-if="worktree && service.shared"
+                v-if="worktree && service.shared.length"
                 size="sm"
                 variant="outline"
                 class="h-6 shrink-0 px-2 text-[11px]"
-                :aria-label="service.shared.servedBy === worktree.name ? `Give ${service.host} back` : `Serve ${service.host} here`"
-                @click="serve([service.shared], service.shared.servedBy !== worktree.name)"
+                :aria-label="service.servedHere ? `Give ${service.host} back` : `Serve ${service.host} here`"
+                @click="serve(service.shared, !service.servedHere)"
               >
-                {{ service.shared.servedBy === worktree.name ? 'Give back' : 'Serve here' }}
+                {{ service.servedHere ? 'Give back' : 'Serve here' }}
               </Button>
             </div>
           </div>
