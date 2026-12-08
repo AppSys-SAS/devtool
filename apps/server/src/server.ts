@@ -1198,14 +1198,16 @@ export class DevtoolServer implements McpServerHost {
     try {
       await this.reconfigure()
     } catch (error) {
-      try {
-        for (const change of changes) {
+      for (const change of changes) {
+        try {
           await this.worktreeState.putBack(change.key, this.lb ? this.servingServed(section, directory, service, parseSharedHostKey(change.key)!.host) : change.previous, change.revision)
+        } catch (restoreError) {
+          logger.warn('Server', 'Worktrees', `${change.key} cannot be put back: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`)
         }
-        await this.reconfigure()
-      } catch (restoreError) {
-        logger.warn('Server', 'Worktrees', `${key} cannot be put back: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`)
       }
+      await this.reconfigure().catch((restoreError: unknown) => {
+        logger.warn('Server', 'Worktrees', `${key} cannot be put back: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`)
+      })
       throw error
     }
     const servedBy = this.servedConfig().projects[section]?.directories[directory]?.loadBalancer[service]?.servedBy ?? {}

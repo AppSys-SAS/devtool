@@ -280,6 +280,24 @@ describe('serving the shared hosts of a service from a worktree', () => {
     expect(reconfigure).toHaveBeenCalledTimes(2)
   })
 
+  it('puts back every other host, and applies the configuration again, when one host cannot be put back', async () => {
+    const state = new WorktreeState(null, true)
+    const reconfigure = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('the load balancer cannot listen')).mockResolvedValue(undefined)
+    const server = serverWith(state, reconfigure)
+    Object.assign(server, { lb: null })
+    const putBack = state.putBack.bind(state)
+    vi.spyOn(state, 'putBack').mockImplementation(async (key, serving, after) => {
+      if (key === SHOP) {
+        throw new Error('the state file cannot be written')
+      }
+      return putBack(key, serving, after)
+    })
+    await expect(server.serveFromWorktree('main', 'app', 'web', null, 'feature')).rejects.toThrow('the load balancer cannot listen')
+    expect(await state.servedBy()).toEqual({ [SHOP]: feature })
+    expect(reconfigure).toHaveBeenCalledTimes(2)
+    expect(logger.warn).toHaveBeenCalledWith('Server', 'Worktrees', `${SHOP} cannot be put back: the state file cannot be written`)
+  })
+
   it('keeps a change made while the load balancer was failing to apply the previous one, a choice of the same worktree or a give-back included', async () => {
     const cases: { before: typeof feature | null, worktree: string | null, other: typeof feature | null }[] = [
       { before: null, worktree: 'feature', other: { repository: REPO, worktree: '/wt/other' } },
