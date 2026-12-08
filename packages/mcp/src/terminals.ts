@@ -585,7 +585,7 @@ export function terminalTools (host: McpHost): McpTool[] {
       name: 'run_command',
       title: 'Run a command or script',
       description:
-        'Runs a command or script of the configuration by its identifier from list_commands, its inputs given by name (defaults otherwise). The main command of a project restarts in its own terminal. Returns the terminal, and its output when `wait` is given.',
+        'Runs a command or script of the configuration by its identifier from list_commands, its inputs given by name (defaults otherwise). The main command of a project restarts in its own terminal. Returns the terminal, and its output when `wait` is given. A command the configuration changes while it is asked is not run: run it again to be asked about it as it is then.',
       input: {
         command: z.string().describe('Identifier `<section>/<project>/<slug>`'),
         inputs: z.record(z.string(), z.union([z.string(), z.boolean()])).optional().describe('Values of the inputs by name'),
@@ -616,12 +616,16 @@ export function terminalTools (host: McpHost): McpTool[] {
           grantKey: `run:${command}`,
           grantLabel: `Run ${command}`
         })
+        const approved = findCommand(host.config, command)
+        if (JSON.stringify(approved.command) !== JSON.stringify(target.command) || approved.project.path !== target.project.path || approved.main !== target.main) {
+          throw new McpToolError(`${command} changed in the configuration while it was asked: run it again to be asked about it as it is now`)
+        }
         const values = authorization.inputs ?? proposed
         const missing = missingCommandInputs(target.command.args, values)
         if (missing.length) {
           throw new McpToolError(`No value for ${missing.join(', ')}`)
         }
-        const stream = await startCommand(host, target, values, call.client)
+        const stream = await startCommand(host, approved, values, call.client)
         if (!stream) {
           return { detached: true, command }
         }
