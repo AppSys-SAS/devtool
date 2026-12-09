@@ -32,6 +32,14 @@ watch(waiting, count => {
   void published?.catch(() => undefined)
 }, { immediate: true })
 useFavicon(computed(() => `/app-icon?loaded=${configStore.loadedAt.value}`))
+
+/** What the page tells while disconnected: connecting the first time, else why the connection was lost. */
+const connectionStatus = computed(() => {
+  if (wsStore.reconnecting.value) {
+    return `${wsStore.error.value ?? 'Disconnected from server.'} Reconnecting automatically...`
+  }
+  return wsStore.loading.value ? 'Connecting to server...' : wsStore.error.value || 'Disconnected from server'
+})
 useClippedTitles()
 
 onMounted(() => {
@@ -49,15 +57,15 @@ onMounted(() => {
     <Card class="w-full max-w-lg">
       <CardHeader>
         <CardTitle>Server</CardTitle>
-        <CardDescription v-if="wsStore.loading.value">
-          Connecting to server...
-        </CardDescription>
-        <CardDescription v-else>
-          {{ wsStore.error.value || "Disconnected from server" }}
+        <CardDescription>
+          {{ connectionStatus }}
         </CardDescription>
       </CardHeader>
-      <CardContent v-if="!wsStore.loading.value">
-        <Button @click="wsStore.connect()">
+      <CardContent v-if="!wsStore.loading.value || wsStore.reconnecting.value">
+        <Button
+          :disabled="wsStore.loading.value"
+          @click="wsStore.connect()"
+        >
           Try To Reconnect
         </Button>
       </CardContent>
