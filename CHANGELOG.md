@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.3](https://github.com/AppSys-SAS/devtool/compare/v1.3.2...v1.3.3) (2026-12-09)
+
+
+### Bug Fixes
+
+* **ui:** reconnect to the server by itself once the connection is lost ([#55](https://github.com/AppSys-SAS/devtool/issues/55)) ([278ce67](https://github.com/AppSys-SAS/devtool/commit/278ce67fa0bad30c75f2683b2b9c1cec46ae673d))
+
+
+### Miscellaneous Chores
+
+* release 1.3.3 ([b0c938d](https://github.com/AppSys-SAS/devtool/commit/b0c938d8dcaa16604996cc06f3c4e5552b369b1e))
+
 ## [1.3.2](https://github.com/AppSys-SAS/devtool/compare/v1.3.1...v1.3.2) (2026-12-08)
 
 
