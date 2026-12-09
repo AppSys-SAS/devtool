@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.3.2](https://github.com/AppSys-SAS/devtool/compare/v1.3.1...v1.3.2) (2026-12-08)
+
+
+### Features
+
+* **worktrees:** choose where each dependency of a project comes from ([#52](https://github.com/AppSys-SAS/devtool/issues/52)) ([5152410](https://github.com/AppSys-SAS/devtool/commit/5152410db1c9d3e9b3456890c418f5e34eec55bb))
+* **worktrees:** serve each shared host on its own, and keep the host of the section with %{ADT:WORKTREE_SHARED} ([3fbf9f4](https://github.com/AppSys-SAS/devtool/commit/3fbf9f4e4a7fc05ad0d8bf418a8a41877ff6acf6))
+
+
+### Bug Fixes
+
+* **ui:** group the dependencies of a project by project, picked like a worktree of a section ([#53](https://github.com/AppSys-SAS/devtool/issues/53)) ([f8b0a1a](https://github.com/AppSys-SAS/devtool/commit/f8b0a1a4b30ed066c2d62afb18a989808bf683e9))
+* **ui:** name the worktree serving a shared host apart from base, wrapping long names ([4884d04](https://github.com/AppSys-SAS/devtool/commit/4884d04478ec04405becf2f21ff9df0d076e2641))
+* **ui:** tell a host served by base from one served by a worktree named base ([3d61be8](https://github.com/AppSys-SAS/devtool/commit/3d61be85e03d29b0b175048f370ecace603cee9a))
+* **worktrees:** serve every service sharing a host from its row, and put back each host on its own ([c064b33](https://github.com/AppSys-SAS/devtool/commit/c064b33d9e0efb92a02bc8de48be21da6ab8542e))
+
+
+### Miscellaneous Chores
+
+* release 1.3.2 ([d7c1591](https://github.com/AppSys-SAS/devtool/commit/d7c15912bfb46b3f7d79a29f128ba3e01a450cd2))
+
 ## [1.3.1](https://github.com/AppSys-SAS/devtool/compare/v1.3.0...v1.3.1) (2026-12-08)
 
 
