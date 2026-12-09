@@ -41,6 +41,7 @@ test.describe('application badge', () => {
       sockets.push(socket)
     })
     await recordBadges(page)
+    await page.clock.install()
     await page.goto('/')
     await expect.poll(() => lastBadge(page)).toBe(0)
 
@@ -58,12 +59,14 @@ test.describe('application badge', () => {
     await secret.getByRole('button', { name: 'Cancel' }).click()
     await expect.poll(() => lastBadge(page)).toBe(1)
 
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
     await sockets.at(-1)?.close({ reason: 'Closed by the test' })
     const reconnect = page.getByRole('button', { name: 'Try To Reconnect' })
     await expect(reconnect).toBeVisible()
     await expect.poll(() => lastBadge(page)).toBe(0)
     await expect(page).not.toHaveTitle(/^\(\d+\) /)
     await reconnect.click()
+    await page.clock.resume()
     await expect(request).toBeVisible()
     await expect.poll(() => lastBadge(page)).toBe(1)
 

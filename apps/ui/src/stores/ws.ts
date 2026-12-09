@@ -1,7 +1,8 @@
-import { ref } from 'vue'
-import { useEventListener } from '@vueuse/core'
+import { ref, shallowRef } from 'vue'
+import { defaultDocument, useEventListener } from '@vueuse/core'
 import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
+import type { WsConfigPayload } from '@/types'
 import configStore from './config'
 import { connectStreamOutput } from './command-stream-output'
 import filesStore from './files'
@@ -16,6 +17,12 @@ import worktreesStore from './worktrees'
 /** How long a connection lost while the page is being left waits before being shown as lost. */
 const LEAVING_GRACE_MS = 3000
 
+/** The wait before the first attempt to connect again once the connection is lost, doubled after each failed attempt. */
+const RETRY_FIRST_MS = 1000
+
+/** The longest wait between two attempts to connect again. */
+const RETRY_MAX_MS = 30_000
+
 class WsStore {
   connected = ref(false)
 
@@ -26,6 +33,9 @@ class WsStore {
 
   error = ref<string | null>(null)
 
+  /** Whether the connection was lost and is being opened again, until the whole state of the server is received. */
+  reconnecting = shallowRef(false)
+
   private socket: WebSocket | null = null
 
   /** Whether the page started to be left since the last connection loss. */
@@ -34,38 +44,66 @@ class WsStore {
   /** The connection loss waiting for the page to go away, null when none waits. */
   private _pendingLoss: ReturnType<typeof setTimeout> | null = null
 
+  /** The next attempt to connect again, null when none waits. */
+  private _retryTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** The attempts to connect again since the whole state of the server was last received. */
+  private _retries = 0
+
+  /** The version of the devtool the page first connected to. */
+  private _version: string | null = null
+
   /**
-   * Notes when the page starts to be left, a browser closing the connection of a page it unloads.
+   * Notes when the page starts to be left, a browser closing the connection of a page it unloads, and tries to connect
+   * again at once when the network comes back or the page is shown again.
    */
   constructor () {
     useEventListener('beforeunload', () => {
       this._leaving = true
     })
+    useEventListener('online', () => {
+      this.retryNow()
+    })
+    useEventListener(defaultDocument, 'visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        this.retryNow()
+      }
+    })
   }
 
   /**
    * Opens the connection to the server, leaving the handshake timeout to the browser; once closed, the
-   * interface shows the reason the server gave, if any.
+   * interface shows the reason the server gave, if any, and connects again by itself.
    */
   connect (): void {
     if (this.socket) {
       return
     }
 
+    this.clearRetry()
     this.loading.value = true
     this.ready.value = false
-    this.error.value = null
+    if (!this.reconnecting.value) {
+      this.error.value = null
+    }
     this.connected.value = false
     configStore.loadConfig(null)
 
     const protocol = `ws${window.location.protocol === 'https:' ? 's' : ''}`
     this.socket = new WebSocket(`${protocol}://${window.location.host}/ws/`)
+    const socket = this.socket
 
-    this.socket.onmessage = event => {
+    socket.onmessage = event => {
+      if (socket !== this.socket) {
+        return
+      }
       try {
         const payload = JSON.parse(event.data as string) as { type: string, data: unknown }
         switch (payload.type) {
           case 'config':
+            if (this.servedByAnotherVersion(socket, payload.data as WsConfigPayload)) {
+              return
+            }
             if (this.loading.value || !this.connected.value) {
               this.loading.value = false
               this.connected.value = true
@@ -119,6 +157,9 @@ class WsStore {
             break
           case 'ready':
             this.ready.value = true
+            this.reconnecting.value = false
+            this.error.value = null
+            this._retries = 0
             break
           case 'streamOutput':
             configStore.streamOutput(payload.data as never)
@@ -149,24 +190,25 @@ class WsStore {
       }
     }
 
-    const socket = this.socket
     socket.onclose = event => {
-      this.lose(socket, event.reason || 'The connection has been lost.', true)
+      this.lose(socket, event.reason || null, 'The connection has been lost.', true)
     }
 
     socket.onerror = () => {
-      this.lose(socket, 'A connection error has occurred.', false)
+      this.lose(socket, null, 'A connection error has occurred.', false)
     }
   }
 
   /**
-   * Shows a connection as lost, once: while the page is being left, only after {@link LEAVING_GRACE_MS}, so that a
-   * page that goes away keeps showing the interface until it is replaced.
+   * Shows a connection as lost, once, then connects again by itself: while the page is being left, only after
+   * {@link LEAVING_GRACE_MS}, so that a page that goes away keeps showing the interface until it is replaced. The
+   * reason shown stays the one of the first loss while connecting again, unless the server gives one.
    * @param socket The connection lost.
-   * @param message Why it was lost.
+   * @param reason Why the server closed it, null when it gave no reason.
+   * @param fallback Why it was lost, shown when nothing else explains it.
    * @param alreadyClosed Whether the connection is closed already.
    */
-  private lose (socket: WebSocket, message: string, alreadyClosed: boolean): void {
+  private lose (socket: WebSocket, reason: string | null, fallback: string, alreadyClosed: boolean): void {
     if (socket !== this.socket || this._pendingLoss) {
       return
     }
@@ -174,14 +216,56 @@ class WsStore {
       this._leaving = false
       this._pendingLoss = setTimeout(() => {
         this._pendingLoss = null
-        this.lose(socket, message, alreadyClosed)
+        this.lose(socket, reason, fallback, alreadyClosed)
       }, LEAVING_GRACE_MS)
       return
     }
-    if (!this.error.value) {
-      this.error.value = message
-    }
+    this.error.value = reason ?? this.error.value ?? fallback
     this.disconnect(alreadyClosed)
+    this.reconnecting.value = true
+    const delay = Math.min(RETRY_FIRST_MS * 2 ** this._retries, RETRY_MAX_MS)
+    this._retries += 1
+    this._retryTimer = setTimeout(() => {
+      this._retryTimer = null
+      this.connect()
+    }, delay)
+  }
+
+  /**
+   * Connects again at once when an attempt is waiting, leaving alone a connection open or being opened.
+   */
+  private retryNow (): void {
+    if (this._retryTimer) {
+      this.connect()
+    }
+  }
+
+  /**
+   * Cancels the attempt to connect again waiting, if any.
+   */
+  private clearRetry (): void {
+    if (this._retryTimer) {
+      clearTimeout(this._retryTimer)
+      this._retryTimer = null
+    }
+  }
+
+  /**
+   * Tells whether the server answering runs another version of the devtool than the one the page first connected to,
+   * the page then closing the connection and reloading to get the interface of that version.
+   * @param socket The connection the configuration came on.
+   * @param config The configuration sent by the server.
+   * @returns True when the page reloads.
+   */
+  private servedByAnotherVersion (socket: WebSocket, config: WsConfigPayload): boolean {
+    this._version ??= config.version
+    if (config.version === this._version) {
+      return false
+    }
+    this.socket = null
+    socket.close()
+    window.location.reload()
+    return true
   }
 
   send (type: string, data: unknown): void {
@@ -494,13 +578,15 @@ class WsStore {
   }
 
   /**
-   * Closes the connection to the server and forgets the state it sent.
+   * Closes the connection to the server, no longer connecting again, and forgets the state it sent.
    * @param alreadyClosed Whether the connection is already closed.
    */
   disconnect (alreadyClosed = false): void {
     if (!alreadyClosed && this.socket) {
       this.socket.close()
     }
+    this.clearRetry()
+    this.reconnecting.value = false
     this.loading.value = false
     this.ready.value = false
     this.connected.value = false
