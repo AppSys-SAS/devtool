@@ -4,7 +4,6 @@ import { Icon } from '@iconify/vue'
 import { Play, RotateCcw, Square, Trash2 } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
-import { useHoverLinger } from '@/lib/hover-linger'
 import type { SidebarShortcut } from '@/lib/shortcuts'
 import { cn, hoverButtonsClass } from '@/lib/utils'
 import wsStore from '@/stores/ws'
@@ -33,8 +32,6 @@ const active = computed(() => {
   const target = router.resolve(props.shortcut.route).path
   return route.path === target || route.path.startsWith(`${target}/`)
 })
-
-const linger = useHoverLinger()
 </script>
 
 <template>
@@ -66,7 +63,6 @@ const linger = useHoverLinger()
       'border-valid/40': stream?.status === 'STOPPED',
       'border-transparent': stream?.status !== 'ERROR' && stream?.status !== 'STOPPED'
     }"
-    v-on="linger.on('row')"
   >
     <span
       v-if="stream?.unread"
@@ -95,7 +91,7 @@ const linger = useHoverLinger()
     </button>
     <div
       v-if="shortcut.command"
-      :class="cn(hoverButtonsClass(linger.shown('row')), 'shrink-0 pr-1')"
+      :class="cn(hoverButtonsClass(), 'shrink-0 pr-1')"
     >
       <template v-if="stream && running">
         <Button

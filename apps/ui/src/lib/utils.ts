@@ -6,16 +6,15 @@ export function cn (...inputs: ClassValue[]): string {
 }
 
 /**
- * Gives the classes of the buttons of a row, shown for the pointer on demand and while one of them holds the focus:
- * when they push, they take no room until shown and push aside the marks following them on the row, two buttons at
- * most, their focus ring drawn inside them; otherwise they fade in at their place.
- * @param shown Whether the buttons show for the pointer.
+ * Gives the classes of the buttons of a row, shown while the row is hovered or one of them holds the focus: when they
+ * push, they take no room until shown and push aside the marks following them on the row, two buttons at most, their
+ * focus ring drawn inside them; otherwise they show at their place.
  * @param pushes Whether marks follow the buttons on the row.
  * @returns The classes of the group of buttons.
  */
-export function hoverButtonsClass (shown: boolean, pushes = false): string {
+export function hoverButtonsClass (pushes = false): string {
   if (pushes) {
-    return `-my-1 flex items-center gap-0.5 overflow-hidden transition-[max-width,margin,opacity] duration-100 motion-reduce:transition-none *:focus-visible:ring-inset ${shown ? 'ml-0 max-w-14 opacity-100' : '-ml-2 max-w-0 opacity-0 focus-within:ml-0 focus-within:max-w-14 focus-within:opacity-100'}`
+    return '-my-1 -ml-2 flex max-w-0 items-center gap-0.5 overflow-hidden opacity-0 *:focus-visible:ring-inset group-hover:ml-0 group-hover:max-w-14 group-hover:opacity-100 focus-within:ml-0 focus-within:max-w-14 focus-within:opacity-100'
   }
-  return `-my-1 flex items-center gap-0.5 transition-opacity duration-100 motion-reduce:transition-none ${shown ? 'opacity-100' : 'opacity-0 focus-within:opacity-100'}`
+  return '-my-1 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100'
 }

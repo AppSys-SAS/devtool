@@ -6,7 +6,6 @@ import { Play, RotateCcw, Square, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import WorktreeMark from '@/components/WorktreeMark.vue'
-import { useHoverLinger } from '@/lib/hover-linger'
 import { hoverButtonsClass } from '@/lib/utils'
 import { worktreeOf } from '@/stores/worktrees'
 import type { CommandStream } from '@/types'
@@ -31,8 +30,6 @@ const isRunning = computed(() => props.stream.status === 'RUNNING')
 
 /** Whether marks follow the buttons of the row, pushed aside while the buttons show. */
 const hasMarks = computed(() => !!props.stream.origin || worktreeOf(props.stream.projectSlug) !== null)
-
-const linger = useHoverLinger()
 </script>
 
 <template>
@@ -47,7 +44,6 @@ const linger = useHoverLinger()
       'border-valid/40': stream.status === 'STOPPED',
       'border-transparent': stream.status !== 'ERROR' && stream.status !== 'STOPPED'
     }"
-    v-on="linger.on('row')"
   >
     <span
       v-if="stream.unread"
@@ -77,7 +73,7 @@ const linger = useHoverLinger()
     >
       agent
     </Badge>
-    <div :class="hoverButtonsClass(linger.shown('row'), hasMarks)">
+    <div :class="hoverButtonsClass(hasMarks)">
       <Button
         v-if="!isRunning"
         size="icon"
