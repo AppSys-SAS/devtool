@@ -5,6 +5,7 @@ import { Icon } from '@iconify/vue'
 import { Play } from '@lucide/vue'
 import { commandInputs, type DirectoryDefinition, type DirectoryExtra } from '@appsys-sas/devtool-shared'
 import CommandInputsForm from '@/components/CommandInputsForm.vue'
+import WorktreeMark from '@/components/WorktreeMark.vue'
 import { Button } from '@/components/ui/button'
 import { commandLine, commandName, directoryCommandRoute, iconFromMeta, runDirectoryCommand } from '@/lib/directory-commands'
 import { cn } from '@/lib/utils'
@@ -65,6 +66,11 @@ function start (): void {
           >{{ description }}</span>
         </span>
       </button>
+      <WorktreeMark
+        :project-slug="projectSlug"
+        compact
+        class="my-1.5 h-7 shrink-0"
+      />
       <Button
         size="icon"
         variant="ghost"

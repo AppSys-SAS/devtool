@@ -4,6 +4,7 @@ import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { expect, type Page, test } from '@playwright/test'
+import { callAsNewAgent } from '../mcp.js'
 
 const folder = process.env.E2E_FOLDER ?? ''
 const repository = path.join(folder, 'workspace', 'repo')
@@ -236,6 +237,40 @@ test.describe('worktrees', () => {
     await dialog.getByRole('button', { name: 'Copy 1 file' }).click()
     await expect(dialog.getByText('Copied:')).toBeVisible()
     expect(await readFile(path.join(worktree, 'shop', '.env'), 'utf8')).toBe('SECRET=local\n')
+  })
+
+  test('opens a terminal an agent started in the copy of a section from its row of the sidebar', async ({ page }) => {
+    await page.goto('/p/repo@feature-login/d/shop')
+    const answer = callAsNewAgent('e2e-copy-agent', 'run_shell', { command: 'echo e2e-copy-terminal', cwd: 'repo@feature-login' })
+    await page.getByRole('dialog', { name: /^New client: e2e-copy-agent/ }).getByRole('button', { name: 'This session' }).click()
+    await page.getByRole('dialog').filter({ hasText: 'echo e2e-copy-terminal' }).getByRole('button', { name: 'Allow once' }).click()
+    expect(await answer).toContain('e2e-copy-terminal')
+
+    const row = page.getByRole('complementary').first().getByRole('link', { name: /echo e2e-copy-terminal/ })
+    await expect(row.getByTitle('Runs in the worktree feature-login')).toBeVisible()
+    await row.click()
+    await expect(page).toHaveURL(/\/p\/repo@feature-login\/s\/[^/]+$/)
+    await expect(page.locator('.xterm-rows')).toContainText('e2e-copy-terminal')
+    await expect(page.locator('footer').getByTitle('Runs in the worktree feature-login')).toBeVisible()
+  })
+
+  test('marks the commands of the copy of a section with its worktree, and leaves those of the section itself unmarked', async ({ page }) => {
+    const mark = 'Runs in the worktree feature-login'
+    const content = page.getByRole('main')
+
+    await page.goto('/p/repo@feature-login')
+    await expect(content.getByRole('link', { name: /^Call/ }).first().getByTitle(mark)).toBeVisible()
+    await page.goto('/p/repo@feature-login/d/client')
+    await expect(content.getByRole('complementary').getByRole('button', { name: /^Call/ }).locator('xpath=..').getByTitle(mark)).toBeVisible()
+    await page.goto('/p/repo@feature-login/d/client/c/call')
+    await expect(content.getByTitle(mark).first()).toBeVisible()
+
+    await page.goto('/p/repo')
+    await expect(content.getByRole('link', { name: /^Call/ }).first()).toBeVisible()
+    await expect(content.getByTitle(/^Runs in the worktree /)).toHaveCount(0)
+    await page.goto('/p/repo/d/client')
+    await expect(content.getByRole('complementary').getByRole('button', { name: /^Call/ })).toBeVisible()
+    await expect(content.getByTitle(/^Runs in the worktree /)).toHaveCount(0)
   })
 
   test('folds a section, remembered once the page is reloaded, and folds or unfolds every section at once', async ({ page }) => {

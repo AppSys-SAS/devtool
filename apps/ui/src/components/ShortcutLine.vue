@@ -5,6 +5,7 @@ import { Play, RotateCcw, Square, Trash2 } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import type { SidebarShortcut } from '@/lib/shortcuts'
+import { cn, hoverButtonsClass } from '@/lib/utils'
 import wsStore from '@/stores/ws'
 
 const props = defineProps<{
@@ -90,7 +91,7 @@ const active = computed(() => {
     </button>
     <div
       v-if="shortcut.command"
-      class="-my-1 flex shrink-0 items-center gap-0.5 pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+      :class="cn(hoverButtonsClass(), 'shrink-0 pr-1')"
     >
       <template v-if="stream && running">
         <Button

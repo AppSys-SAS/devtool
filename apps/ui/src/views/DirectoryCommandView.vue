@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import type { CommandInputValue } from '@appsys-sas/devtool-shared'
 import CommandInputsForm from '@/components/CommandInputsForm.vue'
+import WorktreeMark from '@/components/WorktreeMark.vue'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { commandLine, commandName, iconFromMeta, latestCommandStream, startDirectoryCommand } from '@/lib/directory-commands'
 import configStore from '@/stores/config'
@@ -65,6 +66,7 @@ function run (inputs: CommandInputValue[]): void {
             class="size-4 shrink-0 text-muted-foreground"
           />
           <span class="min-w-0 break-words">{{ commandName(command) }}</span>
+          <WorktreeMark :project-slug="projectSlug" />
         </CardTitle>
         <CardDescription
           v-if="description"
