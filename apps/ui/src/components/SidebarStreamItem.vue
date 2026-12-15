@@ -77,7 +77,7 @@ const linger = useHoverLinger()
     >
       agent
     </Badge>
-    <div :class="hoverButtonsClass(linger.shown('row'), hasMarks ? 'max-w-14' : null)">
+    <div :class="hoverButtonsClass(linger.shown('row'), hasMarks)">
       <Button
         v-if="!isRunning"
         size="icon"
