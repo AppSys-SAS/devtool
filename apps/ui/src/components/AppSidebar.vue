@@ -646,7 +646,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
               :key="`project/${project.slug}/stream/${stream.slug}`"
               :stream="stream"
               :label="stream.name"
-              :route="{ name: 'project-stream', params: { projectSlug: project.slug, streamSlug: stream.slug } }"
+              :route="{ name: 'project-stream', params: { projectSlug: stream.projectSlug!, streamSlug: stream.slug } }"
               @start="streamUpdate($event, 'start')"
               @stop="streamUpdate($event, 'stop')"
               @restart="streamUpdate($event, 'restart')"

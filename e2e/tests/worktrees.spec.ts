@@ -4,6 +4,7 @@ import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { expect, type Page, test } from '@playwright/test'
+import { callAsNewAgent } from '../mcp.js'
 
 const folder = process.env.E2E_FOLDER ?? ''
 const repository = path.join(folder, 'workspace', 'repo')
@@ -236,6 +237,18 @@ test.describe('worktrees', () => {
     await dialog.getByRole('button', { name: 'Copy 1 file' }).click()
     await expect(dialog.getByText('Copied:')).toBeVisible()
     expect(await readFile(path.join(worktree, 'shop', '.env'), 'utf8')).toBe('SECRET=local\n')
+  })
+
+  test('opens a terminal an agent started in the copy of a section from its row of the sidebar', async ({ page }) => {
+    await page.goto('/p/repo@feature-login/d/shop')
+    const answer = callAsNewAgent('e2e-copy-agent', 'run_shell', { command: 'echo e2e-copy-terminal', cwd: 'repo@feature-login' })
+    await page.getByRole('dialog', { name: /^New client: e2e-copy-agent/ }).getByRole('button', { name: 'This session' }).click()
+    await page.getByRole('dialog').filter({ hasText: 'echo e2e-copy-terminal' }).getByRole('button', { name: 'Allow once' }).click()
+    expect(await answer).toContain('e2e-copy-terminal')
+
+    await page.getByRole('complementary').first().getByRole('link', { name: /echo e2e-copy-terminal/ }).click()
+    await expect(page).toHaveURL(/\/p\/repo@feature-login\/s\/[^/]+$/)
+    await expect(page.locator('.xterm-rows')).toContainText('e2e-copy-terminal')
   })
 
   test('folds a section, remembered once the page is reloaded, and folds or unfolds every section at once', async ({ page }) => {
