@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { GitBranch } from '@lucide/vue'
-import configStore from '@/stores/config'
 import { cn } from '@/lib/utils'
+import { worktreeOf } from '@/stores/worktrees'
 
 const props = withDefaults(defineProps<{
   /** The section, or its copy in a worktree, a command runs in; null outside any section. */
@@ -13,7 +13,7 @@ const props = withDefaults(defineProps<{
 }>(), { compact: false, class: undefined })
 
 /** The worktree the section is a copy in, null for a section itself or an unknown one. */
-const worktree = computed(() => (props.projectSlug ? configStore.projects.value?.[props.projectSlug]?.worktree ?? null : null))
+const worktree = computed(() => worktreeOf(props.projectSlug))
 </script>
 
 <template>

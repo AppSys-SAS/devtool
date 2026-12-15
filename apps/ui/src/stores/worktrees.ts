@@ -25,6 +25,15 @@ export function copySlug (section: string, worktree: string): string {
 }
 
 /**
+ * Gives the worktree a section is a copy in.
+ * @param projectSlug The slug of the section or of its copy, null outside any section.
+ * @returns The worktree, null for a section itself or an unknown one.
+ */
+export function worktreeOf (projectSlug: string | null): WorktreeDefinition | null {
+  return projectSlug ? configStore.projects.value?.[projectSlug]?.worktree ?? null : null
+}
+
+/**
  * Which worktree of each repository the sidebar shows: the one of the page open when it shows a copy of a
  * section, else the one chosen last, remembered across reloads, else the folders of the sections themselves.
  */

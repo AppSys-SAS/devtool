@@ -15,6 +15,8 @@ import type { CommandArg, DirectoryDefaultAction, DirectoryDefinition, ProjectRe
 import ShortcutLine from '@/components/ShortcutLine.vue'
 import { defaultShortcut, directoryShortcuts, integrationShortcuts, type SidebarShortcut } from '@/lib/shortcuts'
 import { closeSection, iconFromMeta, startSection, stopSection } from '@/lib/directory-commands'
+import { useHoverLinger } from '@/lib/hover-linger'
+import { hoverButtonsClass } from '@/lib/utils'
 import bookmarkStore from '@/stores/bookmark'
 import commandRunsStore from '@/stores/command-runs'
 import configStore from '@/stores/config'
@@ -86,6 +88,7 @@ interface SidebarProject {
 }
 
 const route = useRoute()
+const linger = useHoverLinger()
 const mcpWaiting = computed(() => mcpStore.state.value?.pending.length ?? 0)
 const bookmarkedOnly = ref(false)
 const appVersion = window.devtool?.version ?? '0.0.0'
@@ -559,6 +562,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
             v-else
             :to="{ name: 'project', params: { projectSlug: project.owners.length === 1 ? project.owners[0] : project.slug } }"
             class="group flex items-center gap-2 rounded-md px-2 py-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:bg-accent/50"
+            v-on="linger.on(`section/${project.slug}`)"
           >
             <button
               v-if="project.collapsible"
@@ -588,7 +592,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
               class="size-2 shrink-0 rounded-full bg-valid"
               title="A command of the section runs"
             />
-            <div class="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+            <div :class="hoverButtonsClass(linger.shown(`section/${project.slug}`))">
               <Button
                 v-if="project.startable"
                 size="icon"
@@ -702,6 +706,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                     'border-valid/40': directory.stream?.status === 'STOPPED',
                     'border-transparent': directory.stream?.status !== 'ERROR' && directory.stream?.status !== 'STOPPED'
                   }"
+                  v-on="linger.on(`directory/${project.slug}/${directory.slug}`)"
                   @click.capture="runDefaultActionFromRow($event, directory)"
                 >
                   <span
@@ -718,7 +723,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                     class="size-3.5 shrink-0 text-muted-foreground"
                   />
                   <span class="min-w-0 flex-1 truncate">{{ directory.name }}</span>
-                  <div class="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                  <div :class="hoverButtonsClass(linger.shown(`directory/${project.slug}/${directory.slug}`))">
                     <Button
                       v-if="directory.stream && directory.stream.status !== 'RUNNING'"
                       size="icon"
