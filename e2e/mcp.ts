@@ -25,9 +25,11 @@ function postMcp (body: object, session: string | null): Promise<Response> {
  * Opens the session of an agent the devtool does not know yet and calls one of its tools, the call waiting for
  * someone to accept the agent in the interface.
  * @param name - The name the agent gives.
+ * @param tool - The tool called.
+ * @param args - The arguments of the tool.
  * @returns The text of the answer to the call, once someone answered.
  */
-export async function callAsNewAgent (name: string): Promise<string> {
+export async function callAsNewAgent (name: string, tool = 'list_projects', args: Record<string, unknown> = {}): Promise<string> {
   const initialize = await postMcp({
     jsonrpc: '2.0',
     id: 1,
@@ -38,6 +40,6 @@ export async function callAsNewAgent (name: string): Promise<string> {
   await initialize.text()
   expect(session).toBeTruthy()
   await (await postMcp({ jsonrpc: '2.0', method: 'notifications/initialized' }, session)).text()
-  const call = await postMcp({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'list_projects', arguments: {} } }, session)
+  const call = await postMcp({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args } }, session)
   return call.text()
 }

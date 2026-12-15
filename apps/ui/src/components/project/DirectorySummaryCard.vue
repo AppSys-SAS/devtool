@@ -5,6 +5,7 @@ import { Icon } from '@iconify/vue'
 import { FolderTree, Play, RotateCcw, ScrollText, Sparkles, Square } from '@lucide/vue'
 import type { DirectoryDefinition } from '@appsys-sas/devtool-shared'
 import SummaryRow from '@/components/project/SummaryRow.vue'
+import WorktreeMark from '@/components/WorktreeMark.vue'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
 import { commandLine, commandName, directoryCommandRoute, iconFromMeta, startDefaultCommand } from '@/lib/directory-commands'
@@ -136,6 +137,10 @@ const directoryRoute = computed(() => ({ name: 'directory', params: { projectSlu
             class="size-3.5 shrink-0 text-muted-foreground"
           />
           <span class="truncate">{{ commandName(command) }}</span>
+          <WorktreeMark
+            :project-slug="projectSlug"
+            compact
+          />
         </RouterLink>
       </SummaryRow>
 
@@ -151,6 +156,10 @@ const directoryRoute = computed(() => ({ name: 'directory', params: { projectSlu
         >
           <span :class="cn('size-2 shrink-0 rounded-full', STATUS_DOT[stream.status])" />
           <span class="truncate">{{ stream.name }}</span>
+          <WorktreeMark
+            :project-slug="projectSlug"
+            compact
+          />
         </RouterLink>
       </SummaryRow>
 
