@@ -4,6 +4,7 @@ import { ArrowDownToLine, CaseSensitive, Eraser, Info, Play, Regex, RotateCcw, S
 import router from '@/router'
 import PortConflictBanner from '@/components/PortConflictBanner.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
+import WorktreeMark from '@/components/WorktreeMark.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
@@ -583,6 +584,7 @@ watch(
       <p class="min-w-0 flex-1 truncate text-sm text-muted-foreground">
         {{ fullName }}
       </p>
+      <WorktreeMark :project-slug="stream.projectSlug" />
       <Button
         size="sm"
         variant="ghost"

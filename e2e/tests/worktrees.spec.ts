@@ -246,9 +246,31 @@ test.describe('worktrees', () => {
     await page.getByRole('dialog').filter({ hasText: 'echo e2e-copy-terminal' }).getByRole('button', { name: 'Allow once' }).click()
     expect(await answer).toContain('e2e-copy-terminal')
 
-    await page.getByRole('complementary').first().getByRole('link', { name: /echo e2e-copy-terminal/ }).click()
+    const row = page.getByRole('complementary').first().getByRole('link', { name: /echo e2e-copy-terminal/ })
+    await expect(row.getByTitle('Runs in the worktree feature-login')).toBeVisible()
+    await row.click()
     await expect(page).toHaveURL(/\/p\/repo@feature-login\/s\/[^/]+$/)
     await expect(page.locator('.xterm-rows')).toContainText('e2e-copy-terminal')
+    await expect(page.locator('footer').getByTitle('Runs in the worktree feature-login')).toBeVisible()
+  })
+
+  test('marks the commands of the copy of a section with its worktree, and leaves those of the section itself unmarked', async ({ page }) => {
+    const mark = 'Runs in the worktree feature-login'
+    const content = page.getByRole('main')
+
+    await page.goto('/p/repo@feature-login')
+    await expect(content.getByRole('link', { name: /^Call/ }).first().getByTitle(mark)).toBeVisible()
+    await page.goto('/p/repo@feature-login/d/client')
+    await expect(content.getByRole('complementary').getByRole('button', { name: /^Call/ }).locator('xpath=..').getByTitle(mark)).toBeVisible()
+    await page.goto('/p/repo@feature-login/d/client/c/call')
+    await expect(content.getByTitle(mark).first()).toBeVisible()
+
+    await page.goto('/p/repo')
+    await expect(content.getByRole('link', { name: /^Call/ }).first()).toBeVisible()
+    await expect(content.getByTitle(/^Runs in the worktree /)).toHaveCount(0)
+    await page.goto('/p/repo/d/client')
+    await expect(content.getByRole('complementary').getByRole('button', { name: /^Call/ })).toBeVisible()
+    await expect(content.getByTitle(/^Runs in the worktree /)).toHaveCount(0)
   })
 
   test('folds a section, remembered once the page is reloaded, and folds or unfolds every section at once', async ({ page }) => {
