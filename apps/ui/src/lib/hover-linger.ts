@@ -12,6 +12,8 @@ export interface HoverLinger {
   shown: (key: string) => boolean
   /** The listeners of a row. */
   on: (key: string) => HoverLingerListeners
+  /** Drops what is kept for a row, for a row removed while hovered, which tells no `mouseleave`. */
+  forget: (key: string) => void
 }
 
 /**
@@ -56,6 +58,10 @@ export function useHoverLinger (delay = 300): HoverLinger {
           lingering.delete(key)
         }, delay))
       }
-    })
+    }),
+    forget: key => {
+      hovered.delete(key)
+      hold(key)
+    }
   }
 }

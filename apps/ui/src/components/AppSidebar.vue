@@ -563,6 +563,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
             :to="{ name: 'project', params: { projectSlug: project.owners.length === 1 ? project.owners[0] : project.slug } }"
             class="group flex items-center gap-2 rounded-md px-2 py-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:bg-accent/50"
             v-on="linger.on(`section/${project.slug}`)"
+            @vue:unmounted="linger.forget(`section/${project.slug}`)"
           >
             <button
               v-if="project.collapsible"
@@ -708,6 +709,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                   }"
                   v-on="linger.on(`directory/${project.slug}/${directory.slug}`)"
                   @click.capture="runDefaultActionFromRow($event, directory)"
+                  @vue:unmounted="linger.forget(`directory/${project.slug}/${directory.slug}`)"
                 >
                   <span
                     v-if="directory.stream?.unread"

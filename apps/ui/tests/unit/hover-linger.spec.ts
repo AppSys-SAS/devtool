@@ -54,6 +54,18 @@ describe('useHoverLinger', () => {
     expect(linger.shown('a')).toBe(false)
   })
 
+  it('forgets a row removed while hovered or while keeping its buttons, and its timer', () => {
+    linger.on('a').mouseenter()
+    linger.forget('a')
+    expect(linger.shown('a')).toBe(false)
+
+    linger.on('b').mouseenter()
+    linger.on('b').mouseleave()
+    linger.forget('b')
+    expect(linger.shown('b')).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('drops its timers once its component is gone', () => {
     linger.on('a').mouseenter()
     linger.on('a').mouseleave()
