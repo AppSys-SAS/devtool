@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Check, ChevronDown, ChevronRight, Folder, GitBranch } from '@lucide/vue'
-import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger, TreeItem, TreeRoot } from 'reka-ui'
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger, TreeItem, TreeRoot, TreeVirtualizer } from 'reka-ui'
 import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
 import { type BranchNode, branchFolderKeys, branchFolders, branchTree, HEAD } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -21,6 +21,9 @@ const emit = defineEmits<{
   /** A value was chosen: a branch, local or of a remote such as `origin/feat`, or `HEAD`. */
   choose: [value: string]
 }>()
+
+/** The height of a row of the list, in pixels. */
+const ROW_HEIGHT = 28
 
 const open = ref(false)
 const filter = ref('')
@@ -158,46 +161,49 @@ function onSelect (node: BranchNode, event: { detail: { originalEvent: Event } }
         </p>
         <TreeRoot
           v-else
-          v-slot="{ flattenItems }"
           v-model:expanded="expanded"
           :items="items"
           :get-key="node => node.key"
           :aria-label="tab === 'local' ? 'Local branches' : 'Remote branches'"
           class="min-h-0 overflow-y-auto"
         >
-          <TreeItem
-            v-for="item in flattenItems"
-            :key="item._id"
-            v-slot="{ isExpanded }"
-            v-bind="item.bind"
-            :title="item.value.branch ?? undefined"
-            class="flex cursor-pointer items-center gap-1.5 rounded-sm py-1 pr-2 text-sm outline-none hover:bg-accent focus-visible:bg-accent"
-            :style="{ paddingLeft: `${(item.level - 1) * 14 + 6}px` }"
-            @select="event => onSelect(item.value, event)"
+          <TreeVirtualizer
+            v-slot="{ item }"
+            :estimate-size="ROW_HEIGHT"
+            :text-content="node => (node as BranchNode).label"
           >
-            <template v-if="item.value.branch === null">
-              <ChevronDown
-                v-if="isExpanded"
-                class="size-3.5 shrink-0 text-muted-foreground"
-              />
-              <ChevronRight
-                v-else
-                class="size-3.5 shrink-0 text-muted-foreground"
-              />
-              <Folder class="size-3.5 shrink-0 text-muted-foreground" />
-              <span class="min-w-0 flex-1 truncate">{{ item.value.label }}</span>
-              <span class="shrink-0 text-xs text-muted-foreground tabular-nums">{{ item.value.count }}</span>
-            </template>
-            <template v-else>
-              <span class="size-3.5 shrink-0" />
-              <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
-              <span :class="cn('min-w-0 flex-1 truncate', item.value.branch === selected && 'font-medium')">{{ item.value.label }}</span>
-              <Check
-                v-if="item.value.branch === selected"
-                class="size-3.5 shrink-0"
-              />
-            </template>
-          </TreeItem>
+            <TreeItem
+              v-slot="{ isExpanded }"
+              v-bind="item.bind"
+              :title="item.value.branch ?? undefined"
+              class="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-sm pr-2 text-sm outline-none hover:bg-accent focus-visible:bg-accent"
+              :style="{ paddingLeft: `${(item.level - 1) * 14 + 6}px` }"
+              @select="event => onSelect(item.value as BranchNode, event)"
+            >
+              <template v-if="item.value.branch === null">
+                <ChevronDown
+                  v-if="isExpanded"
+                  class="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <ChevronRight
+                  v-else
+                  class="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <Folder class="size-3.5 shrink-0 text-muted-foreground" />
+                <span class="min-w-0 flex-1 truncate">{{ item.value.label }}</span>
+                <span class="shrink-0 text-xs text-muted-foreground tabular-nums">{{ item.value.count }}</span>
+              </template>
+              <template v-else>
+                <span class="size-3.5 shrink-0" />
+                <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
+                <span :class="cn('min-w-0 flex-1 truncate', item.value.branch === selected && 'font-medium')">{{ item.value.label }}</span>
+                <Check
+                  v-if="item.value.branch === selected"
+                  class="size-3.5 shrink-0"
+                />
+              </template>
+            </TreeItem>
+          </TreeVirtualizer>
         </TreeRoot>
       </PopoverContent>
     </PopoverPortal>

@@ -113,6 +113,117 @@ test.describe('the Git page', () => {
     await expect(page.locator('.monaco-diff-editor')).toContainText('side')
   })
 
+  test('cuts a branch line far from its fork point short with arrows leading to its other end, drawn whole from the view options', async ({ page }) => {
+    const start = git('rev-parse', 'HEAD')
+    git('branch', 'e2e-long')
+    for (let index = 0; index < 35; index++) {
+      git('commit', '-q', '--allow-empty', '-m', `e2e main ${index}`)
+    }
+    git('switch', '-q', 'e2e-long')
+    git('commit', '-q', '--allow-empty', '-m', 'e2e long tip')
+    git('switch', '-q', 'main')
+    try {
+      await page.goto('/git/tools/tree')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      const tree = page.getByTestId('git-tree')
+      await expect(tree.getByText('e2e long tip')).toBeVisible()
+      await tree.getByRole('button', { name: `Go to the parent ${start.slice(0, 7)}` }).click()
+      await expect(tree.locator(`[data-commit="${start}"]`)).toHaveClass(/(^|\s)bg-accent(\s|$)/)
+      await expect(tree.getByRole('button', { name: /^Go to the child / })).toHaveCount(1)
+
+      await page.getByRole('button', { name: 'View options' }).click()
+      await page.getByRole('menuitemcheckbox', { name: 'Long edges' }).click()
+      await expect(page.getByRole('menuitemcheckbox', { name: 'Long edges' })).toHaveAttribute('aria-checked', 'true')
+      await expect(tree.locator('[data-graph-arrow]')).toHaveCount(0)
+      await page.getByRole('menuitemcheckbox', { name: 'Long edges' }).click()
+      await page.keyboard.press('Escape')
+    } finally {
+      git('reset', '-q', '--hard', start)
+      git('branch', '-q', '-D', 'e2e-long')
+    }
+  })
+
+  test('folds the linear branches into dotted lines from the view options, one shown again on a click, all from Expand', async ({ page }) => {
+    const start = git('rev-parse', 'HEAD')
+    for (let index = 0; index < 60; index++) {
+      git('commit', '-q', '--allow-empty', '-m', `e2e fold ${index}`)
+    }
+    try {
+      await page.goto('/git/tools/tree')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      const tree = page.getByTestId('git-tree')
+      const folded = tree.getByText('e2e fold 58', { exact: true })
+      await expect(folded).toBeVisible()
+      await tree.evaluate(element => element.scrollTo({ top: element.scrollHeight }))
+
+      await page.getByRole('button', { name: 'View options' }).click()
+      await page.getByRole('menuitem', { name: 'Collapse linear branches' }).click()
+      await expect(tree.locator('[data-commit]').first()).toBeVisible()
+      await expect(tree.getByText('e2e fold 59', { exact: true })).toBeVisible()
+      await expect(folded).toHaveCount(0)
+      await tree.locator('[data-graph-fold]').first().click()
+      await expect(folded).toBeVisible()
+
+      await page.getByRole('button', { name: 'View options' }).click()
+      await page.getByRole('menuitem', { name: 'Collapse linear branches' }).click()
+      await expect(folded).toHaveCount(0)
+      await page.getByRole('button', { name: 'View options' }).click()
+      await page.getByRole('menuitem', { name: 'Expand linear branches' }).click()
+      await expect(folded).toBeVisible()
+    } finally {
+      git('reset', '-q', '--hard', start)
+    }
+  })
+
+  test('resizes a column of the history from its edge, kept on reload, and scrolls the labels of a commit by dragging them, the commit left unpicked', async ({ page }) => {
+    const tags = Array.from({ length: 30 }, (_, index) => `e2e-label-${index}`)
+    for (const tag of tags) {
+      git('tag', tag)
+    }
+    try {
+      await page.goto('/git/tools/tree')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      const tree = page.getByTestId('git-tree')
+      const author = page.getByRole('separator', { name: 'Width of the author column' })
+      const authorHeader = page.locator('[aria-label="Columns of the history"] > *').nth(2)
+      await expect(authorHeader).toHaveText('Author')
+      const edge = await author.boundingBox()
+      if (!edge) {
+        throw new Error('The edge of the author column is not shown')
+      }
+      await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(edge.x + edge.width / 2 - 40, edge.y + edge.height / 2, { steps: 4 })
+      await page.mouse.up()
+      await expect.poll(async () => (await authorHeader.boundingBox())?.width).toBe(168)
+      await page.reload()
+      await expect.poll(async () => (await authorHeader.boundingBox())?.width).toBe(168)
+      await author.dblclick()
+      await expect.poll(async () => (await authorHeader.boundingBox())?.width).toBe(128)
+
+      const labels = tree.locator('[data-commit-refs]').filter({ hasText: 'e2e-label-0' })
+      const row = tree.locator('[data-commit]').filter({ has: page.locator('[data-commit-refs]').filter({ hasText: 'e2e-label-0' }) })
+      await expect(labels).toBeVisible()
+      await expect(row).not.toHaveClass(/(^|\s)bg-accent(\s|$)/)
+      const box = await labels.boundingBox()
+      if (!box) {
+        throw new Error('The labels of the commit are not shown')
+      }
+      await page.mouse.move(box.x + box.width - 10, box.y + box.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width - 90, box.y + box.height / 2, { steps: 8 })
+      await page.mouse.up()
+      expect(await labels.evaluate(element => element.scrollLeft)).toBeGreaterThan(0)
+      await expect(row).not.toHaveClass(/(^|\s)bg-accent(\s|$)/)
+      await labels.click()
+      await expect(row).toHaveClass(/(^|\s)bg-accent(\s|$)/)
+    } finally {
+      for (const tag of tags) {
+        git('tag', '-d', tag)
+      }
+    }
+  })
+
   test('lists in the push dialog the commit the remote branch has not', async ({ page }) => {
     const main = await openTools(page)
     await main.getByRole('button', { name: 'Push', exact: true }).click()
@@ -368,6 +479,32 @@ test.describe('the Git page', () => {
     } finally {
       git('reset', '-q', '--hard', start)
       git('branch', '-q', '-D', 'e2e-join')
+    }
+  })
+
+  test('shows thousands of tags and branches of a remote a window of rows at a time, any of them found by search', async ({ page }) => {
+    const head = git('rev-parse', 'HEAD')
+    const refs = [...Array.from({ length: 3000 }, (_, index) => `refs/tags/e2e-many-${index}`), ...Array.from({ length: 2000 }, (_, index) => `refs/remotes/origin/e2e-many/${index}`)]
+    execFileSync('git', ['update-ref', '--stdin'], { cwd: tools, env: gitEnv, input: refs.map(ref => `create ${ref} ${head}\n`).join('') })
+    try {
+      await page.goto('/git/tools/branches')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      await page.getByRole('tab', { name: /^Tags/ }).click()
+      const tags = page.getByRole('list', { name: 'Tags' })
+      await expect(tags.locator('[data-tag]').first()).toBeVisible()
+      expect(await tags.locator('[data-tag]').count()).toBeLessThan(100)
+      await tags.evaluate(element => element.scrollTo({ top: element.scrollHeight }))
+      await page.getByRole('textbox', { name: 'Search tags' }).fill('e2e-many-2999')
+      await expect(tags.locator('[data-tag="e2e-many-2999"]')).toBeVisible()
+
+      await page.getByRole('tab', { name: /^Remote/ }).click()
+      await page.getByRole('textbox', { name: 'Search branches' }).fill('')
+      const remote = page.getByRole('list', { name: 'Remote branches' })
+      await expect(remote.getByRole('button', { name: 'e2e-many 2000', exact: true })).toHaveAttribute('aria-expanded', 'true')
+      await expect(remote.locator('[data-branch]').first()).toBeVisible()
+      expect(await remote.locator('[data-branch]').count()).toBeLessThan(100)
+    } finally {
+      execFileSync('git', ['update-ref', '--stdin'], { cwd: tools, env: gitEnv, input: refs.map(ref => `delete ${ref}\n`).join('') })
     }
   })
 

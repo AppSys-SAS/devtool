@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { useVirtualRows } from '@/composables/useVirtualRows'
 import { formatRelativeDate } from '@/lib/format'
 import { shortHash } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -20,6 +21,9 @@ import wsStore from '@/stores/ws'
 const props = defineProps<{
   repository: GitRepositoryPayload
 }>()
+
+/** The height of a row of the list of stashes, in pixels. */
+const ROW_HEIGHT = 32
 
 const main = computed(() => props.repository.checkouts.find(checkout => checkout.main) ?? null)
 /** The checkout new stashes come from and stashes are applied in, by folder. */
@@ -49,6 +53,7 @@ const resolvingCheckout = computed(() => checkouts.value.find(checkout => checko
 const targetCheckout = computed(() => checkouts.value.find(checkout => checkout.path === target.value) ?? null)
 const targets = computed(() => checkouts.value.map(checkout => ({ label: checkout.main ? 'Main folder' : checkout.path.split('/').pop() ?? checkout.path, value: checkout.path })))
 const list = computed(() => gitStore.stashLists.value[props.repository.id] ?? null)
+const { list: shownStashes, containerProps, wrapperProps } = useVirtualRows(computed(() => list.value?.stashes ?? []), { itemHeight: ROW_HEIGHT })
 const stash = computed(() => list.value?.stashes.find(entry => entry.hash === selected.value) ?? null)
 const files = computed(() => (selected.value ? gitStore.stashFiles.value[checkoutKey(props.repository.id, selected.value)] ?? null : null))
 const diffTarget = computed(() => (selected.value && file.value ? { repository: props.repository.id, stash: selected.value, path: file.value } : null))
@@ -269,62 +274,65 @@ function refOf (entry: GitStashEntry): string {
     </p>
     <template v-else>
       <div
-        class="max-h-56 shrink-0 overflow-y-auto rounded-md border p-1"
+        v-bind="containerProps"
+        class="max-h-56 shrink-0 rounded-md border p-1"
         role="list"
         aria-label="Stashes"
       >
-        <div
-          v-for="entry in list.stashes"
-          :key="entry.hash"
-          :class="cn('group flex h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-accent/50', selected === entry.hash && 'bg-accent')"
-          role="listitem"
-          :data-stash="entry.index"
-          @click="selected = entry.hash"
-        >
-          <span class="w-16 shrink-0 font-mono text-xs text-muted-foreground">{{ refOf(entry) }}</span>
-          <span
-            class="min-w-0 flex-1 truncate"
-            :title="entry.subject"
-          >{{ entry.subject }}</span>
-          <span
-            v-if="entry.untracked"
-            class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground"
-          >untracked</span>
-          <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(entry.date).toISOString()) }}</span>
-          <span class="w-16 shrink-0 text-right font-mono text-xs text-primary">{{ shortHash(entry.hash) }}</span>
-          <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
-            <Button
-              size="sm"
-              variant="ghost"
-              class="h-6 gap-1 px-2 text-xs"
-              :disabled="busy || !target"
-              title="Apply its changes in the checkout, keeping the stash"
-              @click.stop="run({ action: 'stashApply', stash: entry.hash, index: entry.index, pop: false })"
-            >
-              <ArchiveRestore class="size-3.5" />
-              Apply
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              class="h-6 gap-1 px-2 text-xs"
-              :disabled="busy || !target"
-              title="Apply its changes in the checkout, then drop the stash unless they conflict"
-              @click.stop="run({ action: 'stashApply', stash: entry.hash, index: entry.index, pop: true })"
-            >
-              <Upload class="size-3.5" />
-              Pop
-            </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              class="size-6 text-destructive"
-              :disabled="busy"
-              :title="`Drop ${refOf(entry)}`"
-              @click.stop="confirming = entry; dropOpen = true"
-            >
-              <Trash2 class="size-3.5" />
-            </Button>
+        <div v-bind="wrapperProps">
+          <div
+            v-for="{ data: entry } in shownStashes"
+            :key="entry.hash"
+            :class="cn('group flex h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-accent/50', selected === entry.hash && 'bg-accent')"
+            role="listitem"
+            :data-stash="entry.index"
+            @click="selected = entry.hash"
+          >
+            <span class="w-16 shrink-0 font-mono text-xs text-muted-foreground">{{ refOf(entry) }}</span>
+            <span
+              class="min-w-0 flex-1 truncate"
+              :title="entry.subject"
+            >{{ entry.subject }}</span>
+            <span
+              v-if="entry.untracked"
+              class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground"
+            >untracked</span>
+            <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(entry.date).toISOString()) }}</span>
+            <span class="w-16 shrink-0 text-right font-mono text-xs text-primary">{{ shortHash(entry.hash) }}</span>
+            <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+              <Button
+                size="sm"
+                variant="ghost"
+                class="h-6 gap-1 px-2 text-xs"
+                :disabled="busy || !target"
+                title="Apply its changes in the checkout, keeping the stash"
+                @click.stop="run({ action: 'stashApply', stash: entry.hash, index: entry.index, pop: false })"
+              >
+                <ArchiveRestore class="size-3.5" />
+                Apply
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                class="h-6 gap-1 px-2 text-xs"
+                :disabled="busy || !target"
+                title="Apply its changes in the checkout, then drop the stash unless they conflict"
+                @click.stop="run({ action: 'stashApply', stash: entry.hash, index: entry.index, pop: true })"
+              >
+                <Upload class="size-3.5" />
+                Pop
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-6 text-destructive"
+                :disabled="busy"
+                :title="`Drop ${refOf(entry)}`"
+                @click.stop="confirming = entry; dropOpen = true"
+              >
+                <Trash2 class="size-3.5" />
+              </Button>
+            </div>
           </div>
         </div>
       </div>

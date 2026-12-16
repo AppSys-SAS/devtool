@@ -5,6 +5,7 @@ import type { GitRepositoryPayload, GitTagInfo } from '@appsys-sas/devtool-share
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
 import { Button } from '@/components/ui/button'
+import { useVirtualRows } from '@/composables/useVirtualRows'
 import { formatRelativeDate } from '@/lib/format'
 import { shortHash } from '@/lib/git'
 import gitStore from '@/stores/git'
@@ -15,6 +16,9 @@ const props = defineProps<{
   /** Text the names shown hold. */
   filter: string
 }>()
+
+/** The height of a row of the list, in pixels. */
+const ROW_HEIGHT = 32
 
 /** The tag a deletion asks to confirm, kept until its dialog closes, and whether it is deleted on the remote. */
 const target = ref<GitTagInfo | null>(null)
@@ -27,6 +31,7 @@ const tags = computed(() => {
   const search = props.filter.trim().toLowerCase()
   return (list.value?.tags ?? []).filter(tag => !search || tag.name.toLowerCase().includes(search))
 })
+const { list: shown, containerProps, wrapperProps } = useVirtualRows(tags, { itemHeight: ROW_HEIGHT })
 const busy = computed(() => props.repository.branchAction?.status === 'running')
 /** The remote tags are pushed to, as the server picks it: `origin`, else the only remote. */
 const remote = computed(() => {
@@ -82,55 +87,58 @@ function menuOf (tag: GitTagInfo): ContextMenuEntry[] {
   </p>
   <div
     v-else
-    class="min-h-0 flex-1 overflow-y-auto rounded-md border p-1"
+    v-bind="containerProps"
+    class="min-h-0 flex-1 rounded-md border p-1"
     role="list"
     aria-label="Tags"
   >
-    <ContextMenu
-      v-for="tag in tags"
-      :key="tag.name"
-      :entries="menuOf(tag)"
-    >
-      <div
-        class="group flex h-8 items-center gap-2 rounded pr-1 pl-1.5 text-sm hover:bg-accent/50"
-        role="listitem"
-        :data-tag="tag.name"
+    <div v-bind="wrapperProps">
+      <ContextMenu
+        v-for="{ data: tag } in shown"
+        :key="tag.name"
+        :entries="menuOf(tag)"
       >
-        <Tag class="size-3.5 shrink-0 text-muted-foreground" />
-        <span
-          class="min-w-0 shrink truncate font-mono"
-          :title="tag.name"
-        >{{ tag.name }}</span>
-        <span
-          class="min-w-0 flex-1 truncate text-xs text-muted-foreground"
-          :title="tag.message ?? 'A lightweight tag'"
-        >{{ tag.message ?? 'lightweight' }}</span>
-        <span class="shrink-0 font-mono text-xs text-muted-foreground">{{ shortHash(tag.commit) }}</span>
-        <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(tag.date).toISOString()) }}</span>
-        <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
-          <Button
-            size="icon"
-            variant="ghost"
-            class="size-6"
-            :title="remote ? `Push ${tag.name} to ${remote}` : 'The repository has no single remote to push to'"
-            :disabled="busy || !remote"
-            @click="run({ action: 'tagPush', tag: tag.name })"
-          >
-            <Upload class="size-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            class="size-6 text-destructive"
-            :title="`Delete ${tag.name}`"
-            :disabled="busy"
-            @click="askDelete(tag, false)"
-          >
-            <Trash2 class="size-3.5" />
-          </Button>
+        <div
+          class="group flex h-8 items-center gap-2 rounded pr-1 pl-1.5 text-sm hover:bg-accent/50"
+          role="listitem"
+          :data-tag="tag.name"
+        >
+          <Tag class="size-3.5 shrink-0 text-muted-foreground" />
+          <span
+            class="min-w-0 shrink truncate font-mono"
+            :title="tag.name"
+          >{{ tag.name }}</span>
+          <span
+            class="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+            :title="tag.message ?? 'A lightweight tag'"
+          >{{ tag.message ?? 'lightweight' }}</span>
+          <span class="shrink-0 font-mono text-xs text-muted-foreground">{{ shortHash(tag.commit) }}</span>
+          <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(tag.date).toISOString()) }}</span>
+          <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+            <Button
+              size="icon"
+              variant="ghost"
+              class="size-6"
+              :title="remote ? `Push ${tag.name} to ${remote}` : 'The repository has no single remote to push to'"
+              :disabled="busy || !remote"
+              @click="run({ action: 'tagPush', tag: tag.name })"
+            >
+              <Upload class="size-3.5" />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              class="size-6 text-destructive"
+              :title="`Delete ${tag.name}`"
+              :disabled="busy"
+              @click="askDelete(tag, false)"
+            >
+              <Trash2 class="size-3.5" />
+            </Button>
+          </div>
         </div>
-      </div>
-    </ContextMenu>
+      </ContextMenu>
+    </div>
   </div>
   <ConfirmDialog
     v-model:open="deleteOpen"

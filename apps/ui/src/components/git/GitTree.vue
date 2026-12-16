@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, ref, watch } from 'vue'
-import { useVirtualList, watchDebounced } from '@vueuse/core'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { useElementSize, useLocalStorage, watchDebounced } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { Copy, FolderGit2, GitBranchPlus, GitCommitHorizontal, GitCompare, History, LoaderCircle, Search, Tag, Undo2, X } from '@lucide/vue'
 import type { GitRef, GitReflogEntry, GitRepositoryPayload, GitResetMode, GitTreeCommit, GitTreeFilter, GitTreePeriod } from '@appsys-sas/devtool-shared'
@@ -13,12 +13,16 @@ import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
 import GitReflogDialog from '@/components/git/GitReflogDialog.vue'
 import GitRefusal from '@/components/git/GitRefusal.vue'
 import GitTagDialog from '@/components/git/GitTagDialog.vue'
+import GitTreeViewMenu from '@/components/git/GitTreeViewMenu.vue'
 import PromptDialog from '@/components/PromptDialog.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
-import { layoutLanes } from '@/lib/git-lanes'
+import { useGitTreeView } from '@/composables/useGitTreeView'
+import { useVirtualRows } from '@/composables/useVirtualRows'
+import { collapseLinearBranches, foldCommits, type LinearFragment } from '@/lib/git-collapse'
+import { layoutLanes, recommendedWidth, SHORT_LONG_EDGES, SHOWN_LONG_EDGES } from '@/lib/git-lanes'
 import { GitTreeLoader } from '@/lib/git-tree'
 import { commitDate, shortHash } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -30,6 +34,18 @@ const COMPARE_KEY = navigator.userAgent.includes('Mac') ? 'Cmd' : 'Ctrl'
 const ROW_HEIGHT = 30
 const LANE_WIDTH = 14
 const LANE_MARGIN = 8
+/** The most lanes the narrowest row of the graph is drawn on, as JetBrains IDEs bound it. */
+const MIN_GRAPH_LANES = 6
+/** The share of the width of the history the graph takes at most until its edge is dragged, scrolled sideways beyond. */
+const GRAPH_SHARE = 0.25
+/** The largest share of the width of the history the graph may be dragged to. */
+const MAX_GRAPH_SHARE = 0.8
+/** The widths of the columns after the message, in pixels, until their edges are dragged. */
+const DEFAULT_COLUMN_WIDTHS = { author: 128, date: 96, hash: 64 }
+/** The narrowest and the widest a column after the message is dragged to, in pixels. */
+const COLUMN_WIDTH_BOUNDS = [40, 400] as const
+/** How far, in pixels, the pointer moves on a row before the press scrolls it rather than picks the commit. */
+const PAN_THRESHOLD = 4
 /** The colors of the lanes, by index of lane. */
 const LANE_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#a855f7', '#ef4444', '#06b6d4']
 /** The look of each kind of reference. */
@@ -75,40 +91,100 @@ onBeforeUnmount(() => {
   if (gitStore.treeLoader === loader) {
     gitStore.treeLoader = null
   }
+  stopFollowingPointer()
 })
+onDeactivated(() => stopFollowingPointer())
+/** Stops following the pointer pressed on the history, if one is followed. */
+let stopFollowingPointer = (): void => undefined
 
+const view = useGitTreeView()
 /**
- * The graph of the commits shown: as git gives it, or, once a filter leaves out commits without rewriting the parents
- * of those shown, joined only between the commits shown.
+ * The linear branches folded, as JetBrains IDEs fold them: those of the commits loaded when folding was asked, the
+ * commits loaded since left unfolded, a part leaving once unfolded.
  */
-const layout = computed(() => {
+const folded = ref<LinearFragment[]>([])
+/** Whether the linear branches may be folded: on the whole graph only, no search leaving commits out. */
+const foldable = computed(() => {
+  const { text, author, since, noMerges, path, firstParent } = loader.filtered.value
+  return !text.trim() && !author.trim() && since === null && !noMerges && !path.trim() && !firstParent
+})
+/**
+ * The commits the graph joins: as git gives them, or, once a filter leaves out commits without rewriting the parents
+ * of those shown, joined only between the commits shown, or along the first parents only once they alone are
+ * followed.
+ */
+const joined = computed(() => {
   const commits = loader.commits.value
-  const { text, author, since, noMerges } = loader.filtered.value
+  const { text, author, since, noMerges, firstParent } = loader.filtered.value
+  const followed = firstParent ? commits.map(commit => ({ hash: commit.hash, parents: commit.parents.slice(0, 1) })) : commits
   if (!text.trim() && !author.trim() && since === null && !noMerges) {
-    return layoutLanes(commits)
+    return followed
   }
   const shown = new Set(commits.map(commit => commit.hash))
-  return layoutLanes(commits.map(commit => ({ ...commit, parents: commit.parents.filter(parent => shown.has(parent)) })))
+  return followed.map(commit => ({ hash: commit.hash, parents: commit.parents.filter(parent => shown.has(parent)) }))
 })
+/** The commits the graph shows: the linear branches folded left out, a dotted line standing for each. */
+const graph = computed(() => foldCommits(joined.value, foldable.value ? folded.value : []))
+/** The graph of the commits shown, the lines between commits far apart cut short. */
+const layout = computed(() => layoutLanes(graph.value.commits, [], view.value.longEdges ? SHOWN_LONG_EDGES : SHORT_LONG_EDGES))
+/** The fewest lanes a row of the graph is drawn on: the width recommended for the graph, at most {@link MIN_GRAPH_LANES}. */
+const graphFloor = computed(() => Math.min(MIN_GRAPH_LANES, recommendedWidth(layout.value.rows)))
+/** The parts folded, by the commit above them. */
+const folds = computed(() => new Map(graph.value.fragments.map(fragment => [fragment.up, fragment])))
 const rows = computed<TreeRow[]>(() => {
-  const commits = loader.commits.value.map((commit, index) => ({ kind: 'commit' as const, commit, index }))
+  const byHash = new Map(loader.commits.value.map((commit, index) => [commit.hash, { commit, index }]))
+  const commits = graph.value.commits.flatMap(entry => {
+    const found = byHash.get(entry.hash)
+    return found ? [{ kind: 'commit' as const, ...found }] : []
+  })
   if (loader.error.value) {
     return [...commits, { kind: 'error', message: loader.error.value }]
   }
   return [...commits, loader.end.value ? { kind: 'end' } : { kind: 'loading' }]
 })
-const { list, containerProps, wrapperProps } = useVirtualList(rows, { itemHeight: ROW_HEIGHT, overscan: 10 })
+const { list, containerProps, wrapperProps, scrollTo } = useVirtualRows(rows, { itemHeight: ROW_HEIGHT })
+const { width: treeWidth } = useElementSize(containerProps.ref)
+/** The width the graph was dragged to, in pixels, 0 for its default share of the history. */
+const graphWidthSetting = useLocalStorage('devtool-git-graph-width', 0)
+/** The widths of the columns after the message, in pixels, as their edges were dragged. */
+const columnWidths = useLocalStorage('devtool-git-tree-columns', { ...DEFAULT_COLUMN_WIDTHS }, { mergeDefaults: true })
+/** The columns after the message the history shows, in order. */
+const visibleColumns = computed(() => ([{ key: 'author', label: 'Author' }, { key: 'date', label: 'Date' }, { key: 'hash', label: 'Hash' }] as const).filter(column => view.value[column.key]))
+/** The widest the graph is shown, in pixels: a share of the history, never fewer than {@link MIN_GRAPH_LANES} lanes. */
+const graphCap = computed(() => clampGraphWidth(graphWidthSetting.value || Math.floor(treeWidth.value * GRAPH_SHARE)))
+/** The width of the widest row of the graph, in pixels. */
+const fullGraphWidth = computed(() => LANE_MARGIN * 2 + (Math.max(layout.value.width, graphFloor.value) - 1) * LANE_WIDTH)
+const graphOverflows = computed(() => fullGraphWidth.value > graphCap.value)
+/** How far the graph of every row is scrolled to the left, in pixels. */
+const graphScroll = ref(0)
+const graphScroller = ref<HTMLElement | null>(null)
+
+watch([graphCap, fullGraphWidth], ([cap, full]) => {
+  graphScroll.value = Math.min(graphScroll.value, Math.max(full - cap, 0))
+})
+watch(graphScroller, element => {
+  graphScroll.value = element?.scrollLeft ?? 0
+})
 /** Whether the first page is being read, placeholder rows then standing for the commits. */
 const firstLoading = computed(() => !loader.commits.value.length && !loader.end.value && !loader.error.value)
 /** The width of the subject of each placeholder row, in percent. */
 const PLACEHOLDER_WIDTHS = [62, 48, 71, 39, 56, 66, 44, 58]
-const graphWidth = computed(() => LANE_MARGIN * 2 + Math.max(layout.value.width - 1, 0) * LANE_WIDTH)
 
 watch(list, shown => {
-  const last = shown.at(-1)?.index
+  const last = shown.at(-1)?.data
   if (last !== undefined) {
-    loader.reached(last)
+    loader.reached(last.kind === 'commit' ? last.index : loader.commits.value.length)
   }
+})
+watch(loader.commits, commits => {
+  if (!commits.length) {
+    folded.value = []
+  }
+  reveal()
+})
+watch(loader.filtered, () => {
+  jumping.value = null
+  folded.value = []
 })
 
 const selected = ref<string | null>(null)
@@ -132,15 +208,20 @@ const searchBranches = ref('all')
 const searchSince = ref('any')
 const searchPath = ref('')
 const hideMerges = ref(false)
+/** The commit an arrow of the graph leads to, until it is loaded and shown. */
+const jumping = ref<string | null>(null)
 const filter = computed<GitTreeFilter>(() => ({
   text: searchText.value,
   author: searchAuthor.value.startsWith('author:') ? searchAuthor.value.slice('author:'.length) : '',
   branches: searchBranches.value.startsWith('branch:') ? { branch: searchBranches.value.slice('branch:'.length) } : searchBranches.value as 'all' | 'head' | 'local',
   since: searchSince.value === 'any' ? null : searchSince.value as GitTreePeriod,
   noMerges: hideMerges.value,
-  path: searchPath.value
+  path: searchPath.value,
+  firstParent: view.value.firstParent,
+  order: view.value.dateOrder ? 'date' : 'topo'
 }))
-const filtered = computed(() => JSON.stringify(filter.value) !== JSON.stringify(NO_TREE_FILTER))
+/** Whether a search limits the history, the order and the parents followed being view options. */
+const filtered = computed(() => JSON.stringify({ ...filter.value, firstParent: false, order: 'topo' }) !== JSON.stringify(NO_TREE_FILTER))
 const authors = computed(() => gitStore.authors.value[props.repository.id] ?? null)
 const authorOptions = computed(() => [
   { label: 'Every author', value: 'all' },
@@ -212,6 +293,22 @@ const branchName = ref('')
 const worktreeAsked = ref(false)
 const mainCheckout = computed(() => props.repository.checkouts.find(checkout => checkout.main && !checkout.gone && !checkout.error) ?? null)
 const conflictsOpen = ref(false)
+/** The names the user commits under: those of the authors with the email git commits as. */
+const myNames = computed(() => new Set((authors.value?.authors ?? []).filter(entry => entry.email === authors.value?.me).map(entry => entry.name)))
+/** The commits loaded the main folder has checked out: its commit and every commit before it. */
+const onCurrentBranch = computed(() => {
+  const byHash = new Map(loader.commits.value.map(entry => [entry.hash, entry]))
+  const reached = new Set<string>()
+  const next = mainCheckout.value?.head ? [mainCheckout.value.head] : []
+  for (let hash = next.pop(); hash !== undefined; hash = next.pop()) {
+    const entry = byHash.get(hash)
+    if (entry && !reached.has(hash)) {
+      reached.add(hash)
+      next.push(...entry.parents)
+    }
+  }
+  return reached
+})
 /** What the history depends on: where each checkout is and the last change of the branches, read again once it changes. */
 const heads = computed(() => [...props.repository.checkouts.map(checkout => `${checkout.path}:${checkout.head}:${checkout.branch}`), props.repository.branchAction?.endedAt ?? ''].join('\n'))
 
@@ -419,6 +516,250 @@ watch(target, value => {
 })
 
 /**
+ * Gives the width of the graph of a row, as JetBrains IDEs give it: up to the last lane its commit or its lines take,
+ * but never narrower than the width recommended for the whole graph, at most {@link MIN_GRAPH_LANES} lanes.
+ * @param index The index of the row.
+ * @returns The width, in pixels.
+ */
+function graphWidth (index: number): number {
+  const row = layout.value.rows[index]
+  const last = Math.max(row?.lane ?? 0, ...(row?.segments ?? []).flatMap(segment => [segment.fromLane, segment.toLane]))
+  const lanes = Math.max(last + 1, graphFloor.value)
+  return LANE_MARGIN * 2 + (lanes - 1) * LANE_WIDTH
+}
+
+/**
+ * Shows the commit at the other end of a line of the graph cut short, reading the next pages of the history until it
+ * comes, the search given up at the end of the history.
+ * @param hash The commit.
+ */
+function jumpTo (hash: string): void {
+  jumping.value = hash
+  reveal()
+}
+
+/**
+ * Selects the commit an arrow leads to and scrolls to it once it is loaded, else asks for the next page.
+ */
+function reveal (): void {
+  const hash = jumping.value
+  if (hash === null) {
+    return
+  }
+  if (loader.commits.value.some(entry => entry.hash === hash)) {
+    jumping.value = null
+    selected.value = hash
+    compareBase.value = null
+    void nextTick(() => {
+      const position = rows.value.findIndex(row => row.kind === 'commit' && row.commit.hash === hash)
+      if (position !== -1) {
+        scrollTo(position)
+      }
+    })
+  } else if (!loader.next() && !loader.loading.value) {
+    jumping.value = null
+  }
+}
+
+/**
+ * Shows again the commits a dotted line of the graph stands for.
+ * @param up The commit above them.
+ */
+function unfold (up: string): void {
+  keepInView(() => {
+    folded.value = folded.value.filter(fragment => fragment.up !== up)
+  })
+}
+
+/**
+ * Changes the commits the graph shows, the commit at the top of the view kept there, or the commit above the part
+ * folded that now hides it.
+ * @param change The change.
+ */
+function keepInView (change: () => void): void {
+  const top = rows.value[Math.floor((containerProps.ref.value?.scrollTop ?? 0) / ROW_HEIGHT)]
+  const hash = top?.kind === 'commit' ? top.commit.hash : null
+  change()
+  if (hash === null) {
+    return
+  }
+  void nextTick(() => {
+    const shown = graph.value.fragments.find(fragment => fragment.middle.includes(hash))?.up ?? hash
+    const position = rows.value.findIndex(row => row.kind === 'commit' && row.commit.hash === shown)
+    if (position !== -1) {
+      scrollTo(position)
+    }
+  })
+}
+
+/**
+ * Tells how many commits a dotted line of the graph stands for.
+ * @param up The commit above them.
+ * @returns The text, such as `3 commits folded`.
+ */
+function foldedLabel (up: string | undefined): string {
+  const count = up === undefined ? 0 : folds.value.get(up)?.middle.length ?? 0
+  return `${count} ${count === 1 ? 'commit' : 'commits'} folded`
+}
+
+/**
+ * Folds every linear branch of the commits loaded, or shows every commit again.
+ * @param on Whether the branches are folded.
+ */
+function fold (on: boolean): void {
+  const pinned = new Set(loader.commits.value.filter(commit => commit.refs.some(ref => ref.kind !== 'tag')).map(commit => commit.hash))
+  keepInView(() => {
+    folded.value = on && foldable.value ? collapseLinearBranches(joined.value, pinned) : []
+  })
+}
+
+/**
+ * Gives the references a commit shows: all of them, or its first one once they are compact.
+ * @param entry The commit.
+ * @returns The references.
+ */
+function shownRefs (entry: GitTreeCommit): GitRef[] {
+  return view.value.compactReferences ? entry.refs.slice(0, 1) : entry.refs
+}
+
+/**
+ * Gives the references of a commit left out of the row once they are compact, counted next to the first one.
+ * @param entry The commit.
+ * @returns The references.
+ */
+function hiddenRefs (entry: GitTreeCommit): GitRef[] {
+  return view.value.compactReferences ? entry.refs.slice(1) : []
+}
+
+/**
+ * Bounds a width of the graph: never fewer than {@link MIN_GRAPH_LANES} lanes, never more than {@link MAX_GRAPH_SHARE} of
+ * the history.
+ * @param width The width, in pixels.
+ * @returns The width bounded, in pixels.
+ */
+function clampGraphWidth (width: number): number {
+  const narrowest = LANE_MARGIN * 2 + (MIN_GRAPH_LANES - 1) * LANE_WIDTH
+  return Math.round(Math.max(narrowest, Math.min(width, treeWidth.value * MAX_GRAPH_SHARE)))
+}
+
+/**
+ * Follows a pointer pressed on the page until it is released or cancelled, wherever it goes, a move with no button
+ * down ending it too.
+ * @param event The press.
+ * @param onMove Called with how far the pointer moved sideways since the press, in pixels.
+ * @param onEnd Called once it ends.
+ */
+function followPointer (event: PointerEvent, onMove: (distance: number) => void, onEnd: () => void): void {
+  stopFollowingPointer()
+  const stop = (): void => {
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', end)
+    window.removeEventListener('pointercancel', end)
+    stopFollowingPointer = () => undefined
+  }
+  const end = (ended: PointerEvent): void => {
+    if (ended.pointerId !== event.pointerId) {
+      return
+    }
+    stop()
+    onEnd()
+  }
+  const move = (moved: PointerEvent): void => {
+    if (moved.pointerId !== event.pointerId) {
+      return
+    }
+    if (!moved.buttons) {
+      end(moved)
+      return
+    }
+    onMove(moved.clientX - event.clientX)
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', end)
+  window.addEventListener('pointercancel', end)
+  stopFollowingPointer = stop
+}
+
+/**
+ * Resizes the graph while its grip is dragged, never wider than the graph, the width kept in the browser.
+ * @param event The press on the grip.
+ */
+function resizeGraph (event: PointerEvent): void {
+  const width = Math.min(graphCap.value, fullGraphWidth.value)
+  followPointer(event, distance => {
+    graphWidthSetting.value = clampGraphWidth(Math.min(width + distance, fullGraphWidth.value))
+  }, () => undefined)
+}
+
+/**
+ * Resizes a column after the message while its left edge is dragged, the width kept in the browser.
+ * @param event The press on the edge.
+ * @param column The column.
+ */
+function resizeColumn (event: PointerEvent, column: keyof typeof DEFAULT_COLUMN_WIDTHS): void {
+  const width = columnWidths.value[column]
+  followPointer(event, distance => {
+    const [narrowest, widest] = COLUMN_WIDTH_BOUNDS
+    columnWidths.value = { ...columnWidths.value, [column]: Math.round(Math.min(Math.max(width - distance, narrowest), widest)) }
+  }, () => undefined)
+}
+
+/**
+ * Scrolls an element sideways while a part of a row is dragged with the mouse, once the pointer moved a few pixels: a
+ * plain click still picks the commit, and the click ending a drag picks nothing.
+ * @param event The press on the part of the row.
+ * @param scroller The element scrolled, nothing done without one.
+ */
+function dragToScroll (event: PointerEvent, scroller: HTMLElement | null): void {
+  if (event.button !== 0 || !scroller || scroller.scrollWidth <= scroller.clientWidth) {
+    return
+  }
+  const left = scroller.scrollLeft
+  let dragging = false
+  const swallow = (click: MouseEvent): void => {
+    click.stopPropagation()
+    click.preventDefault()
+  }
+  followPointer(event, distance => {
+    if (dragging || Math.abs(distance) >= PAN_THRESHOLD) {
+      dragging = true
+      scroller.scrollLeft = left - distance
+    }
+  }, () => {
+    if (dragging) {
+      window.addEventListener('click', swallow, { capture: true, once: true })
+      setTimeout(() => window.removeEventListener('click', swallow, { capture: true }))
+    }
+  })
+}
+
+/**
+ * Scrolls the graph of every row sideways from a wheel or a sideways swipe over it, Shift turning the wheel sideways.
+ * @param event The wheel event.
+ */
+function scrollGraph (event: WheelEvent): void {
+  const sideways = Math.abs(event.deltaX) > Math.abs(event.deltaY)
+  const delta = sideways ? event.deltaX : event.shiftKey ? event.deltaY : 0
+  if (!delta || !graphScroller.value) {
+    return
+  }
+  event.preventDefault()
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? ROW_HEIGHT : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? graphCap.value : 1
+  graphScroller.value.scrollLeft += delta * unit
+}
+
+/**
+ * Draws the head of an arrow at the middle of a row, on the end of a line cut short.
+ * @param x The horizontal position of its lane.
+ * @param direction 1 for an arrow pointing down, -1 for one pointing up.
+ * @returns The path of the arrowhead.
+ */
+function arrowPath (x: number, direction: 1 | -1): string {
+  const tip = ROW_HEIGHT / 2 + direction * 3
+  return `M ${x - 4} ${tip - direction * 4} L ${x} ${tip} L ${x + 4} ${tip - direction * 4}`
+}
+
+/**
  * Gives the horizontal position of a lane in the graph.
  * @param lane The lane.
  * @returns The position, in pixels.
@@ -474,7 +815,7 @@ function refClass (label: GitRef): string {
       role="search"
       aria-label="Filters of the history"
     >
-      <div class="relative min-w-48 flex-1">
+      <div class="relative min-w-32 flex-[2] basis-32">
         <Search class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
           v-model="searchText"
@@ -486,44 +827,51 @@ function refClass (label: GitRef): string {
       <Select
         v-model="searchAuthor"
         :options="authorOptions"
-        class="h-8 w-52"
+        class="h-8 max-w-52 min-w-28 flex-1 basis-28"
         aria-label="Author"
       />
       <Select
         v-model="searchBranches"
         :options="branchOptions"
-        class="h-8 w-52"
+        class="h-8 max-w-52 min-w-28 flex-1 basis-28"
         aria-label="Branches"
       />
       <Select
         v-model="searchSince"
         :options="SINCE_OPTIONS"
-        class="h-8 w-36"
+        class="h-8 max-w-36 min-w-24 flex-1 basis-24"
         aria-label="Period"
       />
       <Input
         v-model="searchPath"
-        class="h-8 w-48 font-mono text-xs"
+        class="h-8 max-w-48 min-w-28 flex-1 basis-28 font-mono text-xs"
         placeholder="File or folder"
         aria-label="A file or folder the commits change"
       />
-      <label class="flex items-center gap-1.5 text-xs">
-        <Checkbox
-          :model-value="hideMerges"
-          @update:model-value="value => hideMerges = value === true"
+      <div class="ml-auto flex shrink-0 items-center gap-2">
+        <label class="flex items-center gap-1.5 text-xs">
+          <Checkbox
+            :model-value="hideMerges"
+            @update:model-value="value => hideMerges = value === true"
+          />
+          No merges
+        </label>
+        <Button
+          v-if="filtered"
+          size="sm"
+          variant="ghost"
+          class="h-8 gap-1 px-2 text-xs"
+          @click="clearFilters"
+        >
+          <X class="size-3.5" />
+          Clear
+        </Button>
+        <GitTreeViewMenu
+          v-model="view"
+          :foldable="foldable"
+          @fold="fold"
         />
-        No merges
-      </label>
-      <Button
-        v-if="filtered"
-        size="sm"
-        variant="ghost"
-        class="h-8 gap-1 px-2 text-xs"
-        @click="clearFilters"
-      >
-        <X class="size-3.5" />
-        Clear
-      </Button>
+      </div>
     </div>
     <GitActionLine
       v-if="placeCheckout?.action"
@@ -543,6 +891,50 @@ function refClass (label: GitRef): string {
       :repository="repository.id"
       :checkout="repository.path"
     />
+    <div
+      v-if="!firstLoading"
+      class="-mb-2 flex h-5 shrink-0 items-center gap-2 overflow-hidden border-x border-transparent pr-3 text-[11px] text-muted-foreground select-none [scrollbar-gutter:stable]"
+      aria-label="Columns of the history"
+    >
+      <span
+        class="relative min-w-0 pl-2"
+        :style="{ width: `${Math.min(graphCap, fullGraphWidth)}px` }"
+      >
+        <span class="block truncate">Graph</span>
+        <span
+          class="group absolute inset-y-0 -right-[9px] flex w-2.5 cursor-col-resize touch-none justify-center"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Width of the graph"
+          title="Drag to resize the graph, double-click for its default width"
+          data-graph-resizer
+          @pointerdown.prevent="resizeGraph"
+          @dblclick="graphWidthSetting = 0"
+        >
+          <span class="w-0.5 rounded bg-border group-hover:bg-primary/60" />
+        </span>
+      </span>
+      <span class="min-w-0 flex-1 truncate">Message</span>
+      <span
+        v-for="column in visibleColumns"
+        :key="column.key"
+        :class="cn('relative shrink-0', column.key !== 'author' && 'text-right', column.key === 'author' && 'hidden sm:block', column.key === 'date' && 'hidden md:block')"
+        :style="{ width: `${columnWidths[column.key]}px` }"
+      >
+        <span
+          class="group absolute inset-y-0 -left-[9px] flex w-2.5 cursor-col-resize touch-none justify-center"
+          role="separator"
+          aria-orientation="vertical"
+          :aria-label="`Width of the ${column.label.toLowerCase()} column`"
+          title="Drag to resize the column, double-click for its default width"
+          @pointerdown.prevent="event => resizeColumn(event, column.key)"
+          @dblclick="columnWidths = { ...columnWidths, [column.key]: DEFAULT_COLUMN_WIDTHS[column.key] }"
+        >
+          <span class="w-0.5 rounded bg-border group-hover:bg-primary/60" />
+        </span>
+        <span class="block truncate">{{ column.label }}</span>
+      </span>
+    </div>
     <div
       v-if="firstLoading"
       class="h-2/5 min-h-40 shrink-0 overflow-hidden rounded-md border"
@@ -595,7 +987,7 @@ function refClass (label: GitRef): string {
     <div
       v-else
       v-bind="containerProps"
-      class="h-2/5 min-h-40 shrink-0 rounded-md border"
+      class="h-2/5 min-h-40 shrink-0 rounded-md border [scrollbar-gutter:stable]"
       data-testid="git-tree"
     >
       <div v-bind="wrapperProps">
@@ -609,56 +1001,140 @@ function refClass (label: GitRef): string {
           >
             <button
               type="button"
-              :class="cn('flex h-[30px] w-full items-center gap-2 pr-3 text-left hover:bg-accent/50', (selected === row.commit.hash || compareBase === row.commit.hash) && 'bg-accent', marked === row.commit.hash && 'ring-1 ring-primary/60 ring-inset')"
+              :class="cn('flex h-[30px] w-full items-center gap-2 pr-3 text-left hover:bg-accent/50', view.currentBranch && onCurrentBranch.has(row.commit.hash) && 'bg-blue-500/5', (selected === row.commit.hash || compareBase === row.commit.hash) && 'bg-accent', marked === row.commit.hash && 'ring-1 ring-primary/60 ring-inset')"
               :data-commit="row.commit.hash"
               :data-compared="compareBase === row.commit.hash || undefined"
               @click="pick(row.commit.hash, $event)"
               @contextmenu="pickForMenu(row.commit.hash)"
             >
-              <svg
-                :width="graphWidth"
-                :height="ROW_HEIGHT"
-                class="shrink-0"
-                aria-hidden="true"
+              <span
+                :class="cn('flex min-w-0 overflow-hidden', graphOverflows && 'cursor-grab active:cursor-grabbing')"
+                :style="{ width: `${Math.min(graphWidth(index), graphCap)}px` }"
+                @wheel="scrollGraph"
+                @pointerdown="event => dragToScroll(event, graphScroller)"
               >
-                <line
-                  v-for="(segment, position) in layout.rows[index]?.segments ?? []"
-                  :key="position"
-                  :x1="laneX(segment.fromLane)"
-                  :y1="segment.fromY * ROW_HEIGHT"
-                  :x2="laneX(segment.toLane)"
-                  :y2="segment.toY * ROW_HEIGHT"
-                  :stroke="laneColor(segment.color)"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                />
-                <circle
-                  :cx="laneX(layout.rows[index]?.lane ?? 0)"
-                  :cy="ROW_HEIGHT / 2"
-                  r="4"
-                  class="fill-background"
-                  :stroke="laneColor(layout.rows[index]?.lane ?? 0)"
-                  stroke-width="2"
-                />
-              </svg>
+                <svg
+                  :width="graphWidth(index)"
+                  :height="ROW_HEIGHT"
+                  class="shrink-0"
+                  :style="{ marginLeft: `-${graphScroll}px` }"
+                >
+                  <line
+                    v-for="(segment, position) in layout.rows[index]?.segments ?? []"
+                    :key="position"
+                    :x1="laneX(segment.fromLane)"
+                    :y1="segment.fromY * ROW_HEIGHT"
+                    :x2="laneX(segment.toLane)"
+                    :y2="segment.toY * ROW_HEIGHT"
+                    :stroke="laneColor(segment.color)"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    :stroke-dasharray="segment.folded ? '0.5 4' : undefined"
+                  />
+                  <rect
+                    v-for="(segment, position) in (layout.rows[index]?.segments ?? []).filter(entry => entry.folded)"
+                    :key="`fold:${position}`"
+                    :x="Math.min(laneX(segment.fromLane), laneX(segment.toLane)) - 5"
+                    :y="segment.fromY * ROW_HEIGHT"
+                    :width="Math.abs(laneX(segment.toLane) - laneX(segment.fromLane)) + 10"
+                    :height="(segment.toY - segment.fromY) * ROW_HEIGHT"
+                    fill="transparent"
+                    class="cursor-pointer"
+                    role="button"
+                    :aria-label="`Show ${foldedLabel(segment.folded)}`"
+                    data-graph-fold
+                    @click.stop="segment.folded && unfold(segment.folded)"
+                  >
+                    <title>{{ foldedLabel(segment.folded) }}: click to show them</title>
+                  </rect>
+                  <g
+                    v-for="(segment, position) in (layout.rows[index]?.segments ?? []).filter(entry => entry.arrow)"
+                    :key="`arrow:${position}`"
+                    class="cursor-pointer"
+                    role="button"
+                    :aria-label="segment.arrow === 'down' ? `Go to the parent ${shortHash(segment.target ?? '')}` : `Go to the child ${shortHash(segment.target ?? '')}`"
+                    data-graph-arrow
+                    @click.stop="segment.target && jumpTo(segment.target)"
+                  >
+                    <title>{{ segment.arrow === 'down' ? 'The line goes on below: go to the parent' : 'The line comes from above: go to the child' }}</title>
+                    <circle
+                      :cx="laneX(segment.toLane)"
+                      :cy="ROW_HEIGHT / 2"
+                      r="7"
+                      fill="transparent"
+                    />
+                    <path
+                      :d="arrowPath(laneX(segment.toLane), segment.arrow === 'down' ? 1 : -1)"
+                      fill="none"
+                      :stroke="laneColor(segment.color)"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </g>
+                  <circle
+                    :cx="laneX(layout.rows[index]?.lane ?? 0)"
+                    :cy="ROW_HEIGHT / 2"
+                    r="4"
+                    class="fill-background"
+                    :stroke="laneColor(layout.rows[index]?.lane ?? 0)"
+                    stroke-width="2"
+                  />
+                </svg>
+              </span>
               <span class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                 <span
-                  v-for="label in row.commit.refs"
-                  :key="`${label.kind}:${label.name}`"
-                  :class="refClass(label)"
-                  :title="label.current ? `HEAD, ${label.name}` : label.name"
-                >{{ label.current ? `HEAD → ${label.name}` : label.name }}</span>
-                <span
-                  class="min-w-16 truncate text-sm"
+                  :class="cn('min-w-16 truncate text-sm', view.myCommits && myNames.has(row.commit.author) && 'font-semibold', view.mergeCommits && row.commit.parents.length > 1 && 'text-muted-foreground')"
+                  :style="{ order: view.referencesLeft ? 1 : 0 }"
                   :title="row.commit.subject"
                 >{{ row.commit.subject }}</span>
+                <span
+                  v-if="row.commit.refs.length"
+                  class="flex max-w-[60%] shrink-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0"
+                  :title="row.commit.refs.map(label => label.name).join('\n')"
+                  data-commit-refs
+                  :style="{ order: view.referencesLeft ? 0 : 1 }"
+                  @pointerdown="event => dragToScroll(event, event.currentTarget as HTMLElement)"
+                >
+                  <template
+                    v-for="label in shownRefs(row.commit)"
+                    :key="`${label.kind}:${label.name}`"
+                  >
+                    <span
+                      v-if="label.kind === 'tag' && !view.tagNames"
+                      class="flex shrink-0 items-center text-amber-600"
+                      :title="label.name"
+                      :aria-label="`Tag ${label.name}`"
+                    ><Tag class="size-3.5" /></span>
+                    <span
+                      v-else
+                      :class="refClass(label)"
+                      :title="label.current ? `HEAD, ${label.name}` : label.name"
+                    >{{ label.current ? `HEAD → ${label.name}` : label.name }}</span>
+                  </template>
+                  <span
+                    v-if="hiddenRefs(row.commit).length"
+                    class="shrink-0 rounded-full border px-1.5 text-[11px] leading-4 text-muted-foreground"
+                    :title="hiddenRefs(row.commit).map(label => label.name).join('\n')"
+                  >+{{ hiddenRefs(row.commit).length }}</span>
+                </span>
               </span>
               <span
-                class="hidden max-w-32 shrink-0 truncate text-xs text-muted-foreground sm:inline"
+                v-if="view.author"
+                class="hidden shrink-0 truncate text-xs text-muted-foreground sm:inline"
+                :style="{ width: `${columnWidths.author}px` }"
                 :title="row.commit.author"
               >{{ row.commit.author }}</span>
-              <span class="hidden w-24 shrink-0 truncate text-right text-xs text-muted-foreground md:inline">{{ commitDate(row.commit) }}</span>
-              <span class="w-16 shrink-0 text-right font-mono text-xs text-primary">{{ shortHash(row.commit.hash) }}</span>
+              <span
+                v-if="view.date"
+                class="hidden shrink-0 truncate text-right text-xs text-muted-foreground md:inline"
+                :style="{ width: `${columnWidths.date}px` }"
+              >{{ commitDate(row.commit) }}</span>
+              <span
+                v-if="view.hash"
+                class="shrink-0 truncate text-right font-mono text-xs text-primary"
+                :style="{ width: `${columnWidths.hash}px` }"
+              >{{ shortHash(row.commit.hash) }}</span>
             </button>
           </ContextMenu>
           <p
@@ -672,6 +1148,20 @@ function refClass (label: GitRef): string {
             {{ row.kind === 'loading' ? 'Reading older commits…' : row.kind === 'end' ? (filtered ? (loader.commits.value.length ? 'No other commit matches the filters' : 'No commit matches the filters') : 'Beginning of history') : row.message }}
           </p>
         </template>
+      </div>
+    </div>
+    <div
+      v-if="!firstLoading"
+      class="-mt-2 ml-px flex shrink-0 items-center gap-1"
+    >
+      <div
+        ref="graphScroller"
+        class="overflow-x-auto"
+        :style="{ width: `${Math.min(graphCap, fullGraphWidth)}px` }"
+        data-graph-scroller
+        @scroll="graphScroll = ($event.target as HTMLElement).scrollLeft"
+      >
+        <div :style="{ width: `${fullGraphWidth}px`, height: '1px' }" />
       </div>
     </div>
     <div

@@ -443,10 +443,17 @@ export interface GitTreeFilter {
   noMerges: boolean
   /** A file or folder the commits change, from the root of the repository, empty for any. */
   path: string
+  /** Whether only the first parent of each commit is followed, the branches merged into it left out. */
+  firstParent: boolean
+  /**
+   * The order of the commits, each after all its children: the commits of a branch together (`topo`), or by the date
+   * they were committed (`date`).
+   */
+  order: 'topo' | 'date'
 }
 
 /** The history shown when nothing is filtered. */
-export const NO_TREE_FILTER: GitTreeFilter = { text: '', author: '', branches: 'all', since: null, noMerges: false, path: '' }
+export const NO_TREE_FILTER: GitTreeFilter = { text: '', author: '', branches: 'all', since: null, noMerges: false, path: '', firstParent: false, order: 'topo' }
 
 /** The authors of the commits of a repository, the most frequent first, and the author the repository commits as. */
 export interface GitAuthorsPayload {

@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { useVirtualRows } from '@/composables/useVirtualRows'
 import { type BranchNode, branchFolderKeys, branchTree, HEAD } from '@/lib/git'
 import { formatRelativeDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -24,6 +25,8 @@ import wsStore from '@/stores/ws'
 
 /** How far each level of the tree of branches is indented, in pixels. */
 const INDENT = 14
+/** The height of a row of the list, in pixels. */
+const ROW_HEIGHT = 32
 
 /** A row of the list of branches: a folder of names, or a branch. */
 interface BranchRow {
@@ -83,6 +86,7 @@ const rows = computed<BranchRow[]>(() => {
   ])
   return flatten(branchTree(branches.value.map(branch => branch.name)), 0)
 })
+const { list: shownRows, containerProps, wrapperProps } = useVirtualRows(rows, { itemHeight: ROW_HEIGHT })
 /** The local branches that may be deleted: neither protected nor checked out. */
 const deletable = computed(() => (list.value?.local ?? []).filter(branch => !branch.protected && !branch.checkout))
 const gone = computed(() => deletable.value.filter(branch => branch.upstreamGone))
@@ -514,164 +518,169 @@ function confirmDelete (): void {
     </p>
     <div
       v-else
-      class="min-h-0 flex-1 overflow-y-auto rounded-md border p-1"
+      :key="tab"
+      v-bind="containerProps"
+      class="min-h-0 flex-1 rounded-md border p-1"
       role="list"
       :aria-label="tab === 'local' ? 'Local branches' : 'Remote branches'"
     >
-      <template
-        v-for="row in rows"
-        :key="row.key"
-      >
-        <button
-          v-if="row.branch === null"
-          type="button"
-          class="flex h-8 w-full items-center gap-1.5 rounded pr-2 text-left text-sm text-muted-foreground hover:bg-accent/50"
-          :style="{ paddingLeft: `${row.depth * INDENT + 6}px` }"
-          :aria-expanded="!closed.has(row.key)"
-          @click="toggleFolder(row.key)"
+      <div v-bind="wrapperProps">
+        <div
+          v-for="{ data: row } in shownRows"
+          :key="row.key"
+          class="h-8"
         >
-          <ChevronRight
-            v-if="closed.has(row.key)"
-            class="size-3.5 shrink-0"
-          />
-          <ChevronDown
-            v-else
-            class="size-3.5 shrink-0"
-          />
-          <Folder class="size-3.5 shrink-0" />
-          <span class="min-w-0 flex-1 truncate font-mono">{{ row.label }}</span>
-          <span class="shrink-0 text-xs tabular-nums">{{ row.count }}</span>
-        </button>
-        <ContextMenu
-          v-else
-          :entries="menuOf(row.branch)"
-        >
-          <div
-            class="group flex h-8 items-center gap-2 rounded pr-1 text-sm hover:bg-accent/50"
-            :style="{ paddingLeft: `${row.depth * INDENT + 6 + (filter.trim() ? 0 : 20)}px` }"
-            role="listitem"
-            :data-branch="row.branch.name"
+          <button
+            v-if="row.branch === null"
+            type="button"
+            class="flex h-8 w-full items-center gap-1.5 rounded pr-2 text-left text-sm text-muted-foreground hover:bg-accent/50"
+            :style="{ paddingLeft: `${row.depth * INDENT + 6}px` }"
+            :aria-expanded="!closed.has(row.key)"
+            @click="toggleFolder(row.key)"
           >
-            <Checkbox
-              v-if="row.branch.remote === null"
-              :model-value="selected.has(row.branch.name)"
-              :disabled="row.branch.protected || !!row.branch.checkout"
-              :aria-label="`Select ${row.branch.name}`"
-              :title="row.branch.protected ? 'Protected branch' : row.branch.checkout ? 'Checked out' : undefined"
-              @update:model-value="value => choose(row.branch!.name, value === true)"
+            <ChevronRight
+              v-if="closed.has(row.key)"
+              class="size-3.5 shrink-0"
             />
-            <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
-            <span
-              :class="cn('min-w-20 shrink truncate font-mono', row.branch.checkout === main?.path && 'font-semibold')"
-              :title="row.branch.name"
-            >{{ row.label }}</span>
-            <span
-              v-if="row.branch.checkout"
-              class="flex shrink-0 items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-1.5 text-[11px] text-primary"
-              :title="row.branch.checkout"
+            <ChevronDown
+              v-else
+              class="size-3.5 shrink-0"
+            />
+            <Folder class="size-3.5 shrink-0" />
+            <span class="min-w-0 flex-1 truncate font-mono">{{ row.label }}</span>
+            <span class="shrink-0 text-xs tabular-nums">{{ row.count }}</span>
+          </button>
+          <ContextMenu
+            v-else
+            :entries="menuOf(row.branch)"
+          >
+            <div
+              class="group flex h-8 items-center gap-2 rounded pr-1 text-sm hover:bg-accent/50"
+              :style="{ paddingLeft: `${row.depth * INDENT + 6 + (filter.trim() ? 0 : 20)}px` }"
+              role="listitem"
+              :data-branch="row.branch.name"
             >
-              <FolderGit2 class="size-3" />
-              {{ checkoutName(row.branch.checkout) }}
-            </span>
-            <span
-              v-if="row.branch.protected"
-              class="flex shrink-0 items-center gap-1 rounded-full border px-1.5 text-[11px] text-muted-foreground"
-              title="Never deleted from the page"
-            >
-              <Lock class="size-3" />
-              protected
-            </span>
-            <span
-              v-if="row.branch.merged"
-              class="shrink-0 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-1.5 text-[11px] text-emerald-700 dark:text-emerald-300"
-              :title="`${list.base} holds every commit of it`"
-            >merged</span>
-            <template v-if="row.branch.remote === null">
-              <span
-                v-if="row.branch.upstreamGone"
-                class="shrink-0 text-[11px] text-amber-600"
-                :title="`${row.branch.upstream} is gone from its remote`"
-              >remote gone</span>
-              <span
-                v-else-if="!row.branch.upstream"
-                class="shrink-0 text-[11px] text-muted-foreground"
-              >no remote</span>
-              <template v-else>
-                <span
-                  v-if="row.branch.ahead"
-                  class="flex shrink-0 items-center text-xs text-emerald-600"
-                  :title="`${row.branch.ahead} commits ${row.branch.upstream} has not`"
-                ><ArrowUp class="size-3" />{{ row.branch.ahead }}</span>
-                <span
-                  v-if="row.branch.behind"
-                  class="flex shrink-0 items-center text-xs text-amber-600"
-                  :title="`${row.branch.behind} commits of ${row.branch.upstream} it has not`"
-                ><ArrowDown class="size-3" />{{ row.branch.behind }}</span>
-              </template>
-            </template>
-            <span
-              class="min-w-0 flex-1 truncate text-xs text-muted-foreground"
-              :title="row.branch.lastCommit.subject"
-            >{{ row.branch.lastCommit.subject }}</span>
-            <span class="hidden shrink-0 text-xs text-muted-foreground md:inline">{{ row.branch.lastCommit.author }}</span>
-            <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(row.branch.lastCommit.date).toISOString()) }}</span>
-            <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
-              <Button
-                size="icon"
-                variant="ghost"
-                class="size-6"
-                :title="`Switch the main folder to ${row.branch.name}`"
-                :disabled="!canSwitch(row.branch)"
-                @click="ask(row.branch, 'switch')"
-              >
-                <ArrowRightLeft class="size-3.5" />
-              </Button>
-              <Button
-                size="icon"
-                variant="ghost"
-                class="size-6"
-                :title="main?.branch ? `Merge ${row.branch.name} into ${main.branch}` : 'The main folder is on no branch'"
-                :disabled="!canJoin(row.branch)"
-                @click="ask(row.branch, 'merge')"
-              >
-                <GitMerge class="size-3.5" />
-              </Button>
-              <Button
-                size="icon"
-                variant="ghost"
-                class="size-6"
-                :title="main?.branch ? `Rebase ${main.branch} onto ${row.branch.name}` : 'The main folder is on no branch'"
-                :disabled="!canJoin(row.branch)"
-                @click="ask(row.branch, 'rebase')"
-              >
-                <GitPullRequestArrow class="size-3.5" />
-              </Button>
-              <Button
+              <Checkbox
                 v-if="row.branch.remote === null"
-                size="icon"
-                variant="ghost"
-                class="size-6"
-                :title="row.branch.protected ? 'A protected branch is never renamed from the page' : `Rename ${row.branch.name}`"
-                :disabled="busy || row.branch.protected"
-                @click="ask(row.branch, 'rename')"
+                :model-value="selected.has(row.branch.name)"
+                :disabled="row.branch.protected || !!row.branch.checkout"
+                :aria-label="`Select ${row.branch.name}`"
+                :title="row.branch.protected ? 'Protected branch' : row.branch.checkout ? 'Checked out' : undefined"
+                @update:model-value="value => choose(row.branch!.name, value === true)"
+              />
+              <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
+              <span
+                :class="cn('min-w-20 shrink truncate font-mono', row.branch.checkout === main?.path && 'font-semibold')"
+                :title="row.branch.name"
+              >{{ row.label }}</span>
+              <span
+                v-if="row.branch.checkout"
+                class="flex shrink-0 items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-1.5 text-[11px] text-primary"
+                :title="row.branch.checkout"
               >
-                <Pencil class="size-3.5" />
-              </Button>
-              <Button
-                v-if="!row.branch.protected"
-                size="icon"
-                variant="ghost"
-                class="size-6 text-destructive"
-                :title="row.branch.remote === null ? `Delete ${row.branch.name}` : `Delete ${row.branch.name} on ${row.branch.remote}`"
-                :disabled="busy || !!row.branch.checkout"
-                @click="askDelete([row.branch])"
+                <FolderGit2 class="size-3" />
+                {{ checkoutName(row.branch.checkout) }}
+              </span>
+              <span
+                v-if="row.branch.protected"
+                class="flex shrink-0 items-center gap-1 rounded-full border px-1.5 text-[11px] text-muted-foreground"
+                title="Never deleted from the page"
               >
-                <Trash2 class="size-3.5" />
-              </Button>
+                <Lock class="size-3" />
+                protected
+              </span>
+              <span
+                v-if="row.branch.merged"
+                class="shrink-0 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-1.5 text-[11px] text-emerald-700 dark:text-emerald-300"
+                :title="`${list.base} holds every commit of it`"
+              >merged</span>
+              <template v-if="row.branch.remote === null">
+                <span
+                  v-if="row.branch.upstreamGone"
+                  class="shrink-0 text-[11px] text-amber-600"
+                  :title="`${row.branch.upstream} is gone from its remote`"
+                >remote gone</span>
+                <span
+                  v-else-if="!row.branch.upstream"
+                  class="shrink-0 text-[11px] text-muted-foreground"
+                >no remote</span>
+                <template v-else>
+                  <span
+                    v-if="row.branch.ahead"
+                    class="flex shrink-0 items-center text-xs text-emerald-600"
+                    :title="`${row.branch.ahead} commits ${row.branch.upstream} has not`"
+                  ><ArrowUp class="size-3" />{{ row.branch.ahead }}</span>
+                  <span
+                    v-if="row.branch.behind"
+                    class="flex shrink-0 items-center text-xs text-amber-600"
+                    :title="`${row.branch.behind} commits of ${row.branch.upstream} it has not`"
+                  ><ArrowDown class="size-3" />{{ row.branch.behind }}</span>
+                </template>
+              </template>
+              <span
+                class="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+                :title="row.branch.lastCommit.subject"
+              >{{ row.branch.lastCommit.subject }}</span>
+              <span class="hidden shrink-0 text-xs text-muted-foreground md:inline">{{ row.branch.lastCommit.author }}</span>
+              <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(row.branch.lastCommit.date).toISOString()) }}</span>
+              <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  class="size-6"
+                  :title="`Switch the main folder to ${row.branch.name}`"
+                  :disabled="!canSwitch(row.branch)"
+                  @click="ask(row.branch, 'switch')"
+                >
+                  <ArrowRightLeft class="size-3.5" />
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  class="size-6"
+                  :title="main?.branch ? `Merge ${row.branch.name} into ${main.branch}` : 'The main folder is on no branch'"
+                  :disabled="!canJoin(row.branch)"
+                  @click="ask(row.branch, 'merge')"
+                >
+                  <GitMerge class="size-3.5" />
+                </Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  class="size-6"
+                  :title="main?.branch ? `Rebase ${main.branch} onto ${row.branch.name}` : 'The main folder is on no branch'"
+                  :disabled="!canJoin(row.branch)"
+                  @click="ask(row.branch, 'rebase')"
+                >
+                  <GitPullRequestArrow class="size-3.5" />
+                </Button>
+                <Button
+                  v-if="row.branch.remote === null"
+                  size="icon"
+                  variant="ghost"
+                  class="size-6"
+                  :title="row.branch.protected ? 'A protected branch is never renamed from the page' : `Rename ${row.branch.name}`"
+                  :disabled="busy || row.branch.protected"
+                  @click="ask(row.branch, 'rename')"
+                >
+                  <Pencil class="size-3.5" />
+                </Button>
+                <Button
+                  v-if="!row.branch.protected"
+                  size="icon"
+                  variant="ghost"
+                  class="size-6 text-destructive"
+                  :title="row.branch.remote === null ? `Delete ${row.branch.name}` : `Delete ${row.branch.name} on ${row.branch.remote}`"
+                  :disabled="busy || !!row.branch.checkout"
+                  @click="askDelete([row.branch])"
+                >
+                  <Trash2 class="size-3.5" />
+                </Button>
+              </div>
             </div>
-          </div>
-        </ContextMenu>
-      </template>
+          </ContextMenu>
+        </div>
+      </div>
     </div>
     <ConfirmDialog
       v-model:open="joinOpen"

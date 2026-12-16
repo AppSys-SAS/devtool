@@ -65,9 +65,9 @@ export function parseRefs (decoration: string): GitRef[] {
 const PERIODS: Record<GitTreePeriod, string> = { day: '1.day.ago', week: '1.week.ago', month: '1.month.ago', year: '1.year.ago' }
 
 /**
- * Gives the arguments of git limiting a history as a filter asks: the branches walked, the message and author held,
- * whatever their case and taken as plain text, the period, merges left out, and parents rewritten along a path so
- * that the graph stays joined.
+ * Gives the arguments of git limiting and ordering a history as a filter asks: the branches walked, the message and
+ * author held, whatever their case and taken as plain text, the period, merges or the parents after the first left
+ * out, the order, and parents rewritten along a path so that the graph stays joined.
  * @param folder A folder of the repository.
  * @param filter The filter.
  * @returns The arguments.
@@ -99,13 +99,15 @@ async function treeFilterArgs (folder: string, filter: GitTreeFilter): Promise<s
     ...(author ? [`--author=${author}`] : []),
     ...(filter.since ? [`--since=${PERIODS[filter.since]}`] : []),
     ...(filter.noMerges ? ['--no-merges'] : []),
+    ...(filter.firstParent ? ['--first-parent'] : []),
+    filter.order === 'date' ? '--date-order' : '--topo-order',
     ...(filter.path.trim() ? ['--parents'] : [])
   ]
 }
 
 /**
  * Reads a page of the history of a repository, every local and remote branch and tag unless a filter limits it, the
- * newest first in topological order. A page following others names the last commit read before it, so that a
+ * newest first, each commit after all its children, in topological or date order. A page following others names the last commit read before it, so that a
  * history changed meanwhile is told rather than joined to pages it no longer follows.
  * @param folder A folder of the repository.
  * @param skip How many commits come before the page.
@@ -117,7 +119,7 @@ async function treeFilterArgs (folder: string, filter: GitTreeFilter): Promise<s
  */
 export async function readTreePage (folder: string, skip: number, after: string | null, filter: GitTreeFilter = NO_TREE_FILTER, size = TREE_PAGE_SIZE): Promise<TreePage> {
   const follows = skip > 0 && after !== null
-  const output = await git(folder, ['--literal-pathspecs', 'log', ...(await treeFilterArgs(folder, filter)), '--topo-order', '--decorate=full', ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}%x00%D`, `--skip=${follows ? skip - 1 : skip}`, `-n${size + (follows ? 1 : 0)}`, '--', ...(filter.path.trim() ? [filter.path.trim()] : [])], { timeout: GIT_SCAN_TIMEOUT_MS })
+  const output = await git(folder, ['--literal-pathspecs', 'log', ...(await treeFilterArgs(folder, filter)), '--decorate=full', ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}%x00%D`, `--skip=${follows ? skip - 1 : skip}`, `-n${size + (follows ? 1 : 0)}`, '--', ...(filter.path.trim() ? [filter.path.trim()] : [])], { timeout: GIT_SCAN_TIMEOUT_MS })
     .catch(async (error: unknown) => {
       if (isGitRefusal(error) && !(await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD']))).trim()) {
         return ''

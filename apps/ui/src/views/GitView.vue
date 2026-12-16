@@ -273,7 +273,7 @@ watch([repositories, () => props.repository], ([list, id]) => {
           </p>
           <nav
             v-if="!current.missing"
-            class="mt-2 flex items-center gap-1 overflow-x-auto border-b"
+            class="mt-2 flex items-center gap-1 overflow-x-auto border-b [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             <RouterLink
               v-for="entry in [{ name: 'checkouts', label: 'Checkouts', kind: null }, { name: 'stash', label: 'Stash', kind: null }, { name: 'tree', label: 'Tree', kind: null }, { name: 'branches', label: 'Branches', kind: null }, { name: 'pulls', label: 'Pull requests', kind: 'pullRequests' }, { name: 'issues', label: 'Issues', kind: 'issues' }] as const"

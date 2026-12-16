@@ -280,7 +280,8 @@ function isTreeFilter (value: unknown): value is GitTreeFilter {
   const branches = filter?.branches
   return typeof filter === 'object' && filter !== null
     && typeof filter.text === 'string' && typeof filter.author === 'string' && typeof filter.path === 'string'
-    && typeof filter.noMerges === 'boolean'
+    && typeof filter.noMerges === 'boolean' && typeof filter.firstParent === 'boolean'
+    && (filter.order === 'topo' || filter.order === 'date')
     && (filter.since === null || ['day', 'week', 'month', 'year'].includes(filter.since as string))
     && (branches === 'all' || branches === 'head' || branches === 'local' || (typeof branches === 'object' && branches !== null && typeof branches.branch === 'string'))
 }

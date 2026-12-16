@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitActionState, GitLineChange, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { DevtoolGitPage } from '../../src/git-page.js'
 
 let folder: string
@@ -1360,5 +1361,7 @@ describe('history and ranges', () => {
     expect((await page.diff({ repository: 'shop', base: null, tip, path: 'b.txt' })).content).toEqual({ kind: 'text', before: '', after: 'b\n' })
     expect((await page.tree('shop', 1, 0, '--all')).error).toMatch(/not a page/)
     expect(await page.tree('shop', 2, 0, null)).toMatchObject({ request: 2, commits: [{ subject: 'second' }, { subject: 'first' }] })
+    expect((await page.tree('shop', 3, 0, null, { ...NO_TREE_FILTER, order: 'random' as 'date' })).error).toMatch(/not a filter/)
+    expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, firstParent: 'yes' as unknown as boolean })).error).toMatch(/not a filter/)
   })
 })

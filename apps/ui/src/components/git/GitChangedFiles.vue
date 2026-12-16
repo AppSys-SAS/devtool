@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useLocalStorage, useVirtualList } from '@vueuse/core'
+import { useLocalStorage } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Undo2 } from '@lucide/vue'
 import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreKind, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { useVirtualRows } from '@/composables/useVirtualRows'
 import { changeLetter, fileFolderKeys, type FileRow, fileRows, FILES_TREE_KEY, statusClass } from '@/lib/git'
 import { cn } from '@/lib/utils'
 import gitStore, { checkoutKey, diffKey } from '@/stores/git'
@@ -75,7 +76,7 @@ const rows = computed<ChangeRow[]>(() => [true, false].flatMap(inIndex => {
     ...fileRows(changes, change => change.path, tree.value, closedHere).map(row => ({ kind: 'entry' as const, staged: inIndex, row }))
   ]
 }))
-const { list, containerProps, wrapperProps } = useVirtualList(rows, { itemHeight: ROW_HEIGHT, overscan: 10 })
+const { list, containerProps, wrapperProps } = useVirtualRows(rows, { itemHeight: ROW_HEIGHT })
 /** The height of the files and their diff: the rows of the list, within bounds leaving the diff room and the page in view. */
 const boxHeight = computed(() => Math.min(Math.max(rows.value.length * ROW_HEIGHT + HEADER_HEIGHT + 10, MIN_BOX_HEIGHT), MAX_BOX_HEIGHT))
 

@@ -131,6 +131,30 @@ describe('readTreePage', () => {
 })
 
 describe('filters of the history', () => {
+  it('orders the history by branch or by commit date, each commit after its children either way', async () => {
+    const repository = path.join(folder, 'dated')
+    await fs.mkdir(repository)
+    git(repository, 'init', '-q', '-b', 'main')
+    const dated = (day: number, ...args: string[]): void => {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+      const date = `2020-01-0${day}T12:00:00Z`
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', ...args], { cwd: repository, env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } })
+    }
+    dated(1, 'commit', '-q', '--allow-empty', '-m', 'root')
+    git(repository, 'switch', '-q', '-c', 'side')
+    dated(2, 'commit', '-q', '--allow-empty', '-m', 'side one')
+    git(repository, 'switch', '-q', 'main')
+    dated(3, 'commit', '-q', '--allow-empty', '-m', 'main one')
+    git(repository, 'switch', '-q', 'side')
+    dated(4, 'commit', '-q', '--allow-empty', '-m', 'side two')
+    git(repository, 'switch', '-q', 'main')
+    dated(5, 'merge', '-q', '--no-ff', '-m', 'merge side', 'side')
+    const subjects = async (order: 'topo' | 'date'): Promise<string[]> => (await readTreePage(repository, 0, null, { ...NO_TREE_FILTER, order })).commits.map(entry => entry.subject)
+
+    expect(await subjects('topo')).toEqual(['merge side', 'side two', 'side one', 'main one', 'root'])
+    expect(await subjects('date')).toEqual(['merge side', 'side two', 'main one', 'side one', 'root'])
+  })
+
   it('keeps the commits of a message, an author, a path along its rewritten parents, a branch, a period, merges left out', async () => {
     const { clone, first } = await createClone()
     const subjects = async (filter: Partial<GitTreeFilter>): Promise<string[]> => (await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, ...filter })).commits.map(entry => entry.subject)
@@ -145,6 +169,8 @@ describe('filters of the history', () => {
     expect(await subjects({ text: 'docs (B.MD)' })).toEqual(['Docs (b.md)'])
     expect(await subjects({ author: 'BOB@example' })).toEqual(['change a'])
     expect(await subjects({ noMerges: true })).toEqual(['Docs (b.md)', 'change a', 'first'])
+    expect(await subjects({ firstParent: true, branches: 'head' })).toEqual([expect.stringMatching(/^Merge/), 'change a', 'first'])
+    expect(await subjects({ firstParent: true })).toEqual([expect.stringMatching(/^Merge/), 'Docs (b.md)', 'change a', 'first'])
     expect(await subjects({ branches: { branch: 'side' } })).toEqual(['Docs (b.md)', 'first'])
     expect(await subjects({ branches: 'local', since: 'day' })).toHaveLength(4)
     const page = await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, path: 'a.txt' })
