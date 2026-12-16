@@ -209,6 +209,32 @@ test.describe('the Git page', () => {
     }
   })
 
+  test('stages the line of the cursor from the bar of the diff as VS Code stages a selection, nothing of another change with it', async ({ page }) => {
+    const lines = Array.from({ length: 7 }, (_, index) => `line ${index + 1}`)
+    const words: Record<string, string> = { 'line 1': 'line one', 'line 4': 'line four', 'line 5': 'line five', 'line 6': 'line six' }
+    await writeFile(path.join(tools, 'cursor.txt'), `${lines.join('\n')}\n`)
+    git('add', 'cursor.txt')
+    git('commit', '-q', '-m', 'e2e cursor file')
+    try {
+      await writeFile(path.join(tools, 'cursor.txt'), `${lines.map(line => words[line] ?? line).join('\n')}\n`)
+      const main = await openTools(page)
+      await unfoldFiles(main, 1)
+      await main.getByTitle('cursor.txt', { exact: true }).click()
+      const diff = main.locator('.monaco-diff-editor')
+      await diff.locator('.editor.modified .view-line', { hasText: 'line five' }).click()
+      await main.getByRole('button', { name: 'Stage selection' }).click()
+      await expect.poll(() => git('diff', '--cached', '--', 'cursor.txt')).toContain('+line five')
+      const staged = git('diff', '--cached', '--', 'cursor.txt')
+      expect(staged).toContain('-line 5\n')
+      expect(staged).not.toContain('line four')
+      expect(staged).not.toContain('line six')
+      expect(staged).not.toContain('line one')
+      expect(staged).not.toContain('-line 1\n')
+    } finally {
+      git('reset', '-q', '--hard', 'HEAD~1')
+    }
+  })
+
   test('keeps the lines enclosing the top of a diff at its top while scrolling, until turned off', async ({ page }) => {
     const body = Array.from({ length: 60 }, (_, index) => `    step${index + 1}()`)
     const source = (last: string): string => `export function outer () {\n  function inner () {\n${[...body, `    ${last}`].join('\n')}\n  }\n}\n`
@@ -287,6 +313,30 @@ test.describe('the Git page', () => {
     const after = await openTools(page)
     await expect(after.getByRole('button', { name: 'Switch branch' })).toContainText('main')
     git('checkout', '-q', '--', 'notes.txt')
+  })
+
+  test('merges a branch into the branch of the main folder from the Branches tab, then rebases it onto that branch', async ({ page }) => {
+    const start = git('rev-parse', 'HEAD')
+    git('switch', '-q', '-c', 'e2e-join')
+    git('commit', '-q', '--allow-empty', '-m', 'e2e joined commit')
+    const joined = git('rev-parse', 'HEAD')
+    git('switch', '-q', 'main')
+    try {
+      await page.goto('/git/tools/branches')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      const row = page.getByRole('list', { name: 'Local branches' }).locator('[data-branch="e2e-join"]')
+      for (const kind of ['Merge', 'Rebase'] as const) {
+        await row.hover()
+        await row.getByTitle(kind === 'Merge' ? 'Merge e2e-join into main' : 'Rebase main onto e2e-join').click()
+        await page.getByRole('alertdialog').getByRole('button', { name: kind, exact: true }).click()
+        await expect.poll(() => git('rev-parse', 'HEAD')).toBe(joined)
+        git('reset', '-q', '--hard', start)
+        await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      }
+    } finally {
+      git('reset', '-q', '--hard', start)
+      git('branch', '-q', '-D', 'e2e-join')
+    }
   })
 
   test('creates, renames and deletes a branch from the Branches tab, its folders shown as a tree', async ({ page }) => {

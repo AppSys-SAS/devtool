@@ -2,11 +2,12 @@
 import { computed, defineAsyncComponent, inject, ref, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { Columns2, FoldVertical, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, UnfoldVertical } from '@lucide/vue'
-import type { GitChosenLines, GitDiffContent, GitLinesAction } from '@appsys-sas/devtool-shared'
+import type { GitDiffContent, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
 import { GIT_EXPANDABLE } from '@/components/git/GitExpandable.vue'
 import { Button } from '@/components/ui/button'
 import { useDiffPreferences } from '@/composables/useDiffPreferences'
 import { formatBytes } from '@/lib/format'
+import { type DiffChoice, NO_CHOICE } from '@/lib/staging'
 
 const props = defineProps<{
   /** The path of the file, null when no file is chosen. */
@@ -22,17 +23,12 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** Asks to stage, unstage or throw away lines of the diff. */
-  lines: [action: GitLinesAction, chosen: GitChosenLines]
+  /** Asks to stage, unstage or throw away changes of the diff. */
+  lines: [action: GitLinesAction, changes: GitLineChange[]]
 }>()
 
-/** The changed lines selected, and those of the change the cursor is in. */
-const selection = ref<GitChosenLines>({ before: [], after: [] })
-const cursorChange = ref<GitChosenLines>({ before: [], after: [] })
-/** The lines a change of lines acts on: those selected, else those of the change the cursor is in. */
-const chosen = computed(() => (selection.value.before.length || selection.value.after.length ? selection.value : cursorChange.value))
-const chosenLabel = computed(() => (chosen.value === selection.value ? 'lines' : 'change'))
-const hasChosen = computed(() => chosen.value.before.length + chosen.value.after.length > 0)
+/** What the selections and the cursor choose of the changes. */
+const selection = ref<DiffChoice>(NO_CHOICE)
 const lineActions = computed<{ action: GitLinesAction, label: string, destructive: boolean }[]>(() => (props.lines === 'staged'
   ? [{ action: 'unstage', label: 'Unstage', destructive: false }]
   : props.lines === 'unstaged' ? [{ action: 'stage', label: 'Stage', destructive: false }, { action: 'discard', label: 'Discard', destructive: true }] : []))
@@ -41,31 +37,31 @@ const BLOCK_ICONS: Record<GitLinesAction, string> = { stage: 'add', unstage: 're
 const blockActions = computed(() => lineActions.value.map(entry => ({ id: entry.action, title: `${entry.label} this change, or the lines selected in it`, icon: BLOCK_ICONS[entry.action] })))
 
 /**
- * Asks for a change of the lines of one block of the diff, unless a change of lines runs.
- * @param action The change.
- * @param lines The lines of the block.
+ * Gives the changes an action takes from a choice, as VS Code does: the parts covered to stage or unstage, the changes
+ * touched whole to throw away.
+ * @param action The action.
+ * @param choice The choice.
+ * @returns The changes.
  */
-function changeBlock (action: string, lines: GitChosenLines): void {
+function changesFor (action: GitLinesAction, choice: DiffChoice): GitLineChange[] {
+  return action === 'discard' ? choice.whole : choice.partial
+}
+
+/**
+ * Asks for an action on one block of the diff, or the part of it selected, unless a change of lines runs.
+ * @param action The action.
+ * @param choice The block, or its part selected.
+ */
+function changeBlock (action: string, choice: DiffChoice): void {
   const entry = lineActions.value.find(candidate => candidate.action === action)
   if (entry && !props.busy) {
-    emit('lines', entry.action, lines)
+    emit('lines', entry.action, changesFor(entry.action, choice))
   }
 }
 
-watch(() => [props.path, props.content], () => {
-  selection.value = { before: [], after: [] }
-  cursorChange.value = { before: [], after: [] }
+watch(() => props.path, () => {
+  selection.value = NO_CHOICE
 })
-
-/**
- * Keeps the lines the editor tells are chosen.
- * @param selected The changed lines selected.
- * @param change The lines of the change the cursor is in.
- */
-function choose (selected: GitChosenLines, change: GitChosenLines): void {
-  selection.value = selected
-  cursorChange.value = change
-}
 
 const DiffEditor = defineAsyncComponent(() => import('@/components/DiffEditor.vue'))
 const sideBySide = useLocalStorage('devtool-git-diff-side-by-side', false)
@@ -121,11 +117,11 @@ const note = computed(() => {
           size="sm"
           variant="ghost"
           :class="['h-6 rounded-none border-r px-2 text-xs last:border-r-0', entry.destructive && 'text-destructive']"
-          :disabled="busy || !hasChosen"
-          :title="hasChosen ? `${entry.label} the ${chosenLabel} chosen` : 'Select changed lines, or put the cursor in a change'"
-          @click="emit('lines', entry.action, chosen)"
+          :disabled="busy || !changesFor(entry.action, selection).length"
+          :title="changesFor(entry.action, selection).length ? `${entry.label} the changes the selection or the cursor touches` : 'Select changed lines, or put the cursor on a change'"
+          @click="emit('lines', entry.action, changesFor(entry.action, selection))"
         >
-          {{ entry.label }} {{ chosenLabel }}
+          {{ entry.label }} selection
         </Button>
       </div>
       <Button
@@ -231,7 +227,7 @@ const note = computed(() => {
         :collapsed="collapsed"
         :sticky="sticky"
         :block-actions="blockActions"
-        @choose="choose"
+        @choose="choice => selection = choice"
         @block="changeBlock"
       />
     </div>

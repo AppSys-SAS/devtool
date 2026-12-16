@@ -62,8 +62,9 @@ const switchOpen = ref(false)
 const fromName = ref('')
 const fromWorktree = ref(false)
 const fromOpen = ref(false)
-/** How the branch chosen is to be joined with the branch of the main folder, until its confirmation closes. */
-const joining = ref<'merge' | 'rebase' | null>(null)
+/** How the branch chosen is to be joined with the branch of the main folder, kept until the next one is asked. */
+const joining = ref<'merge' | 'rebase'>('merge')
+const joinOpen = ref(false)
 const conflictsOpen = ref(false)
 
 const main = computed(() => props.repository.checkouts.find(checkout => checkout.main) ?? null)
@@ -197,6 +198,7 @@ function ask (branch: GitBranchInfo, kind: 'switch' | 'merge' | 'rebase' | 'rena
     switchOpen.value = true
   } else if (kind === 'merge' || kind === 'rebase') {
     joining.value = kind
+    joinOpen.value = true
   } else if (kind === 'rename') {
     renameValue.value = branch.name
     renameOpen.value = true
@@ -222,7 +224,7 @@ function menuOf (branch: GitBranchInfo): ContextMenuEntry[] {
     'separator',
     { label: 'Create a branch from it…', icon: GitBranchPlus, disabled: busy.value, run: () => ask(branch, 'branch') },
     { label: 'Create a worktree from it…', icon: FolderGit2, disabled: !main.value || main.value.action?.status === 'running', run: () => ask(branch, 'worktree') },
-    ...(branch.remote === null ? [{ label: 'Rename…', icon: Pencil, disabled: busy.value, run: () => ask(branch, 'rename') }] : []),
+    ...(branch.remote === null ? [{ label: 'Rename…', icon: Pencil, disabled: busy.value || branch.protected, run: () => ask(branch, 'rename') }] : []),
     ...(branch.remote === null
       ? [
           'separator' as const,
@@ -643,8 +645,8 @@ function confirmDelete (): void {
                 size="icon"
                 variant="ghost"
                 class="size-6"
-                :title="`Rename ${row.branch.name}`"
-                :disabled="busy"
+                :title="row.branch.protected ? 'A protected branch is never renamed from the page' : `Rename ${row.branch.name}`"
+                :disabled="busy || row.branch.protected"
                 @click="ask(row.branch, 'rename')"
               >
                 <Pencil class="size-3.5" />
@@ -666,11 +668,10 @@ function confirmDelete (): void {
       </template>
     </div>
     <ConfirmDialog
-      :open="joining !== null"
+      v-model:open="joinOpen"
       :title="joining === 'merge' ? 'Merge a branch' : 'Rebase a branch'"
       :confirm-label="joining === 'merge' ? 'Merge' : 'Rebase'"
-      @update:open="value => !value && (joining = null)"
-      @confirm="target && joining && run({ action: joining, branch: target.name })"
+      @confirm="target && run({ action: joining, branch: target.name })"
     >
       <p v-if="joining === 'merge'">
         Merge <span class="font-mono">{{ target?.name }}</span> into <span class="font-mono">{{ main?.branch }}</span> in the main folder,

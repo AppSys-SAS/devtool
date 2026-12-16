@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, useId, useTemplateRef, watch } from 'vue'
-import type { GitChosenLines } from '@appsys-sas/devtool-shared'
+import type { GitLineChange } from '@appsys-sas/devtool-shared'
 import * as monaco from '@/lib/monaco'
+import { chooseChanges, type DiffChoice, type LineRange, NO_CHOICE } from '@/lib/staging'
 
 /** An action offered on a changed block, in the bar shown over the margin while the pointer is on the block. */
 export interface DiffBlockAction {
@@ -13,13 +14,13 @@ export interface DiffBlockAction {
 }
 
 /**
- * A changed block of the diff: the lines it removes and adds, and the lines of the version after it spans, the lines it
- * removes shown just above the first; a block that only removes lines spans no line, its first being the line after.
+ * A changed block of the diff: its change, and the lines of the version after it spans, the lines it removes shown
+ * just above the first; a block that only removes lines spans no line, its first being the line after.
  */
 interface DiffBlock {
   first: number
   last: number
-  lines: GitChosenLines
+  change: GitLineChange
 }
 
 /** How long the bar of a block stays once the pointer left it, in milliseconds. */
@@ -46,10 +47,10 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** Tells the changed lines selected, and those of the change the cursor is in. */
-  choose: [selected: GitChosenLines, change: GitChosenLines]
-  /** Asks for an action on lines of one changed block. */
-  block: [action: string, lines: GitChosenLines]
+  /** Tells what the selections and the cursor of the version after choose of the changes. */
+  choose: [choice: DiffChoice]
+  /** Asks for an action on one changed block, or the part of it selected. */
+  block: [action: string, choice: DiffChoice]
 }>()
 
 const container = useTemplateRef<HTMLDivElement>('container')
@@ -66,79 +67,65 @@ const barWidget: monaco.editor.IOverlayWidget = {
 }
 let shownBlock: DiffBlock | null = null
 let hideTimer: ReturnType<typeof setTimeout> | undefined
-/** Whether the content changed since the diff was last computed, its blocks then out of date. */
+/** Whether the content changed since the diff was last computed, its changes then out of date. */
 let diffOutdated = false
 /** Shows the fold icons of each version again. */
 const refolds: (() => void)[] = []
 
 /**
- * Gives the numbers of the lines an editor has selected, a selection ending at the start of a line leaving it out.
- * @param side The editor.
- * @param rangesOnly Whether a cursor selecting nothing leaves its line out.
- * @returns The lines.
+ * Gives the changes of the current diff, none while the diff of new content is computed.
+ * @returns The changes, in order.
  */
-function selectedLines (side: monaco.editor.ICodeEditor, rangesOnly = false): Set<number> {
-  const lines = new Set<number>()
-  for (const selection of (side.getSelections() ?? []).filter(entry => !rangesOnly || !entry.isEmpty())) {
-    const last = selection.endColumn === 1 && selection.endLineNumber > selection.startLineNumber ? selection.endLineNumber - 1 : selection.endLineNumber
-    for (let line = selection.startLineNumber; line <= last; line++) {
-      lines.add(line)
-    }
-  }
-  return lines
-}
-
-/**
- * Gives the numbers of the lines from a first to a last, none when the last is 0.
- * @param first The first line.
- * @param last The last line, 0 for none.
- * @returns The lines.
- */
-function span (first: number, last: number): number[] {
-  return last === 0 ? [] : Array.from({ length: last - first + 1 }, (_, index) => first + index)
-}
-
-/**
- * Lists the changed blocks of the current diff, none while the diff of new content is computed.
- * @returns The blocks.
- */
-function blocks (): DiffBlock[] {
+function lineChanges (): GitLineChange[] {
   if (diffOutdated) {
     return []
   }
-  return (editor?.getLineChanges() ?? []).map(change => {
-    const added = span(change.modifiedStartLineNumber, change.modifiedEndLineNumber)
-    const first = added[0] ?? change.modifiedStartLineNumber + 1
-    return { first, last: added.at(-1) ?? first - 1, lines: { before: span(change.originalStartLineNumber, change.originalEndLineNumber), after: added } }
+  return (editor?.getLineChanges() ?? []).map(change => ({
+    originalStartLineNumber: change.originalStartLineNumber,
+    originalEndLineNumber: change.originalEndLineNumber,
+    modifiedStartLineNumber: change.modifiedStartLineNumber,
+    modifiedEndLineNumber: change.modifiedEndLineNumber
+  }))
+}
+
+/**
+ * Gives the lines the selections of the version after start and end on.
+ * @param rangesOnly Whether a cursor selecting nothing is left out.
+ * @returns The lines of each selection.
+ */
+function selectionLines (rangesOnly: boolean): LineRange[] {
+  return (editor?.getModifiedEditor().getSelections() ?? [])
+    .filter(selection => !rangesOnly || !selection.isEmpty())
+    .map(selection => ({ first: selection.startLineNumber, last: selection.endLineNumber }))
+}
+
+/**
+ * Gives how many lines the version after has.
+ * @returns The count.
+ */
+function lineCount (): number {
+  return editor?.getModifiedEditor().getModel()?.getLineCount() ?? 1
+}
+
+/**
+ * Lists the changed blocks of the current diff.
+ * @returns The blocks.
+ */
+function blocks (): DiffBlock[] {
+  return lineChanges().map(change => {
+    const first = change.modifiedEndLineNumber === 0 ? change.modifiedStartLineNumber + 1 : change.modifiedStartLineNumber
+    return { first, last: change.modifiedEndLineNumber === 0 ? first - 1 : change.modifiedEndLineNumber, change }
   })
 }
 
 /**
- * Tells the changed lines selected in both versions, a change touched in the version after taking its lines removed
- * with it, and the lines of the change the cursor of the version after is in.
+ * Tells what the selections of the version after, a cursor counting for its line, choose of the changes, as VS Code
+ * chooses the selected ranges; nothing while the diff of new content is computed.
  */
 function tellChosen (): void {
-  if (!editor) {
-    return
+  if (editor) {
+    emit('choose', diffOutdated ? NO_CHOICE : chooseChanges(lineChanges(), selectionLines(false), lineCount()))
   }
-  const after = selectedLines(editor.getModifiedEditor())
-  const before = selectedLines(editor.getOriginalEditor())
-  const cursor = editor.getModifiedEditor().getPosition()?.lineNumber ?? 0
-  const selected: GitChosenLines = { before: [], after: [] }
-  const change: GitChosenLines = { before: [], after: [] }
-  for (const line of editor.getLineChanges() ?? []) {
-    const added = span(line.modifiedStartLineNumber, line.modifiedEndLineNumber)
-    const removed = span(line.originalStartLineNumber, line.originalEndLineNumber)
-    const anchor = added.length ? added : [line.modifiedStartLineNumber, line.modifiedStartLineNumber + 1]
-    const touched = anchor.some(entry => after.has(entry))
-    selected.after.push(...added.filter(entry => after.has(entry)))
-    selected.before.push(...removed.filter(entry => touched || before.has(entry)))
-    if (anchor.includes(cursor)) {
-      change.before.push(...removed)
-      change.after.push(...added)
-    }
-  }
-  emit('choose', selected, change)
 }
 
 /**
@@ -188,15 +175,14 @@ function hideBar (): void {
 function blockUnder (event: monaco.editor.IEditorMouseEvent): DiffBlock | null {
   const target = event.target
   if (target.type === monaco.editor.MouseTargetType.CONTENT_VIEW_ZONE || target.type === monaco.editor.MouseTargetType.GUTTER_VIEW_ZONE) {
-    return blocks().find(block => block.lines.before.length && target.detail.afterLineNumber === block.first - 1) ?? null
+    return blocks().find(block => block.change.originalEndLineNumber !== 0 && target.detail.afterLineNumber === block.first - 1) ?? null
   }
   const line = target.position?.lineNumber
   return line === undefined ? null : blocks().find(block => line >= block.first && line <= block.last) ?? null
 }
 
 /**
- * Runs an action on the block the bar shows: on the lines of the block selected, a line added selected taking the
- * lines the block removes with it, else on the whole block.
+ * Runs an action on the block the bar shows: on the part of the block selected, else on the whole block.
  * @param id The action.
  */
 function runBlockAction (id: string): void {
@@ -204,12 +190,9 @@ function runBlockAction (id: string): void {
     return
   }
   const block = shownBlock
-  const after = selectedLines(editor.getModifiedEditor(), true)
-  const before = selectedLines(editor.getOriginalEditor(), true)
-  const touched = block.lines.after.some(line => after.has(line))
-  const picked: GitChosenLines = { before: block.lines.before.filter(line => touched || before.has(line)), after: block.lines.after.filter(line => after.has(line)) }
+  const selected = chooseChanges([block.change], selectionLines(true), lineCount())
   hideBar()
-  emit('block', id, picked.before.length || picked.after.length ? picked : block.lines)
+  emit('block', id, selected.partial.length ? selected : { partial: [block.change], whole: [block.change] })
 }
 
 /**
@@ -313,6 +296,7 @@ onMounted(() => {
     minimap: { enabled: false },
     renderSideBySide: props.sideBySide ?? false,
     useInlineViewWhenSpaceIsLimited: false,
+    ignoreTrimWhitespace: false,
     scrollBeyondLastLine: false,
     hideUnchangedRegions: { enabled: props.collapsed ?? false },
     glyphMargin: false,
@@ -343,7 +327,6 @@ onMounted(() => {
   modified.onDidLayoutChange(alignFoldIcons)
   editor.getOriginalEditor().onDidLayoutChange(alignFoldIcons)
   modified.onDidChangeCursorSelection(tellChosen)
-  editor.getOriginalEditor().onDidChangeCursorSelection(tellChosen)
   editor.onDidUpdateDiff(() => {
     diffOutdated = false
     hideBar()

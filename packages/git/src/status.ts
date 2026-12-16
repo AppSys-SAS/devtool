@@ -11,7 +11,7 @@ const REMOTE_PREFIX = 'refs/remotes/'
 /** The most bytes of each side of a change shown. */
 export const MAX_CHANGE_BYTES = 1024 * 1024
 /** How long a command writing the index or the working tree may run, a large set of files included, before it is stopped. */
-const INDEX_WRITE_TIMEOUT_MS = 120_000
+export const INDEX_WRITE_TIMEOUT_MS = 120_000
 /** How many first bytes of a file tell whether it is binary, as git reads them. */
 export const BINARY_PROBE_BYTES = 8000
 /** The fields of each kind of entry of `git status --porcelain=v2` before its path. */
@@ -376,6 +376,36 @@ export function diffOf (before: ChangeSide, after: ChangeSide): GitDiffContent {
  */
 async function onPaths (folder: string, args: string[], paths: readonly string[]): Promise<void> {
   await git(folder, ['--literal-pathspecs', ...args, '--pathspec-from-file=-', '--pathspec-file-nul'], { input: paths.map(file => `${file}\0`).join(''), timeout: INDEX_WRITE_TIMEOUT_MS })
+}
+
+/**
+ * Reads the version of a file the index of a checkout holds as git would write it in the folder, through the line
+ * endings and filters of the file.
+ * @param folder The folder of the checkout.
+ * @param file The path of the file, from the root of the checkout.
+ * @returns Its bytes.
+ * @throws When the index holds no such file, or git cannot be run or does not answer in time.
+ */
+export async function readIndexCheckedOut (folder: string, file: string): Promise<Buffer> {
+  return gitBytes(folder, ['cat-file', '--filters', `:${file}`])
+}
+
+/**
+ * Puts a content in the index of a checkout as the version of a file: written as a blob, through the line endings and
+ * filters of the file when it comes from the folder, then given to the entry of the file, the mode of its entry, else
+ * of HEAD, kept.
+ * @param folder The folder of the checkout.
+ * @param file The path of the file, from the root of the checkout.
+ * @param content The content.
+ * @param fromFolder Whether the content is as the folder holds it, else as the index holds it.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+export async function writeIndexContent (folder: string, file: string, content: string, fromFolder = true): Promise<void> {
+  const hash = (await git(folder, ['hash-object', '-w', '--stdin', fromFolder ? `--path=${file}` : '--no-filters'], { input: content, timeout: INDEX_WRITE_TIMEOUT_MS })).trim()
+  const entry = (await git(folder, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', file])).split('\0')[0]
+    || (await unlessAbsent(git(folder, ['--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', file]))).split('\0')[0]
+  const mode = /^(\d{6}) /.exec(entry)?.[1] ?? '100644'
+  await git(folder, ['update-index', '--add', '--cacheinfo', `${mode},${hash},${file}`], { timeout: INDEX_WRITE_TIMEOUT_MS })
 }
 
 /**

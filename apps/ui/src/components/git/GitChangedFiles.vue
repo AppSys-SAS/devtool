@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useLocalStorage, useVirtualList } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Undo2 } from '@lucide/vue'
-import type { GitChange, GitCheckoutPayload, GitChosenLines, GitDiffTarget, GitIgnoreKind, GitLinesAction } from '@appsys-sas/devtool-shared'
+import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreKind, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
 import { isConflict, isStaged, isUnstaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
@@ -46,8 +46,8 @@ const message = ref('')
 const amend = ref(false)
 /** Whether a change of lines was sent, the diff then read again once the checkout is. */
 const linesPending = ref(false)
-/** The lines asked to be thrown away, kept until their confirmation closes. */
-const discardingLines = ref<GitChosenLines | null>(null)
+/** The lines asked to be thrown away, with their file and the fingerprint of its diff, kept until their confirmation closes. */
+const discardingLines = ref<{ path: string, changes: GitLineChange[], seen: string } | null>(null)
 const discardLinesOpen = ref(false)
 /** Whether the last commit is on the branch the checkout follows already, amending it then needing a forced push. */
 const lastPushed = computed(() => props.checkout.upstream !== null && props.checkout.ahead === 0)
@@ -218,30 +218,46 @@ function isWhole (file: { path: string, staged: boolean }): boolean {
 }
 
 /**
- * Stages, unstages or throws away lines of the diff shown, once confirmed for throwing away, the diff read again
+ * Stages, unstages or throws away changes of the diff shown, once confirmed for throwing away, the diff read again
  * once the checkout is read again.
- * @param action What is done with the lines.
- * @param chosen The lines.
+ * @param action What is done with the changes.
+ * @param changes The changes.
  */
-function changeLines (action: GitLinesAction, chosen: GitChosenLines): void {
+function changeLines (action: GitLinesAction, changes: GitLineChange[]): void {
+  const seen = diff.value?.seen
+  if (!selected.value || !seen || !changes.length) {
+    return
+  }
   if (action === 'discard') {
-    discardingLines.value = chosen
+    discardingLines.value = { path: selected.value.path, changes, seen }
     discardLinesOpen.value = true
     return
   }
-  sendLines(action, chosen)
+  sendLines(action, { path: selected.value.path, changes, seen })
 }
 
 /**
- * Sends a change of lines of the diff shown.
- * @param action What is done with the lines.
- * @param chosen The lines.
+ * Sends changes of a diff to make or undo, with the fingerprint of the diff they were chosen in.
+ * @param action What is done with the changes.
+ * @param chosen The file, its changes, and the fingerprint of its diff.
+ * @param chosen.path The path of the file.
+ * @param chosen.changes The changes.
+ * @param chosen.seen The fingerprint of the diff.
  */
-function sendLines (action: GitLinesAction, chosen: GitChosenLines): void {
-  if (selected.value && diff.value?.seen) {
-    wsStore.gitStageLines(props.repository, props.checkout.path, selected.value.path, action, chosen, diff.value.seen)
-    linesPending.value = true
-  }
+function sendLines (action: GitLinesAction, chosen: { path: string, changes: GitLineChange[], seen: string }): void {
+  wsStore.gitStageLines(props.repository, props.checkout.path, chosen.path, action, chosen.changes, chosen.seen)
+  linesPending.value = true
+}
+
+/**
+ * Counts the lines changes remove and add.
+ * @param changes The changes.
+ * @returns How many.
+ */
+function countLines (changes: readonly GitLineChange[]): number {
+  return changes.reduce((count, change) => count
+    + (change.originalEndLineNumber ? change.originalEndLineNumber - change.originalStartLineNumber + 1 : 0)
+    + (change.modifiedEndLineNumber ? change.modifiedEndLineNumber - change.modifiedStartLineNumber + 1 : 0), 0)
 }
 
 watch(() => props.checkout, () => {
@@ -512,8 +528,8 @@ const discardTitle = computed(() => {
       @confirm="discardingLines && sendLines('discard', discardingLines)"
     >
       <p>
-        The changes of {{ (discardingLines?.before.length ?? 0) + (discardingLines?.after.length ?? 0) }} lines of
-        <span class="font-mono">{{ selected?.path }}</span> are lost for good, the other changes of the file kept.
+        The changes of {{ countLines(discardingLines?.changes ?? []) }} lines of
+        <span class="font-mono">{{ discardingLines?.path }}</span> are lost for good, the other changes of the file kept.
       </p>
     </ConfirmDialog>
   </div>

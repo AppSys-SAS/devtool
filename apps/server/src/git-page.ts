@@ -3,7 +3,9 @@ import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import {
-  applyChosenLines,
+  applyLineChanges,
+  invertLineChange,
+  writeIndexContent,
   baseOf,
   type CheckoutStatus,
   countCommitsOnlyOn,
@@ -40,6 +42,9 @@ import {
   readPullRange,
   readPushRange,
   readReflog,
+  readIndexCheckedOut,
+  readRevisionSide,
+  readWorkingSide,
   readTreePage,
   repositoryName,
   resolveBase,
@@ -64,7 +69,7 @@ import type {
   GitStashListPayload,
   GitChange,
   GitCheckoutPayload,
-  GitChosenLines,
+  GitLineChange,
   GitCommitFilesPayload,
   GitDiffPayload,
   GitDiffTarget,
@@ -227,6 +232,20 @@ async function replaceFile (file: string, content: string, mode: number): Promis
       await fs.rm(written, { force: true })
     }
     throw error
+  }
+}
+
+/**
+ * Tells whether bytes are valid UTF-8.
+ * @param bytes The bytes.
+ * @returns True when they decode as UTF-8 without any invalid sequence.
+ */
+function isUtf8 (bytes: Uint8Array): boolean {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -794,20 +813,28 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Stages, unstages or throws away lines of the diff of a tracked text file of a checkout, only while the diff is
-   * still the one the lines were chosen in; a file not tracked, renamed, binary or in conflict changes as a whole only.
+   * Stages, unstages or throws away changes of the diff of a tracked text file of a checkout, as VS Code does with
+   * selected ranges, only while the diff is still the one they were chosen in: the whole content is built again from
+   * the two versions of the diff, the changes made or undone, then written to the index, or to the file to throw them
+   * away, the file read again just before. A file not tracked, renamed, binary, in conflict, not UTF-8, a link, or one
+   * git converts between its index and its folder (line endings, filters) changes as a whole only, and a deleted file
+   * is brought back whole.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout.
    * @param file The path of the file.
-   * @param action Stage lines of the working tree, unstage lines of the index, or throw away lines of the working tree.
-   * @param lines The lines chosen, by their number in the text before and after the change.
-   * @param seen The fingerprint of the diff the lines were chosen in.
+   * @param action Stage changes of the working tree, unstage changes of the index, or throw away changes of the working
+   * tree.
+   * @param changes The changes, as the diff gives them, in the order of the file.
+   * @param seen The fingerprint of the diff they were chosen in.
    * @returns Why it was refused, null once done.
    */
-  async stageLines (id: string, folder: string, file: string, action: GitLinesAction, lines: GitChosenLines, seen: string): Promise<GitResultPayload> {
+  async stageLines (id: string, folder: string, file: string, action: GitLinesAction, changes: GitLineChange[], seen: string): Promise<GitResultPayload> {
     return this.result(id, folder, async worktree => {
       if (!['stage', 'unstage', 'discard'].includes(action)) {
         throw new Error(`${String(action)} is not a change of lines`)
+      }
+      if (!Array.isArray(changes) || !changes.length) {
+        throw new Error('no change is chosen')
       }
       const staged = action === 'unstage'
       const [change] = this.changesOf(await readCheckoutStatus(worktree.path), [file], candidate => (staged ? isStaged(candidate) : isUnstaged(candidate)) && !isConflict(candidate))
@@ -822,7 +849,51 @@ export class DevtoolGitPage {
       if (fingerprint(JSON.stringify(content)) !== seen) {
         throw new Error(`${change.path} changed since its diff was read: choose the lines again`)
       }
-      await applyChosenLines(worktree.path, change.path, action, lines)
+      const target = path.join(worktree.path, change.path)
+      const stats = staged
+        ? null
+        : await fs.lstat(target).catch((error: unknown) => {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return null
+            }
+            throw error
+          })
+      if (stats && !stats.isFile()) {
+        throw new Error(`${change.path} is not a file: it changes as a whole only`)
+      }
+      if (!stats && action === 'discard') {
+        throw new Error(`${change.path} is deleted: bring it back whole`)
+      }
+      const workingBytes = async (): Promise<Buffer> => {
+        const side = await readWorkingSide(target)
+        return side.kind === 'bytes' ? side.bytes : Buffer.alloc(0)
+      }
+      const revisions = staged ? [`HEAD:${change.path}`, `:0:${change.path}`] : [`:0:${change.path}`]
+      const sides = await Promise.all(revisions.map(async revision => readRevisionSide(worktree.path, revision)))
+      const stored = sides.map(side => (side.kind === 'bytes' ? side.bytes : Buffer.alloc(0)))
+      const working = staged ? null : await workingBytes()
+      if (![...stored, ...(working ? [working] : [])].every(isUtf8)) {
+        throw new Error(`${change.path} is not UTF-8 text: it changes as a whole only`)
+      }
+      if (working && working.toString('utf8') !== content.after) {
+        throw new Error(`${change.path} changed since its diff was read: choose the lines again`)
+      }
+      if (!staged && !stored[0].equals(await readIndexCheckedOut(worktree.path, change.path))) {
+        throw new Error(`git converts ${change.path} between its index and its folder (line endings or filters): it changes as a whole only`)
+      }
+      if (action === 'stage') {
+        await writeIndexContent(worktree.path, change.path, applyLineChanges(content.before, content.after, changes))
+        return
+      }
+      const undone = applyLineChanges(content.after, content.before, changes.map(invertLineChange))
+      if (action === 'unstage') {
+        await writeIndexContent(worktree.path, change.path, undone, false)
+        return
+      }
+      if (!(await workingBytes()).equals(working!)) {
+        throw new Error(`${change.path} changed since its diff was read: choose the lines again`)
+      }
+      await replaceFile(target, undone, stats!.mode & 0o7777)
     })
   }
 
@@ -885,7 +956,8 @@ export class DevtoolGitPage {
    * `.worktrees/<name>` on a new branch following nothing, from a branch the repository has, `.worktrees/` being added
    * once to the local exclusions of the repository when git does not ignore it yet, forget a worktree whose folder is
    * gone, its branch kept, change a branch from the main working tree, change the stashes, or resolve, continue, skip
-   * or abort an operation in conflict. Git refuses itself whatever would lose work.
+   * or abort an operation in conflict. Commands that throw work away (a hard reset, a dropped stash, a deleted branch,
+   * files brought back over changes) run once the page confirmed them; git refuses the others when they would lose work.
    * The checkout the command runs in, or the Branches or Stash tab, carries it while it runs and its outcome once it
    * ends, the pages being told at both moments.
    * @param request The command.
@@ -1076,7 +1148,8 @@ export class DevtoolGitPage {
    * @param folder The folder of the checkout.
    * @param expected The commit HEAD was shown at, null when none was given.
    * @returns The commit HEAD is at.
-   * @throws {Error} When the branch has no commit, HEAD moved, or a merge, rebase, cherry-pick or revert runs.
+   * @throws {Error} When the branch has no commit, HEAD moved, or a merge, rebase, cherry-pick, revert, `git am` or a
+   * series of cherry-picks or reverts runs.
    */
   private async checkHead (folder: string, expected: string | null): Promise<string> {
     const head = await readLastCommit(folder)
@@ -1089,6 +1162,11 @@ export class DevtoolGitPage {
     const operation = await readOperation(folder)
     if (operation) {
       throw new Error(`a ${operation} runs in this checkout: continue or abort it first`)
+    }
+    for (const mark of ['rebase-apply', 'sequencer']) {
+      if (existsSync(await gitPath(folder, mark))) {
+        throw new Error('git am, or a series of cherry-picks or reverts, runs in this checkout: finish or abort it first')
+      }
     }
     return head.hash
   }
@@ -1232,7 +1310,7 @@ export class DevtoolGitPage {
    * Gives the arguments of git changing a branch, its names checked against the branches of the repository as git
    * lists them now: create a local branch with a name git accepts from a branch or a commit the repository has, or
    * from HEAD;
-   * rename a local branch; delete local branches in one command once, for each, the commits only it holds once all of
+   * rename a local branch but a protected one; delete local branches in one command once, for each, the commits only it holds once all of
    * them are gone are no more than those someone accepted to lose, nothing deleted otherwise, git deleting the others
    * and failing on a branch checked out; delete a branch of a remote on that remote; make a local branch follow a
    * branch of a remote, or none; create a tag with a name git accepts on a commit of the repository, annotated when
@@ -1270,10 +1348,10 @@ export class DevtoolGitPage {
       }
       return branch
     }
-    const base = request.action === 'branchDelete' || request.action === 'branchDeleteRemote' ? await readDefaultBranch(folder) : null
+    const base = request.action === 'branchDelete' || request.action === 'branchDeleteRemote' || request.action === 'branchRename' ? await readDefaultBranch(folder) : null
     const deletable = (name: string, shown: string): void => {
       if (isProtectedBranch(name, base, forge)) {
-        throw new Error(`${shown} is a protected branch: the page never deletes it`)
+        throw new Error(`${shown} is a protected branch: the page never deletes or renames it`)
       }
     }
     switch (request.action) {
@@ -1292,7 +1370,8 @@ export class DevtoolGitPage {
         return ['branch', '--no-track', await newName(request.name), start]
       }
       case 'branchRename':
-        return ['branch', '-m', localBranch(request.branch), await newName(request.name)]
+        deletable(localBranch(request.branch), request.branch)
+        return ['branch', '-m', request.branch, await newName(request.name)]
       case 'branchDelete': {
         const names = [...new Set(request.branches.map(entry => localBranch(entry.branch)))]
         if (!names.length) {
@@ -1666,7 +1745,7 @@ export class DevtoolGitPage {
     if (!(await isBranchName(repository.path, request.branch)) || local.includes(request.branch)) {
       throw new Error(`${request.branch} is not a new branch name git accepts`)
     }
-    let start: string | null = request.base
+    let start: string | null = request.base === null ? null : local.includes(request.base) ? `refs/heads/${request.base}` : remote.includes(request.base) ? `refs/remotes/${request.base}` : request.base
     if (request.base !== null && !local.includes(request.base) && !remote.includes(request.base)) {
       start = await resolveCommit(repository.path, request.base)
       if (!start) {

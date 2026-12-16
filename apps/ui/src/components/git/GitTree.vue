@@ -168,7 +168,7 @@ wsStore.gitAuthorsRead(props.repository.id)
 wsStore.gitBranchListRead(props.repository.id)
 watchDebounced(filter, value => loader.filter(value), { debounce: 300, deep: true })
 watch(() => route.query.path, value => {
-  if (typeof value === 'string' && value) {
+  if (typeof value === 'string' && value && route.params.repository === props.repository.id) {
     searchPath.value = value
   }
 }, { immediate: true })

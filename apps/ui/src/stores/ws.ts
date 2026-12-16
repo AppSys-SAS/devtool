@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, GitActionRequest, GitChosenLines, GitDiffTarget, GitLinesAction, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, GitActionRequest, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
 import type { WsConfigPayload } from '@/types'
 import configStore from './config'
@@ -587,12 +587,12 @@ class WsStore {
    * @param repository The identifier of the repository.
    * @param checkout The folder of the checkout.
    * @param path The path of the file.
-   * @param action What is done with the lines.
-   * @param lines The lines, by their number before and after the change.
-   * @param seen The fingerprint of the diff the lines were chosen in.
+   * @param action What is done with the changes.
+   * @param changes The changes, as the diff gives them, in the order of the file.
+   * @param seen The fingerprint of the diff they were chosen in.
    */
-  gitStageLines (repository: string, checkout: string, path: string, action: GitLinesAction, lines: GitChosenLines, seen: string): void {
-    this.send('gitStageLines', { repository, checkout, path, action, lines, seen })
+  gitStageLines (repository: string, checkout: string, path: string, action: GitLinesAction, changes: GitLineChange[], seen: string): void {
+    this.send('gitStageLines', { repository, checkout, path, action, changes, seen })
   }
 
   /**

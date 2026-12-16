@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { GitActionState, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { GitActionState, GitLineChange, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { DevtoolGitPage } from '../../src/git-page.js'
 
 let folder: string
@@ -22,6 +22,18 @@ function git (cwd: string, ...args: string[]): string {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
   }).trim()
+}
+
+/**
+ * Builds a change of a diff as the diff editor gives it.
+ * @param originalStart The first line it replaces, or the line it adds after.
+ * @param originalEnd The last line it replaces, 0 when it only adds lines.
+ * @param modifiedStart The first line it puts, or the line it removes after.
+ * @param modifiedEnd The last line it puts, 0 when it only removes lines.
+ * @returns The change.
+ */
+function lineChange (originalStart: number, originalEnd: number, modifiedStart: number, modifiedEnd: number): GitLineChange {
+  return { originalStartLineNumber: originalStart, originalEndLineNumber: originalEnd, modifiedStartLineNumber: modifiedStart, modifiedEndLineNumber: modifiedEnd }
 }
 
 /**
@@ -209,17 +221,72 @@ describe('changes of a checkout', () => {
     const seenOf = async (staged: boolean): Promise<string> => (await page.diff({ repository: 'shop', checkout: shop, path: 'f.txt', staged })).seen ?? ''
 
     const unstaged = await seenOf(false)
-    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', { before: [2], after: [2] }, 'stale')).error).toMatch(/changed since/)
-    expect((await page.stageLines('shop', shop, 'new.txt', 'stage', { before: [], after: [1] }, unstaged)).error).toMatch(/as a whole only/)
-    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', { before: [1], after: [1] }, unstaged)).error).toMatch(/no change/)
-    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', { before: [2], after: [2] }, unstaged)).error).toBeNull()
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', [lineChange(2, 2, 2, 2)], 'stale')).error).toMatch(/changed since/)
+    expect((await page.stageLines('shop', shop, 'new.txt', 'stage', [lineChange(0, 0, 1, 1)], unstaged)).error).toMatch(/as a whole only/)
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', [], unstaged)).error).toMatch(/no change/)
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', [lineChange(2, 9, 2, 2)], unstaged)).error).toMatch(/do not fit/)
+    expect(git(shop, 'show', ':f.txt')).toBe('a\nb\nc\nd\ne')
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', [lineChange(2, 2, 2, 2)], unstaged)).error).toBeNull()
     expect(git(shop, 'show', ':f.txt')).toBe('a\nB\nc\nd\ne')
 
-    expect((await page.stageLines('shop', shop, 'f.txt', 'unstage', { before: [2], after: [2] }, await seenOf(true))).error).toBeNull()
+    expect((await page.stageLines('shop', shop, 'f.txt', 'unstage', [lineChange(2, 2, 2, 2)], await seenOf(true))).error).toBeNull()
     expect(git(shop, 'show', ':f.txt')).toBe('a\nb\nc\nd\ne')
 
-    expect((await page.stageLines('shop', shop, 'f.txt', 'discard', { before: [5], after: [5, 6] }, await seenOf(false))).error).toBeNull()
+    expect((await page.stageLines('shop', shop, 'f.txt', 'discard', [lineChange(5, 5, 5, 6)], await seenOf(false))).error).toBeNull()
     expect(await fs.readFile(path.join(shop, 'f.txt'), 'utf8')).toBe('a\nB\nc\nd\ne\n')
+  })
+
+  it('stages the end of a file with no final line break as it is, and changes a file that is not UTF-8 whole only', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'f.txt'), 'one\nold')
+    await fs.writeFile(path.join(shop, 'latin.txt'), 'a\nb\n')
+    git(shop, 'add', '.')
+    git(shop, 'commit', '-q', '-m', 'no final line break')
+    await fs.writeFile(path.join(shop, 'f.txt'), 'one\nnew')
+    await fs.writeFile(path.join(shop, 'latin.txt'), Buffer.from('a\ncr\xE8me\n', 'latin1'))
+    const { page } = createPage([{ path: shop }])
+    const seenOf = async (file: string): Promise<string> => (await page.diff({ repository: 'shop', checkout: shop, path: file, staged: false })).seen ?? ''
+
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', [lineChange(2, 2, 2, 2)], await seenOf('f.txt'))).error).toBeNull()
+    expect(git(shop, 'cat-file', '-s', ':f.txt')).toBe('7')
+    expect(git(shop, 'show', ':f.txt')).toBe('one\nnew')
+    expect((await page.stageLines('shop', shop, 'latin.txt', 'stage', [lineChange(2, 2, 2, 2)], await seenOf('latin.txt'))).error).toMatch(/not UTF-8/)
+    expect(git(shop, 'show', ':latin.txt')).toBe('a\nb')
+
+    const replacement = String.fromCharCode(0xfffd)
+    await fs.writeFile(path.join(shop, 'f.txt'), `one\nnew ${replacement}`)
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', [lineChange(2, 2, 2, 2)], await seenOf('f.txt'))).error).toBeNull()
+    expect(git(shop, 'show', ':f.txt')).toBe(`one\nnew ${replacement}`)
+  })
+
+  it('keeps the line breaks, the byte order mark and the mode of a file, and refuses a link or a file git converts', async () => {
+    const shop = await createRepository('shop')
+    const mark = String.fromCharCode(0xfeff)
+    await fs.writeFile(path.join(shop, 'crlf.txt'), `${mark}a\r\nb\r\nc\r\n`)
+    await fs.writeFile(path.join(shop, 'run.sh'), 'echo a\necho b\n', { mode: 0o755 })
+    await fs.writeFile(path.join(shop, 'converted.txt'), 'a\nb\n')
+    await fs.writeFile(path.join(shop, '.gitattributes'), 'converted.txt eol=crlf\n')
+    await fs.symlink('a.txt', path.join(shop, 'link'))
+    git(shop, 'add', '.')
+    git(shop, 'commit', '-q', '-m', 'kinds of files')
+    await fs.writeFile(path.join(shop, 'crlf.txt'), `${mark}a\r\nB\r\nc\r\nD\r\n`)
+    await fs.writeFile(path.join(shop, 'converted.txt'), 'a\r\nB\r\n')
+    await fs.rm(path.join(shop, 'link'))
+    await fs.symlink('other.txt', path.join(shop, 'link'))
+    const { page } = createPage([{ path: shop }])
+    const seenOf = async (file: string, staged = false): Promise<string> => (await page.diff({ repository: 'shop', checkout: shop, path: file, staged })).seen ?? ''
+
+    expect((await page.stageLines('shop', shop, 'crlf.txt', 'stage', [lineChange(2, 2, 2, 2)], await seenOf('crlf.txt'))).error).toBeNull()
+    expect(execFileSync('git', ['cat-file', 'blob', ':crlf.txt'], { cwd: shop, encoding: 'utf8' })).toBe(`${mark}a\r\nB\r\nc\r\n`)
+    expect((await page.stageLines('shop', shop, 'crlf.txt', 'discard', [lineChange(3, 0, 4, 4)], await seenOf('crlf.txt'))).error).toBeNull()
+    expect(await fs.readFile(path.join(shop, 'crlf.txt'), 'utf8')).toBe(`${mark}a\r\nB\r\nc\r\n`)
+
+    git(shop, 'rm', '-q', '--cached', 'run.sh')
+    expect((await page.stageLines('shop', shop, 'run.sh', 'unstage', [lineChange(1, 1, 0, 0)], await seenOf('run.sh', true))).error).toBeNull()
+    expect(git(shop, 'ls-files', '--stage', '--', 'run.sh')).toMatch(/^100755 /)
+
+    expect((await page.stageLines('shop', shop, 'converted.txt', 'stage', [lineChange(2, 2, 2, 2)], await seenOf('converted.txt'))).error).toMatch(/converts/)
+    expect((await page.stageLines('shop', shop, 'link', 'stage', [lineChange(1, 1, 1, 1)], await seenOf('link'))).error).toMatch(/whole only/)
   })
 
   it('throws away a line added in the working tree next to a block staged in part, the index left as it is', async () => {
@@ -233,10 +300,11 @@ describe('changes of a checkout', () => {
     const { page } = createPage([{ path: shop }])
     const seen = async (): Promise<string> => (await page.diff({ repository: 'shop', checkout: shop, path: 'f.txt', staged: false })).seen ?? ''
 
-    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', { before: [9, 10], after: [10] }, await seen())).error).toBeNull()
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', [lineChange(10, 10, 10, 10)], await seen())).error).toBeNull()
     const index = git(shop, 'show', ':f.txt')
+    expect(index).toContain('line 9\nline ten\n')
     expect((await page.diff({ repository: 'shop', checkout: shop, path: 'f.txt', staged: false })).content).toMatchObject({ kind: 'text', before: `${index}\n` })
-    expect((await page.stageLines('shop', shop, 'f.txt', 'discard', { before: [], after: [9] }, await seen())).error).toBeNull()
+    expect((await page.stageLines('shop', shop, 'f.txt', 'discard', [lineChange(9, 9, 9, 9)], await seen())).error).toBeNull()
     expect(await fs.readFile(path.join(shop, 'f.txt'), 'utf8')).toBe(`${index}\n`)
     expect(git(shop, 'show', ':f.txt')).toBe(index)
   })
@@ -472,6 +540,8 @@ describe('branches', () => {
     expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDeleteRemote', branch: 'origin/main' })).error).toMatch(/protected branch/)
     expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDeleteRemote', branch: 'origin/feat/default' })).error).toMatch(/protected branch/)
     expect(git(shop, 'branch', '--list', 'master')).toContain('master')
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchRename', branch: 'master', name: 'old-master' })).error).toMatch(/protected branch/)
+    expect(git(shop, 'branch', '--list', 'old-master')).toBe('')
     expect((await page.branchList('shop')).local.filter(branch => branch.protected).map(branch => branch.name)).toEqual(['feat/default', 'main', 'master'])
 
     expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'develop', lost: 0 }] })).error).toBeNull()
@@ -574,6 +644,13 @@ describe('branches', () => {
     expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
     expect(git(shop, 'rev-parse', 'from-commit')).toBe(first)
     expect((await page.run({ repository: 'shop', checkout: shop, action: 'worktreeAdd', name: 'x', branch: 'x', base: 'nope' })).error).toMatch(/not a branch or a commit/)
+
+    git(shop, 'tag', 'twin', first)
+    git(shop, 'branch', 'twin', 'HEAD')
+    await page.run({ repository: 'shop', checkout: shop, action: 'worktreeAdd', name: 'from-branch', branch: 'from-branch', base: 'twin' })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'rev-parse', 'from-branch')).toBe(git(shop, 'rev-parse', 'HEAD'))
+    expect(git(shop, 'rev-parse', 'from-branch')).not.toBe(first)
   })
 
   it('runs one command at a time from the same place, even asked twice at once, and keeps the one before when the second is refused', async () => {
@@ -1197,6 +1274,23 @@ describe('commits of the history', () => {
     const head = git(shop, 'rev-parse', 'HEAD')
     expect((await page.run({ repository: 'shop', checkout: shop, action: 'undoCommit', head })).error).toMatch(/a merge runs/)
     expect((await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'x', amend: true, head })).error).toMatch(/a merge runs/)
+  })
+
+  it('never resets, undoes nor amends while git am or a series of cherry-picks runs in the checkout', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'commit', '-q', '--allow-empty', '-m', 'second')
+    const head = git(shop, 'rev-parse', 'HEAD')
+    const { page } = createPage([{ path: shop }])
+    for (const mark of ['rebase-apply', 'sequencer']) {
+      await fs.mkdir(path.join(shop, '.git', mark))
+      if (mark === 'rebase-apply') {
+        await fs.writeFile(path.join(shop, '.git', mark, 'applying'), '')
+      }
+      expect((await page.run({ repository: 'shop', checkout: shop, action: 'undoCommit', head })).error).toMatch(/git am, or a series/)
+      expect((await page.run({ repository: 'shop', checkout: shop, action: 'reset', commit: head, mode: 'hard', head })).error).toMatch(/git am, or a series/)
+      await fs.rm(path.join(shop, '.git', mark), { recursive: true })
+    }
+    expect(git(shop, 'rev-parse', 'HEAD')).toBe(head)
   })
 })
 

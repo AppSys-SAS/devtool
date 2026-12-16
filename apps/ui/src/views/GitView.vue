@@ -149,7 +149,7 @@ watch([() => wsStore.ready.value, () => configStore.loadedAt.value], ([ready]) =
     wsStore.gitRead()
   }
 }, { immediate: true })
-useEventListener(window, 'focus', () => wsStore.gitRead())
+useEventListener(window, 'focus', () => wsStore.ready.value && wsStore.gitRead())
 watch([repositories, () => props.repository], ([list, id]) => {
   if (list.length && !list.some(repository => repository.id === id)) {
     void router.replace({ name: 'git', params: { repository: list[0].id } })
@@ -351,6 +351,7 @@ watch([repositories, () => props.repository], ([list, id]) => {
         >
           <GitCheckouts
             v-if="tab === 'checkouts'"
+            :key="current.id"
             :repository="current"
             @open-pull-request="item => router.push(tabRoute(current!.id, 'pulls', item))"
           />
@@ -361,10 +362,12 @@ watch([repositories, () => props.repository], ([list, id]) => {
           />
           <GitBranches
             v-else-if="tab === 'branches'"
+            :key="current.id"
             :repository="current"
           />
           <GitStash
             v-else
+            :key="current.id"
             :repository="current"
           />
         </KeepAlive>

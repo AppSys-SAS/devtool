@@ -359,12 +359,17 @@ export interface GitDiffPayload {
 /** What is done with lines of the diff of a change of a checkout: put in the index, taken out of it, or thrown away. */
 export type GitLinesAction = 'stage' | 'unstage' | 'discard'
 
-/** Lines of a diff, by their number in the text before the change and in the text after it, from 1. */
-export interface GitChosenLines {
-  /** Lines removed, by their number in the text before. */
-  before: number[]
-  /** Lines added, by their number in the text after. */
-  after: number[]
+/**
+ * A change of a diff, as the diff editor gives it: the lines it replaces in the text before and those it puts in the
+ * text after, numbered from 1; a change that only adds lines has an original end of 0, its original start being the
+ * line they follow, and one that only removes lines has a modified end of 0, its modified start being the line they
+ * followed.
+ */
+export interface GitLineChange {
+  originalStartLineNumber: number
+  originalEndLineNumber: number
+  modifiedStartLineNumber: number
+  modifiedEndLineNumber: number
 }
 
 /** The files a commit, or a range of commits, changes. */

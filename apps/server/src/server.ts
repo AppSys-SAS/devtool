@@ -648,7 +648,7 @@ export class DevtoolServer implements McpServerHost {
           : message.type === 'gitDiscard'
             ? await git.discard(message.data.repository, message.data.checkout, message.data.paths)
             : message.type === 'gitStageLines'
-              ? await git.stageLines(message.data.repository, message.data.checkout, message.data.path, message.data.action, message.data.lines, message.data.seen)
+              ? await git.stageLines(message.data.repository, message.data.checkout, message.data.path, message.data.action, message.data.changes, message.data.seen)
               : await git.run(message.data)
         await send('gitResult', result)
         if (message.type !== 'gitRun') {

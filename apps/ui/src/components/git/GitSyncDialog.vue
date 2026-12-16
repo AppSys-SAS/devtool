@@ -61,6 +61,7 @@ const subtitle = computed(() => {
 })
 const action = computed(() => (sync.value?.upstream ? 'Push' : `Push and track origin/${sync.value?.branch ?? ''}`))
 
+gitStore.sync.value = null
 wsStore.gitSyncRead(props.repository, props.checkout.path, props.direction)
 watch(range, value => {
   file.value = null
