@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.4.0](https://github.com/AppSys-SAS/devtool/compare/v1.3.3...v1.4.0) (2026-12-16)
+
+
+### Features
+
+* add a Git page to inspect and change the repositories ([#59](https://github.com/AppSys-SAS/devtool/issues/59)) ([babb06d](https://github.com/AppSys-SAS/devtool/commit/babb06d0155b4b9f09fdb77c608359d88bd52a0e))
+* **ui:** show the worktree each terminal and command runs in, and open the terminals of a worktree copy ([#58](https://github.com/AppSys-SAS/devtool/issues/58)) ([84234fc](https://github.com/AppSys-SAS/devtool/commit/84234fc6f92165bef2d8b832ce79b3aefc2719e9))
+
+
+### Miscellaneous Chores
+
+* release 1.4.0 ([51791e5](https://github.com/AppSys-SAS/devtool/commit/51791e56d8c5142cc3da81c41788cb7080a012f0))
+
 ## [1.3.3](https://github.com/AppSys-SAS/devtool/compare/v1.3.2...v1.3.3) (2026-12-09)
 
 
