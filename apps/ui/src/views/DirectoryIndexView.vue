@@ -167,7 +167,7 @@ function toggleBookmark (): void {
               <Badge
                 v-if="worktree"
                 variant="secondary"
-                class="min-w-0 gap-1"
+                class="min-w-0 shrink gap-1"
                 :title="`${worktree.branch || 'detached HEAD'}, ${worktree.path}`"
               >
                 <GitBranch class="size-3 shrink-0" />

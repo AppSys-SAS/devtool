@@ -15,6 +15,7 @@ import type { CommandArg, DirectoryDefaultAction, DirectoryDefinition, ProjectRe
 import ShortcutLine from '@/components/ShortcutLine.vue'
 import { defaultShortcut, directoryShortcuts, integrationShortcuts, type SidebarShortcut } from '@/lib/shortcuts'
 import { closeSection, iconFromMeta, startSection, stopSection } from '@/lib/directory-commands'
+import { hoverButtonsClass } from '@/lib/utils'
 import bookmarkStore from '@/stores/bookmark'
 import commandRunsStore from '@/stores/command-runs'
 import configStore from '@/stores/config'
@@ -588,7 +589,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
               class="size-2 shrink-0 rounded-full bg-valid"
               title="A command of the section runs"
             />
-            <div class="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+            <div :class="hoverButtonsClass()">
               <Button
                 v-if="project.startable"
                 size="icon"
@@ -646,7 +647,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
               :key="`project/${project.slug}/stream/${stream.slug}`"
               :stream="stream"
               :label="stream.name"
-              :route="{ name: 'project-stream', params: { projectSlug: project.slug, streamSlug: stream.slug } }"
+              :route="{ name: 'project-stream', params: { projectSlug: stream.projectSlug!, streamSlug: stream.slug } }"
               @start="streamUpdate($event, 'start')"
               @stop="streamUpdate($event, 'stop')"
               @restart="streamUpdate($event, 'restart')"
@@ -718,7 +719,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                     class="size-3.5 shrink-0 text-muted-foreground"
                   />
                   <span class="min-w-0 flex-1 truncate">{{ directory.name }}</span>
-                  <div class="-my-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                  <div :class="hoverButtonsClass()">
                     <Button
                       v-if="directory.stream && directory.stream.status !== 'RUNNING'"
                       size="icon"
