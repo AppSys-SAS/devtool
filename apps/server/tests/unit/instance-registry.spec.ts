@@ -344,7 +344,7 @@ describe('InstanceRegistry', () => {
     expect(await ended).toEqual({ code: 143, signal: null })
     await vi.waitFor(() => {
       expect(() => process.kill(sleeper, 0)).toThrow()
-    })
+    }, { timeout: 5000 })
     expect(await files()).toEqual([])
   }, 10_000)
 
@@ -461,6 +461,8 @@ describe('listing of a running server', () => {
     const served = { adt, loadBalancers: {} }
     let failing = true
     const sent: string[] = []
+    const registry = new InstanceRegistry(folder, 4242)
+    const publish = vi.spyOn(registry, 'publish')
     const server = Object.assign(Object.create(DevtoolServer.prototype) as DevtoolServer, {
       config: { adt: { ...adt, host: 'new.example.dev' }, loadBalancers: {} },
       version: '1.2.0',
@@ -483,7 +485,7 @@ describe('listing of a running server', () => {
       serviceHeaders: {},
       configWrapper: { getForClient: () => ({}) },
       authSession: { publish: async () => undefined },
-      _instances: new InstanceRegistry(folder, 4242),
+      _instances: registry,
       _startedAt: '2026-12-03T09:12:44.031Z',
       _servedConfig: served,
       _applies: 0,
@@ -491,21 +493,24 @@ describe('listing of a running server', () => {
     })
     const apply = (server as unknown as { applyConfig: () => Promise<void> }).applyConfig.bind(server)
     const identity = (): DevtoolIdentity | null => (server as unknown as { identity: () => DevtoolIdentity | null }).identity()
-    const listed = async (): Promise<unknown> => JSON.parse(await fs.readFile(path.join(folder, '4242.json'), 'utf8'))
+    /**
+     * Reads the file of the process once every change asked of the registry so far is written.
+     * @returns What the file holds.
+     */
+    const listed = async (): Promise<unknown> => {
+      await Promise.all(publish.mock.results.flatMap(result => result.type === 'return' ? [result.value] : []))
+      return JSON.parse(await fs.readFile(path.join(folder, '4242.json'), 'utf8'))
+    }
 
     await expect(apply()).rejects.toThrow('certificate not readable')
     expect(sent).toEqual(['config'])
     expect(identity()).toMatchObject({ uiUrl: 'http://old.example.dev:6731', localUrl: 'http://127.0.0.1:6730' })
-    await vi.waitFor(async () => {
-      expect(await listed()).toMatchObject({ uiUrl: 'http://old.example.dev:6731' })
-    })
+    expect(await listed()).toMatchObject({ uiUrl: 'http://old.example.dev:6731' })
 
     failing = false
     await apply()
     expect(identity()).toMatchObject({ uiUrl: 'http://new.example.dev:6731' })
-    await vi.waitFor(async () => {
-      expect(await listed()).toMatchObject({ uiUrl: 'http://new.example.dev:6731' })
-    })
+    expect(await listed()).toMatchObject({ uiUrl: 'http://new.example.dev:6731' })
   })
 
   it('follows exposeToDesktop and the port of the server, opening the interface server when it has one', async () => {

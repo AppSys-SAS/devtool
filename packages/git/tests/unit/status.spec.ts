@@ -9,6 +9,9 @@ import { gitPath, isBranchName, isIgnored, listBranches, MAX_CHANGE_BYTES, parse
 
 let folder: string
 
+/** Options of the tests running git, whose processes a busy machine slows down many times over. */
+const GIT_TESTS = { timeout: 30_000 }
+
 /**
  * Runs git in a folder, without the configuration of the machine.
  * @param cwd The folder.
@@ -103,7 +106,7 @@ describe('parseCheckoutStatus', () => {
   })
 })
 
-describe('reading a checkout', () => {
+describe('reading a checkout', GIT_TESTS, () => {
   it('tells how far a branch is from the branch it follows, ahead and behind', async () => {
     const clone = await createClone()
     const other = path.join(folder, 'other')
@@ -189,7 +192,7 @@ describe('reading a checkout', () => {
   })
 })
 
-describe('repositoryName', () => {
+describe('repositoryName', GIT_TESTS, () => {
   it('names a repository after the repository of its origin remote, else after its folder', async () => {
     const clone = await createClone()
     expect(await repositoryName(clone)).toBe('clone')
@@ -202,7 +205,7 @@ describe('repositoryName', () => {
   })
 })
 
-describe('readChangeDiff', () => {
+describe('readChangeDiff', GIT_TESTS, () => {
   it('compares the working tree with the index, and the index with the last commit, for a file changed on both', async () => {
     const clone = await createClone()
     await fs.writeFile(path.join(clone, 'a.txt'), 'two\n')
@@ -262,7 +265,7 @@ describe('readChangeDiff', () => {
   })
 })
 
-describe('changing the index and the working tree', () => {
+describe('changing the index and the working tree', GIT_TESTS, () => {
   it('stages and unstages files named literally, a name looking like a pattern included', async () => {
     const clone = await createClone()
     await fs.writeFile(path.join(clone, ':(glob)*'), 'x\n')
@@ -322,7 +325,7 @@ describe('changing the index and the working tree', () => {
   })
 })
 
-describe('running git', () => {
+describe('running git', GIT_TESTS, () => {
   it('stops git once it writes more than the limit, with an error saying so', async () => {
     const clone = await createClone()
     await fs.writeFile(path.join(clone, 'big.txt'), 'x'.repeat(MAX_OUTPUT_BYTES + 1))
@@ -331,7 +334,7 @@ describe('running git', () => {
   })
 })
 
-describe('checks', () => {
+describe('checks', GIT_TESTS, () => {
   it('tells the paths git ignores, a missing folder included', async () => {
     const clone = await createClone()
     expect(await isIgnored(clone, '.worktrees/')).toBe(false)

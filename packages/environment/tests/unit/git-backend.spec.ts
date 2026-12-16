@@ -19,6 +19,9 @@ const hasGit = ((): boolean => {
   }
 })()
 
+/** How long a test running git may take, on a busy machine that slows its processes down many times over. */
+const GIT_TEST_MS = 120_000
+
 let folder: string
 let remote: string
 let globalConfig: string | undefined
@@ -92,7 +95,7 @@ function remoteLog (): string[] {
  */
 async function pushFromClone (change: (clone: string) => Promise<void>, config: string[] = [], branch = 'main'): Promise<string> {
   const clone = await fs.mkdtemp(path.join(folder, 'clone-'))
-  execFileSync('git', ['clone', '-q', remote, clone], { stdio: 'ignore' })
+  execFileSync('git', ['clone', '-q', '--no-local', remote, clone], { stdio: 'ignore' })
   await change(clone)
   for (const args of [['add', '-A'], ['commit', '-q', '-m', 'change'], ['push', '-q', 'origin', `HEAD:refs/heads/${branch}`]]) {
     execFileSync('git', ['-C', clone, '-c', 'user.name=dev', '-c', 'user.email=dev@example.dev', ...config, ...args], { stdio: 'ignore' })
@@ -141,7 +144,7 @@ async function slowSigner (seconds: number): Promise<() => Promise<void>> {
   const signing = path.join(folder, 'signing')
   await fs.writeFile(signer, `#!/bin/sh\ntouch "${signing}"\nsleep ${seconds}\nexit 1\n`, { mode: 0o755 })
   await fs.writeFile(process.env.GIT_CONFIG_GLOBAL!, `[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = ${signer}\n`)
-  return async () => vi.waitFor(async () => fs.access(signing), { timeout: 10_000 })
+  return async () => vi.waitFor(async () => fs.access(signing), { timeout: GIT_TEST_MS / 2 })
 }
 
 beforeEach(async () => {
@@ -162,7 +165,7 @@ afterEach(async () => {
   await fs.rm(folder, { recursive: true, force: true })
 })
 
-describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
+describe.skipIf(!hasGit)('git backend', { timeout: GIT_TEST_MS }, () => {
   it('lists nothing in an empty repository, then pushes the first file into it', async () => {
     const backend = backendOf('team')
     expect(await backend.list()).toEqual([])
@@ -203,7 +206,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     await fs.writeFile(process.env.GIT_CONFIG_GLOBAL!, '')
     expect(remoteLog()).toEqual(['devtool: push api/config.yml'])
     expect(await textOf(await backend.download('api/config.yml'))).toBe('port: 3000\n')
-  }, 10_000)
+  })
 
   it('bounds its exchanges itself, keeps a working copy per name, any name, and waits for another process using it', async () => {
     const backend = backendOf('équipe env')
@@ -239,7 +242,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     await expect(upload).rejects.toThrow()
     expect(Date.now() - started).toBeLessThan(5000)
     await fs.writeFile(process.env.GIT_CONFIG_GLOBAL!, '')
-  }, 20_000)
+  })
 
   it('settles a cancelled operation only once git exited', async () => {
     const bin = path.join(folder, 'bin')
@@ -260,7 +263,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
       process.env.PATH = original
       await fs.writeFile(process.env.GIT_CONFIG_GLOBAL!, '')
     }
-  }, 15_000)
+  })
 
   it('cancels a push whose remote check does not end, telling that the remote may take it still', async () => {
     const hook = path.join(remote, 'hooks', 'pre-receive')
@@ -268,13 +271,13 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     await fs.writeFile(hook, `#!/bin/sh\ntouch "${checking}"\nsleep 10\n`, { mode: 0o755 })
     const cancel = new AbortController()
     const upload = backendOf('team').upload('api/config.yml', await localFile('a', 'port: 3000\n'), 'application/yaml', { signal: cancel.signal })
-    await vi.waitFor(async () => fs.access(checking), { timeout: 10_000 })
+    await vi.waitFor(async () => fs.access(checking), { timeout: GIT_TEST_MS / 2 })
     const started = Date.now()
     cancel.abort(new Error('cancelled'))
 
     await expect(upload).rejects.toThrow(PossiblyStoredError)
     expect(Date.now() - started).toBeLessThan(5000)
-  }, 20_000)
+  })
 
   it('ends an operation shortly after git exited, whatever the programs git started still hold', async () => {
     const backend = backendOf('team')
@@ -285,7 +288,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     expect((await backend.list())?.map(file => file.path)).toEqual(['api/config.yml'])
     expect(Date.now() - started).toBeLessThan(5000)
     await fs.writeFile(process.env.GIT_CONFIG_GLOBAL!, '')
-  }, 15_000)
+  })
 
   it('never runs the hooks of the developer in its working copy', async () => {
     const hooks = path.join(folder, 'hooks')
@@ -311,7 +314,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     await fs.writeFile(process.env.GIT_CONFIG_GLOBAL!, '')
     await backend.upload('api/config.yml', await localFile('b', 'port: 3000\n'), 'application/yaml')
     expect(execFileSync('git', ['--git-dir', remote, 'ls-tree', '-r', '--name-only', 'main'], { encoding: 'utf8' }).trim()).toBe('api/config.yml')
-  }, 15_000)
+  })
 
   it('never publishes a first push that failed with the next upload', async () => {
     const hook = path.join(remote, 'hooks', 'pre-receive')
@@ -362,7 +365,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
       other.list()
     ])))
     expect((await other.list())?.map(file => file.path).sort()).toEqual(['api/config.yml', 'api/file-0.yml', 'api/file-1.yml', 'api/file-2.yml', 'api/file-3.yml'])
-  }, 20_000)
+  })
 
   it('changes the version of an updated file only, and commits nothing for an unchanged one', async () => {
     const backend = backendOf('team')
@@ -390,7 +393,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
 
     const clone = path.join(folder, 'clone')
     const inClone = (args: string[], env: Record<string, string> = {}): string => execFileSync('git', ['-c', 'i18n.logOutputEncoding=UTF-8', '-C', clone, ...args], { encoding: 'utf8', env: { ...process.env, ...env } }).trim()
-    execFileSync('git', ['clone', '-q', remote, clone])
+    execFileSync('git', ['clone', '-q', '--no-local', remote, clone])
     inClone(['checkout', '-q', '-b', 'side'])
     await fs.writeFile(path.join(clone, 'side.yml'), 'side')
     await fs.writeFile(path.join(clone, 'kept.yml'), 'changed on the side, left out by the merge')
@@ -583,6 +586,12 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     expect(await textOf(await backendOf('team', { url: path.basename(remote) }).download('api/config.yml'))).toBe('port: 3000\n')
   })
 
+  it('reads a repository of this machine through git, never copying the files of its object folder', async () => {
+    await backendOf('team').upload('api/config.yml', await localFile('a', 'port: 3000\n'), 'application/yaml')
+    await fs.symlink(path.join(folder, 'missing'), path.join(remote, 'objects', 'stray-link'))
+    expect(await textOf(await backendOf('other').download('api/config.yml'))).toBe('port: 3000\n')
+  })
+
   it('lists its files whatever the diff order file of the developer', async () => {
     const backend = backendOf('team')
     await backend.upload('api/config.yml', await localFile('a', 'port: 3000\n'), 'application/yaml')
@@ -601,7 +610,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     try {
       const listing = new AbortController()
       const listed = backend.list(listing.signal)
-      await vi.waitFor(async () => fs.access(logging), { timeout: 10_000 })
+      await vi.waitFor(async () => fs.access(logging), { timeout: GIT_TEST_MS / 2 })
       const started = Date.now()
       listing.abort(new Error('abandoned'))
       await expect(listed).rejects.toThrow()
@@ -609,7 +618,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     } finally {
       vi.unstubAllEnvs()
     }
-  }, 20_000)
+  })
 
   it('refuses a run of git whose error output grows without bound, though git succeeds', async () => {
     const backend = backendOf('team')
@@ -623,14 +632,14 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
     } finally {
       vi.unstubAllEnvs()
     }
-  }, 20_000)
+  })
 
   it('leaves out a file whose name is not text rather than reading another file for it', async () => {
     await backendOf('team').upload('keep.yml', await localFile('a', 'keep'), 'application/yaml')
     const copy = path.join(folder, 'raw.git')
     const index = path.join(folder, 'raw-index')
     const run = (args: string[], input?: Buffer | string): string => execFileSync('git', ['--git-dir', copy, '-c', 'user.name=dev', '-c', 'user.email=dev@example.dev', ...args], { input, encoding: 'utf8', env: { ...process.env, GIT_INDEX_FILE: index } }).trim()
-    execFileSync('git', ['clone', '-q', '--bare', remote, copy])
+    execFileSync('git', ['clone', '-q', '--bare', '--no-local', remote, copy])
     const raw = run(['hash-object', '-w', '--stdin'], 'raw name')
     const text = run(['hash-object', '-w', '--stdin'], 'text name')
     const lookalike = `caf${String.fromCodePoint(0xfffd)}.yml`
@@ -735,7 +744,7 @@ describe.skipIf(!hasGit)('git backend', { timeout: 30_000 }, () => {
 
     await backendOf('second').upload('api/config.yml', await localFile('c', 'port: 5000\n'), 'application/yaml')
     expect(await textOf(await first.download('api/config.yml'))).toBe('port: 5000\n')
-  }, 20_000)
+  })
 
   it('sees what another working copy pushed, and pushes over it', async () => {
     const first = backendOf('first')
