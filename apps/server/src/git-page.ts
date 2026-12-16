@@ -236,6 +236,16 @@ async function replaceFile (file: string, content: string, mode: number): Promis
 }
 
 /**
+ * Explains why a branch is not pushed to the branch of a remote it follows under another name, as git refuses by default.
+ * @param branch The local branch.
+ * @param upstream The branch of a remote it follows.
+ * @returns The explanation.
+ */
+function anotherName (branch: string, upstream: string): string {
+  return `${branch} follows ${upstream}, a branch of another name: like git by default, the page never pushes there; make it follow a branch of its own name`
+}
+
+/**
  * Tells whether bytes are valid UTF-8.
  * @param bytes The bytes.
  * @returns True when they decode as UTF-8 without any invalid sequence.
@@ -716,9 +726,21 @@ export class DevtoolGitPage {
   }
 
   /**
+   * Finds the remote and the branch on it a branch of a remote names, the longest remote name matching.
+   * @param folder A folder of the repository.
+   * @param upstream The branch of a remote, such as `origin/main`.
+   * @returns The remote and the name of the branch on it, null when no remote matches.
+   */
+  private async upstreamOf (folder: string, upstream: string): Promise<{ owner: string, name: string } | null> {
+    const owner = (await listBranches(folder)).remotes.filter(remote => upstream.startsWith(`${remote}/`)).sort((a, b) => b.length - a.length)[0]
+    return owner ? { owner, name: upstream.slice(owner.length + 1) } : null
+  }
+
+  /**
    * Tells what a push or a pull of a checkout would send or bring, as git tells it now: a push sends what its branch
    * has that the branch it follows has not, or, without one, what no branch of a remote has, then follows the branch
-   * of `origin` of the same name; a pull brings what the branch it follows has, by fast-forward only.
+   * of `origin` of the same name, never to a branch it follows under another name; a pull brings what the branch it
+   * follows has, by fast-forward only.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout.
    * @param direction Whether it is a push or a pull.
@@ -731,6 +753,10 @@ export class DevtoolGitPage {
       const status = await readCheckoutStatus(worktree.path)
       const tracked = status.upstream !== null && status.ahead !== null
       const range = direction === 'push' ? await readPushRange(worktree.path, tracked) : tracked ? await readPullRange(worktree.path) : { commits: [], more: false, base: null, tip: null }
+      const target = status.upstream === null ? null : await this.upstreamOf(repository.path, status.upstream)
+      if (direction === 'push' && status.upstream !== null && target && target.name !== status.branch) {
+        return { ...empty, ...range, upstream: status.upstream, branch: status.branch, error: anotherName(status.branch, status.upstream) }
+      }
       const canPush = status.branch !== '' && (status.upstream !== null || (await listBranches(repository.path)).remotes.includes('origin')) && (range.commits.length > 0 || !tracked)
       return { ...empty, ...range, upstream: status.upstream, branch: status.branch, canRun: direction === 'push' ? canPush : range.commits.length > 0, fastForward: !status.ahead }
     } catch (error) {
@@ -1221,14 +1247,14 @@ export class DevtoolGitPage {
         }
         if (status.upstream !== null) {
           const upstream = status.upstream
-          const owner = (await listBranches(repository.path)).remotes.filter(remote => upstream.startsWith(`${remote}/`)).sort((a, b) => b.length - a.length)[0]
-          if (!owner) {
+          const target = await this.upstreamOf(repository.path, upstream)
+          if (!target) {
             throw new Error(`${status.branch} follows the local branch ${upstream}: there is no remote to push to`)
           }
-          const name = upstream.slice(owner.length + 1)
+          const { owner, name } = target
           const remoteBranch = `refs/heads/${name}`
-          if (request.force && name !== status.branch) {
-            throw new Error(`${status.branch} follows ${upstream}, another name: a force push replaces only a branch of the same name`)
+          if (name !== status.branch) {
+            throw new Error(anotherName(status.branch, upstream))
           }
           if (request.force && isProtectedBranch(name, await readDefaultBranch(repository.path), await this.forgeProtected(repository))) {
             throw new Error(`${upstream} is protected: it is never replaced by a force push`)

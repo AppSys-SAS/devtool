@@ -82,6 +82,21 @@ test.describe('the Git page', () => {
     await expect(page.locator('section[data-checkout]').first()).toContainText('origin/main')
   })
 
+  test('shows the content of each tab once clicked, and of the first again on coming back', async ({ page }) => {
+    await page.goto('/git/tools/checkouts')
+    await expect(page.getByRole('button', { name: 'New worktree' })).toBeVisible()
+    await page.getByRole('link', { name: 'Tree', exact: true }).click()
+    await expect(page.getByTestId('git-tree')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'New worktree' })).toHaveCount(0)
+    await page.getByRole('link', { name: 'Stash', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'New stash' })).toBeVisible()
+    await page.getByRole('link', { name: 'Branches', exact: true }).click()
+    await expect(page.getByRole('list', { name: 'Local branches' })).toBeVisible()
+    await page.getByRole('link', { name: 'Checkouts', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'New worktree' })).toBeVisible()
+    await expect(page.getByTestId('git-tree')).toHaveCount(0)
+  })
+
   test('draws the history with its branches and its merge, and shows the files of a commit and their diff', async ({ page }) => {
     await page.goto('/git/tools/tree')
     const tree = page.getByTestId('git-tree')

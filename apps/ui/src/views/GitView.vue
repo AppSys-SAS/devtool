@@ -351,23 +351,23 @@ watch([repositories, () => props.repository], ([list, id]) => {
         >
           <GitCheckouts
             v-if="tab === 'checkouts'"
-            :key="current.id"
+            :key="`checkouts:${current.id}`"
             :repository="current"
             @open-pull-request="item => router.push(tabRoute(current!.id, 'pulls', item))"
           />
           <GitTree
             v-else-if="tab === 'tree'"
-            :key="current.id"
+            :key="`tree:${current.id}`"
             :repository="current"
           />
           <GitBranches
             v-else-if="tab === 'branches'"
-            :key="current.id"
+            :key="`branches:${current.id}`"
             :repository="current"
           />
           <GitStash
             v-else
-            :key="current.id"
+            :key="`stash:${current.id}`"
             :repository="current"
           />
         </KeepAlive>

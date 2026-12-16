@@ -588,6 +588,19 @@ describe('branches', () => {
     expect((await page.run({ repository: 'shop', checkout: shop, action: 'push', force: true })).error).toMatch(/another name/)
   })
 
+  it('never pushes to a branch the checkout follows under another name, as git refuses by default', async () => {
+    const shop = await createShopWithRemote()
+    const remote = path.join(folder, 'remote.git')
+    const before = git(remote, 'rev-parse', 'main')
+    git(shop, 'switch', '-q', '-c', 'feat', '--track', 'origin/main')
+    git(shop, 'commit', '-q', '--allow-empty', '-m', 'meant for feat')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'push' })).error).toMatch(/another name/)
+    expect(await page.sync('shop', shop, 'push')).toMatchObject({ canRun: false, error: expect.stringMatching(/another name/) as string })
+    expect(git(remote, 'rev-parse', 'main')).toBe(before)
+  })
+
   it('replaces the remote branch on a forced push only while it holds nothing the checkout has not fetched', async () => {
     const shop = await createShopWithRemote()
     const remote = path.join(folder, 'remote.git')
@@ -615,9 +628,9 @@ describe('branches', () => {
     expect(git(remote, 'log', '-1', '--format=%s', 'feat/remote')).toBe('from someone else')
   })
 
-  it('pushes HEAD to the branch it follows, whatever its name, never another branch', async () => {
+  it('pushes HEAD to the branch it follows, never another branch', async () => {
     const shop = await createShopWithRemote()
-    git(shop, 'switch', '-q', '-c', 'local-name', '--track', 'origin/feat/remote')
+    git(shop, 'switch', '-q', '-c', 'feat/remote', '--track', 'origin/feat/remote')
     git(shop, 'commit', '-q', '--allow-empty', '-m', 'pushed')
     git(shop, 'branch', '-f', 'main', 'HEAD')
     git(shop, 'config', 'push.default', 'matching')

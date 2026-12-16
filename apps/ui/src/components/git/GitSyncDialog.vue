@@ -57,7 +57,7 @@ const subtitle = computed(() => {
   if (!sync.value.upstream) {
     return `To a new branch origin/${sync.value.branch}, followed afterwards`
   }
-  return sync.value.upstream.endsWith(`/${sync.value.branch}`) ? `To ${sync.value.upstream}` : `To ${sync.value.upstream}, the branch it follows under another name`
+  return sync.value.upstream.endsWith(`/${sync.value.branch}`) ? `To ${sync.value.upstream}` : `Not to ${sync.value.upstream}, the branch it follows under another name`
 })
 const action = computed(() => (sync.value?.upstream ? 'Push' : `Push and track origin/${sync.value?.branch ?? ''}`))
 

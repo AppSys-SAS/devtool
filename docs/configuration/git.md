@@ -63,7 +63,8 @@ A repository has six tabs:
 commits they would bring or send; with nothing known to bring, Pull fetches and fast-forwards at once, and
 Push is off with nothing to send. Pull fast-forwards when it can, else **Rebase** replays your commits on
 top of the remote branch and **Merge** merges it. Push sends the branch to the one it follows; a branch
-following nothing is pushed to `origin` under its own name, and follows it afterwards. Once the branch and the
+following nothing is pushed to `origin` under its own name, and follows it afterwards; a branch following a remote
+branch of another name is never pushed there, as git refuses by default. Once the branch and the
 one it follows diverged (after an amend, an undo or a rebase of pushed commits), **Force push** replaces the remote
 branch after a confirmation, with `--force-with-lease --force-if-includes`: git refuses when the remote branch holds
 commits not fetched yet, so that nobody else's work is lost.
