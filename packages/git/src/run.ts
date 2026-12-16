@@ -131,8 +131,9 @@ function terminalLines (text: string): string {
 
 /**
  * Runs a git command changing a repository in a session of its own, without a terminal or an editor to ask anything
- * in and without a shell, its outputs kept. When the signal aborts, when it does not end in time, it and every
- * process it starts are asked to stop, then killed after {@link GIT_ACTION_STOP_GRACE_MS}; they are killed at once
+ * in, its arguments never read by a shell, its outputs kept in the order written through one pipe. When the signal
+ * aborts, when it does not end in time, it and every process it starts are asked to stop, then killed after
+ * {@link GIT_ACTION_STOP_GRACE_MS}; they are killed at once
  * when the current process exits. It ends once its outputs close, or {@link GIT_ACTION_EXIT_GRACE_MS} after git
  * exited when a process it left keeps them open.
  * @param folder The folder it runs in.
@@ -152,7 +153,7 @@ export async function runGitAction (folder: string, args: string[], signal: Abor
     const append = (chunk: Buffer): void => {
       output = `${output}${chunk.toString('utf8')}`.slice(-GIT_ACTION_OUTPUT_CHARS)
     }
-    const child = spawn('git', ['-C', folder, ...args], { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn('/bin/sh', ['-c', 'exec git "$@" 2>&1', 'git', '-C', folder, ...args], { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     const group = child.pid
     if (group !== undefined) {
       actionGroups.add(group)

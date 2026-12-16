@@ -80,6 +80,15 @@ describe('a git command changing a repository', () => {
     await expect(fs.access(path.join(repository, 'injected'))).rejects.toThrow()
   })
 
+  it('keeps its outputs in the order written, even when the process reads them late', async () => {
+    const writes = 'sleep 0.3; echo 1; echo 2 >&2; echo 3; echo 4 >&2'
+    const busy = setTimeout(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500), 100)
+    const outcome = await runGitAction(repository, ['-c', `alias.both=!${writes}`, 'both'], new AbortController().signal)
+    clearTimeout(busy)
+
+    expect(outcome).toEqual({ status: 'succeeded', output: '1\n2\n3\n4' })
+  })
+
   it('tells that git refused, with its message', async () => {
     const outcome = await runGitAction(repository, ['switch', 'missing'], new AbortController().signal)
     expect(outcome).toEqual({ status: 'failed', output: expect.stringContaining('missing') as unknown })
