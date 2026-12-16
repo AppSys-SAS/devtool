@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, ref, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
-import { Columns2, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Rows2 } from '@lucide/vue'
+import { Columns2, FoldVertical, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, UnfoldVertical } from '@lucide/vue'
 import type { GitChosenLines, GitDiffContent, GitLinesAction } from '@appsys-sas/devtool-shared'
 import { GIT_EXPANDABLE } from '@/components/git/GitExpandable.vue'
 import { Button } from '@/components/ui/button'
+import { useDiffPreferences } from '@/composables/useDiffPreferences'
 import { formatBytes } from '@/lib/format'
 
 const props = defineProps<{
@@ -35,6 +36,21 @@ const hasChosen = computed(() => chosen.value.before.length + chosen.value.after
 const lineActions = computed<{ action: GitLinesAction, label: string, destructive: boolean }[]>(() => (props.lines === 'staged'
   ? [{ action: 'unstage', label: 'Unstage', destructive: false }]
   : props.lines === 'unstaged' ? [{ action: 'stage', label: 'Stage', destructive: false }, { action: 'discard', label: 'Discard', destructive: true }] : []))
+/** The icon of each change of lines, offered on every changed block of the diff. */
+const BLOCK_ICONS: Record<GitLinesAction, string> = { stage: 'add', unstage: 'remove', discard: 'discard' }
+const blockActions = computed(() => lineActions.value.map(entry => ({ id: entry.action, title: `${entry.label} this change, or the lines selected in it`, icon: BLOCK_ICONS[entry.action] })))
+
+/**
+ * Asks for a change of the lines of one block of the diff, unless a change of lines runs.
+ * @param action The change.
+ * @param lines The lines of the block.
+ */
+function changeBlock (action: string, lines: GitChosenLines): void {
+  const entry = lineActions.value.find(candidate => candidate.action === action)
+  if (entry && !props.busy) {
+    emit('lines', entry.action, lines)
+  }
+}
 
 watch(() => [props.path, props.content], () => {
   selection.value = { before: [], after: [] }
@@ -53,6 +69,7 @@ function choose (selected: GitChosenLines, change: GitChosenLines): void {
 
 const DiffEditor = defineAsyncComponent(() => import('@/components/DiffEditor.vue'))
 const sideBySide = useLocalStorage('devtool-git-diff-side-by-side', false)
+const { collapsed, sticky } = useDiffPreferences()
 /** The area this diff fills, which can be enlarged to the window, null outside one. */
 const area = inject(GIT_EXPANDABLE, null)
 
@@ -111,6 +128,40 @@ const note = computed(() => {
           {{ entry.label }} {{ chosenLabel }}
         </Button>
       </div>
+      <Button
+        size="icon"
+        variant="ghost"
+        class="size-6"
+        :title="collapsed ? 'Show the whole file' : 'Collapse the unchanged lines'"
+        :aria-pressed="collapsed"
+        @click="collapsed = !collapsed"
+      >
+        <UnfoldVertical
+          v-if="collapsed"
+          class="size-3.5"
+        />
+        <FoldVertical
+          v-else
+          class="size-3.5"
+        />
+      </Button>
+      <Button
+        size="icon"
+        variant="ghost"
+        class="size-6"
+        :title="sticky ? 'Stop keeping the enclosing lines at the top' : 'Keep the enclosing lines at the top while scrolling'"
+        :aria-pressed="sticky"
+        @click="sticky = !sticky"
+      >
+        <PinOff
+          v-if="sticky"
+          class="size-3.5"
+        />
+        <Pin
+          v-else
+          class="size-3.5"
+        />
+      </Button>
       <Button
         size="icon"
         variant="ghost"
@@ -177,7 +228,11 @@ const note = computed(() => {
         :before="content.before"
         :after="content.after"
         :side-by-side="sideBySide"
+        :collapsed="collapsed"
+        :sticky="sticky"
+        :block-actions="blockActions"
         @choose="choose"
+        @block="changeBlock"
       />
     </div>
   </div>

@@ -31,6 +31,48 @@ const FILE_LANGUAGES: monaco.languages.ILanguageExtensionPoint[] = [
 FILE_LANGUAGES.forEach(language => monaco.languages.register(language))
 
 /**
+ * Highlights a Vue single-file component block by block, each as the language its `lang` attribute names, else HTML
+ * for its template, TypeScript for its script and CSS for its style; a block ends at its closing tag at the start of
+ * a line.
+ */
+const VUE_LANGUAGE: monaco.languages.IMonarchLanguage = {
+  defaultToken: '',
+  tokenPostfix: '.vue',
+  tokenizer: {
+    root: [
+      [/<!--/, 'comment', '@comment'],
+      [/^(<)(template)\b/, ['delimiter', { token: 'tag', next: '@block.template.html' }]],
+      [/^(<)(script)\b/, ['delimiter', { token: 'tag', next: '@block.script.typescript' }]],
+      [/^(<)(style)\b/, ['delimiter', { token: 'tag', next: '@block.style.css' }]],
+      [/^(<)([\w-]+)\b/, ['delimiter', { token: 'tag', next: '@block.$2.plaintext' }]],
+      [/[^<]+/, ''],
+      [/</, '']
+    ],
+    comment: [
+      [/-->/, 'comment', '@pop'],
+      [/[^-]+/, 'comment'],
+      [/./, 'comment']
+    ],
+    block: [
+      [/(lang)(\s*=\s*)(["']?)([\w-]+)(["']?)/, ['attribute.name', 'delimiter', 'attribute.value', { token: 'attribute.value', switchTo: '@block.$S2.$4' }, 'attribute.value']],
+      [/\/>/, 'delimiter', '@pop'],
+      [/>/, { token: 'delimiter', next: '@body.$S2.$S3', nextEmbedded: '$S3' }],
+      [/(<\/)([\w-]+)(\s*>)/, ['delimiter', 'tag', { token: 'delimiter', next: '@pop' }]],
+      [/[\w\-:@#.]+/, 'attribute.name'],
+      [/=/, 'delimiter'],
+      [/"[^"]*"|'[^']*'/, 'attribute.value'],
+      [/\s+/, '']
+    ],
+    body: [
+      [/^<\/$S2\s*>/, { token: '@rematch', next: '@pop', nextEmbedded: '@pop' }]
+    ]
+  }
+}
+monaco.languages.register({ id: 'vue', extensions: ['.vue'], aliases: ['Vue', 'vue'] })
+monaco.languages.setMonarchTokensProvider('vue', VUE_LANGUAGE)
+monaco.languages.setLanguageConfiguration('vue', { comments: { blockComment: ['<!--', '-->'] } })
+
+/**
  * Finds the language matching a name such as the tag of a Markdown code fence, by its identifier, alias or extension.
  * @param name The name, such as `ts`, `bash` or `json`.
  * @returns The identifier of the language, if any.

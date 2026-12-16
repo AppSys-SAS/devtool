@@ -222,6 +222,25 @@ describe('changes of a checkout', () => {
     expect(await fs.readFile(path.join(shop, 'f.txt'), 'utf8')).toBe('a\nB\nc\nd\ne\n')
   })
 
+  it('throws away a line added in the working tree next to a block staged in part, the index left as it is', async () => {
+    const shop = await createRepository('shop')
+    const lines = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`)
+    await fs.writeFile(path.join(shop, 'f.txt'), `${lines.join('\n')}\n`)
+    git(shop, 'add', 'f.txt')
+    git(shop, 'commit', '-q', '-m', 'lines')
+    const words: Record<string, string> = { 'line 9': 'line nine', 'line 10': 'line ten' }
+    await fs.writeFile(path.join(shop, 'f.txt'), `${lines.map(line => words[line] ?? line).join('\n')}\n`)
+    const { page } = createPage([{ path: shop }])
+    const seen = async (): Promise<string> => (await page.diff({ repository: 'shop', checkout: shop, path: 'f.txt', staged: false })).seen ?? ''
+
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', { before: [9, 10], after: [10] }, await seen())).error).toBeNull()
+    const index = git(shop, 'show', ':f.txt')
+    expect((await page.diff({ repository: 'shop', checkout: shop, path: 'f.txt', staged: false })).content).toMatchObject({ kind: 'text', before: `${index}\n` })
+    expect((await page.stageLines('shop', shop, 'f.txt', 'discard', { before: [], after: [9] }, await seen())).error).toBeNull()
+    expect(await fs.readFile(path.join(shop, 'f.txt'), 'utf8')).toBe(`${index}\n`)
+    expect(git(shop, 'show', ':f.txt')).toBe(index)
+  })
+
   it('refuses to throw away a folder holding a repository of its own, and a staged change', async () => {
     const shop = await createRepository('shop')
     const nested = path.join(shop, 'vendor', 'lib')

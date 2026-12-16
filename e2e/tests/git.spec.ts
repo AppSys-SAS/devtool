@@ -133,6 +133,121 @@ test.describe('the Git page', () => {
     await expect(action).toHaveCount(0)
   })
 
+  test('folds the unchanged lines of a diff around its changes, then shows the whole file again', async ({ page }) => {
+    const lines = Array.from({ length: 40 }, (_, index) => `line ${index + 1}`)
+    await writeFile(path.join(tools, 'long.txt'), `${lines.join('\n')}\n`)
+    git('add', 'long.txt')
+    git('commit', '-q', '-m', 'e2e long file')
+    try {
+      await writeFile(path.join(tools, 'long.txt'), `${lines.map(line => (line === 'line 5' ? 'line five' : line)).join('\n')}\n`)
+      const main = await openTools(page)
+      await unfoldFiles(main, 1)
+      await main.getByTitle('long.txt', { exact: true }).click()
+      const diff = main.locator('.monaco-diff-editor')
+      await expect(diff).toContainText('line five')
+      const hidden = diff.locator('.diff-hidden-lines .center', { hasText: 'hidden lines' })
+      await expect(hidden).toHaveCount(0)
+      await main.getByRole('button', { name: 'Collapse the unchanged lines' }).click()
+      await expect(hidden.first()).toBeVisible()
+      const folded = await hidden.count()
+      await expect(diff).toContainText('line five')
+      await hidden.first().locator('a.default-control').click()
+      await expect(hidden).toHaveCount(folded - 1)
+      await diff.locator('.diff-refold').first().click()
+      await expect(hidden).toHaveCount(folded)
+      await main.getByRole('button', { name: 'Show the whole file' }).click()
+      await expect(hidden).toHaveCount(0)
+    } finally {
+      git('reset', '-q', '--hard', 'HEAD~1')
+    }
+  })
+
+  test('stages a changed block, or the lines selected in it, from its icon in the margin, the diff read again each time, then throws the rest away once confirmed', async ({ page }) => {
+    const lines = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`)
+    const words: Record<string, string> = { 'line 2': 'line two', 'line 9': 'line nine', 'line 10': 'line ten' }
+    await writeFile(path.join(tools, 'blocks.txt'), `${lines.join('\n')}\n`)
+    git('add', 'blocks.txt')
+    git('commit', '-q', '-m', 'e2e blocks file')
+    try {
+      await writeFile(path.join(tools, 'blocks.txt'), `${lines.filter(line => line !== 'line 6').map(line => words[line] ?? line).join('\n')}\n`)
+      const main = await openTools(page)
+      await unfoldFiles(main, 1)
+      await main.getByTitle('blocks.txt', { exact: true }).click()
+      const diff = main.locator('.monaco-diff-editor')
+      const bar = diff.locator('.diff-block-bar')
+      const lineOf = (text: string): Locator => diff.locator('.editor.modified .view-line', { hasText: text })
+      const removed = diff.locator('.editor.modified .view-zones')
+      await expect(removed).toContainText('line 2')
+      await expect(bar).toBeHidden()
+
+      await lineOf('line two').hover()
+      await bar.getByRole('button', { name: /^Stage this change/ }).click()
+      await expect.poll(() => git('diff', '--cached', '--', 'blocks.txt')).toContain('+line two')
+      expect(git('diff', '--cached', '--', 'blocks.txt')).not.toContain('line nine')
+      await expect(removed).not.toContainText('line 2')
+
+      await lineOf('line 5').hover()
+      await expect(bar).toBeHidden()
+      await removed.getByText('line 6', { exact: true }).hover()
+      await bar.getByRole('button', { name: /^Stage this change/ }).click()
+      await expect.poll(() => git('diff', '--cached', '--', 'blocks.txt')).toContain('-line 6')
+      await expect(removed).not.toContainText('line 6')
+
+      await lineOf('line ten').dblclick()
+      await bar.getByRole('button', { name: /^Stage this change/ }).click()
+      await expect.poll(() => git('diff', '--cached', '--', 'blocks.txt')).toContain('+line ten')
+      expect(git('diff', '--cached', '--', 'blocks.txt')).not.toContain('+line nine')
+      await expect(removed).not.toContainText('line 10')
+
+      await lineOf('line nine').hover()
+      await bar.getByRole('button', { name: /^Discard this change/ }).click()
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Throw away' }).click()
+      await expect.poll(() => readFile(path.join(tools, 'blocks.txt'), 'utf8')).not.toContain('line nine')
+      expect(await readFile(path.join(tools, 'blocks.txt'), 'utf8')).toContain('line two\n')
+    } finally {
+      git('reset', '-q', '--hard', 'HEAD~1')
+    }
+  })
+
+  test('keeps the lines enclosing the top of a diff at its top while scrolling, until turned off', async ({ page }) => {
+    const body = Array.from({ length: 60 }, (_, index) => `    step${index + 1}()`)
+    const source = (last: string): string => `export function outer () {\n  function inner () {\n${[...body, `    ${last}`].join('\n')}\n  }\n}\n`
+    await writeFile(path.join(tools, 'nested.ts'), source('done()'))
+    git('add', 'nested.ts')
+    git('commit', '-q', '-m', 'e2e nested file')
+    try {
+      await writeFile(path.join(tools, 'nested.ts'), source('finished()'))
+      const main = await openTools(page)
+      await unfoldFiles(main, 1)
+      await main.getByTitle('nested.ts', { exact: true }).click()
+      const diff = main.locator('.monaco-diff-editor')
+      await expect(diff).toContainText('export function outer')
+      await diff.locator('.editor.modified .view-line', { hasText: 'step1()' }).hover()
+      await page.mouse.wheel(0, 600)
+      const sticky = diff.locator('.editor.modified .sticky-widget')
+      await expect(sticky).toContainText('function inner')
+      await main.getByRole('button', { name: 'Stop keeping the enclosing lines at the top' }).click()
+      await expect(sticky).toHaveCount(0)
+      await main.getByRole('button', { name: 'Keep the enclosing lines at the top while scrolling' }).click()
+      await expect(sticky).toContainText('function inner')
+    } finally {
+      git('reset', '-q', '--hard', 'HEAD~1')
+    }
+  })
+
+  test('highlights the script of a Vue component in its diff', async ({ page }) => {
+    await writeFile(path.join(tools, 'Widget.vue'), '<template>\n  <p>{{ total }}</p>\n</template>\n\n<script setup lang="ts">\nconst total: number = 1\n</script>\n')
+    try {
+      const main = await openTools(page)
+      await unfoldFiles(main, 1)
+      await main.getByTitle('Widget.vue', { exact: true }).click()
+      const line = main.locator('.monaco-diff-editor .view-line', { hasText: 'const total' })
+      await expect.poll(async () => new Set(await line.locator('span span').evaluateAll((spans: Element[]): string[] => spans.map(span => span.className))).size).toBeGreaterThan(2)
+    } finally {
+      await rm(path.join(tools, 'Widget.vue'), { force: true })
+    }
+  })
+
   test('throws away a file not tracked only once confirmed', async ({ page }) => {
     await writeFile(path.join(tools, 'scratch.txt'), 'scratch\n')
     const main = await openTools(page)
