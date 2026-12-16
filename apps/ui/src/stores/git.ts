@@ -1,0 +1,295 @@
+import { shallowRef } from 'vue'
+import type {
+  ForgeChangesPayload,
+  ForgeDiffPayload,
+  GitBranchesPayload,
+  GitBranchListPayload,
+  GitBranchLostPayload,
+  GitAuthorsPayload,
+  GitConflictPayload,
+  GitConflictPromptPayload,
+  GitReflogPayload,
+  GitStashFilesPayload,
+  GitStashListPayload,
+  GitCommitFilesPayload,
+  GitDiffPayload,
+  GitDiffTarget,
+  GitRepositoriesPayload,
+  GitRepositoryPayload,
+  GitResultPayload,
+  GitSyncPayload,
+  GitTreePayload
+} from '@appsys-sas/devtool-shared'
+import type { GitTreeLoader } from '@/lib/git-tree'
+
+/**
+ * Names the diff of a file.
+ * @param target The file.
+ * @returns The name.
+ */
+export function diffKey (target: GitDiffTarget): string {
+  if ('checkout' in target) {
+    return `${target.repository}\0${target.checkout}\0${target.staged}\0${target.path}`
+  }
+  return 'stash' in target ? `${target.repository}\0stash\0${target.stash}\0${target.path}` : `${target.repository}\0${target.base ?? ''}\0${target.tip}\0${target.path}`
+}
+
+/**
+ * Names the files of a range of commits of a repository.
+ * @param repository The identifier of the repository.
+ * @param base The commit the range starts after, null for the first parent of the tip.
+ * @param tip The last commit of the range.
+ * @returns The name.
+ */
+export function commitFilesKey (repository: string, base: string | null, tip: string): string {
+  return `${repository}\0${base ?? ''}\0${tip}`
+}
+
+/**
+ * Names the changes of a pull request, or of one of its commits.
+ * @param key The integration.
+ * @param number The number of the pull request.
+ * @param commit The commit, null for the whole pull request.
+ * @returns The name.
+ */
+export function forgeChangesKey (key: string, number: number, commit: string | null): string {
+  return `${key}\0${number}\0${commit ?? ''}`
+}
+
+/**
+ * Names a checkout of a repository.
+ * @param repository The identifier of the repository.
+ * @param checkout The folder of the checkout.
+ * @returns The name.
+ */
+export function checkoutKey (repository: string, checkout: string): string {
+  return `${repository}\0${checkout}`
+}
+
+/**
+ * Names local branches of a repository taken together, whatever their order.
+ * @param repository The identifier of the repository.
+ * @param branches The branches.
+ * @returns The name.
+ */
+export function branchesKey (repository: string, branches: readonly string[]): string {
+  return [repository, ...[...branches].sort()].join('\0')
+}
+
+/**
+ * The repositories of the Git page as the server read them last, and the answers to what the page asked about them:
+ * branches, diffs, files of commits, pushes and pulls, pages of history, refusals, and the changes of pull requests.
+ */
+class GitStore {
+  repositories = shallowRef<GitRepositoryPayload[] | null>(null)
+  /** Whether the repositories are being read. */
+  reading = shallowRef(false)
+  branches = shallowRef<Record<string, GitBranchesPayload>>({})
+  /** The branches of each repository as its Branches tab shows them. */
+  branchLists = shallowRef<Record<string, GitBranchListPayload>>({})
+  /** The commits only a local branch holds, by repository and branch, as `checkoutKey` joins them. */
+  branchLost = shallowRef<Record<string, GitBranchLostPayload>>({})
+  /** The stashes of each repository. */
+  stashLists = shallowRef<Record<string, GitStashListPayload>>({})
+  /** The files of each stash, by repository and hash, as `checkoutKey` joins them. */
+  stashFiles = shallowRef<Record<string, GitStashFilesPayload>>({})
+  /** The versions of each conflicted file read, by checkout and path, as `checkoutKey` joins them. */
+  conflicts = shallowRef<Record<string, GitConflictPayload>>({})
+  /** The authors of the commits of each repository read, by identifier of the repository. */
+  authors = shallowRef<Record<string, GitAuthorsPayload>>({})
+  /** The positions HEAD of each checkout held, as last read, by folder. */
+  reflogs = shallowRef<Record<string, GitReflogPayload>>({})
+  /** The prompt read last of an agent resolving the conflicts of each checkout, by folder. */
+  conflictPrompts = shallowRef<Record<string, GitConflictPromptPayload>>({})
+  diffs = shallowRef<Record<string, GitDiffPayload>>({})
+  commitFiles = shallowRef<Record<string, GitCommitFilesPayload>>({})
+  sync = shallowRef<GitSyncPayload | null>(null)
+  /** Why the last change asked in a checkout was refused, by checkout. */
+  results = shallowRef<Record<string, string | null>>({})
+  forgeChanges = shallowRef<Record<string, ForgeChangesPayload>>({})
+  forgeDiffs = shallowRef<Record<string, ForgeDiffPayload>>({})
+  /** The history being loaded, which takes the pages sent. */
+  treeLoader: GitTreeLoader | null = null
+
+  /**
+   * Takes the repositories sent by the server.
+   * @param payload The repositories.
+   */
+  loadRepositories (payload: GitRepositoriesPayload): void {
+    this.repositories.value = payload.repositories
+    this.reading.value = false
+  }
+
+  /**
+   * Takes the branches of a repository.
+   * @param payload The branches.
+   */
+  loadBranches (payload: GitBranchesPayload): void {
+    this.branches.value = { ...this.branches.value, [payload.repository]: payload }
+  }
+
+  /**
+   * Takes the branches of a repository for its Branches tab.
+   * @param payload The branches.
+   */
+  loadBranchList (payload: GitBranchListPayload): void {
+    this.branchLists.value = { ...this.branchLists.value, [payload.repository]: payload }
+  }
+
+  /**
+   * Takes the versions of a conflicted file.
+   * @param payload The versions.
+   */
+  loadConflict (payload: GitConflictPayload): void {
+    this.conflicts.value = { ...this.conflicts.value, [checkoutKey(payload.checkout, payload.path)]: payload }
+  }
+
+  /**
+   * Takes the authors of the commits of a repository.
+   * @param payload The authors.
+   */
+  loadAuthors (payload: GitAuthorsPayload): void {
+    this.authors.value = { ...this.authors.value, [payload.repository]: payload }
+  }
+
+  /**
+   * Takes the positions HEAD of a checkout held.
+   * @param payload The positions.
+   */
+  loadReflog (payload: GitReflogPayload): void {
+    this.reflogs.value = { ...this.reflogs.value, [payload.checkout]: payload }
+  }
+
+  /**
+   * Forgets the versions read of a conflicted file, before reading them again.
+   * @param checkout The folder of the checkout.
+   * @param path The path of the file.
+   */
+  forgetConflict (checkout: string, path: string): void {
+    const { [checkoutKey(checkout, path)]: _forgotten, ...kept } = this.conflicts.value
+    this.conflicts.value = kept
+  }
+
+  /**
+   * Forgets the prompt read of an agent resolving the conflicts of a checkout, before reading it again.
+   * @param checkout The folder of the checkout.
+   */
+  forgetConflictPrompt (checkout: string): void {
+    const { [checkout]: _forgotten, ...kept } = this.conflictPrompts.value
+    this.conflictPrompts.value = kept
+  }
+
+  /**
+   * Takes the prompt of an agent resolving the conflicts of a checkout.
+   * @param payload The prompt.
+   */
+  loadConflictPrompt (payload: GitConflictPromptPayload): void {
+    this.conflictPrompts.value = { ...this.conflictPrompts.value, [payload.checkout]: payload }
+  }
+
+  /**
+   * Takes the stashes of a repository.
+   * @param payload The stashes.
+   */
+  loadStashList (payload: GitStashListPayload): void {
+    this.stashLists.value = { ...this.stashLists.value, [payload.repository]: payload }
+  }
+
+  /**
+   * Takes the files a stash holds.
+   * @param payload The files.
+   */
+  loadStashFiles (payload: GitStashFilesPayload): void {
+    this.stashFiles.value = { ...this.stashFiles.value, [checkoutKey(payload.repository, payload.stash)]: payload }
+  }
+
+  /**
+   * Forgets the count of the commits only local branches hold, before counting them again.
+   * @param repository The identifier of the repository.
+   * @param branches The local branches.
+   */
+  forgetBranchLost (repository: string, branches: readonly string[]): void {
+    const { [branchesKey(repository, branches)]: _forgotten, ...kept } = this.branchLost.value
+    this.branchLost.value = kept
+  }
+
+  /**
+   * Takes the commits only local branches deleted together hold, kept by repository and branches.
+   * @param payload The count.
+   */
+  loadBranchLost (payload: GitBranchLostPayload): void {
+    this.branchLost.value = { ...this.branchLost.value, [branchesKey(payload.repository, payload.branches)]: payload }
+  }
+
+  /**
+   * Takes the diff of a file.
+   * @param payload The diff.
+   */
+  loadDiff (payload: GitDiffPayload): void {
+    this.diffs.value = { ...this.diffs.value, [diffKey(payload.target)]: payload }
+  }
+
+  /**
+   * Takes the files of a range of commits.
+   * @param payload The files.
+   */
+  loadCommitFiles (payload: GitCommitFilesPayload): void {
+    this.commitFiles.value = { ...this.commitFiles.value, [commitFilesKey(payload.repository, payload.base, payload.tip)]: payload }
+  }
+
+  /**
+   * Takes what a push or a pull would send or bring.
+   * @param payload The commits.
+   */
+  loadSync (payload: GitSyncPayload): void {
+    this.sync.value = payload
+  }
+
+  /**
+   * Takes a page of history, given to the history being loaded.
+   * @param payload The page.
+   */
+  loadTree (payload: GitTreePayload): void {
+    this.treeLoader?.receive(payload)
+  }
+
+  /**
+   * Takes why a change of a checkout was refused, or that it was made.
+   * @param payload The result.
+   */
+  loadResult (payload: GitResultPayload): void {
+    this.results.value = { ...this.results.value, [checkoutKey(payload.repository, payload.checkout)]: payload.error }
+  }
+
+  /**
+   * Forgets why the last change of a checkout was refused, before asking for another one.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   */
+  forgetResult (repository: string, checkout: string): void {
+    this.results.value = { ...this.results.value, [checkoutKey(repository, checkout)]: null }
+  }
+
+  /**
+   * Takes the commits and files of a pull request, or of one of its commits, forgetting the diffs read for it before
+   * when its last commit changed.
+   * @param payload The changes.
+   */
+  loadForgeChanges (payload: ForgeChangesPayload): void {
+    const key = forgeChangesKey(payload.key, payload.number, payload.commit)
+    if (this.forgeChanges.value[key]?.head !== payload.head) {
+      this.forgeDiffs.value = Object.fromEntries(Object.entries(this.forgeDiffs.value).filter(([diff]) => !diff.startsWith(`${key}\0`)))
+    }
+    this.forgeChanges.value = { ...this.forgeChanges.value, [key]: payload }
+  }
+
+  /**
+   * Takes the diff of a file of a pull request, kept while the page is open.
+   * @param payload The diff.
+   */
+  loadForgeDiff (payload: ForgeDiffPayload): void {
+    this.forgeDiffs.value = { ...this.forgeDiffs.value, [`${forgeChangesKey(payload.key, payload.number, payload.commit)}\0${payload.path}`]: payload }
+  }
+}
+
+export default new GitStore()

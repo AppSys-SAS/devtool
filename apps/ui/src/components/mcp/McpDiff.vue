@@ -1,45 +1,62 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
-import * as monaco from '@/lib/monaco'
+import { FoldVertical, Pin, PinOff, UnfoldVertical } from '@lucide/vue'
+import DiffEditor from '@/components/DiffEditor.vue'
+import { Button } from '@/components/ui/button'
+import { useDiffPreferences } from '@/composables/useDiffPreferences'
 
-const props = defineProps<{
+defineProps<{
   path: string
   before: string
   after: string
 }>()
 
-const container = useTemplateRef<HTMLDivElement>('container')
-let editor: monaco.editor.IStandaloneDiffEditor | null = null
-
-onMounted(() => {
-  if (!container.value) {
-    return
-  }
-  editor = monaco.editor.createDiffEditor(container.value, {
-    readOnly: true,
-    automaticLayout: true,
-    minimap: { enabled: false },
-    renderSideBySide: false,
-    scrollBeyondLastLine: false
-  })
-  editor.setModel({
-    original: monaco.editor.createModel(props.before, undefined, monaco.Uri.file(`/before/${props.path}`)),
-    modified: monaco.editor.createModel(props.after, undefined, monaco.Uri.file(`/after/${props.path}`))
-  })
-})
-
-onBeforeUnmount(() => {
-  const model = editor?.getModel()
-  editor?.dispose()
-  model?.original.dispose()
-  model?.modified.dispose()
-  editor = null
-})
+const { collapsed, sticky } = useDiffPreferences()
 </script>
 
 <template>
-  <div
-    ref="container"
-    class="h-64 w-full overflow-hidden rounded-md border"
-  />
+  <div class="relative h-64 w-full overflow-hidden rounded-md border">
+    <DiffEditor
+      :path="path"
+      :before="before"
+      :after="after"
+      :collapsed="collapsed"
+      :sticky="sticky"
+    />
+    <div class="absolute top-1 right-4 z-10 flex gap-1">
+      <Button
+        size="icon"
+        variant="outline"
+        class="size-6 bg-background"
+        :title="collapsed ? 'Show the whole file' : 'Collapse the unchanged lines'"
+        :aria-pressed="collapsed"
+        @click="collapsed = !collapsed"
+      >
+        <UnfoldVertical
+          v-if="collapsed"
+          class="size-3.5"
+        />
+        <FoldVertical
+          v-else
+          class="size-3.5"
+        />
+      </Button>
+      <Button
+        size="icon"
+        variant="outline"
+        class="size-6 bg-background"
+        :title="sticky ? 'Stop keeping the enclosing lines at the top' : 'Keep the enclosing lines at the top while scrolling'"
+        :aria-pressed="sticky"
+        @click="sticky = !sticky"
+      >
+        <PinOff
+          v-if="sticky"
+          class="size-3.5"
+        />
+        <Pin
+          v-else
+          class="size-3.5"
+        />
+      </Button>
+    </div>
+  </div>
 </template>

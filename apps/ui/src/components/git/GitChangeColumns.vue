@@ -1,0 +1,234 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { useLocalStorage, useVirtualList } from '@vueuse/core'
+import { ChevronDown, ChevronRight, Folder, Sigma } from '@lucide/vue'
+import type { GitCommit, GitDiffContent, GitFileChange } from '@appsys-sas/devtool-shared'
+import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
+import GitDiffView from '@/components/git/GitDiffView.vue'
+import GitExpandable from '@/components/git/GitExpandable.vue'
+import GitFilesViewToggle from '@/components/git/GitFilesViewToggle.vue'
+import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { commitDate, fileFolderKeys, fileRows, FILES_TREE_KEY, shortHash, statusClass } from '@/lib/git'
+import { cn } from '@/lib/utils'
+
+const FILE_ROW_HEIGHT = 28
+/** How far each level of the tree of files is indented, in pixels. */
+const INDENT = 12
+
+const props = defineProps<{
+  /** The commits of the range, the first entry being the whole range; null to show no column of commits. */
+  commits: GitCommit[] | null
+  /** The files of the selection, null while they are read. */
+  files: GitFileChange[] | null
+  /** Why the files could not be read. */
+  filesError?: string | null
+  /** Whether the files are only part of those changed. */
+  truncated?: boolean
+  /** The diff of the file chosen, null while it is read. */
+  content: GitDiffContent | null
+  /** Why the diff could not be read. */
+  diffError?: string | null
+  /** Names the sizes of the columns kept between visits. */
+  autoSaveId: string
+  /** Whether the columns stay where they are, as inside a dialog, instead of offering to fill the window. */
+  fixed?: boolean
+  /** Gives the entries of the menu a right click on a file opens, none by default. */
+  fileMenu?: (file: GitFileChange) => ContextMenuEntry[]
+  /** Gives the entries of the menu a right click on a folder of the tree opens, from its key and its files; none by default. */
+  folderMenu?: (folder: string, files: GitFileChange[]) => ContextMenuEntry[]
+}>()
+
+/** The commit chosen, null for the whole range. */
+const commit = defineModel<string | null>('commit', { default: null })
+/** The path of the file chosen. */
+const file = defineModel<string | null>('file', { default: null })
+
+const expanded = ref(false)
+const sideHidden = ref(false)
+const tree = useLocalStorage(FILES_TREE_KEY, false)
+const closed = ref(new Set<string>())
+const side = computed(() => !(expanded.value && sideHidden.value))
+
+const rows = computed(() => fileRows(props.files ?? [], change => change.path, tree.value, closed.value))
+const { list: shownRows, containerProps, wrapperProps } = useVirtualList(rows, { itemHeight: FILE_ROW_HEIGHT, overscan: 10 })
+
+/**
+ * Opens a folder of the tree of files, or closes it.
+ * @param key The key of the folder.
+ */
+function toggleFolder (key: string): void {
+  const next = new Set(closed.value)
+  if (!next.delete(key)) {
+    next.add(key)
+  }
+  closed.value = next
+}
+</script>
+
+<template>
+  <GitExpandable
+    v-model:expanded="expanded"
+    v-model:side-hidden="sideHidden"
+    :title="file ?? 'Changes'"
+    side
+    :fixed="fixed"
+  >
+    <ResizablePanelGroup
+      :key="expanded ? 'expanded' : 'inline'"
+      direction="horizontal"
+      :auto-save-id="expanded ? `${autoSaveId}-expanded` : autoSaveId"
+      class="min-h-0 flex-1 rounded-md border"
+    >
+      <template v-if="commits && side">
+        <ResizablePanel
+          id="commits"
+          :default-size="25"
+          :min-size="12"
+          :order="1"
+          class="overflow-y-auto p-1"
+        >
+          <button
+            type="button"
+            :class="cn('flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent/50', commit === null && 'bg-accent')"
+            @click="commit = null"
+          >
+            <Sigma class="size-3.5 shrink-0 text-primary" />
+            <span class="truncate">All commits ({{ commits.length }})</span>
+          </button>
+          <button
+            v-for="entry in commits"
+            :key="entry.hash"
+            type="button"
+            :class="cn('flex w-full flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left hover:bg-accent/50', commit === entry.hash && 'bg-accent')"
+            :title="entry.subject"
+            @click="commit = entry.hash"
+          >
+            <span class="flex w-full min-w-0 items-center gap-2 text-sm">
+              <span class="shrink-0 font-mono text-xs text-primary">{{ shortHash(entry.hash) }}</span>
+              <span class="truncate">{{ entry.subject }}</span>
+            </span>
+            <span class="w-full truncate text-xs text-muted-foreground">{{ entry.author }} · {{ commitDate(entry) }}</span>
+          </button>
+        </ResizablePanel>
+        <ResizableHandle />
+      </template>
+      <template v-if="side">
+        <ResizablePanel
+          id="files"
+          :default-size="commits ? 25 : 32"
+          :min-size="12"
+          :order="2"
+          class="flex flex-col"
+        >
+          <div class="flex h-8 shrink-0 items-center gap-2 border-b px-2 text-xs text-muted-foreground">
+            <span class="min-w-0 flex-1 truncate">{{ files ? `${files.length} ${files.length === 1 ? 'file' : 'files'}` : 'Files' }}</span>
+            <GitFoldButtons
+              v-if="tree"
+              @expand="closed = new Set()"
+              @collapse="closed = new Set(fileFolderKeys(files ?? [], change => change.path))"
+            />
+            <GitFilesViewToggle v-model="tree" />
+          </div>
+          <p
+            v-if="filesError"
+            class="p-3 text-sm text-destructive"
+          >
+            {{ filesError }}
+          </p>
+          <p
+            v-else-if="!files"
+            class="p-3 text-sm text-muted-foreground"
+          >
+            Reading…
+          </p>
+          <p
+            v-else-if="!files.length"
+            class="p-3 text-sm text-muted-foreground"
+          >
+            No file changed.
+          </p>
+          <p
+            v-if="truncated"
+            class="border-b px-3 py-1.5 text-xs text-muted-foreground"
+          >
+            The forge gives only the first files.
+          </p>
+          <div
+            v-bind="containerProps"
+            class="min-h-0 flex-1 p-1"
+          >
+            <div v-bind="wrapperProps">
+              <template
+                v-for="{ data: row } in shownRows"
+                :key="row.key"
+              >
+                <ContextMenu
+                  v-if="row.item === null"
+                  :entries="folderMenu?.(row.key, (files ?? []).filter(change => change.path.startsWith(row.key))) ?? []"
+                >
+                  <button
+                    type="button"
+                    class="flex h-7 w-full items-center gap-1.5 rounded pr-2 text-left text-xs text-muted-foreground hover:bg-accent/50"
+                    :style="{ paddingLeft: `${row.depth * INDENT + 4}px` }"
+                    :title="row.key"
+                    :aria-expanded="!closed.has(row.key)"
+                    @click="toggleFolder(row.key)"
+                  >
+                    <ChevronRight
+                      v-if="closed.has(row.key)"
+                      class="size-3.5 shrink-0"
+                    />
+                    <ChevronDown
+                      v-else
+                      class="size-3.5 shrink-0"
+                    />
+                    <Folder class="size-3.5 shrink-0" />
+                    <span class="min-w-0 flex-1 truncate font-mono">{{ row.label }}</span>
+                    <span class="shrink-0 tabular-nums">{{ row.count }}</span>
+                  </button>
+                </ContextMenu>
+                <ContextMenu
+                  v-else
+                  :entries="fileMenu?.(row.item) ?? []"
+                >
+                  <button
+                    type="button"
+                    :class="cn('flex h-7 w-full items-center gap-2 rounded pr-2 text-left text-xs hover:bg-accent/50', file === row.item.path && 'bg-accent')"
+                    :style="{ paddingLeft: `${row.depth * INDENT + (tree ? 22 : 8)}px` }"
+                    :title="row.item.from ? `${row.item.from} → ${row.item.path}` : row.item.path"
+                    @click="file = row.item!.path"
+                  >
+                    <span :class="cn('w-3 shrink-0 font-mono', statusClass(row.item.status))">{{ row.item.status }}</span>
+                    <span class="min-w-0 flex-1 truncate font-mono">{{ row.label }}</span>
+                    <span
+                      v-if="row.item.additions !== null"
+                      class="shrink-0 text-emerald-600"
+                    >+{{ row.item.additions }}</span>
+                    <span
+                      v-if="row.item.deletions !== null"
+                      class="shrink-0 text-destructive"
+                    >-{{ row.item.deletions }}</span>
+                  </button>
+                </ContextMenu>
+              </template>
+            </div>
+          </div>
+        </ResizablePanel>
+        <ResizableHandle />
+      </template>
+      <ResizablePanel
+        id="diff"
+        :default-size="commits ? 50 : 68"
+        :min-size="25"
+        :order="3"
+      >
+        <GitDiffView
+          :path="file"
+          :content="content"
+          :error="diffError"
+        />
+      </ResizablePanel>
+    </ResizablePanelGroup>
+  </GitExpandable>
+</template>

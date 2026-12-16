@@ -1,3 +1,4 @@
+import type { ForgeChangesPayload, ForgeDiffPayload, GitAuthorsPayload, GitBranchesPayload, GitBranchListPayload, GitBranchLostPayload, GitCommitFilesPayload, GitConflictPayload, GitConflictPromptPayload, GitReflogPayload, GitStashFilesPayload, GitStashListPayload, GitDiffPayload, GitRepositoriesPayload, GitResultPayload, GitSyncPayload, GitTreePayload } from './git.js'
 import type { AppearanceSettings, EditorSettings, PaletteColors } from './palettes.js'
 
 /** Who reaches a host through the load balancer: clients of this machine only, or any client. */
@@ -37,6 +38,27 @@ export interface AdtDefinition {
   /** The palettes of colors offered to the interfaces. */
   appearance: AppearanceSettings
   worktrees: WorktreeSettings
+  git: GitSettings
+}
+
+/** The repositories the Git page shows besides those of the projects, and those it hides. */
+export interface GitSettings {
+  /** Repositories shown even when no project is in them, or whose integrations replace those of their projects. */
+  repositories: GitRepositorySetting[]
+  /** Folders of repositories never shown, as the configuration resolves them. */
+  ignore: string[]
+  /** The prompt an agent resolving conflicts is started with, its variables not replaced yet. */
+  conflictPrompt: string
+}
+
+/** A repository the Git page shows, as `adt.git.repositories` declares it. */
+export interface GitRepositorySetting {
+  /** A folder of the repository, as the configuration resolves it. */
+  path: string
+  /** Its integrations listing pull requests or issues, each replacing the one of its kind its projects declare. */
+  integrations: IntegrationDefinition[]
+  /** The command bringing back its folder when it is missing, null when it declares none. */
+  restore: ProjectRestore | null
 }
 
 /** How the projects of the git worktrees run. */
@@ -146,6 +168,8 @@ export interface SidebarSettings {
   environment: boolean
   /** The link to the Configs page. */
   configs: boolean
+  /** The link to the Git page. */
+  git: boolean
   /** The sign-in state of the CDN. */
   login: boolean
   /** How the sections are ordered. */
@@ -714,6 +738,8 @@ export interface DirectoryDefinition {
   mcpTarget: McpTarget
   /** The rule of running its restore, a command of the configuration. */
   restoreRule: McpRule
+  /** Whether the Git page shows the repository of its folder, its own setting else the one of its section. */
+  git: boolean
   meta?: unknown
 }
 
@@ -755,6 +781,8 @@ export interface ProjectDefinition {
   collapsible: boolean
   /** The git worktree it is a copy of the section in, null for the section itself. */
   worktree: WorktreeDefinition | null
+  /** Whether the Git page shows the repositories of its projects, unless a project says otherwise. */
+  git: boolean
   meta?: unknown
 }
 
@@ -1170,6 +1198,23 @@ export interface WsPayloadMap {
   forgeTimeline: ForgeTimelinePayload
   worktreeFiles: WorktreeFilesPayload
   worktreeRemoval: WorktreeRemovalPayload
+  forgeChanges: ForgeChangesPayload
+  forgeDiff: ForgeDiffPayload
+  gitRepositories: GitRepositoriesPayload
+  gitBranches: GitBranchesPayload
+  gitBranchList: GitBranchListPayload
+  gitBranchLost: GitBranchLostPayload
+  gitStashList: GitStashListPayload
+  gitStashFiles: GitStashFilesPayload
+  gitConflict: GitConflictPayload
+  gitConflictPrompt: GitConflictPromptPayload
+  gitAuthors: GitAuthorsPayload
+  gitReflog: GitReflogPayload
+  gitDiff: GitDiffPayload
+  gitCommitFiles: GitCommitFilesPayload
+  gitSync: GitSyncPayload
+  gitTree: GitTreePayload
+  gitResult: GitResultPayload
   environmentTables: EnvironmentTablesPayload
   environmentKeys: EnvironmentKeysPayload
   streamUpdate: StreamUpdatePayload

@@ -10,6 +10,13 @@ adt:
     shell: { level: ask }
   worktrees:
     ports: 16750-16759
+  git:
+    repositories:
+      - tools
+      - archive
+      - path: infra
+        restore: { name: Clone, args: [ git, clone, tools-remote.git, "%{ADT:PATH}" ] }
+    ignore: [ archive ]
   sidebar:
     environment: true
     configs: true

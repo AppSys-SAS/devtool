@@ -1,0 +1,250 @@
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { GitTreeFilter } from '@appsys-sas/devtool-shared'
+import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
+import { baseOf, countParents, emptyTree, listAuthors, listCommitFiles, listUntracked, parseFileChanges, parseRefs, readCommitDiff, readPullRange, readPushRange, readTreePage, resolveBase, resolveCommit } from '../../src/history.js'
+import { readCommits } from '../../src/status.js'
+
+let folder: string
+
+/**
+ * Runs git in a folder, without the configuration of the machine.
+ * @param cwd The folder.
+ * @param args The arguments of git.
+ * @returns What git wrote, trimmed.
+ */
+function git (cwd: string, ...args: string[]): string {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+  return execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+  }).trim()
+}
+
+/**
+ * Commits a file of a repository.
+ * @param repository The repository.
+ * @param file The path of the file.
+ * @param content Its content.
+ * @param message The message of the commit.
+ * @returns The hash of the commit.
+ */
+async function commit (repository: string, file: string, content: string, message: string): Promise<string> {
+  await fs.mkdir(path.dirname(path.join(repository, file)), { recursive: true })
+  await fs.writeFile(path.join(repository, file), content)
+  git(repository, 'add', '-A')
+  git(repository, 'commit', '-q', '-m', message)
+  return git(repository, 'rev-parse', 'HEAD')
+}
+
+/**
+ * Creates a bare remote and a clone of it on `main` following `origin/main`, with one commit pushed.
+ * @returns The folder of the clone and the commit pushed.
+ */
+async function createClone (): Promise<{ clone: string, first: string }> {
+  git(folder, 'init', '-q', '--bare', '-b', 'main', 'remote.git')
+  const clone = path.join(folder, 'clone')
+  await fs.mkdir(clone)
+  git(clone, 'init', '-q', '-b', 'main')
+  git(clone, 'remote', 'add', 'origin', path.join(folder, 'remote.git'))
+  const first = await commit(clone, 'a.txt', 'one\n', 'first')
+  git(clone, 'push', '-q', '-u', 'origin', 'main')
+  return { clone, first }
+}
+
+beforeEach(async () => {
+  folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'history-spec-')))
+})
+
+afterEach(async () => {
+  await fs.rm(folder, { recursive: true, force: true })
+})
+
+describe('parsing', () => {
+  it('reads the references of a commit, the branch checked out marked, a detached HEAD, remotes and tags', () => {
+    expect(parseRefs('HEAD -> refs/heads/main, refs/remotes/origin/main, refs/remotes/origin/HEAD, tag: refs/tags/v1, refs/stash')).toEqual([
+      { name: 'main', kind: 'local', current: true },
+      { name: 'origin/main', kind: 'remote', current: false },
+      { name: 'v1', kind: 'tag', current: false }
+    ])
+    expect(parseRefs('HEAD, refs/heads/feat/x')).toEqual([
+      { name: 'HEAD', kind: 'head', current: false },
+      { name: 'feat/x', kind: 'local', current: false }
+    ])
+    expect(parseRefs('')).toEqual([])
+  })
+
+  it('reads the files of git diff --name-status -z, a rename giving its former path first', () => {
+    expect(parseFileChanges('M\0a b.txt\0R087\0old.txt\0new.txt\0A\0added\0D\0gone\0')).toEqual([
+      { status: 'M', path: 'a b.txt', from: null, additions: null, deletions: null },
+      { status: 'R', path: 'new.txt', from: 'old.txt', additions: null, deletions: null },
+      { status: 'A', path: 'added', from: null, additions: null, deletions: null },
+      { status: 'D', path: 'gone', from: null, additions: null, deletions: null }
+    ])
+  })
+})
+
+describe('readTreePage', () => {
+  it('lists every branch, remote and tag in topological order with their parents and references, page after page', async () => {
+    const { clone, first } = await createClone()
+    git(clone, 'switch', '-q', '-c', 'side')
+    const side = await commit(clone, 's.txt', 's\n', 'side')
+    git(clone, 'switch', '-q', 'main')
+    const second = await commit(clone, 'a.txt', 'two\n', 'second')
+    git(clone, 'merge', '-q', '--no-edit', 'side')
+    const merge = git(clone, 'rev-parse', 'HEAD')
+    git(clone, 'tag', 'v1', first)
+
+    const all = await readTreePage(clone, 0, null)
+    expect(all.end).toBe(true)
+    expect(new Set(all.commits.map(entry => entry.hash))).toEqual(new Set([merge, side, second, first]))
+    expect(all.commits[0]).toMatchObject({ hash: merge, parents: [second, side], subject: 'Merge branch \'side\'', refs: [{ name: 'main', kind: 'local', current: true }] })
+    expect(all.commits.at(-1)).toMatchObject({ hash: first, parents: [], refs: expect.arrayContaining([{ name: 'origin/main', kind: 'remote', current: false }, { name: 'v1', kind: 'tag', current: false }]) as unknown })
+
+    const page = await readTreePage(clone, 0, null, NO_TREE_FILTER, 2)
+    expect(page).toMatchObject({ end: false, restart: false })
+    const next = await readTreePage(clone, 2, page.commits[1].hash, NO_TREE_FILTER, 2)
+    expect(next.restart).toBe(false)
+    expect([...page.commits, ...next.commits].map(entry => entry.hash)).toEqual(all.commits.map(entry => entry.hash))
+    expect((await readTreePage(clone, 4, next.commits[1].hash, NO_TREE_FILTER, 2))).toEqual({ commits: [], restart: false, end: true })
+  })
+
+  it('tells the history changed when the commit before a page is no longer the one read', async () => {
+    const { clone } = await createClone()
+    await commit(clone, 'a.txt', 'two\n', 'second')
+    const page = await readTreePage(clone, 0, null, NO_TREE_FILTER, 1)
+    await commit(clone, 'a.txt', 'three\n', 'third')
+    expect(await readTreePage(clone, 1, page.commits[0].hash, NO_TREE_FILTER, 1)).toEqual({ commits: [], restart: true, end: false })
+  })
+
+  it('reads an empty history for a repository without commit', async () => {
+    const empty = path.join(folder, 'empty')
+    await fs.mkdir(empty)
+    git(empty, 'init', '-q', '-b', 'main')
+    expect(await readTreePage(empty, 0, null)).toEqual({ commits: [], restart: false, end: true })
+  })
+})
+
+describe('filters of the history', () => {
+  it('keeps the commits of a message, an author, a path along its rewritten parents, a branch, a period, merges left out', async () => {
+    const { clone, first } = await createClone()
+    const subjects = async (filter: Partial<GitTreeFilter>): Promise<string[]> => (await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, ...filter })).commits.map(entry => entry.subject)
+    git(clone, 'switch', '-q', '-c', 'side')
+    await commit(clone, 'docs/b.md', 'b\n', 'Docs (b.md)')
+    git(clone, 'switch', '-q', 'main')
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+    await fs.writeFile(path.join(clone, 'a.txt'), 'two\n')
+    execFileSync('git', ['-c', 'user.name=Bob', '-c', 'user.email=bob@example.dev', '-c', 'commit.gpgsign=false', 'commit', '-q', '-am', 'change a'], { cwd: clone, env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } })
+    git(clone, 'merge', '-q', '--no-ff', '--no-edit', 'side')
+
+    expect(await subjects({ text: 'docs (B.MD)' })).toEqual(['Docs (b.md)'])
+    expect(await subjects({ author: 'BOB@example' })).toEqual(['change a'])
+    expect(await subjects({ noMerges: true })).toEqual(['Docs (b.md)', 'change a', 'first'])
+    expect(await subjects({ branches: { branch: 'side' } })).toEqual(['Docs (b.md)', 'first'])
+    expect(await subjects({ branches: 'local', since: 'day' })).toHaveLength(4)
+    const page = await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, path: 'a.txt' })
+    expect(page.commits.map(entry => entry.subject)).toEqual(['change a', 'first'])
+    expect(page.commits[0].parents).toEqual([first])
+    await expect(readTreePage(clone, 0, null, { ...NO_TREE_FILTER, branches: { branch: '--all' } })).rejects.toThrow(/not a branch/)
+  })
+
+  it('lists the authors, the most frequent first, and the email the repository commits as', async () => {
+    const { clone } = await createClone()
+    git(clone, 'config', 'user.email', 'me@example.dev')
+    expect(await listAuthors(clone)).toEqual({ authors: [{ name: 'Test', email: 'test@example.dev', commits: 1 }], me: 'me@example.dev' })
+  })
+})
+
+describe('commits and their files', () => {
+  it('finds a commit by its hash only, never by another name, and the start of a range', async () => {
+    const { clone, first } = await createClone()
+    expect(await resolveCommit(clone, first.slice(0, 7))).toBe(first)
+    for (const name of ['HEAD', 'main', '--all', 'abc', `${first}^`, 'deadbeef']) {
+      expect(await resolveCommit(clone, name)).toBeNull()
+    }
+    const empty = await emptyTree(clone)
+    expect(await resolveBase(clone, empty)).toBe(empty)
+    expect(await baseOf(clone, first)).toBe(empty)
+  })
+
+  it('counts the parents of a commit: none for a root commit, two for a merge', async () => {
+    const { clone, first } = await createClone()
+    expect(await countParents(clone, first)).toBe(0)
+    git(clone, 'switch', '-q', '-c', 'side')
+    git(clone, 'commit', '-q', '--allow-empty', '-m', 'side')
+    git(clone, 'switch', '-q', '-')
+    git(clone, 'commit', '-q', '--allow-empty', '-m', 'main')
+    git(clone, 'merge', '-q', '--no-ff', '--no-edit', 'side')
+    expect(await countParents(clone, git(clone, 'rev-parse', 'HEAD').trim())).toBe(2)
+    expect(await countParents(clone, git(clone, 'rev-parse', 'HEAD~1').trim())).toBe(1)
+  })
+
+  it('lists the files of a commit and of a range, and reads their diff, a rename from its former path', async () => {
+    const { clone, first } = await createClone()
+    const lines = Array.from({ length: 10 }, (_, index) => `line ${index}\n`).join('')
+    const second = await commit(clone, 'b.txt', lines, 'second')
+    git(clone, 'mv', 'b.txt', 'c.txt')
+    await fs.appendFile(path.join(clone, 'c.txt'), 'more\n')
+    await fs.writeFile(path.join(clone, 'bin'), Buffer.from([0, 1]))
+    git(clone, 'add', '-A')
+    git(clone, 'commit', '-q', '-m', 'third')
+    const third = git(clone, 'rev-parse', 'HEAD')
+
+    expect(await listCommitFiles(clone, await baseOf(clone, first), first)).toEqual([{ status: 'A', path: 'a.txt', from: null, additions: null, deletions: null }])
+    const files = await listCommitFiles(clone, second, third)
+    expect(files).toEqual([
+      { status: 'A', path: 'bin', from: null, additions: null, deletions: null },
+      { status: 'R', path: 'c.txt', from: 'b.txt', additions: null, deletions: null }
+    ])
+    expect(await readCommitDiff(clone, second, third, files[1])).toEqual({ kind: 'text', before: lines, after: `${lines}more\n` })
+    expect(await readCommitDiff(clone, second, third, files[0])).toEqual({ kind: 'binary', beforeSize: null, afterSize: 2 })
+    expect((await listCommitFiles(clone, first, third)).map(file => file.path)).toEqual(['bin', 'c.txt'])
+  })
+
+  it('lists the files not tracked under a folder, never its ignored files, a nested repository as its folder', async () => {
+    const { clone } = await createClone()
+    await commit(clone, '.gitignore', '*.log\n', 'ignore')
+    await fs.mkdir(path.join(clone, 'dir', 'nested'), { recursive: true })
+    await fs.writeFile(path.join(clone, 'dir', 'one.txt'), 'x\n')
+    await fs.writeFile(path.join(clone, 'dir', 'debug.log'), 'x\n')
+    git(path.join(clone, 'dir', 'nested'), 'init', '-q')
+    await commit(path.join(clone, 'dir', 'nested'), 'n.txt', 'n\n', 'nested')
+    expect((await listUntracked(clone, 'dir/')).sort()).toEqual(['dir/nested/', 'dir/one.txt'])
+  })
+})
+
+describe('push and pull ranges', () => {
+  it('lists the commits a push sends and a pull brings, with the range from their common ancestor', async () => {
+    const { clone, first } = await createClone()
+    const other = path.join(folder, 'other')
+    git(folder, 'clone', '-q', path.join(folder, 'remote.git'), other)
+    const incoming = await commit(other, 'b.txt', 'b\n', 'incoming')
+    git(other, 'push', '-q')
+    const outgoing = await commit(clone, 'c.txt', 'c\n', 'outgoing')
+    git(clone, 'fetch', '-q')
+
+    expect(await readPushRange(clone, true)).toMatchObject({ commits: [{ hash: outgoing, subject: 'outgoing' }], more: false, base: first, tip: outgoing })
+    expect(await readPullRange(clone)).toMatchObject({ commits: [{ hash: incoming, subject: 'incoming' }], more: false, base: first, tip: incoming })
+  })
+
+  it('lists for a branch following nothing the commits no remote branch has, from the parent of the oldest', async () => {
+    const { clone, first } = await createClone()
+    git(clone, 'switch', '-q', '-c', 'feat')
+    const one = await commit(clone, 'f.txt', '1\n', 'one')
+    const two = await commit(clone, 'f.txt', '2\n', 'two')
+    expect(await readPushRange(clone, false)).toMatchObject({ commits: [{ hash: two }, { hash: one }], base: first, tip: two })
+    git(clone, 'push', '-q', 'origin', 'feat')
+    expect(await readPushRange(clone, false)).toEqual({ commits: [], more: false, base: null, tip: null })
+  })
+
+  it('reads commits with any message, subject and author kept apart', async () => {
+    const { clone } = await createClone()
+    await commit(clone, 'x.txt', 'x\n', 'subject with | and %x00 and "quotes"\n\nbody')
+    expect((await readCommits(clone, ['-1']))[0]).toMatchObject({ subject: 'subject with | and %x00 and "quotes"', author: 'Test' })
+  })
+})

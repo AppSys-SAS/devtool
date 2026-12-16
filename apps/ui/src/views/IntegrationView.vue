@@ -8,6 +8,8 @@ import ForgeItemList from '@/components/forge/ForgeItemList.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
 import { Button } from '@/components/ui/button'
 import type { AgentPlace } from '@/lib/agents'
+import { forgeItemRoute } from '@/lib/forge'
+import { integrationRoute } from '@/lib/shortcuts'
 import configStore from '@/stores/config'
 import embedStore from '@/stores/embeds'
 import forgeItemsStore from '@/stores/forge-items'
@@ -21,7 +23,7 @@ const props = defineProps<{
   number?: string
 }>()
 
-const place = computed<AgentPlace | null>(() => {
+const place = computed<(AgentPlace & { projectSlug: string }) | null>(() => {
   const section = props.projectSlug ? configStore.projects.value?.[props.projectSlug] : undefined
   if (!section) {
     return null
@@ -110,10 +112,12 @@ watchEffect(onCleanup => {
     </div>
     <template v-if="definition && forgeState && place">
       <ForgeItemDetail
-        v-if="number"
+        v-if="number && forgeKey"
         :integration="definition"
         :place="place"
         :state="forgeState"
+        :forge-key="forgeKey"
+        :list-route="integrationRoute(definition, place.projectSlug, place.directorySlug ?? undefined)"
         :number="Number(number)"
       />
       <ForgeItemList
@@ -121,6 +125,7 @@ watchEffect(onCleanup => {
         :integration="definition"
         :place="place"
         :state="forgeState"
+        :item-route="item => forgeItemRoute(projectSlug ?? '', directorySlug ?? null, integration, item)"
       />
     </template>
     <div

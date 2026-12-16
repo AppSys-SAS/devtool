@@ -413,6 +413,7 @@ const PROJECT_FIELDS: FieldDefinition[] = [
   { path: ['default', 'icon'], label: 'Default action icon', placeholder: 'lucide:play or own', advanced: true },
   { path: ['ports'], label: 'Ports', type: 'map', numbers: true, placeholder: 'http=3000', hint: 'name=port, read by %{ADT:PORT:<name>}.', advanced: true },
   { path: ['worktrees'], label: 'Run in worktrees', type: 'checkbox', defaultValue: true, advanced: true },
+  { path: ['git'], label: 'On the Git page', type: 'select', options: BOOLEANS, hint: 'Default: the section.', advanced: true },
   { path: ['env'], label: 'Environment', type: 'map', placeholder: 'NODE_ENV=development', advanced: true },
   { path: ['shell'], label: 'Shell', placeholder: '/bin/zsh', advanced: true },
   { path: ['killSignal'], label: 'Stop signal', defaultValue: 'SIGTERM', advanced: true },
@@ -441,6 +442,7 @@ const SECTION_FIELDS: FieldDefinition[] = [
     fields: [{ path: ['copy'], label: 'Files copied to a worktree', type: 'list', placeholder: '.env\napps/*/.env' }]
   },
   { path: ['collapsible'], label: 'Folds in the sidebar', type: 'checkbox', defaultValue: false, advanced: true },
+  { path: ['git'], label: 'On the Git page', type: 'checkbox', defaultValue: true, advanced: true },
   { path: ['sort'], label: 'Sort by', type: 'select', options: SORTS, advanced: true },
   { path: ['order'], label: 'Shown first', type: 'list', placeholder: 'api\nintegration:pulls', advanced: true },
   { path: ['icons'], label: 'Integration icons', type: 'list', placeholder: 'integration:pulls', advanced: true },
@@ -544,6 +546,7 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
       { path: ['adt', 'sidebar', 'sort'], label: 'Sort the sidebar by', type: 'select', options: SORTS, defaultValue: 'config' },
       { path: ['adt', 'sidebar', 'environment'], label: 'Environment link', type: 'checkbox' },
       { path: ['adt', 'sidebar', 'configs'], label: 'Configs link', type: 'checkbox' },
+      { path: ['adt', 'sidebar', 'git'], label: 'Git link', type: 'checkbox' },
       { path: ['adt', 'sidebar', 'login'], label: 'Sign-in state', type: 'checkbox' },
       { path: ['adt', 'sidebar', 'worktrees'], label: 'Worktrees in section headers', type: 'checkbox', defaultValue: true },
       { path: ['adt', 'palette'], label: 'Default palette', defaultValue: 'default' },
@@ -566,6 +569,26 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
         ],
         advanced: true
       }
+    ]
+  },
+  {
+    title: 'Git page',
+    description: 'Repositories of the Git page besides those of the projects, those it hides, and the prompt of the agent resolving conflicts.',
+    fields: [
+      {
+        path: ['adt', 'git', 'repositories'],
+        label: 'More repositories',
+        type: 'items',
+        addLabel: 'Add a repository',
+        newValue: () => ({ path: 'docs-site' }),
+        fields: [
+          { path: ['path'], label: 'Folder', placeholder: 'relative to the workspace' },
+          ...RESTORE_FIELDS,
+          integrationsField(['integrations'], () => ({ name: 'Pull requests', type: 'pullRequests' }))
+        ]
+      },
+      { path: ['adt', 'git', 'ignore'], label: 'Hidden repositories', type: 'list', placeholder: 'vendor/legacy', advanced: true },
+      { path: ['adt', 'git', 'conflictPrompt'], label: 'Prompt of Resolve with AI', placeholder: 'Resolve the conflicts of %{ADT:FILES}', hint: '%{ADT:OPERATION}, %{ADT:BRANCH} and %{ADT:FILES} are replaced.', advanced: true }
     ]
   },
   {

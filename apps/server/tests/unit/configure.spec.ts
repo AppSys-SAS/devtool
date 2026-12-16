@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { configSourceKey } from '@appsys-sas/devtool-config'
-import { BUILTIN_PALETTES, DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
+import { BUILTIN_PALETTES, DEFAULT_AGENT_ACTIONS, DEFAULT_CONFLICT_PROMPT, DEFAULT_FORGE_FILTERS, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import type { DirectoryDefinition, McpRules } from '@appsys-sas/devtool-shared'
 import { dependencyKey } from '../../src/config-variables.js'
 import { agentAutomationKey, certificateAutomationKey, DevtoolConfigure, integrationAutomationKey } from '../../src/configure.js'
@@ -423,9 +423,10 @@ describe('adt', () => {
   })
 
   it('shows the optional parts of the sidebar', async () => {
-    const { adt, warnings } = await load({ adt: { sidebar: { environment: true, configs: 'yes', login: false } } })
-    expect(adt.sidebar).toMatchObject({ environment: true, configs: false, login: false })
+    const { adt, warnings } = await load({ adt: { sidebar: { environment: true, configs: 'yes', git: true, login: false } } })
+    expect(adt.sidebar).toMatchObject({ environment: true, configs: false, git: true, login: false })
     expect(warnings).toEqual(['adt.sidebar.configs: is not a boolean.'])
+    expect((await load({})).adt.sidebar.git).toBe(false)
   })
 
   it('warns about an invalid sort or order of the sidebar', async () => {
@@ -433,6 +434,109 @@ describe('adt', () => {
     expect(adt.sidebar.sort).toBe('config')
     expect(adt.sidebar.order).toEqual([])
     expect(warnings).toEqual(['adt.sidebar.sort: must be config, name, manual.', 'adt.sidebar.order: must be a list.'])
+  })
+})
+
+describe('the Git page', () => {
+  /**
+   * Makes a folder of the workspace a git repository.
+   * @param segments - The path of the folder from the workspace.
+   * @returns Its absolute path.
+   */
+  async function makeRepository (...segments: string[]): Promise<string> {
+    const folder = await makeFolder(...segments)
+    execFileSync('git', ['init', '-q', folder], { stdio: 'ignore', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } })
+    return folder
+  }
+
+  it('reads the repositories as folders or entries relative to the workspace, a missing one kept for its restore', async () => {
+    const shop = await makeRepository('shop')
+    const tools = await makeRepository('tools')
+    await makeFolder('plain')
+    const { adt, warnings } = await load({
+      workspace,
+      adt: {
+        git: {
+          repositories: [
+            'shop',
+            { path: tools },
+            { path: 'infra', restore: { name: 'Clone', args: ['git', 'clone', 'git@example.dev:acme/infra.git', '%{ADT:PATH}'] } },
+            'gone',
+            'plain',
+            42,
+            { integrations: {} }
+          ],
+          ignore: ['plain', 'vendor']
+        }
+      }
+    })
+    expect(adt.git.repositories).toEqual([
+      { path: shop, integrations: [], restore: null },
+      { path: tools, integrations: [], restore: null },
+      { path: path.join(workspace, 'infra'), integrations: [], restore: { name: 'Clone', args: ['git', 'clone', 'git@example.dev:acme/infra.git', '%{ADT:PATH}'] } },
+      { path: path.join(workspace, 'gone'), integrations: [], restore: null }
+    ])
+    expect(adt.git.ignore).toEqual([path.join(workspace, 'vendor')])
+    expect(warnings).toEqual([
+      `adt.git.repositories[3].path: ${path.join(workspace, 'gone')} does not exist, a restore command can bring it back.`,
+      `adt.git.repositories[4].path: ${path.join(workspace, 'plain')} is not in a git repository.`,
+      'adt.git.repositories[5]: must be a folder or { path, integrations, restore }.',
+      'adt.git.repositories[6].path: must be a folder.',
+      `adt.git.ignore[0]: ${path.join(workspace, 'plain')} is not in a git repository.`
+    ])
+  })
+
+  it('reads the pull requests and issues of a repository under a key of its own, a web page refused', async () => {
+    const shop = await makeRepository('shop')
+    const { adt, warnings, integrationTokens } = await load({
+      workspace,
+      adt: {
+        git: {
+          repositories: [{
+            path: 'shop',
+            integrations: {
+              pulls: { name: 'Pull requests', type: 'pullRequests', url: 'https://github.com/acme/shop', token: 'secret' },
+              docs: { name: 'Docs', url: 'https://docs.example.dev' }
+            }
+          }]
+        }
+      }
+    })
+    expect(adt.git.repositories[0].integrations).toEqual([expect.objectContaining({ slug: 'pulls', type: 'pullRequests', url: 'https://github.com/acme/shop' })])
+    expect(adt.git.repositories[0].integrations[0].mcpTarget?.path).toEqual(['adt', 'git', 'repositories', '0', 'integrations', 'pulls', 'mcp'])
+    expect(integrationTokens).toEqual({ [`git:${shop}:pulls`]: 'secret' })
+    expect(warnings).toEqual(['adt.git.repositories[0].integrations.docs.type: must be pullRequests or issues.'])
+  })
+
+  it('warns about a relative folder without workspace and a setting of the wrong shape', async () => {
+    expect((await load({ adt: { git: { repositories: ['shop'], ignore: 'vendor' } } })).warnings).toEqual([
+      'adt.git.repositories[0].path: is relative to the workspace, which is not declared (workspace: <folder>).',
+      'adt.git.ignore: must be a list of folders.'
+    ])
+    expect((await load({ adt: { git: { repositories: 'shop' } } })).warnings).toEqual(['adt.git.repositories: must be a list of folders or { path, integrations, restore }.'])
+    expect((await load({ adt: { git: true } })).warnings).toEqual(['adt.git: must be a map of repositories, ignore and conflictPrompt.'])
+  })
+
+  it('takes the prompt of the agent resolving conflicts, the default one when it is missing or not a text', async () => {
+    expect((await load({})).adt.git.conflictPrompt).toBe(DEFAULT_CONFLICT_PROMPT)
+    expect((await load({ adt: { git: { conflictPrompt: 'Fix %{ADT:FILES}' } } })).adt.git.conflictPrompt).toBe('Fix %{ADT:FILES}')
+    const wrong = await load({ adt: { git: { conflictPrompt: 3 } } })
+    expect(wrong.adt.git.conflictPrompt).toBe(DEFAULT_CONFLICT_PROMPT)
+    expect(wrong.warnings).toEqual(['adt.git.conflictPrompt: must be a text that is not empty.'])
+  })
+
+  it('shows the repositories of a section and of its projects unless git: false, a project inheriting from its section', async () => {
+    const shown = await load(sectionConfig({ api: directory('api'), web: directory('web', { git: false }) }))
+    expect(shown.projects.main.git).toBe(true)
+    expect([shown.projects.main.directories.api.git, shown.projects.main.directories.web.git]).toEqual([true, false])
+
+    const hidden = await load(sectionConfig({ api: directory('api'), web: directory('web', { git: true }) }, { git: false }))
+    expect(hidden.projects.main.git).toBe(false)
+    expect([hidden.projects.main.directories.api.git, hidden.projects.main.directories.web.git]).toEqual([false, true])
+
+    const wrong = await loadApi({ git: 'no' })
+    expect(apiOf(wrong).git).toBe(true)
+    expect(wrong.warnings).toEqual(['projects[main].directories[api].git: must be true or false.'])
   })
 })
 

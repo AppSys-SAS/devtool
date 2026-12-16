@@ -1,0 +1,395 @@
+<script setup lang="ts">
+import { computed, watch } from 'vue'
+import { RouterLink, useRouter } from 'vue-router'
+import { useEventListener } from '@vueuse/core'
+import { Icon } from '@iconify/vue'
+import { ArrowDown, ArrowUp, ExternalLink, FolderX, GitBranch, RefreshCw, RotateCw } from '@lucide/vue'
+import type { ForgeKind, GitCheckoutPayload, GitRepositoryIntegration, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
+import { forgeEntries } from '@appsys-sas/devtool-shared'
+import ForgeItemDetail from '@/components/forge/ForgeItemDetail.vue'
+import ForgeItemList from '@/components/forge/ForgeItemList.vue'
+import GitBranches from '@/components/git/GitBranches.vue'
+import GitCheckouts from '@/components/git/GitCheckouts.vue'
+import GitStash from '@/components/git/GitStash.vue'
+import GitTree from '@/components/git/GitTree.vue'
+import SidebarToggle from '@/components/SidebarToggle.vue'
+import { Button } from '@/components/ui/button'
+import { badgeCount, BADGE_COUNT_CLASS } from '@/lib/shortcuts'
+import { cn } from '@/lib/utils'
+import commandRunsStore from '@/stores/command-runs'
+import configStore from '@/stores/config'
+import forgeItemsStore from '@/stores/forge-items'
+import gitStore from '@/stores/git'
+import wsStore from '@/stores/ws'
+
+/** The tabs of a repository and the kind of items each forge tab lists. */
+const FORGE_TABS: Record<string, ForgeKind> = { pulls: 'pullRequests', issues: 'issues' }
+
+const props = defineProps<{
+  /** The identifier of the repository shown. */
+  repository?: string
+  /** The tab shown: checkouts, stash, tree, branches, pulls or issues. */
+  tab?: string
+  /** The number of the pull request or issue shown. */
+  number?: string
+}>()
+
+const router = useRouter()
+const repositories = computed(() => gitStore.repositories.value ?? [])
+const current = computed<GitRepositoryPayload | null>(() => repositories.value.find(repository => repository.id === props.repository) ?? null)
+const tab = computed(() => props.tab ?? 'checkouts')
+const forgeTab = computed(() => {
+  const kind = FORGE_TABS[tab.value] as ForgeKind | undefined
+  return kind ? current.value?.integrations.find(entry => entry.integration.type === kind) ?? null : null
+})
+const forgeState = computed(() => (forgeTab.value ? forgeItemsStore.get(forgeTab.value.key) : null))
+
+/**
+ * Gives the integration of a kind of a repository.
+ * @param repository The repository.
+ * @param kind The kind.
+ * @returns The integration, null when it has none of that kind.
+ */
+function integrationOf (repository: GitRepositoryPayload, kind: ForgeKind): GitRepositoryIntegration | null {
+  return repository.integrations.find(entry => entry.integration.type === kind) ?? null
+}
+
+/**
+ * Counts the items of each integration of a repository the filters with `badge` keep, as the sidebar counts them.
+ * @param repository The repository.
+ * @returns The integrations counting items, with their number.
+ */
+function badges (repository: GitRepositoryPayload): (GitRepositoryIntegration & { count: number })[] {
+  return repository.integrations
+    .map(entry => ({ ...entry, count: entry.integration.badge ? badgeCount(entry.integration, forgeItemsStore.get(entry.key)) : 0 }))
+    .filter(entry => entry.count > 0)
+}
+
+/**
+ * Gives the main working tree of a repository.
+ * @param repository The repository.
+ * @returns The checkout, null when it has none, as a bare repository.
+ */
+function mainOf (repository: GitRepositoryPayload): GitCheckoutPayload | null {
+  return repository.checkouts.find(checkout => checkout.main) ?? null
+}
+
+/**
+ * Counts the open items of an integration of a repository.
+ * @param repository The repository.
+ * @param kind The kind of items.
+ * @returns Their number, null before they are read.
+ */
+function openCount (repository: GitRepositoryPayload, kind: ForgeKind): number | null {
+  const entry = integrationOf(repository, kind)
+  const state = entry ? forgeItemsStore.get(entry.key) : null
+  return state?.updatedAt ? forgeEntries(state).filter(item => item.item.state === 'open').length : null
+}
+
+/**
+ * Tells whether a repository holds changes not committed in any of its checkouts.
+ * @param repository The repository.
+ * @returns True when one of its checkouts has a change.
+ */
+function dirty (repository: GitRepositoryPayload): boolean {
+  return repository.checkouts.some(checkout => checkout.changes.length > 0)
+}
+
+/**
+ * Describes the sections and projects leading to a repository, each section followed by its projects.
+ * @param repository The repository.
+ * @returns The description, such as `Acme · Web, API`.
+ */
+function ownersOf (repository: GitRepositoryPayload): string {
+  const sections = new Map<string, string[]>()
+  for (const owner of repository.owners) {
+    sections.set(owner.section, [...sections.get(owner.section) ?? [], ...(owner.project ? [owner.name] : [])])
+  }
+  return [...sections].map(([section, projects]) => {
+    const name = configStore.projects.value?.[section]?.name ?? section
+    return projects.length ? `${name} · ${projects.join(', ')}` : name
+  }).join(' ; ')
+}
+
+/**
+ * Gives the page of a tab of a repository, or of an item of its forge tab.
+ * @param repository The identifier of the repository.
+ * @param name The tab.
+ * @param number The number of the item, none for the tab itself.
+ * @returns The route.
+ */
+function tabRoute (repository: string, name: string, number?: number): { name: 'git', params: Record<string, string> } {
+  return { name: 'git', params: { repository, tab: name, ...(number === undefined ? {} : { number: String(number) }) } }
+}
+
+/**
+ * Brings back the missing folder of a repository of the configuration in a terminal, the repositories read again once
+ * it ends.
+ * @param repository The repository.
+ */
+function restore (repository: GitRepositoryPayload): void {
+  if (!repository.restore || !repository.declared) {
+    return
+  }
+  commandRunsStore.start({
+    projectSlug: null,
+    directorySlug: null,
+    args: repository.restore.args,
+    env: {},
+    killSignal: null,
+    notifications: true,
+    name: `${repository.restore.name} ${repository.name}`,
+    restoreRepository: repository.declared,
+    onFinished: () => wsStore.reconfigure()
+  })
+}
+
+watch([() => wsStore.ready.value, () => configStore.loadedAt.value], ([ready]) => {
+  if (ready) {
+    wsStore.gitRead()
+  }
+}, { immediate: true })
+useEventListener(window, 'focus', () => wsStore.ready.value && wsStore.gitRead())
+watch([repositories, () => props.repository], ([list, id]) => {
+  if (list.length && !list.some(repository => repository.id === id)) {
+    void router.replace({ name: 'git', params: { repository: list[0].id } })
+  }
+})
+</script>
+
+<template>
+  <div class="flex h-full min-h-0 flex-col">
+    <div class="flex items-center gap-2 border-b px-2 py-1.5">
+      <SidebarToggle side="left" />
+      <GitBranch class="size-4 shrink-0" />
+      <span class="min-w-0 flex-1 truncate text-sm font-medium">Git</span>
+      <Button
+        size="icon"
+        variant="ghost"
+        class="size-7"
+        title="Read the repositories again"
+        :disabled="gitStore.reading.value"
+        @click="wsStore.gitRead()"
+      >
+        <RefreshCw class="size-3.5" />
+      </Button>
+      <SidebarToggle side="right" />
+    </div>
+    <div class="flex min-h-0 flex-1">
+      <nav class="flex w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r p-2">
+        <p
+          v-if="!gitStore.repositories.value"
+          class="p-2 text-sm text-muted-foreground"
+        >
+          Reading…
+        </p>
+        <p
+          v-else-if="!repositories.length"
+          class="p-2 text-sm text-muted-foreground"
+        >
+          No repository.
+        </p>
+        <RouterLink
+          v-for="row in repositories"
+          :key="row.id"
+          :to="{ name: 'git', params: { repository: row.id } }"
+          :class="cn('flex flex-col gap-0.5 rounded-md border border-transparent px-2.5 py-1.5 hover:bg-accent/50', row.id === current?.id && 'border-border bg-accent', row.missing && 'opacity-60')"
+          :data-repository="row.id"
+        >
+          <span class="flex min-w-0 items-center gap-1.5">
+            <span
+              class="min-w-0 flex-1 truncate text-sm"
+              :title="row.name"
+            >{{ row.name }}</span>
+            <span
+              v-if="dirty(row)"
+              class="size-2 shrink-0 rounded-full bg-amber-500"
+              title="Changes not committed"
+            />
+          </span>
+          <span
+            v-if="row.missing"
+            class="truncate text-xs text-muted-foreground"
+          >Missing on this machine</span>
+          <span
+            v-else-if="row.error"
+            class="truncate text-xs text-destructive"
+            :title="row.error"
+          >{{ row.error }}</span>
+          <span
+            v-else
+            class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+          >
+            <GitBranch class="size-3 shrink-0" />
+            <span
+              class="min-w-0 truncate"
+              :title="mainOf(row)?.branch"
+            >{{ mainOf(row)?.branch || 'detached HEAD' }}</span>
+            <span
+              v-if="mainOf(row)?.ahead"
+              class="flex shrink-0 items-center text-emerald-600"
+            ><ArrowUp class="size-3" />{{ mainOf(row)?.ahead }}</span>
+            <span
+              v-if="mainOf(row)?.behind"
+              class="flex shrink-0 items-center text-amber-600"
+            ><ArrowDown class="size-3" />{{ mainOf(row)?.behind }}</span>
+            <span class="flex-1" />
+            <template
+              v-for="entry in badges(row)"
+              :key="entry.key"
+            >
+              <span
+                class="flex shrink-0 items-center gap-0.5"
+                :title="`${entry.integration.name}: ${entry.count}`"
+              >
+                <Icon
+                  :icon="entry.integration.icon"
+                  class="size-3"
+                />
+                <span :class="BADGE_COUNT_CLASS">{{ entry.count }}</span>
+              </span>
+            </template>
+          </span>
+        </RouterLink>
+      </nav>
+      <main
+        v-if="current"
+        class="flex min-w-0 flex-1 flex-col"
+      >
+        <header class="shrink-0 px-4 pt-3">
+          <h1
+            class="truncate text-lg font-semibold"
+            :title="current.name"
+          >
+            {{ current.name }}
+          </h1>
+          <p
+            class="truncate text-xs text-muted-foreground"
+            :title="`${ownersOf(current)} ${current.path}`"
+          >
+            <template v-if="current.owners.length">
+              {{ ownersOf(current) }} ·
+            </template>{{ current.path }}
+          </p>
+          <nav
+            v-if="!current.missing"
+            class="mt-2 flex items-center gap-1 overflow-x-auto border-b"
+          >
+            <RouterLink
+              v-for="entry in [{ name: 'checkouts', label: 'Checkouts', kind: null }, { name: 'stash', label: 'Stash', kind: null }, { name: 'tree', label: 'Tree', kind: null }, { name: 'branches', label: 'Branches', kind: null }, { name: 'pulls', label: 'Pull requests', kind: 'pullRequests' }, { name: 'issues', label: 'Issues', kind: 'issues' }] as const"
+              v-show="!entry.kind || integrationOf(current, entry.kind)"
+              :key="entry.name"
+              :to="tabRoute(current.id, entry.name)"
+              :class="cn('-mb-px flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground', tab === entry.name && 'border-foreground text-foreground')"
+            >
+              {{ entry.label }}
+              <span
+                v-if="entry.kind && openCount(current, entry.kind) !== null"
+                class="rounded-full bg-muted px-1.5 text-[11px] tabular-nums text-muted-foreground"
+              >{{ openCount(current, entry.kind) }}</span>
+            </RouterLink>
+            <span class="flex-1" />
+            <template v-if="forgeTab">
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-7"
+                title="Read them again"
+                :disabled="forgeState?.loading"
+                @click="wsStore.forgeItemsRefresh(forgeTab.key)"
+              >
+                <RotateCw class="size-3.5" />
+              </Button>
+              <Button
+                as-child
+                size="icon"
+                variant="ghost"
+                class="size-7"
+              >
+                <a
+                  :href="forgeTab.integration.url"
+                  target="_blank"
+                  rel="noopener"
+                  :title="`Open on ${forgeTab.integration.provider?.label ?? 'the forge'}`"
+                >
+                  <ExternalLink class="size-3.5" />
+                </a>
+              </Button>
+            </template>
+          </nav>
+        </header>
+        <section
+          v-if="current.missing"
+          class="m-4 flex max-w-xl flex-col items-start gap-3 rounded-lg border border-dashed p-4 text-sm"
+        >
+          <span class="flex items-center gap-2 font-medium">
+            <FolderX class="size-4" />
+            Missing on this machine
+          </span>
+          <span class="text-muted-foreground">The devtool expects it in <code class="break-all">{{ current.declared }}</code>.</span>
+          <Button
+            v-if="current.restore"
+            size="sm"
+            @click="restore(current)"
+          >
+            {{ current.restore.name }}
+          </Button>
+          <span
+            v-else
+            class="text-muted-foreground"
+          >Add a <code>restore</code> command to its entry of <code>adt.git.repositories</code> to bring it back from here.</span>
+        </section>
+        <p
+          v-else-if="current.error"
+          class="m-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+        >
+          {{ current.error }}
+        </p>
+        <KeepAlive
+          v-else-if="tab === 'checkouts' || tab === 'tree' || tab === 'branches' || tab === 'stash'"
+          :max="10"
+        >
+          <GitCheckouts
+            v-if="tab === 'checkouts'"
+            :key="`checkouts:${current.id}`"
+            :repository="current"
+            @open-pull-request="item => router.push(tabRoute(current!.id, 'pulls', item))"
+          />
+          <GitTree
+            v-else-if="tab === 'tree'"
+            :key="`tree:${current.id}`"
+            :repository="current"
+          />
+          <GitBranches
+            v-else-if="tab === 'branches'"
+            :key="`branches:${current.id}`"
+            :repository="current"
+          />
+          <GitStash
+            v-else
+            :key="`stash:${current.id}`"
+            :repository="current"
+          />
+        </KeepAlive>
+        <template v-else-if="forgeTab && forgeState">
+          <ForgeItemDetail
+            v-if="number"
+            :integration="forgeTab.integration"
+            :place="{ ...forgeTab.place, repository: current.id }"
+            :state="forgeState"
+            :forge-key="forgeTab.key"
+            :list-route="tabRoute(current.id, tab)"
+            :number="Number(number)"
+          />
+          <ForgeItemList
+            v-else
+            :integration="forgeTab.integration"
+            :place="{ ...forgeTab.place, repository: current.id }"
+            :state="forgeState"
+            :item-route="item => tabRoute(current!.id, tab, item)"
+          />
+        </template>
+      </main>
+    </div>
+  </div>
+</template>

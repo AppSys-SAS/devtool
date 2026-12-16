@@ -456,7 +456,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
 
         <div class="space-y-1">
           <div
-            v-if="sidebarSettings.environment || sidebarSettings.configs"
+            v-if="sidebarSettings.environment || sidebarSettings.configs || sidebarSettings.git"
             class="flex items-center justify-around rounded-md p-1"
           >
             <Button
@@ -481,6 +481,18 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
               <RouterLink :to="{ name: 'configs' }">
                 <FileCog class="size-4" />
                 Configs
+              </RouterLink>
+            </Button>
+            <Button
+              v-if="sidebarSettings.git"
+              as-child
+              size="sm"
+              variant="ghost"
+              class="h-8 gap-2"
+            >
+              <RouterLink :to="{ name: 'git' }">
+                <GitBranch class="size-4" />
+                Git
               </RouterLink>
             </Button>
           </div>

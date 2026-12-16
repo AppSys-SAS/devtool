@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import xtermHeadless, { type Terminal as ScreenTerminal } from '@xterm/headless'
 import treeKill from 'tree-kill'
-import type { CommandArg, CommandInputValue, DirectoryExtra, PortConflict, PortConflictAction, StreamOutdated, StreamOutputLine, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
+import type { CommandArg, CommandInputValue, DirectoryExtra, GitRepositorySetting, PortConflict, PortConflictAction, ProjectRestore, StreamOutdated, StreamOutputLine, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
 import { commandInputs, expandCommandArgs, logger, missingCommandInputs, replaceVariables } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { automationValues, type CommandAutomation, CommandSecrets } from './command-automation.js'
@@ -121,6 +121,17 @@ function canAttemptShell (shell: string): boolean {
   }
 
   return existsSync(shell)
+}
+
+/**
+ * Finds a repository of `adt.git.repositories` whose folder is missing, with the command bringing it back.
+ * @param repositories The repositories of the configuration.
+ * @param folder The folder naming the repository.
+ * @returns The folder, whether it is missing and its restore, undefined when the configuration names no such repository.
+ */
+function missingRepository (repositories: readonly GitRepositorySetting[], folder: string): { path: string, missing: boolean, restore: ProjectRestore | null } | undefined {
+  const entry = repositories.find(repository => repository.path === folder)
+  return entry && { path: entry.path, missing: !existsSync(entry.path), restore: entry.restore }
 }
 
 function getShellArgs (shell: string, command: string): string[] {
@@ -384,7 +395,9 @@ export class DevtoolCommandStream {
 
     const command = projectSlug && directorySlug && typeof options.command === 'string' ? this.server.config.projects[projectSlug]?.directories[directorySlug]?.extras[options.command] : undefined
     const restoredProject = projectSlug && options.restore === true ? this.server.config.projects[projectSlug] : undefined
-    const missingFolder = directorySlug ? restoredProject?.directories[directorySlug] : restoredProject
+    const missingFolder = typeof options.restoreRepository === 'string'
+      ? missingRepository(this.server.config.adt.git.repositories, options.restoreRepository)
+      : directorySlug ? restoredProject?.directories[directorySlug] : restoredProject
     const restoreArgs = missingFolder?.missing && missingFolder.restore ? missingFolder.restore.args.map(arg => arg.replaceAll('%{ADT:PATH}', missingFolder.path)) : null
     if (restoreArgs && missingFolder) {
       cwd = path.dirname(missingFolder.path)
