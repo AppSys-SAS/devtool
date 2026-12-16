@@ -13,15 +13,18 @@ function commits (from: number, count: number): GitTreeCommit[] {
   return Array.from({ length: count }, (_, index) => ({ hash: `c${from + index}`, parents: [], subject: '', author: '', date: 0, refs: [] }))
 }
 
+/** The number of the last page a loader asked for. */
+let lastRequest = 0
+
 /**
- * Builds a page of history.
+ * Builds a page of history, answering the last page asked for unless told otherwise.
  * @param skip How many commits come before it.
  * @param count How many commits it holds.
  * @param page What else it says.
  * @returns The page.
  */
 function page (skip: number, count: number, page: Partial<GitTreePayload> = {}): GitTreePayload {
-  return { repository: 'acme', filter: NO_TREE_FILTER, skip, commits: commits(skip, count), restart: false, end: false, error: null, ...page }
+  return { repository: 'acme', request: lastRequest, filter: NO_TREE_FILTER, skip, commits: commits(skip, count), restart: false, end: false, error: null, ...page }
 }
 
 /**
@@ -30,7 +33,10 @@ function page (skip: number, count: number, page: Partial<GitTreePayload> = {}):
  */
 function createLoader (): { loader: GitTreeLoader, asked: [number, string | null][] } {
   const asked: [number, string | null][] = []
-  const loader = new GitTreeLoader('acme', (skip, after) => asked.push([skip, after]))
+  const loader = new GitTreeLoader('acme', (request, skip, after) => {
+    lastRequest = request
+    asked.push([skip, after])
+  })
   return { loader, asked }
 }
 
@@ -40,7 +46,7 @@ describe('GitTreeLoader', () => {
     loader.start()
     const mine = { ...NO_TREE_FILTER, author: 'ada' }
     loader.filter(mine)
-    loader.receive(page(0, 200))
+    loader.receive(page(0, 200, { request: lastRequest - 1 }))
     expect(loader.commits.value).toEqual([])
     loader.receive(page(0, 3, { filter: mine, end: true }))
     expect(loader.commits.value.map(commit => commit.hash)).toEqual(['c0', 'c1', 'c2'])
@@ -73,7 +79,7 @@ describe('GitTreeLoader', () => {
     const { loader, asked } = createLoader()
     loader.start()
     loader.receive(page(0, 10, { repository: 'other' }))
-    loader.receive(page(5, 10))
+    loader.receive(page(0, 10, { request: lastRequest + 1 }))
     expect(loader.commits.value).toEqual([])
     loader.receive(page(0, 10, { end: true }))
     expect(loader.end.value).toBe(true)
@@ -81,6 +87,17 @@ describe('GitTreeLoader', () => {
     expect(loader.commits.value).toHaveLength(10)
     expect(loader.reached(9)).toBe(false)
     expect(asked).toHaveLength(1)
+  })
+
+  it('takes only the first page asked last when the history is read again before the first page came', () => {
+    const { loader } = createLoader()
+    loader.start()
+    const first = lastRequest
+    loader.start()
+    loader.receive(page(0, 3, { request: first }))
+    expect(loader.commits.value).toEqual([])
+    loader.receive(page(0, 2))
+    expect(loader.commits.value.map(commit => commit.hash)).toEqual(['c0', 'c1'])
   })
 
   it('reads the history again from the top when it changed, and nothing once left', () => {

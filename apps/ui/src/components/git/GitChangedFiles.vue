@@ -4,7 +4,7 @@ import { useLocalStorage, useVirtualList } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Undo2 } from '@lucide/vue'
 import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreKind, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
-import { isConflict, isStaged, isUnstaged } from '@appsys-sas/devtool-shared'
+import { isConflict, isNewFile, isStaged, isUnstaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
 import GitDiffView from '@/components/git/GitDiffView.vue'
@@ -17,7 +17,7 @@ import { Input } from '@/components/ui/input'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { changeLetter, fileFolderKeys, type FileRow, fileRows, FILES_TREE_KEY, statusClass } from '@/lib/git'
 import { cn } from '@/lib/utils'
-import gitStore, { diffKey } from '@/stores/git'
+import gitStore, { checkoutKey, diffKey } from '@/stores/git'
 import wsStore from '@/stores/ws'
 
 const ROW_HEIGHT = 28
@@ -44,6 +44,8 @@ const selected = ref<{ path: string, staged: boolean } | null>(null)
 const message = ref('')
 /** Whether the next commit replaces the last one, its message given again. */
 const amend = ref(false)
+/** While a commit of the form is awaited, when the action of the checkout before it started, 0 for none. */
+const committedAfter = ref<number | null>(null)
 /** Whether a change of lines was sent, the diff then read again once the checkout is. */
 const linesPending = ref(false)
 /** The lines asked to be thrown away, with their file and the fingerprint of its diff, kept until their confirmation closes. */
@@ -94,8 +96,20 @@ watch(target, value => {
     wsStore.gitDiffRead(value)
   }
 })
-watch(() => props.checkout.lastCommit?.hash, () => {
-  message.value = ''
+watch(() => props.checkout.action, action => {
+  if (committedAfter.value === null || action?.action !== 'commit' || action.startedAt === committedAfter.value || action.status === 'running') {
+    return
+  }
+  committedAfter.value = null
+  if (action.status === 'succeeded') {
+    message.value = ''
+    amend.value = false
+  }
+})
+watch(() => gitStore.results.value[checkoutKey(props.repository, props.checkout.path)], refusal => {
+  if (refusal) {
+    committedAfter.value = null
+  }
 })
 
 /**
@@ -132,6 +146,7 @@ function toggleFolder (inIndex: boolean, key: string): void {
 function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: boolean): ContextMenuEntry[] {
   const thrown = changes.filter(change => !isConflict(change))
   const untracked = thrown.length > 0 && thrown.every(change => change.status === '??')
+  const removed = thrown.length > 0 && thrown.every(isNewFile)
   const name = path.replace(/\/+$/, '').split('/').pop() ?? ''
   const extension = !folder && name.lastIndexOf('.') > 0 ? name.slice(name.lastIndexOf('.') + 1) : ''
   const ignore = (kind: GitIgnoreKind): void => wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'ignore', path, kind })
@@ -151,7 +166,7 @@ function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: b
       : { label: folder ? 'Stage the folder' : 'Stage', icon: Plus, run: () => stage(changes, true) },
     ...(inIndex
       ? []
-      : [{ label: folder ? 'Discard the changes of the folder' : untracked ? 'Remove the file' : 'Discard the changes', icon: Undo2, destructive: true, disabled: !thrown.length, run: () => askDiscard(thrown) }]),
+      : [{ label: folder ? 'Discard the changes of the folder' : removed ? 'Remove the file' : 'Discard the changes', icon: Undo2, destructive: true, disabled: !thrown.length, run: () => askDiscard(thrown) }]),
     ...(ignoring.length ? ['separator' as const, ...ignoring] : []),
     'separator',
     ...(untracked ? [] : [{ label: folder ? 'Show the history of the folder' : 'Show the history of the file', icon: History, run: () => void router.push({ name: 'git', params: { repository: props.repository, tab: 'tree' }, query: { path: path.replace(/\/+$/, '') } }) }]),
@@ -269,11 +284,12 @@ watch(() => props.checkout, () => {
 
 /**
  * Commits what the index holds, or replaces the last commit with it and the message given, its outcome shown on the
- * checkout.
+ * checkout; the form is emptied once it succeeds.
  */
 function commit (): void {
+  committedAfter.value = props.checkout.action?.startedAt ?? 0
+  gitStore.forgetResult(props.repository, props.checkout.path)
   wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'commit', message: message.value, amend: amend.value, head: props.checkout.lastCommit?.hash })
-  amend.value = false
 }
 
 watch(amend, value => {
@@ -287,7 +303,7 @@ const discardTitle = computed(() => {
   if (changes.length !== 1) {
     return `Throw away ${changes.length} changes`
   }
-  return changes[0].status === '??' ? 'Remove a file not tracked' : 'Throw away the changes of a file'
+  return isNewFile(changes[0]) ? 'Remove a new file' : 'Throw away the changes of a file'
 })
 </script>
 
@@ -433,7 +449,7 @@ const discardTitle = computed(() => {
                         size="icon"
                         variant="ghost"
                         class="size-5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                        :title="entry.row.item.status === '??' ? `Remove ${entry.row.item.path}` : `Throw away the changes of ${entry.row.item.path}`"
+                        :title="isNewFile(entry.row.item) ? `Remove ${entry.row.item.path}` : `Throw away the changes of ${entry.row.item.path}`"
                         @click="askDiscard([entry.row.item!])"
                       >
                         <Undo2 class="size-3" />
@@ -516,7 +532,7 @@ const discardTitle = computed(() => {
             remove every file not tracked in {{ change.path }}, ignored files kept
           </template>
           <template v-else>
-            {{ change.status === '??' ? 'remove' : 'restore' }} {{ change.path }}
+            {{ isNewFile(change) ? 'remove' : 'restore' }} {{ change.path }}
           </template>
         </li>
       </ul>

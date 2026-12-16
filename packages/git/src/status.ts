@@ -4,7 +4,7 @@ import path from 'node:path'
 import type { GitChange, GitCommit, GitDiffContent } from '@appsys-sas/devtool-shared'
 import { isConflict } from '@appsys-sas/devtool-shared'
 import { repositoryOf } from './repository.js'
-import { git, gitBytes, isGitRefusal } from './run.js'
+import { git, gitBytes, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
 import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
 
 const REMOTE_PREFIX = 'refs/remotes/'
@@ -128,7 +128,7 @@ export function parseCheckoutStatus (output: string): CheckoutStatus {
  * @throws When git cannot be run, refuses, does not answer in time or writes too much.
  */
 export async function readCheckoutStatus (folder: string): Promise<CheckoutStatus> {
-  return parseCheckoutStatus(await git(folder, ['--no-optional-locks', 'status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignored=no']))
+  return parseCheckoutStatus(await git(folder, ['--no-optional-locks', 'status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignored=no'], { timeout: GIT_SCAN_TIMEOUT_MS }))
 }
 
 /**
@@ -387,7 +387,7 @@ async function onPaths (folder: string, args: string[], paths: readonly string[]
  * @throws When the index holds no such file, or git cannot be run or does not answer in time.
  */
 export async function readIndexCheckedOut (folder: string, file: string): Promise<Buffer> {
-  return gitBytes(folder, ['cat-file', '--filters', `:${file}`])
+  return gitBytes(folder, ['cat-file', '--filters', `:0:${file}`])
 }
 
 /**
@@ -402,10 +402,23 @@ export async function readIndexCheckedOut (folder: string, file: string): Promis
  */
 export async function writeIndexContent (folder: string, file: string, content: string, fromFolder = true): Promise<void> {
   const hash = (await git(folder, ['hash-object', '-w', '--stdin', fromFolder ? `--path=${file}` : '--no-filters'], { input: content, timeout: INDEX_WRITE_TIMEOUT_MS })).trim()
-  const entry = (await git(folder, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', file])).split('\0')[0]
-    || (await unlessAbsent(git(folder, ['--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', file]))).split('\0')[0]
-  const mode = /^(\d{6}) /.exec(entry)?.[1] ?? '100644'
-  await git(folder, ['update-index', '--add', '--cacheinfo', `${mode},${hash},${file}`], { timeout: INDEX_WRITE_TIMEOUT_MS })
+  const modes = await readEntryModes(folder, file)
+  await git(folder, ['update-index', '--add', '--cacheinfo', `${modes.index ?? modes.head ?? '100644'},${hash},${file}`], { timeout: INDEX_WRITE_TIMEOUT_MS })
+}
+
+/**
+ * Reads the modes the index and the last commit of a checkout give a file, such as `100644`, `100755` for an
+ * executable file, `120000` for a link or `160000` for a submodule.
+ * @param folder The folder of the checkout.
+ * @param file The path of the file, from the root of the checkout.
+ * @returns Each mode, null where the file is not.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+export async function readEntryModes (folder: string, file: string): Promise<{ index: string | null, head: string | null }> {
+  const modeOf = (entry: string): string | null => /^(\d{6}) /.exec(entry)?.[1] ?? null
+  const index = await git(folder, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', file])
+  const head = await unlessAbsent(git(folder, ['--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', file]))
+  return { index: modeOf(index.split('\0')[0]), head: modeOf(head.split('\0')[0]) }
 }
 
 /**
@@ -438,6 +451,16 @@ export async function unstageChanges (folder: string, paths: readonly string[], 
  */
 export async function restoreWorkingFiles (folder: string, paths: readonly string[]): Promise<void> {
   await onPaths(folder, ['restore', '--worktree'], paths)
+}
+
+/**
+ * Takes files out of the index of a checkout, leaving them on disk.
+ * @param folder The folder of the checkout.
+ * @param paths The paths of the files, from the root of the checkout.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+export async function removeFromIndex (folder: string, paths: readonly string[]): Promise<void> {
+  await onPaths(folder, ['rm', '--cached', '-q'], paths)
 }
 
 /**

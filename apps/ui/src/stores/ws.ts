@@ -536,12 +536,13 @@ class WsStore {
   /**
    * Asks the server for a page of the history of a repository.
    * @param repository The identifier of the repository.
+   * @param request The number of the request, given back with the page.
    * @param skip How many commits are loaded.
    * @param after The last commit loaded, null for the first page.
    * @param filter Which commits are read.
    */
-  gitTreeRead (repository: string, skip: number, after: string | null, filter: GitTreeFilter): void {
-    this.send('gitTreeRead', { repository, skip, after, filter })
+  gitTreeRead (repository: string, request: number, skip: number, after: string | null, filter: GitTreeFilter): void {
+    this.send('gitTreeRead', { repository, request, skip, after, filter })
   }
 
   /**

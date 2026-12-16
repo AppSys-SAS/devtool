@@ -1,6 +1,6 @@
 import type { GitCommit, GitDiffContent, GitFileChange, GitRef, GitReflogEntry, GitTreeCommit, GitTreeFilter, GitTreePeriod } from '@appsys-sas/devtool-shared'
 import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
-import { git, isGitRefusal } from './run.js'
+import { git, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
 import { COMMIT_FORMAT, diffOf, listBranches, LOG_OPTIONS, parseCommits, readCommits, readRevisionSide } from './status.js'
 import { unlessAbsent } from './worktrees.js'
 
@@ -117,7 +117,7 @@ async function treeFilterArgs (folder: string, filter: GitTreeFilter): Promise<s
  */
 export async function readTreePage (folder: string, skip: number, after: string | null, filter: GitTreeFilter = NO_TREE_FILTER, size = TREE_PAGE_SIZE): Promise<TreePage> {
   const follows = skip > 0 && after !== null
-  const output = await git(folder, ['--literal-pathspecs', 'log', ...(await treeFilterArgs(folder, filter)), '--topo-order', '--decorate=full', ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}%x00%D`, `--skip=${follows ? skip - 1 : skip}`, `-n${size + (follows ? 1 : 0)}`, '--', ...(filter.path.trim() ? [filter.path.trim()] : [])])
+  const output = await git(folder, ['--literal-pathspecs', 'log', ...(await treeFilterArgs(folder, filter)), '--topo-order', '--decorate=full', ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}%x00%D`, `--skip=${follows ? skip - 1 : skip}`, `-n${size + (follows ? 1 : 0)}`, '--', ...(filter.path.trim() ? [filter.path.trim()] : [])], { timeout: GIT_SCAN_TIMEOUT_MS })
     .catch(async (error: unknown) => {
       if (isGitRefusal(error) && !(await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD']))).trim()) {
         return ''
@@ -153,7 +153,7 @@ export async function resolveCommit (folder: string, hash: string): Promise<stri
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function listAuthors (folder: string): Promise<{ authors: { name: string, email: string, commits: number }[], me: string | null }> {
-  const output = await git(folder, ['shortlog', '-sne', '--branches', '--remotes', '--tags', 'HEAD'], { timeout: 15000 })
+  const output = await git(folder, ['shortlog', '-sne', '--branches', '--remotes', '--tags', 'HEAD'], { timeout: GIT_SCAN_TIMEOUT_MS })
   const authors = output.split('\n').flatMap(line => {
     const found = /^\s*(\d+)\t(.*) <([^>]*)>$/.exec(line)
     return found ? [{ name: found[2], email: found[3], commits: Number(found[1]) }] : []
@@ -170,7 +170,7 @@ export async function listAuthors (folder: string): Promise<{ authors: { name: s
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function readReflog (folder: string, limit = REFLOG_LIMIT): Promise<GitReflogEntry[]> {
-  const output = await git(folder, ['log', '-g', '--date=unix', '--format=%H%x00%gd%x00%gs', `-n${limit}`, 'HEAD', '--'])
+  const output = await git(folder, ['log', '-g', '--no-show-signature', '--no-color', '--date=unix', '--format=%H%x00%gd%x00%gs', `-n${limit}`, 'HEAD', '--'])
   return output.split('\n').filter(Boolean).map((line, index) => {
     const [hash, selector, subject] = line.split('\0')
     return { hash, selector: `HEAD@{${index}}`, subject, date: Number(/@\{(\d+)\}$/.exec(selector)?.[1] ?? 0) * 1000 }

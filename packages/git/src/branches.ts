@@ -1,5 +1,5 @@
 import type { GitBranchInfo, GitTagInfo } from '@appsys-sas/devtool-shared'
-import { git } from './run.js'
+import { git, GIT_SCAN_TIMEOUT_MS } from './run.js'
 import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
 
 const REMOTE_PREFIX = 'refs/remotes/'
@@ -108,7 +108,7 @@ export async function listBranchDetails (folder: string, forge: readonly string[
     branch.protected = isProtectedBranch(branch.remote === null ? branch.name : branch.name.slice(branch.remote.length + 1), base, forge)
   }
   if (base) {
-    const merged = new Set((await git(folder, ['for-each-ref', '--format=%(refname)', '--merged', base, BRANCH_PREFIX, REMOTE_PREFIX])).split('\n'))
+    const merged = new Set((await git(folder, ['for-each-ref', '--format=%(refname)', '--merged', base, BRANCH_PREFIX, REMOTE_PREFIX], { timeout: GIT_SCAN_TIMEOUT_MS })).split('\n'))
     for (const branch of [...local, ...remote]) {
       branch.merged = merged.has(`${branch.remote === null ? BRANCH_PREFIX : REMOTE_PREFIX}${branch.name}`)
     }

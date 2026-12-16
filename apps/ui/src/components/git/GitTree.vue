@@ -59,7 +59,7 @@ const props = defineProps<{
 }>()
 
 const route = useRoute()
-const loader = new GitTreeLoader(props.repository.id, (skip, after, filter) => wsStore.gitTreeRead(props.repository.id, skip, after, filter))
+const loader = new GitTreeLoader(props.repository.id, (request, skip, after, filter) => wsStore.gitTreeRead(props.repository.id, request, skip, after, filter))
 gitStore.treeLoader = loader
 loader.start()
 onActivated(() => {

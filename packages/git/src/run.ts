@@ -5,6 +5,8 @@ const execFileAsync = promisify(execFile)
 
 /** How long a git command reading a repository may run. */
 export const GIT_TIMEOUT_MS = 5000
+/** How long a git command reading the whole history or the whole working tree of a repository may run. */
+export const GIT_SCAN_TIMEOUT_MS = 30_000
 /** The most bytes a git command may write before it is stopped. */
 export const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 /** How long a git command changing a repository may run, hooks and network included. */

@@ -32,8 +32,8 @@ watch(changes, value => {
     file.value = value.files[0]?.path ?? null
   }
 }, { immediate: true })
-watch([file, commit], ([path, selected]) => {
-  if (path !== null && !diff.value) {
+watch([file, commit, diff], ([path, selected, read]) => {
+  if (path !== null && !read) {
     wsStore.forgeDiffRead(props.forgeKey, props.number, selected, path)
   }
 }, { immediate: true })

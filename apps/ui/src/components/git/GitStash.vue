@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import { ArchiveRestore, FileDown, Plus, Trash2, Upload } from '@lucide/vue'
 import { type GitFileChange, type GitRepositoryPayload, type GitStashEntry, isStaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -71,11 +71,17 @@ const takenCount = computed(() => {
   return taking.value === 'changes' ? changes.filter(change => change.status !== '??').length : changes.length
 })
 
-watch([() => props.repository.id, () => props.repository.stashAction?.status], ([id, status]) => {
-  if (status !== 'running') {
-    wsStore.gitStashListRead(id)
-  }
-}, { immediate: true })
+/** Whether the tab is shown: its stashes are read again only then, and each time it is shown again. */
+const shown = ref(false)
+watch([() => props.repository.stashAction?.status, () => props.repository.stashAction?.startedAt], ([status]) => status !== 'running' && shown.value && wsStore.gitStashListRead(props.repository.id))
+watch(gitStore.reading, reading => !reading && shown.value && wsStore.gitStashListRead(props.repository.id))
+onActivated(() => {
+  shown.value = true
+  wsStore.gitStashListRead(props.repository.id)
+})
+onDeactivated(() => {
+  shown.value = false
+})
 watch(checkouts, value => {
   if (!value.some(checkout => checkout.path === target.value)) {
     target.value = main.value?.path ?? value[0]?.path ?? ''

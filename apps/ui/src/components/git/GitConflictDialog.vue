@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { CircleCheck, RotateCw, X } from '@lucide/vue'
 import type { AgentDefinition, GitCheckoutPayload, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
@@ -31,6 +31,8 @@ const abortOpen = ref(false)
 const skipOpen = ref(false)
 /** The agent asked to start, waiting for its prompt. */
 const pendingAgent = ref<AgentDefinition | null>(null)
+/** Gives up waiting for the prompt of the agent started last. */
+let promptTimer: ReturnType<typeof setTimeout> | undefined
 const agentError = ref<string | null>(null)
 /** Whether the result of the file shown differs from the file read, lost by leaving it. */
 const dirty = ref(false)
@@ -153,19 +155,20 @@ function startResolver (agent: AgentDefinition): void {
   pendingAgent.value = agent
   gitStore.forgetConflictPrompt(props.checkout.path)
   wsStore.gitConflictPromptRead(props.repository.id, props.checkout.path)
-  setTimeout(() => {
-    if (pendingAgent.value === agent) {
-      pendingAgent.value = null
-      agentError.value = 'The prompt of the agent did not come: start it again.'
-    }
+  clearTimeout(promptTimer)
+  promptTimer = setTimeout(() => {
+    pendingAgent.value = null
+    agentError.value = 'The prompt of the agent did not come: start it again.'
   }, PROMPT_WAIT_MS)
 }
 
+onBeforeUnmount(() => clearTimeout(promptTimer))
 watch(() => gitStore.conflictPrompts.value[props.checkout.path], payload => {
   const agent = pendingAgent.value
   if (!payload || !agent) {
     return
   }
+  clearTimeout(promptTimer)
   pendingAgent.value = null
   if (payload.prompt === null) {
     agentError.value = payload.error

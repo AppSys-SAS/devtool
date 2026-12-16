@@ -67,7 +67,7 @@ following nothing is pushed to `origin` under its own name, and follows it after
 branch of another name is never pushed there, as git refuses by default. Once the branch and the
 one it follows diverged (after an amend, an undo or a rebase of pushed commits), **Force push** replaces the remote
 branch after a confirmation, with `--force-with-lease --force-if-includes`: git refuses when the remote branch holds
-commits not fetched yet, so that nobody else's work is lost.
+commits not fetched yet, so that nobody else's work is lost. A protected branch (see below) is never force pushed.
 
 ## Conflicts
 
@@ -106,7 +106,7 @@ diverged, or to add a worktree on a branch already checked out, and the page nev
 things lose work on purpose, each after a confirmation saying so: throwing away the changes of files, deleting
 local branches whose commits no other branch or tag holds (the confirmation counting the commits lost with all of
 them), resetting hard, force pushing, and aborting or skipping an operation in conflict. `main`, `master`, the
-default branch of the repository and the branches its forge protects are never deleted. One command at a time runs
+default branch of the repository and the branches its forge protects are never deleted, renamed or force pushed. One command at a time runs
 in a checkout, whatever tab started it; **Stop** asks git to stop, so that it cleans up after itself, and kills
 it a few seconds later only if it did not.
 
@@ -202,9 +202,14 @@ their projects.
 
 ### Warnings
 
+- `adt.git: must be a map of repositories, ignore and conflictPrompt`
+- `adt.git.repositories: must be a list of folders or { path, integrations, restore }`,
+  `adt.git.repositories[<n>]: must be a folder or { path, integrations, restore }`
 - `adt.git.repositories[<n>].path: <folder> does not exist, a restore command can bring it back` (without
-  `restore`), `<folder> is not in a git repository`
+  `restore`), `<folder> is not in a git repository`, `must be a folder`
 - `adt.git.repositories[<n>].integrations.<slug>.type: must be pullRequests or issues`
-- `adt.git.ignore[<n>]: <folder> is not in a git repository`
+- `adt.git.ignore: must be a list of folders`
+- `adt.git.ignore[<n>]: <folder> is not in a git repository`, `must be a folder`
 - `adt.git.conflictPrompt: must be a text that is not empty`
-- `.path: is relative to the workspace, which is not declared (workspace: <folder>)`
+- `adt.git.repositories[<n>].path` or `adt.git.ignore[<n>]`: `is relative to the workspace, which is not declared
+  (workspace: <folder>)`

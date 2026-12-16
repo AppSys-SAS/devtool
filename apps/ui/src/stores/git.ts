@@ -262,6 +262,15 @@ class GitStore {
   }
 
   /**
+   * Forgets why the last change of a checkout was refused, before asking for another one.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   */
+  forgetResult (repository: string, checkout: string): void {
+    this.results.value = { ...this.results.value, [checkoutKey(repository, checkout)]: null }
+  }
+
+  /**
    * Takes the commits and files of a pull request, or of one of its commits, forgetting the diffs read for it before
    * when its last commit changed.
    * @param payload The changes.

@@ -12,7 +12,7 @@ const STASH_FORMAT = '--format=%gd%x00%H%x00%gs%x00%ct%x00%P'
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function listStashes (folder: string): Promise<GitStashEntry[]> {
-  const lines = (await git(folder, ['stash', 'list', STASH_FORMAT])).split('\n').filter(Boolean)
+  const lines = (await git(folder, ['stash', 'list', '--no-show-signature', '--no-color', STASH_FORMAT])).split('\n').filter(Boolean)
   return lines.map(line => {
     const [ref, hash, subject, date, parents] = line.split('\0')
     return {

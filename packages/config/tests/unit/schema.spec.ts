@@ -114,6 +114,14 @@ describe('config schema', () => {
     expect(validate({ environment: { databases: [{ path: 'a.gz', engine: 'mongodb', container: 'mongo', database: ' ' }] } })).toBe(false)
   })
 
+  it('rejects the blank folders and prompt of the Git page', () => {
+    expect(validate({ adt: { git: { repositories: ['shop', { path: 'tools' }], ignore: ['old'], conflictPrompt: 'Resolve' } } })).toBe(true)
+    expect(validate({ adt: { git: { repositories: [' '] } } })).toBe(false)
+    expect(validate({ adt: { git: { repositories: [{ path: '' }] } } })).toBe(false)
+    expect(validate({ adt: { git: { ignore: [''] } } })).toBe(false)
+    expect(validate({ adt: { git: { conflictPrompt: '  ' } } })).toBe(false)
+  })
+
   it('accepts the worktrees, ports, folding and variables of sections and projects', () => {
     expect(validate({
       adt: { worktrees: { ports: '20000-29999' }, sidebar: { worktrees: false } },

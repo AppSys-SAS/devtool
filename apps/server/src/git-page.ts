@@ -42,10 +42,12 @@ import {
   readPullRange,
   readPushRange,
   readReflog,
+  readEntryModes,
   readIndexCheckedOut,
   readRevisionSide,
   readWorkingSide,
   readTreePage,
+  removeFromIndex,
   repositoryName,
   resolveBase,
   resolveCommit,
@@ -87,7 +89,7 @@ import type {
   IntegrationDefinition,
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
-import { gitIntegrationKey, integrationKey, isConflict, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
+import { gitIntegrationKey, integrationKey, isConflict, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
 import { isInFolder, realPathOf } from './utils.js'
 
 /** What a worktree may be named: one folder of `.worktrees`, never a path. */
@@ -767,13 +769,14 @@ export class DevtoolGitPage {
   /**
    * Reads a page of the history of a repository, the commits a filter keeps.
    * @param id The identifier of the repository.
+   * @param request The number of the request, given back with the page.
    * @param skip How many commits come before the page.
    * @param after The last commit read before the page, null for the first page.
    * @param filter Which commits are read.
    * @returns The page, or why it cannot be read.
    */
-  async tree (id: string, skip: number, after: string | null, filter: GitTreeFilter = NO_TREE_FILTER): Promise<GitTreePayload> {
-    const empty: GitTreePayload = { repository: id, filter, skip, commits: [], restart: false, end: true, error: null }
+  async tree (id: string, request: number, skip: number, after: string | null, filter: GitTreeFilter = NO_TREE_FILTER): Promise<GitTreePayload> {
+    const empty: GitTreePayload = { repository: id, request, filter, skip, commits: [], restart: false, end: true, error: null }
     try {
       if (!Number.isInteger(skip) || skip < 0 || (after !== null && !/^[0-9a-f]{4,64}$/.test(after))) {
         throw new Error('not a page of the history')
@@ -868,6 +871,10 @@ export class DevtoolGitPage {
         throw new Error(`${change.path} changes as a whole only`)
       }
       this.checkInside(worktree.path, change.path)
+      const modes = await readEntryModes(worktree.path, change.path)
+      if ([modes.index, modes.head].some(mode => mode !== null && mode !== '100644' && mode !== '100755')) {
+        throw new Error(`${change.path} is not a file: it changes as a whole only`)
+      }
       const content = await readChangeDiff(worktree.path, change, staged)
       if (content.kind !== 'text') {
         throw new Error(`${change.path} is not text: it changes as a whole only`)
@@ -926,7 +933,7 @@ export class DevtoolGitPage {
   /**
    * Throws away changes of the working tree of a checkout someone confirmed, each found now among its changes not in
    * the index and outside a conflict, nothing thrown away when one is not: a tracked file is brought back to its index,
-   * a file not tracked is removed, a folder not tracked loses the files not tracked it holds, never its ignored files,
+   * a file not tracked, or only announced to the index, is removed, a folder not tracked loses the files not tracked it holds, never its ignored files,
    * and is refused when it holds a repository of its own; links are removed, never followed.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout.
@@ -936,9 +943,9 @@ export class DevtoolGitPage {
   async discard (id: string, folder: string, paths: readonly string[]): Promise<GitResultPayload> {
     return this.result(id, folder, async worktree => {
       const changes = this.changesOf(await readCheckoutStatus(worktree.path), paths, change => isUnstaged(change) && !isConflict(change))
-      const untracked = changes.filter(change => change.status === '??')
+      const newFiles = changes.filter(isNewFile)
       const files: string[] = []
-      for (const change of untracked) {
+      for (const change of newFiles) {
         const listed = change.folder ? await listUntracked(worktree.path, change.path) : [change.path]
         const repository = listed.find(file => file.endsWith('/'))
         if (repository) {
@@ -949,14 +956,18 @@ export class DevtoolGitPage {
       for (const file of files) {
         this.checkInside(worktree.path, file)
       }
-      const tracked = changes.filter(change => change.status !== '??').map(change => change.path)
+      const tracked = changes.filter(change => !isNewFile(change)).map(change => change.path)
       if (tracked.length) {
         await restoreWorkingFiles(worktree.path, tracked)
+      }
+      const announced = newFiles.filter(change => change.status !== '??').map(change => change.path)
+      if (announced.length) {
+        await removeFromIndex(worktree.path, announced)
       }
       for (const file of files) {
         await fs.unlink(path.join(worktree.path, file))
       }
-      for (const change of untracked.filter(entry => entry.folder)) {
+      for (const change of newFiles.filter(entry => entry.folder)) {
         await this.removeEmptyFolders(path.join(worktree.path, change.path))
       }
     })

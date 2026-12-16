@@ -8,8 +8,8 @@ export const TREE_PREFETCH_ROWS = 50
 /**
  * Loads the history of a repository page by page as its list comes near the end of what is loaded: one page asked at a
  * time, each page following the last commit loaded, the whole history read again from the top when the server tells it
- * changed meanwhile, and a page answered for another repository, for another filter or after the loader was left
- * ignored.
+ * changed meanwhile, and a page answering another request than the last, for another repository or after the loader
+ * was left ignored.
  */
 export class GitTreeLoader {
   /** The commits loaded, in order. */
@@ -19,20 +19,23 @@ export class GitTreeLoader {
   /** Whether the last page loaded ends the history. */
   readonly end = shallowRef(false)
   readonly error = shallowRef<string | null>(null)
+  /** Which commits are read. */
+  readonly filtered = shallowRef<GitTreeFilter>(NO_TREE_FILTER)
   private _closed = false
+  /** The number of the last page asked for. */
+  private _asked = 0
 
   /**
    * @param repository The identifier of the repository.
    * @param request Asks the server for the page following some commits.
+   * @param request.request The number of the request, given back with the page.
    * @param request.skip How many commits are loaded.
    * @param request.after The last commit loaded, null before the first page.
+   * @param request.filter Which commits are read.
    */
-  /** Which commits are read. */
-  readonly filtered = shallowRef<GitTreeFilter>(NO_TREE_FILTER)
-
   constructor (
     readonly repository: string,
-    private readonly request: (skip: number, after: string | null, filter: GitTreeFilter) => void
+    private readonly request: (request: number, skip: number, after: string | null, filter: GitTreeFilter) => void
   ) {}
 
   /**
@@ -64,7 +67,8 @@ export class GitTreeLoader {
       return false
     }
     this.loading.value = true
-    this.request(this.commits.value.length, this.commits.value.at(-1)?.hash ?? null, this.filtered.value)
+    this._asked += 1
+    this.request(this._asked, this.commits.value.length, this.commits.value.at(-1)?.hash ?? null, this.filtered.value)
     return true
   }
 
@@ -78,12 +82,12 @@ export class GitTreeLoader {
   }
 
   /**
-   * Takes a page sent by the server, when it is the one asked for: it follows the commits loaded, or tells the history
-   * changed, which is then read again from the top.
+   * Takes a page sent by the server, when it answers the last page asked for: it follows the commits loaded, or tells
+   * the history changed, which is then read again from the top.
    * @param page The page.
    */
   receive (page: GitTreePayload): void {
-    if (this._closed || !this.loading.value || page.repository !== this.repository || page.skip !== this.commits.value.length || JSON.stringify(page.filter) !== JSON.stringify(this.filtered.value)) {
+    if (this._closed || !this.loading.value || page.repository !== this.repository || page.request !== this._asked) {
       return
     }
     this.loading.value = false

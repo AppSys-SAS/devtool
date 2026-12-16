@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import type { GitCheckoutPayload, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
+import { computed, ref, watch } from 'vue'
+import type { GitRepositoryPayload } from '@appsys-sas/devtool-shared'
 import GitCheckoutCard from '@/components/git/GitCheckoutCard.vue'
 import GitNewWorktreeRow from '@/components/git/GitNewWorktreeRow.vue'
 import GitSyncDialog from '@/components/git/GitSyncDialog.vue'
@@ -17,7 +17,15 @@ const emit = defineEmits<{
 const main = computed(() => props.repository.checkouts.find(checkout => checkout.main) ?? null)
 const worktrees = computed(() => props.repository.checkouts.filter(checkout => !checkout.main))
 /** The push or pull shown in the dialog, null when none is. */
-const sync = ref<{ checkout: GitCheckoutPayload, direction: 'push' | 'pull' } | null>(null)
+const sync = ref<{ path: string, direction: 'push' | 'pull' } | null>(null)
+/** The checkout a push or a pull is asked for, as last read. */
+const syncCheckout = computed(() => props.repository.checkouts.find(checkout => checkout.path === sync.value?.path) ?? null)
+
+watch(syncCheckout, checkout => {
+  if (!checkout) {
+    sync.value = null
+  }
+})
 </script>
 
 <template>
@@ -26,7 +34,7 @@ const sync = ref<{ checkout: GitCheckoutPayload, direction: 'push' | 'pull' } | 
       v-if="main"
       :repository="repository"
       :checkout="main"
-      @sync="direction => sync = { checkout: main!, direction }"
+      @sync="direction => sync = { path: main!.path, direction }"
       @open-pull-request="number => emit('openPullRequest', number)"
     />
     <GitNewWorktreeRow
@@ -39,13 +47,14 @@ const sync = ref<{ checkout: GitCheckoutPayload, direction: 'push' | 'pull' } | 
       :key="checkout.path"
       :repository="repository"
       :checkout="checkout"
-      @sync="direction => sync = { checkout, direction }"
+      @sync="direction => sync = { path: checkout.path, direction }"
       @open-pull-request="number => emit('openPullRequest', number)"
     />
     <GitSyncDialog
-      v-if="sync"
+      v-if="sync && syncCheckout"
+      :key="`${sync.path}:${sync.direction}`"
       :repository="repository.id"
-      :checkout="sync.checkout"
+      :checkout="syncCheckout"
       :direction="sync.direction"
       @close="sync = null"
     />

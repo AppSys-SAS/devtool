@@ -634,7 +634,7 @@ export class DevtoolServer implements McpServerHost {
       case 'gitSyncRead':
         return send('gitSync', await git.sync(message.data.repository, message.data.checkout, message.data.direction))
       case 'gitTreeRead':
-        return send('gitTree', await git.tree(message.data.repository, message.data.skip, message.data.after, message.data.filter))
+        return send('gitTree', await git.tree(message.data.repository, message.data.request, message.data.skip, message.data.after, message.data.filter))
       case 'gitAuthorsRead':
         return send('gitAuthors', await git.authors(message.data.repository))
       case 'gitReflogRead':

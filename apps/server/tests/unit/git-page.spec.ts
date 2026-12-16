@@ -210,6 +210,17 @@ describe('changes of a checkout', () => {
     expect(await fs.readFile(path.join(shop, 'kept.txt'), 'utf8')).toBe('kept\n')
   })
 
+  it('removes a file only announced to the index, as one not tracked, instead of emptying it', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'announced.txt'), 'announced\n')
+    git(shop, 'add', '-N', 'announced.txt')
+    const { page } = createPage([{ path: shop }])
+
+    expect(await page.discard('shop', shop, ['announced.txt'])).toMatchObject({ error: null })
+    await expect(fs.access(path.join(shop, 'announced.txt'))).rejects.toThrow()
+    expect(git(shop, 'status', '--porcelain')).toBe('')
+  })
+
   it('stages, unstages and throws away lines of a diff, only while the diff is the one they were chosen in', async () => {
     const shop = await createRepository('shop')
     await fs.writeFile(path.join(shop, 'f.txt'), 'a\nb\nc\nd\ne\n')
@@ -287,6 +298,15 @@ describe('changes of a checkout', () => {
 
     expect((await page.stageLines('shop', shop, 'converted.txt', 'stage', [lineChange(2, 2, 2, 2)], await seenOf('converted.txt'))).error).toMatch(/converts/)
     expect((await page.stageLines('shop', shop, 'link', 'stage', [lineChange(1, 1, 1, 1)], await seenOf('link'))).error).toMatch(/whole only/)
+
+    git(shop, 'add', 'link')
+    expect((await page.stageLines('shop', shop, 'link', 'unstage', [lineChange(1, 1, 1, 1)], await seenOf('link', true))).error).toMatch(/whole only/)
+    expect(git(shop, 'cat-file', 'blob', ':link')).toBe('other.txt')
+
+    await fs.rm(path.join(shop, 'link'))
+    await fs.writeFile(path.join(shop, 'link'), 'a file now\n')
+    expect((await page.stageLines('shop', shop, 'link', 'stage', [lineChange(1, 1, 1, 1)], await seenOf('link'))).error).toMatch(/whole only/)
+    expect(git(shop, 'ls-files', '--stage', '--', 'link')).toMatch(/^120000 /)
   })
 
   it('throws away a line added in the working tree next to a block staged in part, the index left as it is', async () => {
@@ -780,6 +800,24 @@ describe('reflog and .gitignore', () => {
     expect(entries[0].hash).toBe(first)
     expect(entries[0].date).toBeGreaterThan(Date.now() - 60000)
     expect((await page.reflog('shop', path.join(folder, 'nope'))).error).not.toBeNull()
+  })
+
+  it('reads the reflog and the stashes alone when git is set to show the signatures of commits', async () => {
+    const shop = await createRepository('shop')
+    const gpg = path.join(folder, 'gpg.sh')
+    await fs.writeFile(gpg, '#!/bin/sh\necho "gpg: checking a signature" >&2\nexit 1\n', { mode: 0o755 })
+    const tree = git(shop, 'rev-parse', 'HEAD^{tree}')
+    const signature = '-----BEGIN PGP SIGNATURE-----\n \n fake\n -----END PGP SIGNATURE-----'
+    await fs.writeFile(path.join(folder, 'commit.txt'), `tree ${tree}\nparent ${git(shop, 'rev-parse', 'HEAD')}\nauthor Test <test@example.dev> 1700000000 +0000\ncommitter Test <test@example.dev> 1700000000 +0000\ngpgsig ${signature}\n\nsigned\n`)
+    git(shop, 'update-ref', '-m', 'commit: signed', 'HEAD', git(shop, 'hash-object', '-t', 'commit', '-w', path.join(folder, 'commit.txt')))
+    await fs.writeFile(path.join(shop, 'a.txt'), 'stashed\n')
+    git(shop, 'stash', 'push', '-q', '-m', 'kept')
+    git(shop, 'config', 'log.showSignature', 'true')
+    git(shop, 'config', 'gpg.program', gpg)
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.reflog('shop', shop)).entries.map(entry => entry.subject)).toEqual(['reset: moving to HEAD', 'commit: signed', 'commit (initial): first'])
+    expect((await page.stashList('shop')).stashes.map(stash => stash.subject)).toEqual(['On main: kept'])
   })
 
   it('leaves out an untracked file, its folder or its extension through the .gitignore of the checkout, each name written literally', async () => {
@@ -1320,7 +1358,7 @@ describe('history and ranges', () => {
     expect((await page.commitFiles('shop', null, 'HEAD')).error).toMatch(/not a commit/)
     expect((await page.diff({ repository: 'shop', base: null, tip, path: 'a.txt' })).error).toMatch(/not changed/)
     expect((await page.diff({ repository: 'shop', base: null, tip, path: 'b.txt' })).content).toEqual({ kind: 'text', before: '', after: 'b\n' })
-    expect((await page.tree('shop', 0, '--all')).error).toMatch(/not a page/)
-    expect((await page.tree('shop', 0, null)).commits.map(commit => commit.subject)).toEqual(['second', 'first'])
+    expect((await page.tree('shop', 1, 0, '--all')).error).toMatch(/not a page/)
+    expect(await page.tree('shop', 2, 0, null)).toMatchObject({ request: 2, commits: [{ subject: 'second' }, { subject: 'first' }] })
   })
 })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import { ArrowDown, ArrowRightLeft, ArrowUp, ChevronDown, ChevronRight, Copy, Folder, FolderGit2, GitBranch, GitBranchPlus, GitMerge, GitPullRequestArrow, Link, Lock, Pencil, Plus, Trash2, Unlink } from '@lucide/vue'
 import type { GitBranchInfo, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -99,20 +99,26 @@ const losses = computed(() => deleting.value.map(branch => {
 const lostTotal = computed(() => loss.value?.total ?? null)
 const busy = computed(() => props.repository.branchAction?.status === 'running')
 
-watch(() => props.repository.id, id => {
-  selected.value = new Set()
-  wsStore.gitBranchListRead(id)
-}, { immediate: true })
 watch(deletable, branches => {
   const names = new Set(branches.map(branch => branch.name))
   if ([...selected.value].some(name => !names.has(name))) {
     selected.value = new Set([...selected.value].filter(name => names.has(name)))
   }
 })
-watch(() => [props.repository.branchAction?.status, props.repository.branchAction?.startedAt, main.value?.action?.status, main.value?.branch, main.value?.lastCommit?.hash], (now, before) => {
-  if (now.join('\0') !== before.join('\0') && now[0] !== 'running' && now[2] !== 'running') {
+/** Whether the tab is shown: its branches are read again only then, and each time it is shown again. */
+const shown = ref(false)
+watch(() => [props.repository.branchAction?.status, props.repository.branchAction?.startedAt, main.value?.action?.status, ...props.repository.checkouts.map(checkout => `${checkout.path}:${checkout.head}:${checkout.branch}`)], (now, before) => {
+  if (shown.value && now.join('\0') !== before.join('\0') && now[0] !== 'running' && now[2] !== 'running') {
     wsStore.gitBranchListRead(props.repository.id)
   }
+})
+watch(gitStore.reading, reading => !reading && shown.value && wsStore.gitBranchListRead(props.repository.id))
+onActivated(() => {
+  shown.value = true
+  wsStore.gitBranchListRead(props.repository.id)
+})
+onDeactivated(() => {
+  shown.value = false
 })
 
 /**

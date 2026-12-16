@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { access, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, cp, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, type Locator, type Page, test } from '@playwright/test'
 
@@ -43,8 +43,10 @@ test.describe.configure({ mode: 'serial' })
 
 test.describe('the Git page', () => {
   test.beforeAll(async () => {
-    git('checkout', '-q', '--', '.')
-    await rm(path.join(tools, 'scratch.txt'), { force: true })
+    for (const name of ['tools', 'tools-remote.git']) {
+      await rm(path.join(folder, 'workspace', name), { recursive: true, force: true })
+      await cp(path.join(folder, 'seed', name), path.join(folder, 'workspace', name), { recursive: true })
+    }
   })
 
   test('shows its link in the sidebar once adt.sidebar.git is on', async ({ page }) => {
@@ -131,9 +133,23 @@ test.describe('the Git page', () => {
 
     await main.getByRole('checkbox', { name: 'Stage notes.txt' }).click()
     await expect(main.getByRole('checkbox', { name: 'Unstage notes.txt' })).toBeVisible()
-    await main.getByRole('textbox', { name: 'Message of the commit' }).fill('docs: e2e notes')
-    await main.getByRole('button', { name: 'Commit · 1 file' }).click()
+    const message = main.getByRole('textbox', { name: 'Message of the commit' })
+    await message.fill('docs: e2e notes')
+    const hook = path.join(tools, '.git', 'hooks', 'pre-commit')
+    await writeFile(hook, '#!/bin/sh\necho "refused by the hook"\nexit 1\n', { mode: 0o755 })
     const action = main.locator('[data-git-action]')
+    const amend = main.getByRole('checkbox', { name: 'Amend' })
+    try {
+      await amend.click()
+      await main.getByRole('button', { name: 'Amend the last commit' }).click()
+      await expect(action).toHaveAttribute('data-status', 'failed')
+      await expect(amend).toBeChecked()
+      await expect(message).toHaveValue('docs: e2e notes')
+    } finally {
+      await rm(hook, { force: true })
+    }
+    await amend.click()
+    await main.getByRole('button', { name: 'Commit · 1 file' }).click()
     await expect(action).toHaveAttribute('data-status', 'succeeded')
     await expect(action).toContainText('git commit -m docs: e2e notes done')
     expect(git('log', '-1', '--format=%s')).toBe('docs: e2e notes')
@@ -344,7 +360,8 @@ test.describe('the Git page', () => {
         await row.hover()
         await row.getByTitle(kind === 'Merge' ? 'Merge e2e-join into main' : 'Rebase main onto e2e-join').click()
         await page.getByRole('alertdialog').getByRole('button', { name: kind, exact: true }).click()
-        await expect.poll(() => git('rev-parse', 'HEAD')).toBe(joined)
+        await expect(page.locator('[data-git-action]', { hasText: kind.toLowerCase() })).toHaveAttribute('data-status', 'succeeded')
+        expect(git('rev-parse', 'HEAD')).toBe(joined)
         git('reset', '-q', '--hard', start)
         await page.getByRole('button', { name: 'Read the repositories again' }).click()
       }
@@ -407,6 +424,26 @@ test.describe('the Git page', () => {
     await expect(page.getByText('No stash.')).toBeVisible()
     expect(await readFile(path.join(tools, 'notes.txt'), 'utf8')).toBe('stashed by e2e\n')
     git('checkout', '-q', '--', 'notes.txt')
+  })
+
+  test('reads the stashes and the branches made outside the page again, once the repositories are read again or the tab shown again', async ({ page }) => {
+    await page.goto('/git/tools/branches')
+    const list = page.getByRole('list', { name: 'Local branches' })
+    await expect(list.locator('[data-branch="main"]')).toBeVisible()
+    await page.getByRole('link', { name: 'Stash', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'New stash' })).toBeVisible()
+    git('branch', 'e2e-outside')
+    await writeFile(path.join(tools, 'notes.txt'), 'stashed outside\n')
+    git('stash', 'push', '-q', '-m', 'e2e outside')
+    try {
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      await expect(page.getByText('e2e outside')).toBeVisible()
+      await page.getByRole('link', { name: 'Branches', exact: true }).click()
+      await expect(list.locator('[data-branch="e2e-outside"]')).toBeVisible()
+    } finally {
+      git('stash', 'drop', '-q')
+      git('branch', '-q', '-D', 'e2e-outside')
+    }
   })
 
   test('resolves the conflicts of a stash popped over a commit in the conflict tool, the file written and staged, the stash kept', async ({ page }) => {

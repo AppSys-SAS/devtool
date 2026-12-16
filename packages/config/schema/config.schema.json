@@ -302,13 +302,13 @@
               "description": "Repositories shown on the Git page: a folder, relative to the workspace, or { path, integrations, restore }.",
               "items": {
                 "oneOf": [
-                  { "type": "string" },
+                  { "type": "string", "pattern": "\\S" },
                   {
                     "type": "object",
                     "additionalProperties": false,
                     "required": ["path"],
                     "properties": {
-                      "path": { "type": "string", "description": "A folder of the repository, relative to the workspace." },
+                      "path": { "type": "string", "pattern": "\\S", "description": "A folder of the repository, relative to the workspace." },
                       "integrations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/integration" }, "description": "pullRequests and issues of the repository, each replacing the one of its kind its projects declare." },
                       "restore": { "$ref": "#/$defs/restore" }
                     }
@@ -316,8 +316,8 @@
                 ]
               }
             },
-            "ignore": { "type": "array", "items": { "type": "string" }, "description": "Folders of repositories never shown on the Git page, relative to the workspace." },
-            "conflictPrompt": { "type": "string", "minLength": 1, "description": "Prompt of the agent resolving the conflicts of a checkout: %{ADT:OPERATION}, %{ADT:BRANCH} and %{ADT:FILES} are replaced by the operation, the branch and the files in conflict." }
+            "ignore": { "type": "array", "items": { "type": "string", "pattern": "\\S" }, "description": "Folders of repositories never shown on the Git page, relative to the workspace." },
+            "conflictPrompt": { "type": "string", "pattern": "\\S", "description": "Prompt of the agent resolving the conflicts of a checkout: %{ADT:OPERATION}, %{ADT:BRANCH} and %{ADT:FILES} are replaced by the operation, the branch and the files in conflict." }
           }
         },
         "agents": {

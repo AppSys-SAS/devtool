@@ -216,9 +216,9 @@ export type ConnectionMessage
     data: { repository: string, checkout: string, direction: 'push' | 'pull' }
   }
   | {
-    /** `after`: the last commit read before the page, null for the first page. */
+    /** `after`: the last commit read before the page, null for the first page; `request`: echoed by the page. */
     type: 'gitTreeRead'
-    data: { repository: string, skip: number, after: string | null, filter: GitTreeFilter }
+    data: { repository: string, request: number, skip: number, after: string | null, filter: GitTreeFilter }
   }
   | {
     type: 'gitAuthorsRead'

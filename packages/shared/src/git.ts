@@ -409,6 +409,8 @@ export interface GitSyncPayload {
 /** A page of the history of every branch of a repository, the newest first in topological order. */
 export interface GitTreePayload {
   repository: string
+  /** The number of the request it answers. */
+  request: number
   /** The filter of the history the page was read with. */
   filter: GitTreeFilter
   /** How many commits come before the page. */
@@ -562,6 +564,16 @@ export function isStaged (change: GitChange): boolean {
  */
 export function isUnstaged (change: GitChange): boolean {
   return isConflict(change) || change.status.charAt(1) !== ' '
+}
+
+/**
+ * Tells whether a change of a checkout is a file only its working tree holds: not tracked, or only announced to the
+ * index (`git add -N`), so that throwing its change away removes it.
+ * @param change The change.
+ * @returns True when no commit and no content staged hold the file.
+ */
+export function isNewFile (change: GitChange): boolean {
+  return change.status === '??' || change.status === ' A'
 }
 
 /** The statuses of the files a merge left in conflict, as `git status` writes them. */
