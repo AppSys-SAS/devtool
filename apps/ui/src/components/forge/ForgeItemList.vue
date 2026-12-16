@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, useTemplateRef, watch } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { type RouteLocationRaw, RouterLink, useRoute, useRouter } from 'vue-router'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import type { ForgeItemsPayload, IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { forgeCriteriaKeep, forgeEntries } from '@appsys-sas/devtool-shared'
 import ForgeItemActions from '@/components/forge/ForgeItemActions.vue'
 import ForgeItemSummary from '@/components/forge/ForgeItemSummary.vue'
 import type { AgentPlace } from '@/lib/agents'
-import { forgeItemIcon, forgeItemRoute, startForgeAction } from '@/lib/forge'
+import { forgeItemIcon, startForgeAction } from '@/lib/forge'
 import { formatRelativeDate } from '@/lib/format'
 import configStore from '@/stores/config'
 
@@ -17,6 +17,8 @@ const props = defineProps<{
   place: AgentPlace
   /** The items, as last read. */
   state: ForgeItemsPayload
+  /** Gives the page of an item from its number. */
+  itemRoute: (number: number) => RouteLocationRaw
 }>()
 
 const route = useRoute()
@@ -97,7 +99,7 @@ watch([tab, () => tabs.value.length], revealSelectedTab, { flush: 'post' })
         />
         <div class="min-w-0 space-y-0.5">
           <RouterLink
-            :to="forgeItemRoute(place, integration.slug, entry.item.number)"
+            :to="itemRoute(entry.item.number)"
             class="text-sm font-medium hover:underline"
           >
             <span

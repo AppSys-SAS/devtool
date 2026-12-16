@@ -1,18 +1,12 @@
-import { execFile } from 'node:child_process'
 import { createHash, type Hash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { promisify } from 'node:util'
+import { git, isGitRefusal } from './run.js'
 
-const execFileAsync = promisify(execFile)
-
-const GIT_TIMEOUT_MS = 5000
 /** How long git may take to read or remove the files of a worktree, a large one included. */
 const WORKTREE_FILES_TIMEOUT_MS = 120_000
-const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
-/** The variables git reads that carry configuration, kept as git keeps them in another repository. */
-const CONFIG_VARIABLES = new Set(['GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'])
-const BRANCH_PREFIX = 'refs/heads/'
+/** The prefix of the references of local branches. */
+export const BRANCH_PREFIX = 'refs/heads/'
 /** The folder of a git repository holding a folder of its own for each worktree but the main one. */
 export const WORKTREES_FOLDER = 'worktrees'
 /** The file of the folder of a worktree in its repository naming the branch or commit it has checked out. */
@@ -66,37 +60,6 @@ export interface GitWorktree {
   locked: boolean
 }
 
-let foreignVariables: Promise<Set<string>> | null = null
-
-/**
- * Gives the environment git runs in: the one of the process in the C locale, without the variables pointing
- * git at another repository, as git itself names them.
- * @returns The variables.
- */
-async function gitEnvironment (): Promise<NodeJS.ProcessEnv> {
-  foreignVariables ??= execFileAsync('git', ['rev-parse', '--local-env-vars'], { timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL' }).then(
-    ({ stdout }) => new Set(stdout.split('\n').filter(name => name !== '' && !CONFIG_VARIABLES.has(name))),
-    (error: unknown) => {
-      foreignVariables = null
-      throw error
-    }
-  )
-  const foreign = await foreignVariables
-  return { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !foreign.has(name))), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }
-}
-
-/**
- * Runs git in a folder, a run that does not end in time stopped.
- * @param folder The folder.
- * @param args The arguments of git.
- * @param timeout How long git may run, a few seconds by default.
- * @returns What git wrote.
- */
-async function git (folder: string, args: string[], timeout = GIT_TIMEOUT_MS): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['-C', folder, ...args], { env: await gitEnvironment(), timeout, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT_BYTES })
-  return stdout
-}
-
 /**
  * Tells where a folder sits in git.
  * @param folder The folder.
@@ -124,17 +87,6 @@ export async function readGitFolder (folder: string): Promise<GitFolder | null> 
     throw error
   })).trim()
   return { toplevel, commonDir, branch: ref.startsWith(BRANCH_PREFIX) ? ref.slice(BRANCH_PREFIX.length) : '' }
-}
-
-/**
- * Tells whether git ran and refused, as it does outside a repository or on a detached HEAD, rather than not
- * running at all or being stopped.
- * @param error The failure of the run.
- * @returns True when git exited with a code of its own.
- */
-function isGitRefusal (error: unknown): boolean {
-  const failure = error as { code?: unknown, killed?: boolean }
-  return typeof failure.code === 'number' && !failure.killed
 }
 
 /**
@@ -192,8 +144,8 @@ export async function stampCheckouts (commonDir: string): Promise<Record<string,
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function readWorktreeContent (folder: string): Promise<WorktreeContent> {
-  const changes = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], WORKTREE_FILES_TIMEOUT_MS))
-  const ignored = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=traditional'], WORKTREE_FILES_TIMEOUT_MS)).filter(change => change.status === '!!')
+  const changes = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { timeout: WORKTREE_FILES_TIMEOUT_MS }))
+  const ignored = parseStatus(await git(folder, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=traditional'], { timeout: WORKTREE_FILES_TIMEOUT_MS })).filter(change => change.status === '!!')
   const hash = createHash('sha256')
   const commit = await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD']))
   const branch = await unlessAbsent(git(folder, ['symbolic-ref', '-q', 'HEAD']))
@@ -250,7 +202,7 @@ async function stampEntries (hash: Hash, folder: string, entries: string[]): Pro
  * @throws When git cannot be run, refuses, such as for a locked worktree, or does not end in time.
  */
 export async function removeGitWorktree (folder: string, worktree: string): Promise<void> {
-  await git(folder, ['worktree', 'remove', '--force', worktree], WORKTREE_FILES_TIMEOUT_MS)
+  await git(folder, ['worktree', 'remove', '--force', worktree], { timeout: WORKTREE_FILES_TIMEOUT_MS })
 }
 
 /**

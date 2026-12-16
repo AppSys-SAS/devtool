@@ -1,32 +1,21 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { CircleCheck, CircleX, LoaderCircle, MessageSquare } from '@lucide/vue'
+import { MessageSquare } from '@lucide/vue'
 import type { ForgeEntry } from '@appsys-sas/devtool-shared'
 import { Badge } from '@/components/ui/badge'
+import { PULL_REQUEST_CHECKS, PULL_REQUEST_REVIEWS } from '@/lib/forge'
 import { formatRelativeDate } from '@/lib/format'
 
 const props = defineProps<{
   entry: ForgeEntry
 }>()
 
-const CHECKS = {
-  success: { icon: CircleCheck, class: 'text-emerald-600', title: 'Checks passed' },
-  pending: { icon: LoaderCircle, class: 'text-amber-500', title: 'Checks running' },
-  failure: { icon: CircleX, class: 'text-destructive', title: 'Checks failed' }
-} as const
-
-const REVIEWS = {
-  approved: { label: 'Approved', class: 'border-transparent bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' },
-  changesRequested: { label: 'Changes requested', class: 'border-transparent bg-amber-500/15 text-amber-700 dark:text-amber-400' },
-  required: { label: 'Review required', class: '' }
-} as const
-
 const WAITING_CLASS = 'border-transparent bg-sky-500/15 text-sky-700 dark:text-sky-400'
 
 const pullRequest = computed(() => (props.entry.kind === 'pullRequests' ? props.entry.item : null))
 const issue = computed(() => (props.entry.kind === 'issues' ? props.entry.item : null))
-const checks = computed(() => (pullRequest.value?.checks ? CHECKS[pullRequest.value.checks] : null))
-const review = computed(() => (pullRequest.value?.review ? REVIEWS[pullRequest.value.review] : null))
+const checks = computed(() => (pullRequest.value?.checks ? PULL_REQUEST_CHECKS[pullRequest.value.checks] : null))
+const review = computed(() => (pullRequest.value?.review ? PULL_REQUEST_REVIEWS[pullRequest.value.review] : null))
 </script>
 
 <template>

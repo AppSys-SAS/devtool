@@ -218,6 +218,7 @@ projects:
     description: Not cloned yet, its row offers to create it.
     path: ../data/legacy
     restore: { name: Create, args: [ mkdir, -p, "%{ADT:PATH}" ] }
+    git: false
 
   storefront:
     section: shop

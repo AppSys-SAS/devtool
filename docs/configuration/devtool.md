@@ -323,6 +323,7 @@ adt:
   sidebar:
     environment: true
     configs: true
+    git: true
     login: true
     sort: manual
     order: [ acme, tools ]
@@ -330,8 +331,8 @@ adt:
     lines: [ integration:mail, integration:db ]
 ```
 
-- `environment` and `configs` add links to the Environment and Configs pages. The pages stay reachable
-  by their address either way.
+- `environment`, `configs` and `git` add links to the Environment, Configs and [Git](/configuration/git)
+  pages. The pages stay reachable by their address either way.
 - `icons` and `lines` show [root integrations](/configuration/integrations#where-you-declare-them):
   `icons` on a row of their own under the Environment and Configs links, going on to further rows when
   they do not fit, then `lines` as rows under them, in the order given. A
@@ -374,6 +375,7 @@ drag the items, then save.
 | `builtinPalettes` | list of built-in palette slugs | all | Built-in palettes offered, `default` always among them. |
 | `palettes` | map of palettes by slug | | See below. |
 | `sidebar` | map | | See below. |
+| `git` | map | | Repositories of the Git page. See [The Git page](/configuration/git). |
 | `mcp` | map | | See [Agent permissions (MCP)](/configuration/mcp). |
 | `agents`, `agentActions` | map | | See [Coding agents](/agents/coding-agents). |
 
@@ -431,6 +433,7 @@ The colors of a mode:
 |---|---|---|---|
 | `environment` | boolean | `false` | Link to the Environment page. |
 | `configs` | boolean | `false` | Link to the Configs page. |
+| `git` | boolean | `false` | Link to the Git page. See [The Git page](/configuration/git). |
 | `login` | boolean | `false` | Sign-in state. |
 | `sort` | `config`, `name` or `manual` | `config` | Order of the sections, and default order of their content. |
 | `order` | list of section slugs | `[]` | With `manual`, the sections shown first. |

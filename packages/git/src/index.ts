@@ -3,8 +3,15 @@ import { github } from './github.js'
 import { gitlab } from './gitlab.js'
 import type { ForgeRepository } from './repository.js'
 
+export * from './branches.js'
+export * from './conflicts.js'
 export * from './forge.js'
+export * from './history.js'
+export * from './staging.js'
 export * from './repository.js'
+export * from './stash.js'
+export { GIT_ACTION_OUTPUT_CHARS, GIT_ACTION_TIMEOUT_MS, GIT_TIMEOUT_MS, type GitActionOutcome, isGitRefusal, MAX_OUTPUT_BYTES, runGitAction } from './run.js'
+export * from './status.js'
 export * from './worktrees.js'
 
 /** The forges whose pull requests the devtool reads, in the order they are guessed from a host. */

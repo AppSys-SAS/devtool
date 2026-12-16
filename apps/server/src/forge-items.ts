@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeTimelinePayload, ForgeKind, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
-import { integrationKey, logger } from '@appsys-sas/devtool-shared'
-import { findForge, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
+import type { ForgeChangesPayload, ForgeDiffPayload, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeTimelinePayload, ForgeKind, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import { gitIntegrationKey, integrationKey, logger } from '@appsys-sas/devtool-shared'
+import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
 import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
 import { integrationAutomationKey } from './configure.js'
 
@@ -34,6 +34,17 @@ async function readOpenFirst<T extends ForgeItemBase> (read: (states: readonly F
     others.length ? read(others).then(value => ({ value, failure: null }), (error: unknown) => ({ value: null, failure: { error } })) : { value: null, failure: null }
   ])
   return { viewer: open.viewer, items: joinStates([open.items, more.value?.items ?? []]), failure: more.failure }
+}
+
+/**
+ * Names the changes of a pull request, or of one of its commits, read for an integration.
+ * @param key The integration.
+ * @param number The number of the pull request.
+ * @param commit The commit, null for the whole pull request.
+ * @returns The name.
+ */
+function changesKey (key: string, number: number, commit: string | null): string {
+  return `${key}\0${number}\0${commit ?? ''}`
 }
 
 /** What the items of the forges need from the server. */
@@ -81,6 +92,8 @@ export class DevtoolForgeItems {
   private readonly _tokens = new Map<string, Promise<string | null>>()
   private _timers: NodeJS.Timeout[] = []
   private _started = false
+  /** The commits and files of the pull requests read last, by integration, number and commit. */
+  private readonly _changes = new Map<string, ForgeChanges>()
 
   /**
    * @param _host What the items of the forges need from the server.
@@ -108,6 +121,13 @@ export class DevtoolForgeItems {
         }
       }
     }
+    for (const repository of config.adt.git.repositories) {
+      for (const integration of repository.integrations.filter(candidate => candidate.type !== 'web')) {
+        const key = gitIntegrationKey(repository.path, integration.slug)
+        this._sources.set(key, { integration, kind: integration.type as ForgeKind, folder: repository.path, token: tokens[key] ?? null, automation: automations[integrationAutomationKey(key)] ?? null })
+      }
+    }
+    this._changes.clear()
     const states = new Map<string, ForgeItemsPayload>()
     for (const [key, source] of this._sources) {
       const kept = readsAlike(previous.get(key), source) ? this._states.get(key) : undefined
@@ -214,6 +234,97 @@ export class DevtoolForgeItems {
     } catch (error) {
       return { ...payload, events: [], before, remaining: 0, error: this.failure(key, error, used) }
     }
+  }
+
+  /**
+   * Reads the commits of a pull request of an integration and the files it, or one of its commits, changes, kept to
+   * find the files whose diff is asked for next.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @param commit The whole hash of one of its commits, null for the whole pull request.
+   * @returns The commits and files, or why they could not be read.
+   */
+  async changes (key: string, number: number, commit: string | null): Promise<ForgeChangesPayload> {
+    const payload = { key, number, commit }
+    let used: Promise<string | null> | null = null
+    try {
+      const source = this.pullRequestSource(key)
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      const changes = await forge.pullRequestChanges(repository, await used, number, commit)
+      this._changes.set(changesKey(key, number, commit), changes)
+      return { ...payload, ...changes, error: null }
+    } catch (error) {
+      return { ...payload, commits: [], base: null, head: null, files: [], truncated: false, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
+   * Reads the diff of a file of a pull request of an integration, or of one of its commits, among the files read
+   * last for it: the file at the commit compared with, under its former path when renamed, against the file changed.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @param commit The whole hash of one of its commits, null for the whole pull request.
+   * @param file The path of the file.
+   * @returns The diff, or why it could not be read.
+   */
+  async diff (key: string, number: number, commit: string | null, file: string): Promise<ForgeDiffPayload> {
+    const payload = { key, number, commit, path: file }
+    let used: Promise<string | null> | null = null
+    try {
+      const source = this.pullRequestSource(key)
+      const changes = this._changes.get(changesKey(key, number, commit))
+      const change = changes?.files.find(candidate => candidate.path === file)
+      if (!changes?.head || !change) {
+        throw new Error(`${file} is not among the files read last, read them again`)
+      }
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      const token = await used
+      const absent = { kind: 'absent' } as const
+      const [before, after] = await Promise.all([
+        change.status === 'A' || !changes.base ? absent : forge.fileSide(repository, token, changes.base, change.from ?? change.path),
+        change.status === 'D' ? absent : forge.fileSide(repository, token, changes.head, change.path)
+      ])
+      return { ...payload, content: diffOf(before, after), error: null }
+    } catch (error) {
+      return { ...payload, content: null, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
+   * Reads which branches the forge of an integration protects.
+   * @param key The integration.
+   * @returns The branch names, or patterns where `*` stands for any characters.
+   * @throws {Error} When no integration has that key, no forge hosts it, or the forge refuses or fails.
+   */
+  async protectedBranches (key: string): Promise<string[]> {
+    const source = this._sources.get(key)
+    if (!source) {
+      throw new Error(`no integration ${key}`)
+    }
+    const { repository, forge } = this.forgeOf(source)
+    let used: Promise<string | null> | null = null
+    try {
+      used = this.token(key, source)
+      return await forge.protectedBranches(repository, await used)
+    } catch (error) {
+      throw new Error(this.failure(key, error, used), { cause: error })
+    }
+  }
+
+  /**
+   * Finds an integration listing pull requests.
+   * @param key The integration.
+   * @returns What reading it needs.
+   * @throws {Error} When no integration lists pull requests under that key.
+   */
+  private pullRequestSource (key: string): ForgeSource {
+    const source = this._sources.get(key)
+    if (source?.kind !== 'pullRequests') {
+      throw new Error(`no integration of pull requests ${key}`)
+    }
+    return source
   }
 
   /**

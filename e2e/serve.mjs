@@ -28,10 +28,46 @@ git('-c', 'user.name=E2E', '-c', 'user.email=e2e@example.dev', '-c', 'commit.gpg
 await writeFile(path.join(repository, 'shop', '.env'), 'SECRET=local\n')
 git('worktree', 'add', '-q', path.join(repository, '.worktrees', 'feature-login'), '-b', 'feat/login')
 
+const workspace = path.join(folder, 'workspace')
+const gitConfig = path.join(folder, 'gitconfig')
+await writeFile(gitConfig, '[user]\n\tname = E2E\n\temail = e2e@example.dev\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n')
+const identityEnv = { ...gitEnv, GIT_CONFIG_GLOBAL: gitConfig }
+const run = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'ignore', env: identityEnv })
+const tools = path.join(workspace, 'tools')
+run(workspace, 'init', '-q', '--bare', 'tools-remote.git')
+await mkdir(tools)
+run(tools, 'init', '-q')
+run(tools, 'remote', 'add', 'origin', path.join(workspace, 'tools-remote.git'))
+await writeFile(path.join(tools, 'notes.txt'), 'one\n')
+run(tools, 'add', '.')
+run(tools, 'commit', '-q', '-m', 'init')
+run(tools, 'switch', '-q', '-c', 'side')
+await writeFile(path.join(tools, 'side.txt'), 'side\n')
+run(tools, 'add', '.')
+run(tools, 'commit', '-q', '-m', 'feat: side work')
+run(tools, 'switch', '-q', 'main')
+run(tools, 'merge', '-q', '--no-ff', '-m', 'Merge branch side', 'side')
+run(tools, 'push', '-q', '-u', 'origin', 'main')
+run(tools, 'switch', '-q', '-c', 'other')
+await writeFile(path.join(tools, 'notes.txt'), 'other\n')
+run(tools, 'commit', '-q', '-am', 'feat: other notes')
+run(tools, 'switch', '-q', 'main')
+await writeFile(path.join(tools, 'outgoing.txt'), 'outgoing\n')
+run(tools, 'add', '.')
+run(tools, 'commit', '-q', '-m', 'feat: outgoing change')
+await cp(tools, path.join(folder, 'seed', 'tools'), { recursive: true })
+await cp(path.join(workspace, 'tools-remote.git'), path.join(folder, 'seed', 'tools-remote.git'), { recursive: true })
+const archive = path.join(workspace, 'archive')
+await mkdir(archive)
+run(archive, 'init', '-q')
+await writeFile(path.join(archive, 'old.txt'), 'old\n')
+run(archive, 'add', '.')
+run(archive, 'commit', '-q', '-m', 'old')
+
 const server = spawn(
   process.execPath,
   [devtool, '--config-folder', path.join(folder, 'devtool'), 'server'],
-  { stdio: 'inherit', env: { ...process.env, XDG_STATE_HOME: path.join(folder, 'state') } }
+  { stdio: 'inherit', env: { ...process.env, XDG_STATE_HOME: path.join(folder, 'state'), GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: '1' } }
 )
 
 for (const signal of ['SIGINT', 'SIGTERM']) {

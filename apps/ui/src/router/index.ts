@@ -25,6 +25,12 @@ const router = createRouter({
       props: { space: 'configs', name: 'Configs' }
     },
     {
+      name: 'git',
+      path: '/git/:repository?/:tab?/:number?',
+      component: () => import('@/views/GitView.vue'),
+      props: true
+    },
+    {
       name: 'integration',
       path: '/i/:integration',
       component: () => import('@/views/IntegrationView.vue'),
