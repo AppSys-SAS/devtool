@@ -17,6 +17,8 @@ export interface CommandRunOptions {
   inputs?: CommandInputValue[]
   /** Runs the command of the configuration bringing back the folder of the missing project, or of its missing directory. */
   restore?: boolean
+  /** Runs the command of the configuration bringing back a missing repository of the Git page, named by its configured folder. */
+  restoreRepository?: string
   /** Runs once the command is finished. */
   onFinished?: () => void
 }
@@ -40,7 +42,7 @@ class CommandRunsStore {
    */
   start (options: CommandRunOptions): void {
     const tag = this.show(options.name, options.onFinished ?? null)
-    wsStore.newCommandStream(options.projectSlug, options.directorySlug, false, options.args, options.env, options.killSignal, options.notifications, options.name, { tag, command: options.command, inputs: options.inputs, restore: options.restore })
+    wsStore.newCommandStream(options.projectSlug, options.directorySlug, false, options.args, options.env, options.killSignal, options.notifications, options.name, { tag, command: options.command, inputs: options.inputs, restore: options.restore, restoreRepository: options.restoreRepository })
   }
 
   /**

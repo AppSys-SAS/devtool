@@ -1,0 +1,209 @@
+---
+description: The Git page - the repositories of your projects, their checkouts, history, pull requests and issues, and the git actions of every day.
+---
+
+# The Git page
+
+The Git page lists the git repositories of your projects. For each one it shows its main folder and its
+worktrees, its history, and its pull requests and issues. Turn on its link in the sidebar:
+
+```yaml [config.yml]
+adt:
+  sidebar:
+    git: true
+```
+
+## What you see
+
+The list on the left holds one row per repository, named after its `origin` repository on its forge
+(`acme/shop`), else after its folder. A dot tells changes are not committed; the second row gives the
+branch of the main folder, how far it is ahead (↑) and behind (↓), and how many pull requests and issues
+wait for you, counted like in the sidebar.
+
+A repository has six tabs:
+
+- **Checkouts**: the main folder, then each worktree. Each one shows its branch, the branch it follows, its
+  last commit and its changed files, as a list or as a tree of their folders. Click a file to see its diff;
+  tick it to stage it, untick it to unstage it; the arrow at its right, or its menu on a right click, throws
+  its changes away after a confirmation. In the diff of a file, **Stage**, **Unstage** or **Discard** act on the
+  changed lines selected, or on the change the cursor is in, the other changes of the file left as they are; a file
+  not tracked, renamed or in conflict is staged whole. Write a message and **Commit**, or tick **Amend** to replace the last commit
+  with what the index holds and the message, the last message given first. **Undo**, next to the last commit, takes
+  it off the branch, its changes back in the index. The menu of a file not tracked adds it, its folder or every file
+  of its extension to the `.gitignore` of the checkout; the menu of a tracked file shows its history in Tree.
+  **New worktree** adds one in
+  `.worktrees/<name>` on a new branch; a worktree whose folder is gone can be removed from its card.
+- **Stash**: the stashes of the repository, shared by its checkouts. **New stash** puts the changes of a
+  checkout aside, with or without its untracked files, or only what is staged; **Keep the index** leaves what is
+  staged in the index as well; **Apply**, **Pop** and **Drop** act on a stash; a file
+  or a folder of a stash can be brought back alone, after a confirmation when it would lose changes.
+- **Tree**: the history of every branch, drawn as a graph. Filter it by a text of the message, an author (you, as
+  `user.email` of the repository, or anyone who committed), the branches walked (every branch, the one checked
+  out, the local ones, or one branch), a period, a file or folder the commits change, and leave merges out; **Clear**
+  shows it all again. Click a commit to see its files and their diff. Right-click
+  it to cherry-pick it or revert it in the checkout chosen above the history, create a branch, a worktree or a tag
+  (annotated when given a message) from it, check it out
+  alone (detached HEAD), reset the branch of that checkout to it (soft keeps the changes staged, mixed keeps them
+  unstaged, hard throws them away), or copy its hash or message. A merge commit is cherry-picked or reverted against
+  its first parent. Cmd-click (Ctrl-click off macOS) a second commit, or **Mark for comparison** then **Compare
+  with** from the menus, to see what changes from one to the other. The menu of a file of a commit shows its history.
+  **Reflog** lists every place HEAD of the checkout was, to bring back a commit a reset or a deleted branch left:
+  create a branch on it, or reset to it.
+- **Branches**: the local branches and those of the remotes, as a tree of their names. Each one tells the
+  branch it follows and how far, whether the default branch holds it (`merged`) and where it is checked out.
+  Create a branch, rename one, switch the main folder to one, merge one into the branch of the main folder or rebase
+  that branch onto one, make a local branch follow a branch of a remote or none, or delete branches: the local ones you
+  select (**Remote gone** and **Merged** select them for you), or a branch of a remote on that remote. **Tags** lists
+  the tags: create one on the commit of the main folder, push one to `origin` (or the only remote), delete one here
+  or on that remote.
+- **Pull requests** and **Issues**: the same lists as the integrations of its projects, with a **Files** tab
+  on each pull request.
+
+**Fetch** fetches every remote and forgets the branches gone from them. **Pull** and **Push** first show the
+commits they would bring or send; with nothing known to bring, Pull fetches and fast-forwards at once, and
+Push is off with nothing to send. Pull fast-forwards when it can, else **Rebase** replays your commits on
+top of the remote branch and **Merge** merges it. Push sends the branch to the one it follows; a branch
+following nothing is pushed to `origin` under its own name, and follows it afterwards. Once the branch and the
+one it follows diverged (after an amend, an undo or a rebase of pushed commits), **Force push** replaces the remote
+branch after a confirmation, with `--force-with-lease --force-if-includes`: git refuses when the remote branch holds
+commits not fetched yet, so that nobody else's work is lost.
+
+## Conflicts
+
+A pull, a stash applied or popped, a merge, rebase, cherry-pick or revert, started from the page or elsewhere, can
+stop on conflicts. The checkout then shows the operation in progress and **Resolve** opens the conflict tool:
+
+- the files in conflict on the left; for the one chosen, **Ours** (the checkout; during a rebase, the
+  branch rebased onto), **Result** and **Theirs** (what is brought), the common ancestor with **Base**, and
+  the result between the sides or under them;
+- each conflict is highlighted in every column. Tick a whole side of it, or single lines in the margin, to
+  build the result: the lines of the side ticked first come first, and unticking everything brings the
+  conflict back. **Ours**, **Theirs**, **Both** and **Both, theirs first** resolve the conflict shown,
+  **All ours** and **All theirs** every conflict left, keeping the lines git merged by itself. The result
+  can also be edited by hand; **F7** and **Shift+F7** go from a conflict to the next;
+- **Mark resolved** writes the result and stages the file, only while it is the file read: changed
+  meanwhile, it must be read again. A binary file, or one deleted on a side, is resolved by taking one side
+  whole or by deleting it;
+- **Continue** ends the operation once no file conflicts (a merge is committed with its message), **Skip**
+  leaves out the commit a rebase, cherry-pick or revert stopped on, and **Abort** brings the checkout back
+  to how it was before, each after a confirmation when it loses work. The conflicts of a stash have no
+  operation to continue: the stash is kept, drop it once resolved.
+
+**Resolve with AI** starts one of your agents in the checkout on every file in conflict. Its prompt is
+`adt.git.conflictPrompt`: `%{ADT:OPERATION}` gives the operation (`stash` for a stash), `%{ADT:BRANCH}` the
+branch, `%{ADT:FILES}` the files in conflict, one per line. The default one asks the agent to resolve and
+stage the files, and to leave continuing or aborting to you.
+
+Every command changing a repository runs in the background, without a terminal: its checkout, or the
+Branches tab for a change of a branch, shows it while it runs, with a **Stop** button, then how it ended and
+what git wrote, until the next command or until you dismiss it. Git cannot ask anything there: a remote
+needs a credential helper or an SSH agent (1Password included), and a password or passphrase typed by hand
+makes the command fail with git's message. A command still running after 15 minutes is stopped.
+
+Git keeps your work safe: it refuses to switch branch over changes it would lose, to pull a history that
+diverged, or to add a worktree on a branch already checked out, and the page never forces any of these. Some
+things lose work on purpose, each after a confirmation saying so: throwing away the changes of files, deleting
+local branches whose commits no other branch or tag holds (the confirmation counting the commits lost with all of
+them), resetting hard, force pushing, and aborting or skipping an operation in conflict. `main`, `master`, the
+default branch of the repository and the branches its forge protects are never deleted. One command at a time runs
+in a checkout, whatever tab started it; **Stop** asks git to stop, so that it cleans up after itself, and kills
+it a few seconds later only if it did not.
+
+## Which repositories
+
+The page shows the repository of the folder of every project. A repository several projects lead to shows
+once. A section or a project leaves its repositories out with `git: false`; a project inherits the setting
+of its section and its own value wins. A repository stays shown as long as one project leading to it does
+not hide it.
+
+### Hide a repository
+
+```yaml [config.yml]
+sections:
+  tools:
+    git: false
+projects:
+  infra:
+    section: tools
+    git: true
+adt:
+  git:
+    ignore:
+      - vendor/legacy
+```
+
+`adt.git.ignore` hides a repository whatever its projects say.
+
+### More repositories
+
+`adt.git.repositories` adds repositories no project leads to. Folders are relative to your
+[`workspace`](/configuration/overview#paths), `~/` stands for your home folder, and a folder anywhere in
+the repository names it:
+
+```yaml [config.yml]
+adt:
+  git:
+    repositories:
+      - docs-site
+      - path: ~/projects/acme-infra
+```
+
+A folder that is not in a git repository is a warning of the configuration.
+
+### A repository missing on this machine
+
+A repository of `adt.git.repositories` whose folder is missing stays in the list, greyed. Give it a
+`restore` command, like a [section](/configuration/sections#bringing-back-a-missing-folder), to clone it
+from the page; `%{ADT:PATH}` stands for its folder:
+
+```yaml [config.yml]
+adt:
+  git:
+    repositories:
+      - path: acme-infra
+        restore: { name: Clone, args: [ git, clone, git@github.com:acme/infra.git, "%{ADT:PATH}" ] }
+```
+
+## Pull requests and issues
+
+The tabs of a repository take the [integrations](/configuration/integrations) listing pull requests and
+issues of its projects, one of each kind. An entry of `adt.git.repositories` can declare its own, in the
+same form; each one replaces the one of its kind its projects declare:
+
+```yaml [config.yml]
+adt:
+  git:
+    repositories:
+      - path: acme-infra
+        integrations:
+          pulls: { name: Pull requests, type: pullRequests, token: "{{ op://Dev/GitHub/token }}" }
+```
+
+To show pull requests only on the Git page, declare the integration in the entry of the repository and
+remove it from the project. To keep it on the project page but out of the sidebar, keep it on the project
+and leave it out of the `icons` and `lines` of the project.
+
+## Reference
+
+### `adt.git`
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `repositories` | list of folders or `{ path, integrations, restore }` | `[]` | Repositories shown besides those of the projects. |
+| `repositories[].path` | folder | required | A folder of the repository, relative to the workspace. |
+| `repositories[].integrations` | map | the ones of its projects | Pull requests and issues of the repository, one of each kind. |
+| `repositories[].restore` | `{ name, args }` | none | Command bringing back its missing folder. |
+| `ignore` | list of folders | `[]` | Repositories never shown. |
+| `conflictPrompt` | text | asks to resolve and stage the files | Prompt of **Resolve with AI**, see [Conflicts](#conflicts). |
+
+`sections.<slug>.git` and `projects.<slug>.git` (boolean, `true` by default) hide or show the repositories of
+their projects.
+
+### Warnings
+
+- `adt.git.repositories[<n>].path: <folder> does not exist, a restore command can bring it back` (without
+  `restore`), `<folder> is not in a git repository`
+- `adt.git.repositories[<n>].integrations.<slug>.type: must be pullRequests or issues`
+- `adt.git.ignore[<n>]: <folder> is not in a git repository`
+- `adt.git.conflictPrompt: must be a text that is not empty`
+- `.path: is relative to the workspace, which is not declared (workspace: <folder>)`

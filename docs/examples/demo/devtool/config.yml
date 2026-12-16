@@ -127,6 +127,7 @@ adt:
   sidebar:
     environment: true
     configs: true
+    git: true
     login: true
     sort: manual
     order: [ apps, shop, tools ]
@@ -137,6 +138,19 @@ adt:
   # The ports the projects of the git worktrees run on, each kept while its worktree exists.
   worktrees:
     ports: 17850-17869
+
+  # The Git page: the repositories of the projects, one more created by its button, one never shown, and the prompt
+  # of the agent resolving conflicts.
+  git:
+    repositories:
+      - path: data/infra
+        restore: { name: Create, args: [ git, init, "%{ADT:PATH}" ] }
+        integrations:
+          pulls: { name: Pull requests, type: pullRequests, url: https://github.com/vuejs/core, token: "{{ $(gh auth token) }}" }
+    ignore: [ data/archive ]
+    conflictPrompt: |-
+      Resolve the conflicts of the %{ADT:OPERATION} on %{ADT:BRANCH} in these files, then stage them:
+      %{ADT:FILES}
 
   # Coding agents started from pull requests and issues.
   agents:

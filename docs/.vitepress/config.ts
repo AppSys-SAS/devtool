@@ -85,6 +85,7 @@ export default defineConfig({
           { text: 'Sections', link: '/configuration/sections' },
           { text: 'Projects', link: '/configuration/projects' },
           { text: 'Worktrees', link: '/configuration/worktrees' },
+          { text: 'The Git page', link: '/configuration/git' },
           { text: 'Commands and scripts', link: '/configuration/commands' },
           { text: 'Automation and secrets', link: '/configuration/automation' },
           { text: 'Files', link: '/configuration/files' },

@@ -5,7 +5,7 @@ import { CommandStreamStore } from './command-stream'
 import { CommandStreamOutputStore } from './command-stream-output'
 import type { WsConfigPayload } from '@/types'
 
-const HIDDEN_SIDEBAR: SidebarSettings = { environment: false, configs: false, login: false, worktrees: false, sort: 'config', order: [], sections: [], icons: [], lines: [] }
+const HIDDEN_SIDEBAR: SidebarSettings = { environment: false, configs: false, git: false, login: false, worktrees: false, sort: 'config', order: [], sections: [], icons: [], lines: [] }
 const DEFAULT_LOAD_BALANCER: LoadBalancerAddress = { port: 443, secure: true }
 const DEFAULT_TERMINALS: TerminalSettings = { history: 8 * 1024 * 1024, scrollback: 10_000, colors: 'palette' }
 
@@ -146,9 +146,21 @@ class ConfigStore {
     delete this.commandStreamsOutput[data.slug]
   }
 
+  /**
+   * Opens the page of a terminal: the one of its directory, of its section, or its own page when it belongs to none.
+   * @param data The terminal.
+   * @param data.streamSlug Its slug.
+   */
   streamRedirect ({ streamSlug }: { streamSlug: string }): void {
     const stream = this.commandStreams.value.find(item => item.slug === streamSlug)
-    if (stream?.projectSlug && stream.directorySlug) {
+    if (!stream) {
+      return
+    }
+    if (stream.projectSlug === null) {
+      void router.push({ name: 'stream', params: { streamSlug } })
+      return
+    }
+    if (stream.directorySlug) {
       void router.push({
         name: 'directory-stream',
         params: {
@@ -160,12 +172,10 @@ class ConfigStore {
       return
     }
 
-    if (stream?.projectSlug) {
-      void router.push({
-        name: 'project-stream',
-        params: { projectSlug: stream.projectSlug, streamSlug }
-      })
-    }
+    void router.push({
+      name: 'project-stream',
+      params: { projectSlug: stream.projectSlug, streamSlug }
+    })
   }
 
   /**

@@ -1,9 +1,10 @@
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import net from 'node:net'
+import os from 'node:os'
 import type { DirectoryLoadBalancerRule, WorktreeDefinition } from '@appsys-sas/devtool-shared'
-import type { AgentDefinition, CertificateAcme, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemState, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryDependency, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
-import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, defaultAppearance, FORGE_ITEM_STATES, OPEN_ITEMS, defaultMcpRules, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
+import type { AgentDefinition, CertificateAcme, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemState, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryDependency, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, GitSettings, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
+import { DEFAULT_AGENT_ACTIONS, DEFAULT_CONFLICT_PROMPT, DEFAULT_FORGE_FILTERS, defaultAppearance, FORGE_ITEM_STATES, OPEN_ITEMS, defaultMcpRules, gitIntegrationKey, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
 import { filePatternProblem } from '@appsys-sas/devtool-shared/file-filter'
 import { type AuthOptions, readAuthOptions } from '@appsys-sas/devtool-auth'
 import { readBackends } from '@appsys-sas/devtool-environment'
@@ -83,7 +84,7 @@ const DEFAULT_AGENT_ICON = 'lucide:bot'
 const MAX_SHOWN_PATTERN = 80
 const INTEGRATION_TYPES: readonly IntegrationType[] = ['web', ...FORGE_KINDS]
 /** The optional parts of the sidebar, each shown or hidden. */
-const SIDEBAR_PARTS = ['environment', 'configs', 'login', 'worktrees'] as const satisfies readonly (keyof SidebarSettings)[]
+const SIDEBAR_PARTS = ['environment', 'configs', 'git', 'login', 'worktrees'] as const satisfies readonly (keyof SidebarSettings)[]
 /** The ports given to the git worktrees when the configuration names none. */
 const DEFAULT_WORKTREE_PORTS = { from: 20000, to: 29999 }
 const PORT_RANGE_REGEXP = /^(\d{1,5})-(\d{1,5})$/
@@ -116,13 +117,14 @@ function defaultAdt (): AdtDefinition {
     notifications: true,
     exposeToDesktop: true,
     access: 'local',
-    sidebar: { environment: false, configs: false, login: false, worktrees: true, sort: 'config', order: [], sections: [], icons: [], lines: [] },
+    sidebar: { environment: false, configs: false, git: false, login: false, worktrees: true, sort: 'config', order: [], sections: [], icons: [], lines: [] },
     mcp: defaultMcpSettings(true),
     agents: [],
     terminals: { history: DEFAULT_TERMINAL_HISTORY_MB * MEGABYTE, scrollback: DEFAULT_TERMINAL_SCROLLBACK, colors: 'palette' },
     editor: { colors: 'palette' },
     appearance: defaultAppearance(),
-    worktrees: { ports: { ...DEFAULT_WORKTREE_PORTS } }
+    worktrees: { ports: { ...DEFAULT_WORKTREE_PORTS } },
+    git: { repositories: [], ignore: [], conflictPrompt: DEFAULT_CONFLICT_PROMPT }
   }
 }
 
@@ -173,6 +175,8 @@ interface IntegrationOwner {
   project: string | null
   /** The `mcp` settings of the section and the project, applied over `adt.mcp.integrations`. */
   layers: McpLayer[]
+  /** The repository of `adt.git.repositories` declaring them, by its folder and place in the list, instead of a section or a project. */
+  git?: { path: string, index: number }
 }
 
 /** An `mcp` setting declared by something holding others, applied over the rules of what it holds. */
@@ -567,6 +571,7 @@ export class DevtoolConfigure {
     } catch (error) {
       this.addWarning('worktrees', error instanceof Error ? error.message : String(error))
     }
+    this.adt.git = await this.readGit(toRecord(this.initialConfig.adt).git)
     this.adt.sidebar.sections = this.sortItems(
       'adt.sidebar.order',
       Object.values(this.projects).filter(project => !project.worktree).map(project => ({ key: project.slug, name: project.name })),
@@ -661,6 +666,95 @@ export class DevtoolConfigure {
       this.addWarning('adt.agentPrompts', 'is replaced by adt.agentActions')
     }
     this.agentActions = this.readDefaultAgentActions(adt.agentActions)
+  }
+
+  /**
+   * Reads the settings of the Git page, `adt.git`: `repositories`, each a folder or `{ path, integrations, restore }`
+   * whose integrations list pull requests or issues, `ignore`, folders of repositories never shown, and
+   * `conflictPrompt`, the prompt of an agent resolving conflicts. A folder of `repositories` that is missing is kept,
+   * for its restore; one outside git is left out.
+   * @param value The raw `adt.git`.
+   * @returns The settings.
+   */
+  private async readGit (value: unknown): Promise<GitSettings> {
+    const settings: GitSettings = { repositories: [], ignore: [], conflictPrompt: DEFAULT_CONFLICT_PROMPT }
+    if (value === undefined) {
+      return settings
+    }
+    if (!isObject(value)) {
+      this.addWarning('adt.git', 'must be a map of repositories, ignore and conflictPrompt')
+      return settings
+    }
+    if (typeof value.conflictPrompt === 'string' && value.conflictPrompt.trim()) {
+      settings.conflictPrompt = value.conflictPrompt
+    } else if (value.conflictPrompt !== undefined) {
+      this.addWarning('adt.git.conflictPrompt', 'must be a text that is not empty')
+    }
+    if (value.repositories !== undefined && !Array.isArray(value.repositories)) {
+      this.addWarning('adt.git.repositories', 'must be a list of folders or { path, integrations, restore }')
+    }
+    for (const [index, raw] of (Array.isArray(value.repositories) ? value.repositories as unknown[] : []).entries()) {
+      const setting = `adt.git.repositories[${index}]`
+      const entry = typeof raw === 'string' ? { path: raw } : isObject(raw) ? raw : null
+      const folder = entry ? this.readGitFolderSetting(`${setting}.path`, entry.path) : null
+      if (!entry || !folder) {
+        if (!entry) {
+          this.addWarning(setting, 'must be a folder or { path, integrations, restore }')
+        }
+        continue
+      }
+      const restore = this.readRestore(`${setting}.restore`, entry.restore)
+      if (!(await isDirectory(folder))) {
+        if (!restore) {
+          this.addWarning(`${setting}.path`, `${folder} does not exist, a restore command can bring it back`)
+        }
+      } else if (!(await readGitFolder(folder).catch(() => null))) {
+        this.addWarning(`${setting}.path`, `${folder} is not in a git repository`)
+        continue
+      }
+      const integrations = this.readIntegrations(`${setting}.integrations`, entry.integrations, { path: folder, section: '', project: null, layers: [], git: { path: folder, index } })
+      for (const web of integrations.filter(integration => integration.type === 'web')) {
+        this.addWarning(`${setting}.integrations.${web.slug}.type`, 'must be pullRequests or issues')
+      }
+      settings.repositories.push({ path: folder, integrations: integrations.filter(integration => integration.type !== 'web'), restore })
+    }
+    const ignore = value.ignore === undefined ? [] : toStringArray(value.ignore)
+    if (!ignore) {
+      this.addWarning('adt.git.ignore', 'must be a list of folders')
+    }
+    for (const [index, raw] of (ignore ?? []).entries()) {
+      const folder = this.readGitFolderSetting(`adt.git.ignore[${index}]`, raw)
+      if (folder && (await isDirectory(folder)) && !(await readGitFolder(folder).catch(() => null))) {
+        this.addWarning(`adt.git.ignore[${index}]`, `${folder} is not in a git repository`)
+      } else if (folder) {
+        settings.ignore.push(folder)
+      }
+    }
+    return settings
+  }
+
+  /**
+   * Reads a folder of `adt.git`, relative to the workspace like the folders of the sections, `~` standing for the home
+   * folder.
+   * @param slug Names the setting in warnings.
+   * @param value The raw setting.
+   * @returns The absolute folder, null when invalid.
+   */
+  private readGitFolderSetting (slug: string, value: unknown): string | null {
+    if (typeof value !== 'string' || !value.trim()) {
+      this.addWarning(slug, 'must be a folder')
+      return null
+    }
+    const folder = value.startsWith('~/') ? path.join(os.homedir(), value.slice(2)) : value
+    if (path.isAbsolute(folder)) {
+      return path.normalize(folder)
+    }
+    const workspace = this.initialConfig.workspace
+    if (typeof workspace !== 'string') {
+      this.addWarning(slug, 'is relative to the workspace, which is not declared (workspace: <folder>)')
+      return null
+    }
+    return path.resolve(workspace, folder)
   }
 
   /**
@@ -1535,6 +1629,7 @@ export class DevtoolConfigure {
       content: [],
       collapsible: project.collapsible === true,
       worktree,
+      git: this.readFlag(`${slug}.git`, project.git, true),
       meta: project.meta
     }
 
@@ -1683,6 +1778,7 @@ export class DevtoolConfigure {
       mcp: this.readMcpRules(`${slug}.mcp`, directory.mcp, projectDefinition.mcp, ['projects', directorySlug]),
       mcpTarget: this.settingTarget(['projects', directorySlug, 'mcp']),
       restoreRule: this.layeredRules(this.adt.mcp.commands, layers).run,
+      git: this.readFlag(`${slug}.git`, directory.git, projectDefinition.git),
       meta: directory.meta
     }
 
@@ -2105,9 +2201,11 @@ export class DevtoolConfigure {
     for (const replaced of REPLACED_AGENT_SETTINGS.filter(key => integration[key] !== undefined)) {
       this.addWarning(`${setting}.${replaced}`, 'is replaced by agentActions')
     }
-    const fromPath = owner.project === null ? ['sections', owner.section, 'integrations', slug] : ['projects', owner.project, 'integrations', slug]
+    const fromPath = owner.git
+      ? ['adt', 'git', 'repositories', String(owner.git.index), 'integrations', slug]
+      : owner.project === null ? ['sections', owner.section, 'integrations', slug] : ['projects', owner.project, 'integrations', slug]
 
-    const key = integrationKey(owner.section, owner.project, slug)
+    const key = owner.git ? gitIntegrationKey(owner.git.path, slug) : integrationKey(owner.section, owner.project, slug)
     if (typeof integration.token === 'string') {
       this.integrationTokens[key] = integration.token
       const automation = this.readAutomation(setting, integration, [], { token: integration.token })

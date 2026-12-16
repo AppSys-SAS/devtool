@@ -1,0 +1,1200 @@
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { GitActionState, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import { DevtoolGitPage } from '../../src/git-page.js'
+
+let folder: string
+
+/**
+ * Runs git in a folder, without the configuration of the machine.
+ * @param cwd The folder.
+ * @param args The arguments of git.
+ * @returns What git wrote, trimmed.
+ */
+function git (cwd: string, ...args: string[]): string {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+  return execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', ...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+  }).trim()
+}
+
+/**
+ * Creates a repository holding `a.txt` committed on `main`.
+ * @param name The name of its folder.
+ * @returns Its folder.
+ */
+async function createRepository (name: string): Promise<string> {
+  const repository = path.join(folder, name)
+  await fs.mkdir(repository)
+  git(repository, 'init', '-q', '-b', 'main')
+  await fs.writeFile(path.join(repository, 'a.txt'), 'one\n')
+  git(repository, 'add', '.')
+  git(repository, 'commit', '-q', '-m', 'first')
+  return repository
+}
+
+/**
+ * Creates the Git page over repositories of `adt.git.repositories`, keeping what it sends to the pages.
+ * @param repositories The repositories.
+ * @returns The page and what it sent.
+ */
+function createPage (repositories: Partial<GitRepositorySetting>[], forgeProtected: string[] = []): { page: DevtoolGitPage, published: GitRepositoriesPayload[] } {
+  const config = {
+    adt: { git: { repositories: repositories.map(entry => ({ integrations: [], restore: null, path: '', ...entry })), ignore: [], conflictPrompt: 'Fix the %{ADT:OPERATION} on %{ADT:BRANCH}:\n%{ADT:FILES}' } },
+    projects: {}
+  } as unknown as RuntimeConfig
+  const published: GitRepositoriesPayload[] = []
+  const page = new DevtoolGitPage({
+    config: () => config,
+    publish: async payload => {
+      published.push(payload)
+    },
+    forgeProtected: async () => forgeProtected
+  })
+  return { page, published }
+}
+
+/** Where a command started from the page shows: the main working tree, or a tab. */
+type Place = 'checkout' | 'branches' | 'stash'
+
+/**
+ * Gives the command started from the page in the main working tree of a repository, or from one of its tabs, as read
+ * now.
+ * @param page The page.
+ * @param id The identifier of the repository.
+ * @param place Where the command shows.
+ * @returns The command, null when there is none.
+ */
+async function actionOf (page: DevtoolGitPage, id: string, place: Place = 'checkout'): Promise<GitActionState | null> {
+  const repository = (await page.repositories()).repositories.find(candidate => candidate.id === id)
+  return (place === 'branches' ? repository?.branchAction : place === 'stash' ? repository?.stashAction : repository?.checkouts[0]?.action) ?? null
+}
+
+/**
+ * Waits for the command started in the main working tree of a repository, or from one of its tabs, to end.
+ * @param page The page.
+ * @param id The identifier of the repository.
+ * @param place Where the command shows.
+ * @returns The command, ended.
+ */
+async function ended (page: DevtoolGitPage, id: string, place: Place = 'checkout'): Promise<GitActionState> {
+  let action: GitActionState | null = null
+  await vi.waitFor(async () => {
+    action = await actionOf(page, id, place)
+    expect(action?.status).not.toBe('running')
+  }, { timeout: 10000 })
+  return action!
+}
+
+beforeEach(async () => {
+  folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'git-page-spec-')))
+  const config = path.join(folder, 'gitconfig')
+  await fs.writeFile(config, '[user]\n\tname = Test\n\temail = test@example.dev\n[commit]\n\tgpgsign = false\n')
+  vi.stubEnv('GIT_CONFIG_GLOBAL', config)
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+})
+
+afterEach(async () => {
+  vi.unstubAllEnvs()
+  await fs.rm(folder, { recursive: true, force: true })
+})
+
+describe('the repositories of the Git page', () => {
+  it('reads each repository with its checkouts, a missing one kept with its restore, a broken one with its error', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'worktree', 'add', '-q', '-b', 'feat', path.join(shop, '.worktrees', 'feat'))
+    const broken = await createRepository('broken')
+    await fs.writeFile(path.join(broken, '.git', 'HEAD'), 'garbage\n')
+    const missing = path.join(folder, 'missing')
+    const { page } = createPage([{ path: shop }, { path: path.join(shop, '.worktrees', 'feat') }, { path: missing, restore: { name: 'Clone', args: ['git', 'clone', 'x', '%{ADT:PATH}'] } }, { path: broken }])
+
+    const { repositories } = await page.repositories()
+    const read = repositories.find(repository => repository.path === shop)
+    expect(read).toMatchObject({ id: 'shop', name: 'shop', missing: false, error: null })
+    expect(read?.checkouts.map(checkout => [checkout.main, checkout.branch])).toEqual([[true, 'main'], [false, 'feat']])
+    expect(repositories.filter(repository => repository.path === shop)).toHaveLength(1)
+    expect(repositories.find(repository => repository.path === missing)).toMatchObject({ missing: true, restore: { name: 'Clone' }, checkouts: [], error: null })
+    expect(repositories.find(repository => repository.path === broken)).toMatchObject({ missing: false, checkouts: [], error: `${broken} is not in a git repository` })
+  })
+
+  it('reads again only the repository changed, the others kept as read last', async () => {
+    const shop = await createRepository('shop')
+    const tools = await createRepository('tools')
+    const { page } = createPage([{ path: shop }, { path: tools }])
+    const before = await page.repositories()
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    await fs.writeFile(path.join(tools, 'a.txt'), 'two\n')
+    const after = await page.repositoryChanged('shop')
+    expect(after.repositories.find(repository => repository.id === 'shop')?.checkouts[0].changes).toEqual([{ status: ' M', path: 'a.txt', from: null, folder: false }])
+    expect(after.repositories.find(repository => repository.id === 'tools')).toBe(before.repositories.find(repository => repository.id === 'tools'))
+  })
+
+  it('shows the error of a repository whose checkout cannot be read, the others read', async () => {
+    const shop = await createRepository('shop')
+    const tools = await createRepository('tools')
+    await fs.writeFile(path.join(tools, '.git', 'index'), 'not an index')
+    const { page } = createPage([{ path: shop }, { path: tools }])
+    const { repositories } = await page.repositories()
+    expect(repositories.find(repository => repository.path === shop)?.checkouts[0]).toMatchObject({ error: null, branch: 'main' })
+    expect(repositories.find(repository => repository.path === tools)?.checkouts[0].error).toMatch(/index/)
+  })
+})
+
+describe('changes of a checkout', () => {
+  it('refuses a checkout or a file the repository does not hold now, changing nothing', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.stage('shop', folder, ['a.txt'], true)).error).toMatch(/not a checkout/)
+    expect((await page.stage('nope', shop, ['a.txt'], true)).error).toMatch(/no repository/)
+    expect((await page.stage('shop', shop, ['../outside.txt'], true)).error).toMatch(/not among the changes/)
+    expect((await page.stage('shop', shop, ['a.txt'], false)).error).toMatch(/not among the changes/)
+    expect((await page.diff({ repository: 'shop', checkout: shop, path: 'b.txt', staged: false })).error).toMatch(/not among the changes/)
+    expect(git(shop, 'status', '--porcelain')).toBe('M a.txt')
+
+    expect(await page.stage('shop', shop, ['a.txt'], true)).toEqual({ repository: 'shop', checkout: shop, error: null })
+    expect(git(shop, 'status', '--porcelain')).toBe('M  a.txt')
+  })
+
+  it('reads a file of the checkout only inside it, refusing one whose folder leads elsewhere', async () => {
+    const shop = await createRepository('shop')
+    const outside = path.join(folder, 'outside')
+    await fs.mkdir(outside)
+    await fs.writeFile(path.join(outside, 'secret.txt'), 'secret\n')
+    await fs.symlink(outside, path.join(shop, 'linked'))
+    const { page } = createPage([{ path: shop }])
+    expect((await page.diff({ repository: 'shop', checkout: shop, path: 'linked', staged: false })).content).toEqual({ kind: 'text', before: '', after: outside })
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    expect((await page.diff({ repository: 'shop', checkout: shop, path: 'a.txt', staged: false })).content).toEqual({ kind: 'text', before: 'one\n', after: 'two\n' })
+  })
+
+  it('throws away only the changes confirmed: a tracked file brought back, files not tracked removed, ignored files kept', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, '.gitignore'), '*.log\n')
+    git(shop, 'add', '.')
+    git(shop, 'commit', '-q', '-m', 'ignore')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'lost\n')
+    await fs.writeFile(path.join(shop, 'kept.txt'), 'kept\n')
+    await fs.mkdir(path.join(shop, 'dir', 'deep'), { recursive: true })
+    await fs.writeFile(path.join(shop, 'dir', 'deep', 'new.txt'), 'new\n')
+    await fs.writeFile(path.join(shop, 'dir', 'debug.log'), 'ignored\n')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.discard('shop', shop, ['a.txt', 'dir/deep/new.txt', 'other.txt'])).error).toMatch(/other.txt is not among the changes/)
+    expect(await fs.readFile(path.join(shop, 'a.txt'), 'utf8')).toBe('lost\n')
+    expect((await page.discard('shop', shop, ['dir/'])).error).toMatch(/dir\/ is not among the changes/)
+
+    expect(await page.discard('shop', shop, ['a.txt', 'dir/deep/new.txt'])).toMatchObject({ error: null })
+    expect(await fs.readFile(path.join(shop, 'a.txt'), 'utf8')).toBe('one\n')
+    await expect(fs.access(path.join(shop, 'dir', 'deep', 'new.txt'))).rejects.toThrow()
+    expect(await fs.readFile(path.join(shop, 'dir', 'debug.log'), 'utf8')).toBe('ignored\n')
+    expect(await fs.readFile(path.join(shop, 'kept.txt'), 'utf8')).toBe('kept\n')
+  })
+
+  it('stages, unstages and throws away lines of a diff, only while the diff is the one they were chosen in', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'f.txt'), 'a\nb\nc\nd\ne\n')
+    git(shop, 'add', 'f.txt')
+    git(shop, 'commit', '-q', '-m', 'lines')
+    await fs.writeFile(path.join(shop, 'f.txt'), 'a\nB\nc\nd\nE\nF\n')
+    await fs.writeFile(path.join(shop, 'new.txt'), 'new\n')
+    const { page } = createPage([{ path: shop }])
+    const seenOf = async (staged: boolean): Promise<string> => (await page.diff({ repository: 'shop', checkout: shop, path: 'f.txt', staged })).seen ?? ''
+
+    const unstaged = await seenOf(false)
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', { before: [2], after: [2] }, 'stale')).error).toMatch(/changed since/)
+    expect((await page.stageLines('shop', shop, 'new.txt', 'stage', { before: [], after: [1] }, unstaged)).error).toMatch(/as a whole only/)
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', { before: [1], after: [1] }, unstaged)).error).toMatch(/no change/)
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', { before: [2], after: [2] }, unstaged)).error).toBeNull()
+    expect(git(shop, 'show', ':f.txt')).toBe('a\nB\nc\nd\ne')
+
+    expect((await page.stageLines('shop', shop, 'f.txt', 'unstage', { before: [2], after: [2] }, await seenOf(true))).error).toBeNull()
+    expect(git(shop, 'show', ':f.txt')).toBe('a\nb\nc\nd\ne')
+
+    expect((await page.stageLines('shop', shop, 'f.txt', 'discard', { before: [5], after: [5, 6] }, await seenOf(false))).error).toBeNull()
+    expect(await fs.readFile(path.join(shop, 'f.txt'), 'utf8')).toBe('a\nB\nc\nd\ne\n')
+  })
+
+  it('refuses to throw away a folder holding a repository of its own, and a staged change', async () => {
+    const shop = await createRepository('shop')
+    const nested = path.join(shop, 'vendor', 'lib')
+    await fs.mkdir(nested, { recursive: true })
+    git(nested, 'init', '-q')
+    await fs.writeFile(path.join(shop, 'vendor', 'file.txt'), 'x\n')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'staged\n')
+    git(shop, 'add', 'a.txt')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.discard('shop', shop, ['vendor/lib/'])).error).toMatch(/repository of its own/)
+    expect(await fs.readFile(path.join(shop, 'vendor', 'file.txt'), 'utf8')).toBe('x\n')
+    expect((await page.discard('shop', shop, ['a.txt'])).error).toMatch(/not among the changes/)
+  })
+})
+
+describe('commands changing a checkout', () => {
+  it('adds .worktrees/ to the local exclusions once, only when git does not ignore it, then adds the worktree', async () => {
+    const shop = await createRepository('shop')
+    const { page, published } = createPage([{ path: shop }])
+    const exclude = path.join(shop, '.git', 'info', 'exclude')
+    const before = await fs.readFile(exclude, 'utf8')
+
+    expect(await page.run({ repository: 'shop', checkout: shop, action: 'worktreeAdd', name: 'feat-x', branch: 'feat/x', base: 'main' })).toMatchObject({ error: null })
+    expect(await fs.readFile(exclude, 'utf8')).toBe(`${before}${before.endsWith('\n') ? '' : '\n'}.worktrees/\n`)
+    expect(await ended(page, 'shop')).toMatchObject({ action: 'worktreeAdd', label: 'git worktree add --no-track -b feat/x .worktrees/feat-x main', status: 'succeeded' })
+    await page.run({ repository: 'shop', checkout: shop, action: 'worktreeAdd', name: 'feat-y', branch: 'feat/y', base: null })
+    await ended(page, 'shop')
+    expect((await fs.readFile(exclude, 'utf8')).match(/\.worktrees\//g)).toHaveLength(1)
+    expect(git(shop, 'worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('branch '))).toEqual(['branch refs/heads/main', 'branch refs/heads/feat/x', 'branch refs/heads/feat/y'])
+    expect(published[0].repositories[0].checkouts[0].action?.status).toBe('running')
+
+    const ignoring = await createRepository('ignoring')
+    await fs.writeFile(path.join(ignoring, '.gitignore'), '.worktrees/\n')
+    const other = createPage([{ path: ignoring }])
+    const untouched = await fs.readFile(path.join(ignoring, '.git', 'info', 'exclude'), 'utf8')
+    await other.page.run({ repository: 'ignoring', checkout: ignoring, action: 'worktreeAdd', name: 'x', branch: 'x', base: null })
+    await ended(other.page, 'ignoring')
+    expect(await fs.readFile(path.join(ignoring, '.git', 'info', 'exclude'), 'utf8')).toBe(untouched)
+  })
+
+  it('refuses a name, a branch or a starting point git or the repository does not accept, writing nothing', async () => {
+    const shop = await createRepository('shop')
+    const { page, published } = createPage([{ path: shop }])
+    const exclude = await fs.readFile(path.join(shop, '.git', 'info', 'exclude'), 'utf8')
+    for (const request of [
+      { name: '../out', branch: 'ok', base: null },
+      { name: 'ok', branch: 'a..b', base: null },
+      { name: 'ok', branch: 'main', base: null },
+      { name: 'ok', branch: 'new', base: 'nope' }
+    ]) {
+      expect((await page.run({ repository: 'shop', checkout: shop, action: 'worktreeAdd', ...request })).error).not.toBeNull()
+    }
+    expect(published).toEqual([])
+    expect(await actionOf(page, 'shop')).toBeNull()
+    expect(await fs.readFile(path.join(shop, '.git', 'info', 'exclude'), 'utf8')).toBe(exclude)
+  })
+
+  it('switches only to a branch the repository has, commits a message as given, and pushes a branch following nothing to origin under its own name', async () => {
+    const shop = await createRepository('shop')
+    git(folder, 'init', '-q', '--bare', '-b', 'main', 'remote.git')
+    git(shop, 'remote', 'add', 'origin', path.join(folder, 'remote.git'))
+    git(shop, 'branch', 'other')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'switch', branch: 'missing' })).error).toMatch(/not a branch/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'switch', branch: 'other' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git switch other', status: 'succeeded' })
+    expect(git(shop, 'branch', '--show-current')).toBe('other')
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: '  ' })).error).toMatch(/empty/)
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    git(shop, 'add', 'a.txt')
+    await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'feat: $(touch injected) `y`' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git commit -m feat: $(touch injected) `y`', status: 'succeeded' })
+    expect(git(shop, 'log', '-1', '--format=%s')).toBe('feat: $(touch injected) `y`')
+    await expect(fs.access(path.join(shop, 'injected'))).rejects.toThrow()
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'push' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git push -u origin other:other', status: 'succeeded' })
+    expect(git(shop, 'rev-parse', '--abbrev-ref', 'other@{upstream}')).toBe('origin/other')
+  })
+
+  it('refuses a second command while one runs, stops it on demand, and forgets it once dismissed', async () => {
+    const shop = await createRepository('shop')
+    const hook = path.join(shop, '.git', 'hooks', 'pre-commit')
+    await fs.writeFile(hook, '#!/bin/sh\nsleep 30 &\nwait\n')
+    await fs.chmod(hook, 0o755)
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    git(shop, 'add', 'a.txt')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'slow' })
+    await vi.waitFor(async () => expect((await actionOf(page, 'shop'))?.status).toBe('running'))
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'pull', mode: 'ff' })).error).toMatch(/already running/)
+    await page.action('shop', shop, false)
+    expect((await actionOf(page, 'shop'))?.status).toBe('running')
+
+    await page.action('shop', shop, true)
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'stopped', output: 'Stopped.' })
+    expect(git(shop, 'log', '-1', '--format=%s')).toBe('first')
+
+    await page.action('shop', shop, false)
+    expect(await actionOf(page, 'shop')).toBeNull()
+  })
+
+  it('offers to forget a worktree whose folder is gone, forgetting only that one, its branch kept, never one whose folder is there', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'worktree', 'add', '-q', path.join(folder, 'gone'), '-b', 'feat/gone')
+    git(shop, 'worktree', 'add', '-q', path.join(folder, 'other-gone'), '-b', 'feat/other')
+    git(shop, 'worktree', 'add', '-q', path.join(folder, 'kept'), '-b', 'feat/kept')
+    await fs.rm(path.join(folder, 'gone'), { recursive: true })
+    await fs.rm(path.join(folder, 'other-gone'), { recursive: true })
+    const { page } = createPage([{ path: shop }])
+
+    const { repositories } = await page.repositories()
+    expect(repositories[0].checkouts.map(checkout => [path.basename(checkout.path), checkout.gone]).sort()).toEqual([['gone', true], ['kept', false], ['other-gone', true], ['shop', false]])
+    expect((await page.run({ repository: 'shop', checkout: path.join(folder, 'kept'), action: 'worktreeForget' })).error).toMatch(/whose folder is gone/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'worktreeForget' })).error).toMatch(/whose folder is gone/)
+
+    expect((await page.run({ repository: 'shop', checkout: path.join(folder, 'gone'), action: 'worktreeForget' })).error).toBeNull()
+    const forgotten = await ended(page, 'shop')
+    expect(forgotten.status).toBe('succeeded')
+    expect(forgotten.label).toMatch(/^git worktree remove \/.*(gone|…)$/)
+    expect(git(shop, 'worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).map(line => path.basename(line)).sort()).toEqual(['kept', 'other-gone', 'shop'])
+    expect(git(shop, 'branch', '--list', 'feat/gone')).toContain('feat/gone')
+  })
+
+  it('tells that git refused, with its message, on the checkout', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'branch', 'other')
+    git(shop, 'switch', '-q', 'other')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'changed on other\n')
+    git(shop, 'commit', '-q', '-am', 'other change')
+    git(shop, 'switch', '-q', 'main')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'kept\n')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'switch', branch: 'other' })
+    const action = await ended(page, 'shop')
+    expect(action).toMatchObject({ status: 'failed', label: 'git switch other' })
+    expect(action.output).toContain('a.txt')
+    expect(await fs.readFile(path.join(shop, 'a.txt'), 'utf8')).toBe('kept\n')
+  })
+})
+
+describe('branches', () => {
+  /**
+   * Creates `shop` with a bare remote `origin` holding `main` and `feat/remote`.
+   * @returns The folder of `shop`.
+   */
+  async function createShopWithRemote (): Promise<string> {
+    const shop = await createRepository('shop')
+    git(folder, 'init', '-q', '--bare', '-b', 'main', 'remote.git')
+    git(shop, 'remote', 'add', 'origin', path.join(folder, 'remote.git'))
+    git(shop, 'push', '-q', '-u', 'origin', 'main')
+    git(shop, 'push', '-q', 'origin', 'main:feat/remote')
+    git(shop, 'fetch', '-q')
+    return shop
+  }
+
+  it('creates a branch following nothing, from HEAD or a branch of a remote, and renames it, refusing names git or the repository do not accept', async () => {
+    const shop = await createShopWithRemote()
+    const { page } = createPage([{ path: shop }])
+
+    for (const name of ['main', 'bad..name', '-x']) {
+      expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchCreate', name, base: null })).error).toMatch(/not a new branch name/)
+    }
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchCreate', name: 'feat/x', base: 'origin/nope' })).error).toMatch(/not a branch/)
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'branchCreate', name: 'feat/from-remote', base: 'origin/feat/remote' })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ label: 'git branch --no-track feat/from-remote origin/feat/remote', status: 'succeeded' })
+    expect(await actionOf(page, 'shop')).toBeNull()
+    expect(git(shop, 'rev-parse', 'feat/from-remote')).toBe(git(shop, 'rev-parse', 'origin/feat/remote'))
+    expect(() => git(shop, 'rev-parse', '--abbrev-ref', 'feat/from-remote@{upstream}')).toThrow()
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchRename', branch: 'feat/from-remote', name: 'main' })).error).toMatch(/not a new branch name/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'branchRename', branch: 'feat/from-remote', name: 'feat/renamed' })
+    await ended(page, 'shop', 'branches')
+    expect(git(shop, 'branch', '--list', 'feat/*').split('\n').map(line => line.trim())).toEqual(['feat/renamed'])
+    expect((await page.branchList('shop')).local.map(branch => branch.name)).toEqual(['feat/renamed', 'main'])
+  })
+
+  it('deletes local branches in one command only while each holds no more commits only it holds than someone accepted to lose', async () => {
+    const shop = await createShopWithRemote()
+    git(shop, 'switch', '-q', '-c', 'feat/work')
+    git(shop, 'commit', '-q', '--allow-empty', '-m', 'only here')
+    git(shop, 'switch', '-q', 'main')
+    git(shop, 'branch', 'feat/merged')
+    const { page } = createPage([{ path: shop }])
+
+    expect(await page.branchLost('shop', ['feat/work'])).toMatchObject({ lost: [1], total: 1, error: null })
+    expect((await page.branchLost('shop', ['feat/work', 'nope'])).error).toMatch(/nope is not a local branch/)
+    git(shop, 'branch', 'feat/twin', 'feat/work')
+    expect(await page.branchLost('shop', ['feat/twin'])).toMatchObject({ lost: [0], total: 0 })
+    expect(await page.branchLost('shop', ['feat/twin', 'feat/work'])).toMatchObject({ lost: [1, 1], total: 1 })
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'feat/twin', lost: 0 }, { branch: 'feat/work', lost: 1 }] })).error).toMatch(/feat\/twin now holds 1 commits/)
+    git(shop, 'branch', '-D', 'feat/twin')
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [] })).error).toMatch(/no branch/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'feat/merged', lost: 0 }, { branch: 'nope', lost: 0 }] })).error).toMatch(/nope is not a local branch/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'feat/merged', lost: 0 }, { branch: 'feat/work', lost: 0 }] })).error).toMatch(/feat\/work now holds 1 commits/)
+    expect(git(shop, 'branch', '--list', 'feat/*').split('\n').map(line => line.trim())).toEqual(['feat/merged', 'feat/work'])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'feat/merged', lost: 0 }, { branch: 'feat/work', lost: 1 }] })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ label: 'git branch -D feat/merged feat/work', status: 'succeeded' })
+    expect(git(shop, 'branch', '--list', 'feat/*')).toBe('')
+
+    git(shop, 'branch', 'feat/open')
+    git(shop, 'worktree', 'add', '-q', path.join(folder, 'open'), 'feat/open')
+    await page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'feat/open', lost: 0 }] })
+    const refused = await ended(page, 'shop', 'branches')
+    expect(refused.status).toBe('failed')
+    expect(refused.output).toMatch(/used by worktree/)
+  })
+
+  it('never deletes main, master or the default branch, local or of a remote', async () => {
+    const shop = await createShopWithRemote()
+    git(shop, 'branch', 'master')
+    git(shop, 'branch', 'develop')
+    git(shop, 'branch', 'feat/default')
+    git(shop, 'push', '-q', 'origin', 'feat/default')
+    git(path.join(folder, 'remote.git'), 'symbolic-ref', 'HEAD', 'refs/heads/feat/default')
+    git(shop, 'remote', 'set-head', 'origin', '-a')
+    const { page } = createPage([{ path: shop }])
+
+    for (const branch of ['master', 'feat/default']) {
+      expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch, lost: 0 }] })).error).toMatch(/protected branch/)
+    }
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDeleteRemote', branch: 'origin/main' })).error).toMatch(/protected branch/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDeleteRemote', branch: 'origin/feat/default' })).error).toMatch(/protected branch/)
+    expect(git(shop, 'branch', '--list', 'master')).toContain('master')
+    expect((await page.branchList('shop')).local.filter(branch => branch.protected).map(branch => branch.name)).toEqual(['feat/default', 'main', 'master'])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'develop', lost: 0 }] })).error).toBeNull()
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ status: 'succeeded' })
+  })
+
+  it('fetches every remote, forgetting the branches gone from it and never a local branch', async () => {
+    const shop = await createShopWithRemote()
+    git(shop, 'branch', 'feat/local')
+    git(path.join(folder, 'remote.git'), 'branch', '-D', 'feat/remote')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'fetch' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git fetch --all --prune', status: 'succeeded' })
+    expect(git(shop, 'branch', '-r')).not.toContain('origin/feat/remote')
+    expect(git(shop, 'branch', '--list', 'feat/local')).toContain('feat/local')
+  })
+
+  it('never deletes a branch the forge of its integration protects, a pattern included', async () => {
+    const shop = await createShopWithRemote()
+    git(shop, 'branch', 'release/1.0')
+    git(shop, 'push', '-q', 'origin', 'release/1.0')
+    git(shop, 'branch', 'feat/free')
+    const integration = { type: 'pullRequests', slug: 'pulls', name: 'Pull requests' } as unknown as GitRepositorySetting['integrations'][number]
+    const { page } = createPage([{ path: shop, integrations: [integration] }], ['release/*'])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'release/1.0', lost: 0 }] })).error).toMatch(/protected branch/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDeleteRemote', branch: 'origin/release/1.0' })).error).toMatch(/protected branch/)
+    const listed = await page.branchList('shop')
+    expect(listed.local.filter(branch => branch.protected).map(branch => branch.name)).toEqual(['main', 'release/1.0'])
+    expect(listed.remote.find(branch => branch.name === 'origin/release/1.0')?.protected).toBe(true)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'feat/free', lost: 0 }] })).error).toBeNull()
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ status: 'succeeded' })
+  })
+
+  it('never force pushes to a protected branch or to a branch of another name', async () => {
+    const shop = await createShopWithRemote()
+    git(shop, 'commit', '-q', '--allow-empty', '--amend', '-m', 'first, amended')
+    const { page } = createPage([{ path: shop }])
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'push', force: true })).error).toMatch(/origin\/main is protected/)
+
+    git(shop, 'switch', '-q', '-c', 'mine', '--track', 'origin/feat/remote')
+    git(shop, 'commit', '-q', '--allow-empty', '--amend', '-m', 'rewritten')
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'push', force: true })).error).toMatch(/another name/)
+  })
+
+  it('replaces the remote branch on a forced push only while it holds nothing the checkout has not fetched', async () => {
+    const shop = await createShopWithRemote()
+    const remote = path.join(folder, 'remote.git')
+    git(shop, 'switch', '-q', '-c', 'feat/remote', '--track', 'origin/feat/remote')
+    git(shop, 'commit', '-q', '--allow-empty', '-m', 'pushed')
+    git(shop, 'push', '-q')
+    git(shop, 'commit', '-q', '--amend', '--allow-empty', '-m', 'pushed, amended')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'push' })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'failed' })
+    await page.run({ repository: 'shop', checkout: shop, action: 'push', force: true })
+    const forced = await ended(page, 'shop')
+    expect(forced.status).toBe('succeeded')
+    expect(forced.label).toMatch(/^git push --force-with-lease=feat\/remote:origin\/feat\/remote --force-if-includes origin/)
+    expect(git(remote, 'log', '-1', '--format=%s', 'feat/remote')).toBe('pushed, amended')
+
+    git(folder, 'clone', '-q', remote, 'other')
+    git(path.join(folder, 'other'), 'switch', '-q', 'feat/remote')
+    git(path.join(folder, 'other'), 'commit', '-q', '--allow-empty', '-m', 'from someone else')
+    git(path.join(folder, 'other'), 'push', '-q')
+    git(shop, 'commit', '-q', '--amend', '--allow-empty', '-m', 'amended again')
+    await page.run({ repository: 'shop', checkout: shop, action: 'push', force: true })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'failed' })
+    expect(git(remote, 'log', '-1', '--format=%s', 'feat/remote')).toBe('from someone else')
+  })
+
+  it('pushes HEAD to the branch it follows, whatever its name, never another branch', async () => {
+    const shop = await createShopWithRemote()
+    git(shop, 'switch', '-q', '-c', 'local-name', '--track', 'origin/feat/remote')
+    git(shop, 'commit', '-q', '--allow-empty', '-m', 'pushed')
+    git(shop, 'branch', '-f', 'main', 'HEAD')
+    git(shop, 'config', 'push.default', 'matching')
+    const before = git(path.join(folder, 'remote.git'), 'rev-parse', 'main')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'push' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git push origin HEAD:feat/remote', status: 'succeeded' })
+    expect(git(path.join(folder, 'remote.git'), 'rev-parse', 'feat/remote')).toBe(git(shop, 'rev-parse', 'HEAD'))
+    expect(git(path.join(folder, 'remote.git'), 'rev-parse', 'main')).toBe(before)
+  })
+
+  it('adds a worktree from a branch of a remote on a new branch following nothing, so that its first push makes a branch of its own', async () => {
+    const shop = await createShopWithRemote()
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'worktreeAdd', name: 'feat-w', branch: 'feat/w', base: 'origin/main' })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'for-each-ref', '--format=%(upstream)', 'refs/heads/feat/w')).toBe('')
+
+    const first = git(shop, 'rev-parse', 'HEAD')
+    git(shop, 'commit', '-q', '--allow-empty', '-m', 'later')
+    await page.run({ repository: 'shop', checkout: shop, action: 'worktreeAdd', name: 'from-commit', branch: 'from-commit', base: first })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'rev-parse', 'from-commit')).toBe(first)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'worktreeAdd', name: 'x', branch: 'x', base: 'nope' })).error).toMatch(/not a branch or a commit/)
+  })
+
+  it('runs one command at a time from the same place, even asked twice at once, and keeps the one before when the second is refused', async () => {
+    const shop = await createShopWithRemote()
+    const { page } = createPage([{ path: shop }])
+
+    const results = await Promise.all([page.run({ repository: 'shop', checkout: shop, action: 'fetch' }), page.run({ repository: 'shop', checkout: shop, action: 'fetch' })])
+    expect(results.map(result => result.error)).toEqual([null, 'a git command started from here is already running'])
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'switch', branch: 'nope' })).error).toMatch(/not a branch/)
+    expect(await actionOf(page, 'shop')).toMatchObject({ label: 'git fetch --all --prune', status: 'succeeded' })
+  })
+
+  it('deletes a branch of a remote on that remote only', async () => {
+    const shop = await createShopWithRemote()
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDeleteRemote', branch: 'origin/nope' })).error).toMatch(/not a branch of a remote/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchDeleteRemote', branch: 'main' })).error).toMatch(/not a branch of a remote/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'branchDeleteRemote', branch: 'origin/feat/remote' })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ label: 'git push origin --delete feat/remote', status: 'succeeded' })
+    expect(git(path.join(folder, 'remote.git'), 'branch', '--list')).not.toContain('feat/remote')
+    expect(git(shop, 'branch', '--list', 'main')).toContain('main')
+  })
+
+  it('creates a lightweight and an annotated tag on a commit, refusing names git or the repository do not accept, pushes one to origin, deletes it there then here', async () => {
+    const shop = await createShopWithRemote()
+    const remote = path.join(folder, 'remote.git')
+    const head = git(shop, 'rev-parse', 'HEAD')
+    const { page } = createPage([{ path: shop }])
+
+    for (const name of ['-x', 'bad..name', 'a b']) {
+      expect((await page.run({ repository: 'shop', checkout: shop, action: 'tagCreate', name, commit: head, message: '' })).error).toMatch(/not a new tag name/)
+    }
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'tagCreate', name: 'v0', commit: 'main', message: '' })).error).toMatch(/not a commit/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'tagCreate', name: 'v1', commit: head.slice(0, 8), message: ' first release ' })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ label: `git tag -a -m first release v1 ${head}`, status: 'succeeded' })
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'tagCreate', name: 'v1', commit: head, message: '' })).error).toMatch(/not a new tag name/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'tagCreate', name: 'light', commit: head, message: '' })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ status: 'succeeded' })
+    const { tags } = await page.branchList('shop')
+    expect(tags).toHaveLength(2)
+    expect(tags).toEqual(expect.arrayContaining([
+      { name: 'v1', commit: head, message: 'first release', date: expect.any(Number) as number },
+      { name: 'light', commit: head, message: null, date: expect.any(Number) as number }
+    ]))
+    expect(tags[0].date).toBeGreaterThan(Date.now() - 60000)
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'tagPush', tag: 'v1' })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ label: 'git push origin refs/tags/v1:refs/tags/v1', status: 'succeeded' })
+    expect(git(remote, 'tag', '--list')).toBe('v1')
+    await page.run({ repository: 'shop', checkout: shop, action: 'tagDeleteRemote', tag: 'v1' })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ status: 'succeeded' })
+    expect(git(remote, 'tag', '--list')).toBe('')
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'tagDelete', tag: 'nope' })).error).toMatch(/not a tag/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'tagDelete', tag: 'v1' })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ label: 'git tag -d -- v1', status: 'succeeded' })
+    expect(git(shop, 'tag', '--list')).toBe('light')
+  })
+
+  it('deletes a tag whose name git would read as an option, made outside the page', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'update-ref', 'refs/tags/-f', 'HEAD')
+    git(shop, 'tag', 'kept')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'tagDelete', tag: '-f' })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'tag', '--list')).toBe('kept')
+  })
+
+  it('refuses to push a tag when the repository has several remotes and none is origin', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'remote', 'add', 'one', path.join(folder, 'one.git'))
+    git(shop, 'remote', 'add', 'two', path.join(folder, 'two.git'))
+    git(shop, 'tag', 'v1')
+    const { page } = createPage([{ path: shop }])
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'tagPush', tag: 'v1' })).error).toMatch(/several remotes and no origin/)
+  })
+
+  it('makes a local branch follow a branch of a remote, then none', async () => {
+    const shop = await createShopWithRemote()
+    git(shop, 'branch', '--no-track', 'feat/x')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'upstreamSet', branch: 'feat/x', upstream: 'origin/nope' })).error).toMatch(/not a branch of a remote/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'upstreamSet', branch: 'nope', upstream: 'origin/feat/remote' })).error).toMatch(/not a local branch/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'upstreamSet', branch: 'feat/x', upstream: 'origin/feat/remote' })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'rev-parse', '--abbrev-ref', 'feat/x@{upstream}')).toBe('origin/feat/remote')
+    expect((await page.branchList('shop')).local.find(branch => branch.name === 'feat/x')?.upstream).toBe('origin/feat/remote')
+    await page.run({ repository: 'shop', checkout: shop, action: 'upstreamSet', branch: 'feat/x', upstream: null })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ label: 'git branch --unset-upstream feat/x', status: 'succeeded' })
+    expect(() => git(shop, 'rev-parse', '--abbrev-ref', 'feat/x@{upstream}')).toThrow()
+  })
+})
+
+describe('reflog and .gitignore', () => {
+  it('reads the positions HEAD of a checkout held, the latest first, with what moved it there', async () => {
+    const shop = await createRepository('shop')
+    const first = git(shop, 'rev-parse', 'HEAD')
+    git(shop, 'commit', '-q', '--allow-empty', '-m', 'second')
+    git(shop, 'reset', '-q', '--hard', 'HEAD~1')
+    const { page } = createPage([{ path: shop }])
+
+    const { entries, error } = await page.reflog('shop', shop)
+    expect(error).toBeNull()
+    expect(entries.map(entry => [entry.selector, entry.subject])).toEqual([
+      ['HEAD@{0}', 'reset: moving to HEAD~1'],
+      ['HEAD@{1}', 'commit: second'],
+      ['HEAD@{2}', 'commit (initial): first']
+    ])
+    expect(entries[0].hash).toBe(first)
+    expect(entries[0].date).toBeGreaterThan(Date.now() - 60000)
+    expect((await page.reflog('shop', path.join(folder, 'nope'))).error).not.toBeNull()
+  })
+
+  it('leaves out an untracked file, its folder or its extension through the .gitignore of the checkout, each name written literally', async () => {
+    const shop = await createRepository('shop')
+    await fs.mkdir(path.join(shop, 'build'))
+    await fs.writeFile(path.join(shop, 'build', 'out.js'), 'x\n')
+    await fs.writeFile(path.join(shop, 'notes.log'), 'x\n')
+    await fs.writeFile(path.join(shop, 'data.csv'), 'x\n')
+    await fs.writeFile(path.join(shop, 'odd #name!.txt'), 'x\n')
+    await fs.writeFile(path.join(shop, 'other.txt'), 'x\n')
+    await fs.writeFile(path.join(shop, 'noext'), 'x\n')
+    await fs.writeFile(path.join(shop, '.gitignore'), 'dist')
+    const { page } = createPage([{ path: shop }])
+    const ignore = async (file: string, kind: 'file' | 'folder' | 'extension'): Promise<GitActionState> => {
+      expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: file, kind })).error).toBeNull()
+      return ended(page, 'shop')
+    }
+
+    expect(await ignore('notes.log', 'file')).toMatchObject({ label: 'git check-ignore -q -- notes.log', status: 'succeeded' })
+    expect(await ignore('build', 'folder')).toMatchObject({ status: 'succeeded' })
+    expect(await ignore('odd #name!.txt', 'file')).toMatchObject({ status: 'succeeded' })
+    expect(await ignore('data.csv', 'extension')).toMatchObject({ status: 'succeeded' })
+    expect(await fs.readFile(path.join(shop, '.gitignore'), 'utf8')).toBe('dist\n/notes.log\n/build/\n/odd\\ \\#name\\!.txt\n*.csv\n')
+    expect(git(shop, 'status', '--porcelain')).toBe('?? .gitignore\n?? noext\n?? other.txt')
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'notes.log', kind: 'file' })).error).toMatch(/not an untracked file/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'a.txt', kind: 'file' })).error).toMatch(/not an untracked file/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'noext', kind: 'extension' })).error).toMatch(/no extension/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: '../shop', kind: 'folder' })).error).toMatch(/not a folder holding untracked files/)
+  })
+
+  it('refuses a .gitignore that is not a file, leaving what it points to as it was', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(folder, 'outside'), 'kept\n')
+    await fs.symlink(path.join(folder, 'outside'), path.join(shop, '.gitignore'))
+    await fs.writeFile(path.join(shop, 'notes.log'), 'x\n')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'notes.log', kind: 'file' })).error).toMatch(/\.gitignore is not a file/)
+    expect(await fs.readFile(path.join(folder, 'outside'), 'utf8')).toBe('kept\n')
+    expect((await fs.lstat(path.join(shop, '.gitignore'))).isSymbolicLink()).toBe(true)
+  })
+})
+
+describe('stashes', () => {
+  it('stashes only what is staged, or everything while keeping the index as it is', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'b\n')
+    git(shop, 'add', 'b.txt')
+    git(shop, 'commit', '-q', '-m', 'b')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'staged\n')
+    git(shop, 'add', 'a.txt')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'unstaged\n')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'stashPush', message: '', untracked: false, staged: true })
+    expect(await ended(page, 'shop', 'stash')).toMatchObject({ label: 'git stash push --staged', status: 'succeeded' })
+    expect(git(shop, 'status', '--porcelain')).toBe('M b.txt')
+    expect(git(shop, 'stash', 'show', '--name-only', 'stash@{0}')).toBe('a.txt')
+
+    git(shop, 'stash', 'pop', '-q', '--index')
+    await page.run({ repository: 'shop', checkout: shop, action: 'stashPush', message: '', untracked: false, keepIndex: true })
+    expect(await ended(page, 'shop', 'stash')).toMatchObject({ label: 'git stash push --keep-index', status: 'succeeded' })
+    expect(git(shop, 'status', '--porcelain')).toBe('M  a.txt')
+    expect(git(shop, 'stash', 'show', '--name-only', 'stash@{0}').split('\n')).toEqual(['a.txt', 'b.txt'])
+  })
+
+  it('stashes the changes of a checkout with its untracked files, and pops them back, the stash kept when they conflict', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'stashed\n')
+    await fs.writeFile(path.join(shop, 'new.txt'), 'new\n')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'stashPush', message: 'half done', untracked: true })
+    const pushed = await ended(page, 'shop', 'stash')
+    expect(pushed).toMatchObject({ label: 'git stash push --include-untracked -m half done', status: 'succeeded' })
+    expect(git(shop, 'status', '--porcelain')).toBe('')
+    const [stash] = (await page.stashList('shop')).stashes
+    expect(stash).toMatchObject({ index: 0, subject: 'On main: half done', untracked: true })
+    expect((await page.stashFiles('shop', stash.hash)).files.map(file => file.path)).toEqual(['a.txt', 'new.txt'])
+    expect((await page.diff({ repository: 'shop', stash: stash.hash, path: 'new.txt' })).content).toEqual({ kind: 'text', before: '', after: 'new\n' })
+    expect((await page.stashFiles('shop', git(shop, 'rev-parse', 'HEAD'))).error).toMatch(/not a stash/)
+
+    await fs.writeFile(path.join(shop, 'a.txt'), 'other\n')
+    git(shop, 'commit', '-q', '-am', 'other')
+    await page.run({ repository: 'shop', checkout: shop, action: 'stashApply', stash: stash.hash, index: 0, pop: true })
+    expect(await ended(page, 'shop', 'stash')).toMatchObject({ status: 'conflicts', folder: shop })
+    expect((await page.stashList('shop')).stashes.map(entry => entry.hash)).toEqual([stash.hash])
+    git(shop, 'add', 'a.txt')
+    expect((await page.repositoryChanged('shop')).repositories[0].stashAction).toMatchObject({ status: 'resolved' })
+  })
+
+  it('acts on a stash only while it is still at the place it was seen', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'first\n')
+    git(shop, 'stash', 'push', '-q', '-m', 'first')
+    const { page } = createPage([{ path: shop }])
+    const [first] = (await page.stashList('shop')).stashes
+    await fs.writeFile(path.join(shop, 'a.txt'), 'second\n')
+    git(shop, 'stash', 'push', '-q', '-m', 'second')
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashDrop', stash: first.hash, index: 0 })).error).toMatch(/stashes changed/)
+    expect((await page.stashList('shop')).stashes).toHaveLength(2)
+    await page.run({ repository: 'shop', checkout: shop, action: 'stashDrop', stash: first.hash, index: 1 })
+    expect(await ended(page, 'shop', 'stash')).toMatchObject({ label: 'git stash drop stash@{1}', status: 'succeeded' })
+    expect((await page.stashList('shop')).stashes.map(entry => entry.subject)).toEqual(['On main: second'])
+  })
+
+  it('brings back files of a stash, tracked and untracked together, refusing to lose their changes unless accepted', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'from the stash\n')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'untracked of the stash\n')
+    git(shop, 'stash', 'push', '-q', '-u', '-m', 'files')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'local change\n')
+    const { page } = createPage([{ path: shop }])
+    const [stash] = (await page.stashList('shop')).stashes
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashRestoreFiles', stash: stash.hash, index: 0, paths: ['a.txt'], overwrite: false })).error).toMatch(/a\.txt has changes/)
+    expect(await fs.readFile(path.join(shop, 'a.txt'), 'utf8')).toBe('local change\n')
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashRestoreFiles', stash: stash.hash, index: 0, paths: ['b.txt', 'missing.txt'], overwrite: true })).error).toMatch(/no file missing\.txt/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashRestoreFiles', stash: stash.hash, index: 0, paths: [], overwrite: true })).error).toMatch(/no file to bring back/)
+    await expect(fs.access(path.join(shop, 'b.txt'))).rejects.toThrow()
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'stashRestoreFiles', stash: stash.hash, index: 0, paths: ['a.txt', 'b.txt'], overwrite: true })
+    expect(await ended(page, 'shop', 'stash')).toMatchObject({ status: 'succeeded' })
+    expect(await fs.readFile(path.join(shop, 'a.txt'), 'utf8')).toBe('from the stash\n')
+    expect(await fs.readFile(path.join(shop, 'b.txt'), 'utf8')).toBe('untracked of the stash\n')
+    expect((await page.stashList('shop')).stashes).toHaveLength(1)
+  })
+
+  it('refuses to bring back an untracked file of a stash over a file there, ignored included, unless accepted', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'local.env'), 'from the stash\n')
+    git(shop, 'stash', 'push', '-q', '-u', '-m', 'env')
+    await fs.writeFile(path.join(shop, '.git', 'info', 'exclude'), 'local.env\n')
+    await fs.writeFile(path.join(shop, 'local.env'), 'written since, ignored\n')
+    const { page } = createPage([{ path: shop }])
+    const [stash] = (await page.stashList('shop')).stashes
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashRestoreFiles', stash: stash.hash, index: 0, paths: ['local.env'], overwrite: false })).error).toMatch(/local\.env has changes/)
+    expect(await fs.readFile(path.join(shop, 'local.env'), 'utf8')).toBe('written since, ignored\n')
+  })
+
+  it('refuses to bring back a tracked file of a stash over the same file there, untracked and ignored, unless accepted', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'g.cfg'), 'tracked\n')
+    git(shop, 'add', '.')
+    git(shop, 'commit', '-q', '-m', 'g')
+    await fs.writeFile(path.join(shop, 'g.cfg'), 'stashed\n')
+    git(shop, 'stash', 'push', '-q')
+    git(shop, 'rm', '-q', '--cached', 'g.cfg')
+    git(shop, 'commit', '-q', '-m', 'untrack g')
+    await fs.writeFile(path.join(shop, '.git', 'info', 'exclude'), 'g.cfg\n')
+    await fs.writeFile(path.join(shop, 'g.cfg'), 'local, ignored\n')
+    const { page } = createPage([{ path: shop }])
+    const [stash] = (await page.stashList('shop')).stashes
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashRestoreFiles', stash: stash.hash, index: 0, paths: ['g.cfg'], overwrite: false })).error).toMatch(/g\.cfg has changes/)
+    expect(await fs.readFile(path.join(shop, 'g.cfg'), 'utf8')).toBe('local, ignored\n')
+  })
+
+  it('runs one thing at a time in a checkout, whatever tab started it, staging included', async () => {
+    const shop = await createRepository('shop')
+    const hook = path.join(shop, '.git', 'hooks', 'pre-commit')
+    await fs.writeFile(hook, '#!/bin/sh\nsleep 30 &\nwait\n')
+    await fs.chmod(hook, 0o755)
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'new\n')
+    git(shop, 'add', 'a.txt')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'slow' })
+    await vi.waitFor(async () => expect((await actionOf(page, 'shop'))?.status).toBe('running'))
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashPush', message: '', untracked: true })).error).toMatch(/already running in this checkout/)
+    expect((await page.stage('shop', shop, ['b.txt'], true)).error).toMatch(/already running in this checkout/)
+    expect((await page.discard('shop', shop, ['b.txt'])).error).toMatch(/already running in this checkout/)
+    await page.action('shop', shop, true)
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'stopped' })
+    await expect(fs.access(path.join(shop, '.git', 'index.lock'))).rejects.toThrow()
+    expect((await page.stage('shop', shop, ['b.txt'], true)).error).toBeNull()
+  })
+
+  it('never starts git once stopped during the checks of a command', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'branch', 'feat/old')
+    let release = (): void => undefined
+    const checked = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/shop', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 }
+    const config = { adt: { git: { repositories: [{ path: shop, integrations: [pulls], restore: null }], ignore: [], conflictPrompt: '' } }, projects: {} } as unknown as RuntimeConfig
+    const page = new DevtoolGitPage({ config: () => config, publish: async () => undefined, forgeProtected: async () => checked.then(() => []) })
+    await page.repositories()
+
+    const started = page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'feat/old', lost: 0 }] })
+    await vi.waitFor(async () => expect((await actionOf(page, 'shop', 'branches'))?.status).toBe('running'))
+    await page.action('shop', 'branches', true)
+    release()
+    expect((await started).error).toBeNull()
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ status: 'stopped' })
+    expect(git(shop, 'branch', '--list', 'feat/old')).toContain('feat/old')
+  })
+})
+
+/**
+ * Runs git where it is expected to stop on conflicts, its failure ignored.
+ * @param cwd The folder.
+ * @param args The arguments of git.
+ */
+function gitConflicting (cwd: string, ...args: string[]): void {
+  try {
+    git(cwd, ...args)
+  } catch {
+    return
+  }
+  throw new Error(`git ${args.join(' ')} did not conflict`)
+}
+
+/**
+ * Creates a repository whose `main` and `other` branches change `a.txt` each their own way, `main` checked out.
+ * @param name The name of its folder.
+ * @param ours The text of `a.txt` on `main`.
+ * @param theirs The text of `a.txt` on `other`, null to delete it there.
+ * @returns Its folder.
+ */
+async function createDiverged (name: string, ours: string | Buffer, theirs: string | null): Promise<string> {
+  const repository = await createRepository(name)
+  git(repository, 'switch', '-q', '-c', 'other')
+  if (theirs === null) {
+    git(repository, 'rm', '-q', 'a.txt')
+  } else {
+    await fs.writeFile(path.join(repository, 'a.txt'), theirs)
+  }
+  git(repository, 'commit', '-q', '-am', 'theirs')
+  git(repository, 'switch', '-q', 'main')
+  await fs.writeFile(path.join(repository, 'a.txt'), ours)
+  git(repository, 'commit', '-q', '-am', 'ours')
+  return repository
+}
+
+describe('conflicts', () => {
+  it('stops a pull on its conflicts, writes a resolution only over the file read, its mode kept, then continues the merge', async () => {
+    const origin = await createRepository('origin')
+    await fs.writeFile(path.join(origin, 'run.sh'), '#!/bin/sh\n', { mode: 0o755 })
+    git(origin, 'add', '.')
+    git(origin, 'commit', '-q', '-m', 'script')
+    git(folder, 'clone', '-q', origin, 'shop')
+    const shop = path.join(folder, 'shop')
+    await fs.writeFile(path.join(origin, 'run.sh'), '#!/bin/sh\necho theirs\n')
+    git(origin, 'commit', '-q', '-am', 'theirs')
+    await fs.writeFile(path.join(shop, 'run.sh'), '#!/bin/sh\necho ours\n')
+    git(shop, 'commit', '-q', '-am', 'ours')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'pull', mode: 'merge' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git pull --no-rebase --no-edit', status: 'conflicts' })
+    expect((await page.repositories()).repositories[0].checkouts[0]).toMatchObject({ operation: 'merge', changes: [{ status: 'UU', path: 'run.sh' }] })
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'conflictContinue' })).error).toMatch(/still conflict/)
+
+    const read = await page.conflict('shop', shop, 'run.sh')
+    expect(read).toMatchObject({ ours: { text: '#!/bin/sh\necho ours\n' }, theirs: { text: '#!/bin/sh\necho theirs\n' }, base: { text: '#!/bin/sh\n' }, error: null })
+    expect(read.current).toMatchObject({ kind: 'text', text: expect.stringContaining('<<<<<<<') as unknown })
+    await fs.appendFile(path.join(shop, 'run.sh'), 'echo edited elsewhere\n')
+    const resolution = { repository: 'shop', checkout: shop, action: 'conflictResolve', path: 'run.sh', take: 'content', content: '#!/bin/sh\necho both\n' } as const
+    expect((await page.run({ ...resolution, seen: read.seen })).error).toMatch(/changed since it was read/)
+    expect(await fs.readFile(path.join(shop, 'run.sh'), 'utf8')).toMatch(/echo edited elsewhere\n$/)
+
+    expect((await page.run({ ...resolution, seen: (await page.conflict('shop', shop, 'run.sh')).seen })).error).toBeNull()
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git --literal-pathspecs add -- run.sh', status: 'succeeded' })
+    expect(await fs.readFile(path.join(shop, 'run.sh'), 'utf8')).toBe('#!/bin/sh\necho both\n')
+    expect(git(shop, 'ls-files', '-s', 'run.sh')).toMatch(/^100755 /)
+    expect(await fs.readdir(shop)).not.toContainEqual(expect.stringMatching(/\.resolve-/))
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'conflictContinue' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git commit --no-edit', status: 'succeeded' })
+    expect(git(shop, 'log', '-1', '--format=%p').split(' ')).toHaveLength(2)
+    expect((await page.repositories()).repositories[0].checkouts[0].operation).toBeNull()
+  })
+
+  it('takes a side as it is, deletes a file a side deleted, skips the commit of a cherry-pick left empty, and aborts a merge', async () => {
+    const shop = await createDiverged('shop', 'ours\n', 'theirs\n')
+    const { page } = createPage([{ path: shop }])
+
+    gitConflicting(shop, 'cherry-pick', 'other')
+    expect((await page.repositories()).repositories[0].checkouts[0].operation).toBe('cherry-pick')
+    await page.run({ repository: 'shop', checkout: shop, action: 'conflictResolve', path: 'a.txt', take: 'ours', content: '', seen: null })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(await fs.readFile(path.join(shop, 'a.txt'), 'utf8')).toBe('ours\n')
+    await page.run({ repository: 'shop', checkout: shop, action: 'conflictContinue' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git cherry-pick --continue', status: 'failed' })
+    await page.run({ repository: 'shop', checkout: shop, action: 'conflictSkip' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git cherry-pick --skip', status: 'succeeded' })
+    expect((await page.repositories()).repositories[0].checkouts[0].operation).toBeNull()
+
+    gitConflicting(shop, 'merge', 'other')
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'conflictSkip' })).error).toMatch(/merge cannot skip/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'conflictAbort' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git merge --abort', status: 'succeeded' })
+    expect(git(shop, 'status', '--porcelain')).toBe('')
+
+    const deleted = await createDiverged('deleted', 'ours\n', null)
+    const second = createPage([{ path: deleted }]).page
+    gitConflicting(deleted, 'merge', 'other')
+    expect((await second.conflict('deleted', deleted, 'a.txt')).theirs).toEqual({ kind: 'absent' })
+    await second.run({ repository: 'deleted', checkout: deleted, action: 'conflictResolve', path: 'a.txt', take: 'theirs', content: '', seen: null })
+    expect(await ended(second, 'deleted')).toMatchObject({ label: 'git --literal-pathspecs rm -q -- a.txt', status: 'succeeded' })
+    expect(git(deleted, 'status', '--porcelain')).toBe('D  a.txt')
+  })
+
+  it('resolves a file starting with a byte order mark, the mark kept', async () => {
+    const mark = String.fromCharCode(0xfeff)
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), `${mark}head\nbase\n`)
+    git(shop, 'commit', '-q', '-am', 'bom')
+    git(shop, 'switch', '-q', '-c', 'other')
+    await fs.writeFile(path.join(shop, 'a.txt'), `${mark}head\ntheirs\n`)
+    git(shop, 'commit', '-q', '-am', 'theirs')
+    git(shop, 'switch', '-q', 'main')
+    await fs.writeFile(path.join(shop, 'a.txt'), `${mark}head\nours\n`)
+    git(shop, 'commit', '-q', '-am', 'ours')
+    gitConflicting(shop, 'merge', 'other')
+    const { page } = createPage([{ path: shop }])
+
+    const { seen } = await page.conflict('shop', shop, 'a.txt')
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'conflictResolve', path: 'a.txt', take: 'content', content: `${mark}head\nboth\n`, seen })).error).toBeNull()
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(await fs.readFile(path.join(shop, 'a.txt'), 'utf8')).toBe(`${mark}head\nboth\n`)
+  })
+
+  it('continues a rebase, which opens an editor even without a terminal, without any editor whatever GIT_EDITOR says', async () => {
+    const shop = await createDiverged('shop', 'ours\n', 'theirs\n')
+    git(shop, 'switch', '-q', 'other')
+    gitConflicting(shop, 'rebase', 'main')
+    vi.stubEnv('GIT_EDITOR', 'false')
+    const { page } = createPage([{ path: shop }])
+
+    const { seen } = await page.conflict('shop', shop, 'a.txt')
+    await page.run({ repository: 'shop', checkout: shop, action: 'conflictResolve', path: 'a.txt', take: 'content', content: 'merged\n', seen })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    await page.run({ repository: 'shop', checkout: shop, action: 'conflictContinue' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git rebase --continue', status: 'succeeded' })
+    expect(git(shop, 'log', '-2', '--format=%s')).toBe('theirs\nours')
+    expect((await page.repositories()).repositories[0].checkouts[0].operation).toBeNull()
+  })
+
+  it('takes a side or deletes the file only while the file is the one read, when its fingerprint is given', async () => {
+    const shop = await createDiverged('shop', 'ours\n', 'theirs\n')
+    gitConflicting(shop, 'merge', 'other')
+    const { page } = createPage([{ path: shop }])
+    const { seen } = await page.conflict('shop', shop, 'a.txt')
+    await fs.appendFile(path.join(shop, 'a.txt'), 'edited elsewhere\n')
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'conflictResolve', path: 'a.txt', take: 'theirs', content: '', seen })).error).toMatch(/changed since it was read/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'conflictResolve', path: 'a.txt', take: 'delete', content: '', seen })).error).toMatch(/changed since it was read/)
+    expect(await fs.readFile(path.join(shop, 'a.txt'), 'utf8')).toMatch(/edited elsewhere\n$/)
+  })
+
+  it('refuses to write a resolution over a file that is not UTF-8 text, and over a file that does not conflict', async () => {
+    const shop = await createDiverged('shop', Buffer.from('caf\xe9 ours\n', 'latin1'), 'café theirs\n')
+    const { page } = createPage([{ path: shop }])
+    gitConflicting(shop, 'merge', 'other')
+    const { seen } = await page.conflict('shop', shop, 'a.txt')
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'conflictResolve', path: 'a.txt', take: 'content', content: 'café\n', seen })).error).toMatch(/not UTF-8 text/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'conflictResolve', path: 'b.txt', take: 'ours', content: '', seen: null })).error).not.toBeNull()
+    expect(git(shop, 'status', '--porcelain')).toBe('UU a.txt')
+  })
+
+  it('gives the prompt of an agent resolving the conflicts, and tells a command failing during a merge from one stopping on conflicts', async () => {
+    const shop = await createDiverged('shop', 'ours\n', 'theirs\n')
+    const { page } = createPage([{ path: shop }])
+    expect((await page.conflictPrompt('shop', shop)).error).toMatch(/no file conflicts/)
+
+    gitConflicting(shop, 'merge', 'other')
+    expect(await page.conflictPrompt('shop', shop)).toEqual({ repository: 'shop', checkout: shop, prompt: 'Fix the merge on main:\n- a.txt', error: null })
+    await page.run({ repository: 'shop', checkout: shop, action: 'switch', branch: 'other' })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'failed' })
+  })
+})
+
+describe('merging and rebasing branches', () => {
+  it('merges a branch into the branch of the checkout and rebases it onto another, a conflict stopping on it', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'switch', '-q', '-c', 'feature')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'feature\n')
+    git(shop, 'add', '.')
+    git(shop, 'commit', '-q', '-m', 'feature b')
+    git(shop, 'switch', '-q', 'main')
+    await fs.writeFile(path.join(shop, 'c.txt'), 'main\n')
+    git(shop, 'add', '.')
+    git(shop, 'commit', '-q', '-m', 'main c')
+    vi.stubEnv('GIT_EDITOR', 'false')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'merge', branch: 'nope' })).error).toMatch(/not a branch/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'merge', branch: 'feature' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git merge --no-edit feature', status: 'succeeded' })
+    expect(git(shop, 'log', '-1', '--format=%p').split(' ')).toHaveLength(2)
+
+    git(shop, 'reset', '-q', '--hard', 'HEAD~1')
+    await page.run({ repository: 'shop', checkout: shop, action: 'rebase', branch: 'feature' })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git rebase feature', status: 'succeeded' })
+    expect(git(shop, 'log', '--format=%s')).toBe('main c\nfeature b\nfirst')
+
+    git(shop, 'switch', '-q', 'feature')
+    await fs.writeFile(path.join(shop, 'c.txt'), 'feature\n')
+    git(shop, 'add', '.')
+    git(shop, 'commit', '-q', '-m', 'feature c')
+    git(shop, 'switch', '-q', 'main')
+    git(shop, 'reset', '-q', '--hard', 'HEAD~1')
+    await fs.writeFile(path.join(shop, 'c.txt'), 'main\n')
+    git(shop, 'add', '.')
+    git(shop, 'commit', '-q', '-m', 'main c again')
+    await page.run({ repository: 'shop', checkout: shop, action: 'merge', branch: 'feature' })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'conflicts' })
+    expect((await page.repositories()).repositories[0].checkouts[0].operation).toBe('merge')
+  })
+})
+
+describe('commits of the history', () => {
+  it('cherry-picks and reverts a commit, a merge against its first parent, without any editor', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'switch', '-q', '-c', 'side')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'side\n')
+    git(shop, 'add', '.')
+    git(shop, 'commit', '-q', '-m', 'side b')
+    const picked = git(shop, 'rev-parse', 'HEAD')
+    git(shop, 'switch', '-q', 'main')
+    git(shop, 'commit', '-q', '--allow-empty', '-m', 'main moves on')
+    vi.stubEnv('GIT_EDITOR', 'false')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'cherryPick', commit: 'HEAD' })).error).toMatch(/not a commit/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'cherryPick', commit: picked })
+    expect(await ended(page, 'shop')).toMatchObject({ label: `git cherry-pick ${picked}`, status: 'succeeded' })
+    expect(await fs.readFile(path.join(shop, 'b.txt'), 'utf8')).toBe('side\n')
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'revert', commit: git(shop, 'rev-parse', 'HEAD') })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'log', '-1', '--format=%s')).toBe('Revert "side b"')
+    await expect(fs.access(path.join(shop, 'b.txt'))).rejects.toThrow()
+
+    git(shop, 'merge', '-q', '--no-ff', '--no-edit', 'side')
+    const merge = git(shop, 'rev-parse', 'HEAD')
+    await page.run({ repository: 'shop', checkout: shop, action: 'revert', commit: merge })
+    expect(await ended(page, 'shop')).toMatchObject({ label: `git revert --no-edit -m 1 ${merge}`, status: 'succeeded' })
+    await expect(fs.access(path.join(shop, 'b.txt'))).rejects.toThrow()
+  })
+
+  it('checks out a commit alone, resets the branch to a commit three ways, and creates a branch from a commit', async () => {
+    const shop = await createRepository('shop')
+    const first = git(shop, 'rev-parse', 'HEAD')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    git(shop, 'commit', '-q', '-am', 'two')
+    const { page } = createPage([{ path: shop }])
+    const head = (): string => git(shop, 'rev-parse', 'HEAD')
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'reset', commit: first, mode: 'hard', head: first })).error).toMatch(/HEAD moved/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'reset', commit: first, mode: 'soft', head: head() })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'status', '--porcelain')).toBe('M  a.txt')
+    git(shop, 'commit', '-q', '-m', 'two again')
+    await page.run({ repository: 'shop', checkout: shop, action: 'reset', commit: first, mode: 'mixed', head: head() })
+    await ended(page, 'shop')
+    expect(git(shop, 'status', '--porcelain')).toBe('M a.txt')
+    await page.run({ repository: 'shop', checkout: shop, action: 'reset', commit: first, mode: 'hard', head: head() })
+    await ended(page, 'shop')
+    expect(git(shop, 'status', '--porcelain')).toBe('')
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'reset', commit: first, mode: 'keep' as 'hard', head: head() })).error).toMatch(/not a way to reset/)
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'branchCreate', name: 'from-first', base: first })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'rev-parse', 'from-first')).toBe(first)
+    await page.run({ repository: 'shop', checkout: shop, action: 'checkoutCommit', commit: first })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD')
+  })
+
+  it('undoes the last commit, its changes kept staged, never the first commit, and amends the last commit', async () => {
+    const shop = await createRepository('shop')
+    const { page } = createPage([{ path: shop }])
+    const head = (): string => git(shop, 'rev-parse', 'HEAD')
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'undoCommit', head: head() })).error).toMatch(/first commit/)
+
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    const before = head()
+    git(shop, 'commit', '-q', '-am', 'two')
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'undoCommit', head: before })).error).toMatch(/HEAD moved/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'undoCommit', head: head() })
+    expect(await ended(page, 'shop')).toMatchObject({ label: 'git reset --soft HEAD~1', status: 'succeeded' })
+    expect(git(shop, 'log', '-1', '--format=%s')).toBe('first')
+    expect(git(shop, 'status', '--porcelain')).toBe('M  a.txt')
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'amended', amend: true })).error).toMatch(/HEAD moved/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'first, amended', amend: true, head: head() })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'log', '--format=%s')).toBe('first, amended')
+    expect(git(shop, 'status', '--porcelain')).toBe('')
+  })
+
+  it('never undoes nor amends a commit while a merge runs in the checkout', async () => {
+    const shop = await createDiverged('shop', 'ours\n', 'theirs\n')
+    gitConflicting(shop, 'merge', 'other')
+    const { page } = createPage([{ path: shop }])
+    const head = git(shop, 'rev-parse', 'HEAD')
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'undoCommit', head })).error).toMatch(/a merge runs/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'x', amend: true, head })).error).toMatch(/a merge runs/)
+  })
+})
+
+describe('history and ranges', () => {
+  it('reads a commit by its hash only and the files of a range found among those it changes', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'b\n')
+    git(shop, 'add', '.')
+    git(shop, 'commit', '-q', '-m', 'second')
+    const tip = git(shop, 'rev-parse', 'HEAD')
+    const { page } = createPage([{ path: shop }])
+
+    expect(await page.commitFiles('shop', null, tip)).toMatchObject({ files: [{ status: 'A', path: 'b.txt' }], error: null })
+    expect((await page.commitFiles('shop', null, 'HEAD')).error).toMatch(/not a commit/)
+    expect((await page.diff({ repository: 'shop', base: null, tip, path: 'a.txt' })).error).toMatch(/not changed/)
+    expect((await page.diff({ repository: 'shop', base: null, tip, path: 'b.txt' })).content).toEqual({ kind: 'text', before: '', after: 'b\n' })
+    expect((await page.tree('shop', 0, '--all')).error).toMatch(/not a page/)
+    expect((await page.tree('shop', 0, null)).commits.map(commit => commit.subject)).toEqual(['second', 'first'])
+  })
+})

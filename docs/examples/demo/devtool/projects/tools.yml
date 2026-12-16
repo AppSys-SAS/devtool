@@ -5,6 +5,7 @@ sections:
     name: Tools
     description: The containers of the demo, the agent skills and the handbook of the team.
     sort: name
+    git: false
     meta: { icon: lucide:wrench }
   playground:
     name: Playground

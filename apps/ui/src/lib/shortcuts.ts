@@ -10,6 +10,9 @@ import forgeItemsStore from '@/stores/forge-items'
 
 const GENERIC_INTEGRATION_ICON = 'lucide:app-window'
 
+/** The look of the number of items an integration counts, next to its icon. */
+export const BADGE_COUNT_CLASS = 'rounded-full bg-sky-500/20 px-1.5 text-[10px] leading-4 font-semibold tabular-nums text-sky-700 dark:text-sky-300'
+
 /** Something the sidebar offers in one click, as an icon or a row. */
 export interface SidebarShortcut {
   key: string
@@ -60,7 +63,7 @@ export function hasIntegrationPage (integration: IntegrationDefinition): boolean
  * @param state Its items.
  * @returns Their number, 0 before they are read.
  */
-function badgeCount (integration: IntegrationDefinition, state: ForgeItemsPayload | null): number {
+export function badgeCount (integration: IntegrationDefinition, state: ForgeItemsPayload | null): number {
   const counted = integration.filters.filter(filter => filter.badge)
   return state ? forgeEntries(state).filter(entry => counted.some(filter => forgeCriteriaKeep(filter.criteria, entry))).length : 0
 }

@@ -59,12 +59,19 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `adt.exposeToDesktop` | boolean | `true` | [The devtool](/configuration/devtool#desktop-applications) |
 | `adt.sidebar.environment` | boolean | `false` | [The devtool](/configuration/devtool) |
 | `adt.sidebar.configs` | boolean | `false` | [The devtool](/configuration/devtool) |
+| `adt.sidebar.git` | boolean | `false` | [The Git page](/configuration/git) |
 | `adt.sidebar.login` | boolean | `false` | [The devtool](/configuration/devtool) |
 | `adt.sidebar.sort` | `config`, `name`, `manual` | `config` | [The devtool](/configuration/devtool) |
 | `adt.sidebar.order` | list of section slugs | none | [The devtool](/configuration/devtool) |
 | `adt.sidebar.icons`, `adt.sidebar.lines` | list of `integration:<slug>` | none | [The devtool](/configuration/devtool#the-sidebar) |
 | `adt.sidebar.worktrees` | boolean | `true` | [Worktrees](/configuration/worktrees#in-the-sidebar) |
 | `adt.worktrees.ports` | `<from>-<to>` | `20000-29999` | [Worktrees](/configuration/worktrees#ports) |
+| `adt.git.repositories[]` | folder or `{ path, integrations, restore }` | none | [The Git page](/configuration/git#more-repositories) |
+| `adt.git.repositories[].path` | folder | required | [The Git page](/configuration/git#more-repositories) |
+| `adt.git.repositories[].integrations.<slug>` | integration | the ones of its projects | [The Git page](/configuration/git#pull-requests-and-issues) |
+| `adt.git.repositories[].restore.name`, `.args` | string, list | `Restore` | [The Git page](/configuration/git#a-repository-missing-on-this-machine) |
+| `adt.git.ignore` | list of folders | none | [The Git page](/configuration/git#hide-a-repository) |
+| `adt.git.conflictPrompt` | text | asks to resolve and stage the files | [The Git page](/configuration/git#conflicts) |
 | `adt.terminals.history` | megabytes | `8` | [The devtool](/configuration/devtool) |
 | `adt.terminals.scrollback` | lines | `10000` | [The devtool](/configuration/devtool) |
 | `adt.terminals.colors`, `adt.editor.colors` | `palette`, `black`, `white` or `palette:<slug>` | `palette` | [The devtool](/configuration/devtool#colors-of-the-terminals-and-of-the-editor) |
@@ -106,6 +113,7 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `sort` | `config`, `name`, `manual` | `adt.sidebar.sort` | [Sections](/configuration/sections) |
 | `order` | list | none | [Sections](/configuration/sections) |
 | `collapsible` | boolean | `false` | [Sections](/configuration/sections#folding-a-section) |
+| `git` | boolean | `true` | [The Git page](/configuration/git#hide-a-repository) |
 | `worktrees` | `true`, `false` or `{ copy }` | `false` | [Worktrees](/configuration/worktrees) |
 | `worktrees.copy` | list of globs | none | [Worktrees](/configuration/worktrees#local-files) |
 | `meta.icon` | Iconify name | `lucide:folder-tree` | [Sections](/configuration/sections) |
@@ -130,6 +138,7 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `icons`, `lines` | list of shortcuts | none | [Projects](/configuration/projects) |
 | `ports.<name>` | port | none | [Projects](/configuration/projects#ports) |
 | `worktrees` | `false` | `true` in a section offering worktrees | [Worktrees](/configuration/worktrees#leave-a-project-out) |
+| `git` | boolean | section | [The Git page](/configuration/git#hide-a-repository) |
 | `meta.icon` | Iconify name | `lucide:folder-tree` | [Projects](/configuration/projects) |
 | `commands.<slug>.name` | string | the slug | [Commands and scripts](/configuration/commands) |
 | `commands.<slug>.args` | list of strings, numbers, inputs | required | [Commands and scripts](/configuration/commands) |
@@ -169,7 +178,7 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 
 ## integrations.&lt;slug&gt;
 
-Also under `sections.<slug>.integrations.<slug>` and `projects.<slug>.integrations.<slug>`.
+Also under `sections.<slug>.integrations.<slug>`, `projects.<slug>.integrations.<slug>` and `adt.git.repositories[].integrations.<slug>`.
 
 | Key | Type | Default | Page |
 |---|---|---|---|

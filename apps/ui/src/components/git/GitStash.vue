@@ -1,0 +1,438 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { ArchiveRestore, FileDown, Plus, Trash2, Upload } from '@lucide/vue'
+import { type GitFileChange, type GitRepositoryPayload, type GitStashEntry, isStaged } from '@appsys-sas/devtool-shared'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import GitActionLine from '@/components/git/GitActionLine.vue'
+import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
+import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
+import GitRefusal from '@/components/git/GitRefusal.vue'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
+import { formatRelativeDate } from '@/lib/format'
+import { shortHash } from '@/lib/git'
+import { cn } from '@/lib/utils'
+import gitStore, { checkoutKey, diffKey } from '@/stores/git'
+import wsStore from '@/stores/ws'
+
+const props = defineProps<{
+  repository: GitRepositoryPayload
+}>()
+
+const main = computed(() => props.repository.checkouts.find(checkout => checkout.main) ?? null)
+/** The checkout new stashes come from and stashes are applied in, by folder. */
+const target = ref('')
+const creating = ref(false)
+const message = ref('')
+/** What a new stash takes: every change, every change and the untracked files, or only what is staged. */
+const taking = ref<'changes' | 'untracked' | 'staged'>('untracked')
+const keepIndex = ref(false)
+const selected = ref<string | null>(null)
+const file = ref<string | null>(null)
+/** The stash an action asks to confirm, kept until its dialog closes. */
+const confirming = ref<GitStashEntry | null>(null)
+const dropOpen = ref(false)
+const restoreOpen = ref(false)
+/** The files asked to be brought back, kept until their confirmation closes. */
+const restoring = ref<string[]>([])
+/** The files the stash deletes among those asked, left as they are. */
+const skipped = ref<string[]>([])
+
+/** The checkout whose conflicts are shown, by folder, kept until its dialog closes. */
+const resolving = ref<string | null>(null)
+const resolvingOpen = ref(false)
+
+const checkouts = computed(() => props.repository.checkouts.filter(checkout => !checkout.gone && !checkout.error))
+const resolvingCheckout = computed(() => checkouts.value.find(checkout => checkout.path === resolving.value) ?? null)
+const targetCheckout = computed(() => checkouts.value.find(checkout => checkout.path === target.value) ?? null)
+const targets = computed(() => checkouts.value.map(checkout => ({ label: checkout.main ? 'Main folder' : checkout.path.split('/').pop() ?? checkout.path, value: checkout.path })))
+const list = computed(() => gitStore.stashLists.value[props.repository.id] ?? null)
+const stash = computed(() => list.value?.stashes.find(entry => entry.hash === selected.value) ?? null)
+const files = computed(() => (selected.value ? gitStore.stashFiles.value[checkoutKey(props.repository.id, selected.value)] ?? null : null))
+const diffTarget = computed(() => (selected.value && file.value ? { repository: props.repository.id, stash: selected.value, path: file.value } : null))
+const diff = computed(() => (diffTarget.value ? gitStore.diffs.value[diffKey(diffTarget.value)] ?? null : null))
+const busy = computed(() => props.repository.stashAction?.status === 'running')
+/** The files asked to be brought back that have changes in the target checkout, which bringing them back loses. */
+const overwritten = computed(() => restoring.value.filter(path => targetCheckout.value?.changes.some(change => change.path === path)))
+const targetLabel = computed(() => targets.value.find(entry => entry.value === target.value)?.label ?? 'the checkout')
+const stagedCount = computed(() => targetCheckout.value?.changes.filter(isStaged).length ?? 0)
+const takingOptions = computed(() => [
+  { label: 'Every change and untracked file', value: 'untracked' },
+  { label: 'Every change but untracked files', value: 'changes' },
+  ...(stagedCount.value ? [{ label: 'Only what is staged', value: 'staged' }] : [])
+])
+const takenCount = computed(() => {
+  const changes = targetCheckout.value?.changes ?? []
+  if (taking.value === 'staged') {
+    return stagedCount.value
+  }
+  return taking.value === 'changes' ? changes.filter(change => change.status !== '??').length : changes.length
+})
+
+watch([() => props.repository.id, () => props.repository.stashAction?.status], ([id, status]) => {
+  if (status !== 'running') {
+    wsStore.gitStashListRead(id)
+  }
+}, { immediate: true })
+watch(checkouts, value => {
+  if (!value.some(checkout => checkout.path === target.value)) {
+    target.value = main.value?.path ?? value[0]?.path ?? ''
+  }
+}, { immediate: true })
+watch(stagedCount, count => {
+  if (!count && taking.value === 'staged') {
+    taking.value = 'untracked'
+  }
+})
+watch(list, value => {
+  if (selected.value && !value?.stashes.some(entry => entry.hash === selected.value)) {
+    selected.value = null
+  }
+})
+watch(selected, hash => {
+  file.value = null
+  if (hash) {
+    wsStore.gitStashFilesRead(props.repository.id, hash)
+  }
+})
+watch(files, value => {
+  if (value && file.value === null) {
+    file.value = value.files[0]?.path ?? null
+  }
+})
+watch(diffTarget, value => {
+  if (value) {
+    wsStore.gitDiffRead(value)
+  }
+})
+
+/**
+ * Runs a change of the stashes in the target checkout, its outcome shown above the list.
+ * @param request The change, without the repository and the checkout.
+ */
+function run (request: { action: 'stashPush', message: string, untracked: boolean, staged: boolean, keepIndex: boolean } | { action: 'stashApply', stash: string, index: number, pop: boolean } | { action: 'stashDrop', stash: string, index: number } | { action: 'stashRestoreFiles', stash: string, index: number, paths: string[], overwrite: boolean }): void {
+  if (target.value) {
+    wsStore.gitRun({ repository: props.repository.id, checkout: target.value, ...request })
+  }
+}
+
+/**
+ * Shows the conflicts a change of the stashes left in a checkout.
+ * @param folder The folder of the checkout.
+ */
+function resolve (folder: string): void {
+  resolving.value = folder
+  resolvingOpen.value = true
+}
+
+/**
+ * Stashes the changes of the target checkout and closes the form.
+ */
+function push (): void {
+  const staged = taking.value === 'staged' && stagedCount.value > 0
+  run({ action: 'stashPush', message: message.value, untracked: !staged && taking.value === 'untracked', staged, keepIndex: !staged && keepIndex.value })
+  creating.value = false
+}
+
+/**
+ * Asks to confirm bringing back files of a stash in the target checkout, those it deletes left out.
+ * @param entry The stash.
+ * @param changes The files.
+ */
+function askRestore (entry: GitStashEntry, changes: GitFileChange[]): void {
+  confirming.value = entry
+  restoring.value = changes.filter(change => change.status !== 'D').map(change => change.path)
+  skipped.value = changes.filter(change => change.status === 'D').map(change => change.path)
+  restoreOpen.value = true
+}
+
+/**
+ * Names a stash as git does.
+ * @param entry The stash.
+ * @returns Such as `stash@{0}`.
+ */
+function refOf (entry: GitStashEntry): string {
+  return `stash@{${entry.index}}`
+}
+</script>
+
+<template>
+  <div class="flex min-h-0 flex-1 flex-col gap-2 p-4">
+    <GitActionLine
+      v-if="repository.stashAction"
+      :action="repository.stashAction"
+      @stop="wsStore.gitAction(repository.id, 'stash', true)"
+      @dismiss="wsStore.gitAction(repository.id, 'stash', false)"
+      @resolve="resolve(repository.stashAction.folder)"
+    />
+    <GitRefusal
+      v-if="target"
+      :repository="repository.id"
+      :checkout="target"
+    />
+    <GitConflictDialog
+      v-if="resolvingCheckout"
+      v-model:open="resolvingOpen"
+      :repository="repository"
+      :checkout="resolvingCheckout"
+    />
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="text-sm text-muted-foreground">Checkout</span>
+      <Select
+        v-model="target"
+        :options="targets"
+        class="h-8 w-48"
+      />
+      <span class="flex-1" />
+      <Button
+        size="sm"
+        variant="outline"
+        class="h-8 gap-1"
+        :disabled="busy || !targetCheckout?.changes.length"
+        :title="targetCheckout?.changes.length ? 'Put the changes of the checkout aside' : 'The checkout has no change to stash'"
+        @click="creating = !creating; message = ''"
+      >
+        <Plus class="size-3.5" />
+        New stash
+      </Button>
+    </div>
+    <form
+      v-if="creating"
+      class="flex flex-wrap items-center gap-3 rounded-lg border border-dashed p-3"
+      @submit.prevent="push"
+    >
+      <Input
+        v-model="message"
+        class="h-8 min-w-48 flex-1 text-sm"
+        placeholder="Message of the stash (optional)"
+        aria-label="Message of the stash"
+      />
+      <Select
+        v-model="taking"
+        :options="takingOptions"
+        class="h-8 w-60"
+        aria-label="What the stash takes"
+      />
+      <label
+        class="flex items-center gap-2 text-sm"
+        :class="taking === 'staged' && 'opacity-50'"
+        title="Leave what is staged in the index as well as in the stash"
+      >
+        <Checkbox
+          :model-value="keepIndex && taking !== 'staged'"
+          :disabled="taking === 'staged'"
+          @update:model-value="value => keepIndex = value === true"
+        />
+        Keep the index
+      </label>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        @click="creating = false"
+      >
+        Cancel
+      </Button>
+      <Button
+        type="submit"
+        size="sm"
+        :disabled="busy || !takenCount"
+      >
+        Stash {{ takenCount }} {{ takenCount === 1 ? 'change' : 'changes' }}
+      </Button>
+    </form>
+    <p
+      v-if="!list"
+      class="p-2 text-sm text-muted-foreground"
+    >
+      Reading…
+    </p>
+    <p
+      v-else-if="list.error"
+      class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+    >
+      {{ list.error }}
+    </p>
+    <p
+      v-else-if="!list.stashes.length"
+      class="p-2 text-sm text-muted-foreground"
+    >
+      No stash.
+    </p>
+    <template v-else>
+      <div
+        class="max-h-56 shrink-0 overflow-y-auto rounded-md border p-1"
+        role="list"
+        aria-label="Stashes"
+      >
+        <div
+          v-for="entry in list.stashes"
+          :key="entry.hash"
+          :class="cn('group flex h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-accent/50', selected === entry.hash && 'bg-accent')"
+          role="listitem"
+          :data-stash="entry.index"
+          @click="selected = entry.hash"
+        >
+          <span class="w-16 shrink-0 font-mono text-xs text-muted-foreground">{{ refOf(entry) }}</span>
+          <span
+            class="min-w-0 flex-1 truncate"
+            :title="entry.subject"
+          >{{ entry.subject }}</span>
+          <span
+            v-if="entry.untracked"
+            class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground"
+          >untracked</span>
+          <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(entry.date).toISOString()) }}</span>
+          <span class="w-16 shrink-0 text-right font-mono text-xs text-primary">{{ shortHash(entry.hash) }}</span>
+          <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+            <Button
+              size="sm"
+              variant="ghost"
+              class="h-6 gap-1 px-2 text-xs"
+              :disabled="busy || !target"
+              title="Apply its changes in the checkout, keeping the stash"
+              @click.stop="run({ action: 'stashApply', stash: entry.hash, index: entry.index, pop: false })"
+            >
+              <ArchiveRestore class="size-3.5" />
+              Apply
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              class="h-6 gap-1 px-2 text-xs"
+              :disabled="busy || !target"
+              title="Apply its changes in the checkout, then drop the stash unless they conflict"
+              @click.stop="run({ action: 'stashApply', stash: entry.hash, index: entry.index, pop: true })"
+            >
+              <Upload class="size-3.5" />
+              Pop
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              class="size-6 text-destructive"
+              :disabled="busy"
+              :title="`Drop ${refOf(entry)}`"
+              @click.stop="confirming = entry; dropOpen = true"
+            >
+              <Trash2 class="size-3.5" />
+            </Button>
+          </div>
+        </div>
+      </div>
+      <template v-if="stash">
+        <div class="flex shrink-0 flex-wrap items-center gap-2 text-sm">
+          <span class="min-w-0 flex-1 truncate text-muted-foreground">
+            <span class="font-mono">{{ refOf(stash) }}</span> · {{ stash.subject }}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            class="h-7 max-w-72 gap-1 text-xs"
+            :disabled="busy || !file || !target"
+            :title="file ? `Bring back ${file} from the stash in ${targetLabel}` : 'Choose a file'"
+            @click="askRestore(stash, (files?.files ?? []).filter(change => change.path === file))"
+          >
+            <FileDown class="size-3.5 shrink-0" />
+            <span class="truncate">Restore {{ file ? file.split('/').pop() : 'a file' }}</span>
+          </Button>
+          <div class="flex overflow-hidden rounded-md border">
+            <Button
+              size="sm"
+              variant="ghost"
+              class="h-7 gap-1 rounded-none border-r px-2 text-xs"
+              :disabled="busy || !target"
+              :title="`Apply every change of the stash in ${targetLabel}, keeping the stash`"
+              @click="run({ action: 'stashApply', stash: stash.hash, index: stash.index, pop: false })"
+            >
+              <ArchiveRestore class="size-3.5" />
+              Apply
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              class="h-7 gap-1 rounded-none border-r px-2 text-xs"
+              :disabled="busy || !target"
+              :title="`Apply every change of the stash in ${targetLabel}, then drop it unless they conflict`"
+              @click="run({ action: 'stashApply', stash: stash.hash, index: stash.index, pop: true })"
+            >
+              <Upload class="size-3.5" />
+              Pop
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              class="h-7 gap-1 rounded-none px-2 text-xs text-destructive"
+              :disabled="busy"
+              @click="confirming = stash; dropOpen = true"
+            >
+              <Trash2 class="size-3.5" />
+              Drop
+            </Button>
+          </div>
+        </div>
+        <GitChangeColumns
+          v-model:file="file"
+          class="min-h-64 flex-1"
+          auto-save-id="devtool-git-stash"
+          :commits="null"
+          :files="files?.files ?? null"
+          :files-error="files?.error"
+          :content="diff?.content ?? null"
+          :diff-error="diff?.error"
+          :file-menu="change => [{ label: `Restore in ${targetLabel}`, icon: FileDown, disabled: busy || !target || change.status === 'D', run: () => askRestore(stash!, [change]) }]"
+          :folder-menu="(_, changes) => [{ label: `Restore the folder in ${targetLabel}`, icon: FileDown, disabled: busy || !target, run: () => askRestore(stash!, changes) }]"
+        />
+      </template>
+      <p
+        v-else
+        class="text-sm text-muted-foreground"
+      >
+        Choose a stash to see its files.
+      </p>
+    </template>
+    <ConfirmDialog
+      v-model:open="dropOpen"
+      title="Drop a stash"
+      confirm-label="Drop"
+      @confirm="confirming && run({ action: 'stashDrop', stash: confirming.hash, index: confirming.index })"
+    >
+      <p>
+        <span class="font-mono">{{ confirming && refOf(confirming) }}</span> · {{ confirming?.subject }} is dropped: its changes are lost
+        unless they were applied somewhere.
+      </p>
+    </ConfirmDialog>
+    <ConfirmDialog
+      v-model:open="restoreOpen"
+      :title="restoring.length === 1 ? 'Restore a file of the stash' : `Restore ${restoring.length} files of the stash`"
+      :confirm-label="overwritten.length ? 'Restore, losing the changes' : 'Restore'"
+      :disabled="!restoring.length"
+      @confirm="confirming && run({ action: 'stashRestoreFiles', stash: confirming.hash, index: confirming.index, paths: restoring, overwrite: overwritten.length > 0 })"
+    >
+      <p>
+        {{ restoring.length === 1 ? 'This file is' : 'These files are' }} brought back as the stash holds them in {{ targetLabel }}.
+        <template v-if="overwritten.length">
+          Those marked have changes there, which are lost.
+        </template>
+      </p>
+      <ul class="mt-2 max-h-56 overflow-y-auto font-mono text-xs">
+        <li
+          v-for="path in restoring"
+          :key="path"
+          :class="cn('truncate', overwritten.includes(path) && 'text-destructive')"
+          :title="path"
+        >
+          {{ overwritten.includes(path) ? '! ' : '' }}{{ path }}
+        </li>
+      </ul>
+      <p
+        v-if="skipped.length"
+        class="mt-2"
+      >
+        {{ skipped.length }} {{ skipped.length === 1 ? 'file the stash deletes is' : 'files the stash deletes are' }} left as they are.
+      </p>
+    </ConfirmDialog>
+  </div>
+</template>

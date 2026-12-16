@@ -1,45 +1,19 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
-import * as monaco from '@/lib/monaco'
+import DiffEditor from '@/components/DiffEditor.vue'
 
-const props = defineProps<{
+defineProps<{
   path: string
   before: string
   after: string
 }>()
-
-const container = useTemplateRef<HTMLDivElement>('container')
-let editor: monaco.editor.IStandaloneDiffEditor | null = null
-
-onMounted(() => {
-  if (!container.value) {
-    return
-  }
-  editor = monaco.editor.createDiffEditor(container.value, {
-    readOnly: true,
-    automaticLayout: true,
-    minimap: { enabled: false },
-    renderSideBySide: false,
-    scrollBeyondLastLine: false
-  })
-  editor.setModel({
-    original: monaco.editor.createModel(props.before, undefined, monaco.Uri.file(`/before/${props.path}`)),
-    modified: monaco.editor.createModel(props.after, undefined, monaco.Uri.file(`/after/${props.path}`))
-  })
-})
-
-onBeforeUnmount(() => {
-  const model = editor?.getModel()
-  editor?.dispose()
-  model?.original.dispose()
-  model?.modified.dispose()
-  editor = null
-})
 </script>
 
 <template>
-  <div
-    ref="container"
-    class="h-64 w-full overflow-hidden rounded-md border"
-  />
+  <div class="h-64 w-full overflow-hidden rounded-md border">
+    <DiffEditor
+      :path="path"
+      :before="before"
+      :after="after"
+    />
+  </div>
 </template>

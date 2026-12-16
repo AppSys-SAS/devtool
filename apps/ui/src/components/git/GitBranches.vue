@@ -1,0 +1,776 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { ArrowDown, ArrowRightLeft, ArrowUp, ChevronDown, ChevronRight, Copy, Folder, FolderGit2, GitBranch, GitBranchPlus, GitMerge, GitPullRequestArrow, Link, Lock, Pencil, Plus, Trash2, Unlink } from '@lucide/vue'
+import type { GitBranchInfo, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
+import GitActionLine from '@/components/git/GitActionLine.vue'
+import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
+import GitRefusal from '@/components/git/GitRefusal.vue'
+import GitBranchPicker from '@/components/git/GitBranchPicker.vue'
+import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
+import GitTagDialog from '@/components/git/GitTagDialog.vue'
+import GitTags from '@/components/git/GitTags.vue'
+import PromptDialog from '@/components/PromptDialog.vue'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
+import { type BranchNode, branchFolderKeys, branchTree, HEAD } from '@/lib/git'
+import { formatRelativeDate } from '@/lib/format'
+import { cn } from '@/lib/utils'
+import gitStore, { branchesKey } from '@/stores/git'
+import wsStore from '@/stores/ws'
+
+/** How far each level of the tree of branches is indented, in pixels. */
+const INDENT = 14
+
+/** A row of the list of branches: a folder of names, or a branch. */
+interface BranchRow {
+  key: string
+  depth: number
+  label: string
+  count: number
+  branch: GitBranchInfo | null
+}
+
+const props = defineProps<{
+  repository: GitRepositoryPayload
+}>()
+
+const tab = ref<'local' | 'remote' | 'tags'>('local')
+const tagOpen = ref(false)
+/** The branch of a remote the branch chosen is to follow, until its dialog closes. */
+const trackValue = ref('')
+const trackOpen = ref(false)
+const filter = ref('')
+const closed = ref(new Set<string>())
+const creating = ref(false)
+const newName = ref('')
+const newBase = ref(HEAD)
+/** The branch an action asks to confirm, kept until its dialog closes. */
+const target = ref<GitBranchInfo | null>(null)
+/** The branches asked to be deleted, kept until the confirmation closes. */
+const deleting = ref<GitBranchInfo[]>([])
+/** The local branches chosen to be deleted together, by name. */
+const selected = ref(new Set<string>())
+const renameOpen = ref(false)
+const renameValue = ref('')
+const deleteOpen = ref(false)
+const switchOpen = ref(false)
+/** The name asked for a branch, or a worktree, made from the branch chosen, and whether it is a worktree. */
+const fromName = ref('')
+const fromWorktree = ref(false)
+const fromOpen = ref(false)
+/** How the branch chosen is to be joined with the branch of the main folder, until its confirmation closes. */
+const joining = ref<'merge' | 'rebase' | null>(null)
+const conflictsOpen = ref(false)
+
+const main = computed(() => props.repository.checkouts.find(checkout => checkout.main) ?? null)
+const list = computed(() => gitStore.branchLists.value[props.repository.id] ?? null)
+const branches = computed(() => (tab.value === 'local' ? list.value?.local : tab.value === 'remote' ? list.value?.remote : []) ?? [])
+const remoteOptions = computed(() => (list.value?.remote ?? []).map(branch => ({ label: branch.name, value: branch.name })))
+const byName = computed(() => new Map(branches.value.map(branch => [branch.name, branch])))
+const rows = computed<BranchRow[]>(() => {
+  const search = filter.value.trim().toLowerCase()
+  if (search) {
+    return branches.value.filter(branch => branch.name.toLowerCase().includes(search)).map(branch => ({ key: branch.name, depth: 0, label: branch.name, count: 1, branch }))
+  }
+  const flatten = (nodes: BranchNode[], depth: number): BranchRow[] => nodes.flatMap(node => [
+    { key: node.key, depth, label: node.label, count: node.count, branch: node.branch === null ? null : byName.value.get(node.branch) ?? null },
+    ...(node.branch === null && !closed.value.has(node.key) ? flatten(node.children, depth + 1) : [])
+  ])
+  return flatten(branchTree(branches.value.map(branch => branch.name)), 0)
+})
+/** The local branches that may be deleted: neither protected nor checked out. */
+const deletable = computed(() => (list.value?.local ?? []).filter(branch => !branch.protected && !branch.checkout))
+const gone = computed(() => deletable.value.filter(branch => branch.upstreamGone))
+const merged = computed(() => deletable.value.filter(branch => branch.merged))
+/** The local branches asked to be deleted. */
+const deletingLocal = computed(() => deleting.value.filter(branch => branch.remote === null).map(branch => branch.name))
+/** The commits only the local branches asked to be deleted hold, once all of them are gone, null while counted. */
+const loss = computed(() => (deletingLocal.value.length ? gitStore.branchLost.value[branchesKey(props.repository.id, deletingLocal.value)] ?? null : null))
+/** The commits only each branch asked to be deleted holds, in order, null while counted. */
+const losses = computed(() => deleting.value.map(branch => {
+  const index = loss.value?.branches.indexOf(branch.name) ?? -1
+  return loss.value ? { lost: index >= 0 ? loss.value.lost?.[index] ?? null : null, error: loss.value.error } : null
+}))
+const lostTotal = computed(() => loss.value?.total ?? null)
+const busy = computed(() => props.repository.branchAction?.status === 'running')
+
+watch(() => props.repository.id, id => {
+  selected.value = new Set()
+  wsStore.gitBranchListRead(id)
+}, { immediate: true })
+watch(deletable, branches => {
+  const names = new Set(branches.map(branch => branch.name))
+  if ([...selected.value].some(name => !names.has(name))) {
+    selected.value = new Set([...selected.value].filter(name => names.has(name)))
+  }
+})
+watch(() => [props.repository.branchAction?.status, props.repository.branchAction?.startedAt, main.value?.action?.status, main.value?.branch, main.value?.lastCommit?.hash], (now, before) => {
+  if (now.join('\0') !== before.join('\0') && now[0] !== 'running' && now[2] !== 'running') {
+    wsStore.gitBranchListRead(props.repository.id)
+  }
+})
+
+/**
+ * Names the checkout a branch is checked out in.
+ * @param folder The folder of the checkout.
+ * @returns `Main folder`, or the name of the folder of the worktree.
+ */
+function checkoutName (folder: string): string {
+  return folder === main.value?.path ? 'Main folder' : folder.split('/').pop() ?? folder
+}
+
+/**
+ * Opens a folder of names, or closes it.
+ * @param key The key of the folder.
+ */
+function toggleFolder (key: string): void {
+  const next = new Set(closed.value)
+  if (!next.delete(key)) {
+    next.add(key)
+  }
+  closed.value = next
+}
+
+/**
+ * Runs a change of the branches from the main working tree, its outcome shown above the list.
+ * @param request The change, without the repository and the checkout.
+ */
+function run (request: { action: 'branchCreate', name: string, base: string | null } | { action: 'branchRename', branch: string, name: string } | { action: 'branchDelete', branches: { branch: string, lost: number }[] } | { action: 'branchDeleteRemote', branch: string } | { action: 'switch' | 'merge' | 'rebase', branch: string } | { action: 'upstreamSet', branch: string, upstream: string | null }): void {
+  if (main.value) {
+    wsStore.gitRun({ repository: props.repository.id, checkout: main.value.path, ...request })
+  }
+}
+
+/**
+ * Creates the branch of the form and closes it.
+ */
+function create (): void {
+  run({ action: 'branchCreate', name: newName.value.trim(), base: newBase.value === HEAD ? null : newBase.value })
+  creating.value = false
+}
+
+/**
+ * Chooses or leaves a local branch among those deleted together.
+ * @param name The branch.
+ * @param chosen Whether it is chosen.
+ */
+function choose (name: string, chosen: boolean): void {
+  const next = new Set(selected.value)
+  if (chosen) {
+    next.add(name)
+  } else {
+    next.delete(name)
+  }
+  selected.value = next
+}
+
+/**
+ * Tells whether the main folder can switch to a branch now.
+ * @param branch The branch.
+ * @returns True when it can.
+ */
+function canSwitch (branch: GitBranchInfo): boolean {
+  return !!main.value && main.value.action?.status !== 'running' && !branch.checkout
+}
+
+/**
+ * Tells whether a branch can be merged into the branch of the main folder, or that branch rebased onto it, now.
+ * @param branch The branch.
+ * @returns True when it can.
+ */
+function canJoin (branch: GitBranchInfo): boolean {
+  return !!main.value?.branch && main.value.action?.status !== 'running' && branch.name !== main.value.branch
+}
+
+/**
+ * Asks to confirm a change of a branch, or to name what it gives.
+ * @param branch The branch.
+ * @param kind The change.
+ */
+function ask (branch: GitBranchInfo, kind: 'switch' | 'merge' | 'rebase' | 'rename' | 'branch' | 'worktree'): void {
+  target.value = branch
+  if (kind === 'switch') {
+    switchOpen.value = true
+  } else if (kind === 'merge' || kind === 'rebase') {
+    joining.value = kind
+  } else if (kind === 'rename') {
+    renameValue.value = branch.name
+    renameOpen.value = true
+  } else {
+    fromName.value = ''
+    fromWorktree.value = kind === 'worktree'
+    fromOpen.value = true
+  }
+}
+
+/**
+ * Gives the entries of the menu of a branch: the same changes as its buttons, a branch or a worktree from it, and a copy
+ * of its name.
+ * @param branch The branch.
+ * @returns The entries.
+ */
+function menuOf (branch: GitBranchInfo): ContextMenuEntry[] {
+  const onto = main.value?.branch ?? 'HEAD'
+  return [
+    { label: 'Switch the main folder to it', icon: ArrowRightLeft, disabled: !canSwitch(branch), run: () => ask(branch, 'switch') },
+    { label: `Merge into ${onto}`, icon: GitMerge, disabled: !canJoin(branch), run: () => ask(branch, 'merge') },
+    { label: `Rebase ${onto} onto it`, icon: GitPullRequestArrow, disabled: !canJoin(branch), run: () => ask(branch, 'rebase') },
+    'separator',
+    { label: 'Create a branch from it…', icon: GitBranchPlus, disabled: busy.value, run: () => ask(branch, 'branch') },
+    { label: 'Create a worktree from it…', icon: FolderGit2, disabled: !main.value || main.value.action?.status === 'running', run: () => ask(branch, 'worktree') },
+    ...(branch.remote === null ? [{ label: 'Rename…', icon: Pencil, disabled: busy.value, run: () => ask(branch, 'rename') }] : []),
+    ...(branch.remote === null
+      ? [
+          'separator' as const,
+          { label: branch.upstream ? 'Follow another remote branch…' : 'Follow a remote branch…', icon: Link, disabled: busy.value || !remoteOptions.value.length, run: () => askTrack(branch) },
+          ...(branch.upstream ? [{ label: `Stop following ${branch.upstream}`, icon: Unlink, disabled: busy.value, run: () => run({ action: 'upstreamSet', branch: branch.name, upstream: null }) }] : [])
+        ]
+      : []),
+    'separator',
+    { label: 'Copy the name', icon: Copy, run: () => void navigator.clipboard.writeText(branch.name) },
+    ...(branch.protected
+      ? []
+      : ['separator' as const, { label: branch.remote === null ? 'Delete…' : `Delete on ${branch.remote}…`, icon: Trash2, destructive: true, disabled: busy.value || !!branch.checkout, run: () => askDelete([branch]) }])
+  ]
+}
+
+/**
+ * Asks which branch of a remote a local branch is to follow, the one it follows, else the one of `origin` of its name,
+ * chosen first.
+ * @param branch The local branch.
+ */
+function askTrack (branch: GitBranchInfo): void {
+  target.value = branch
+  const names = remoteOptions.value.map(option => option.value)
+  trackValue.value = [branch.upstream, `origin/${branch.name}`].find(name => name && names.includes(name)) ?? names[0] ?? ''
+  trackOpen.value = true
+}
+
+/**
+ * Creates the branch named from the branch chosen, or a worktree on that new branch in `.worktrees/`, named after it.
+ */
+function createFrom (): void {
+  const name = fromName.value.trim()
+  if (!target.value || !name) {
+    return
+  }
+  if (fromWorktree.value && main.value) {
+    wsStore.gitRun({ repository: props.repository.id, checkout: main.value.path, action: 'worktreeAdd', name: name.replaceAll('/', '-'), branch: name, base: target.value.name })
+    return
+  }
+  run({ action: 'branchCreate', name, base: target.value.name })
+}
+
+/**
+ * Asks to confirm deleting branches, a branch of a remote alone, counting first the commits only they hold together.
+ * @param branches The branches.
+ */
+function askDelete (branches: GitBranchInfo[]): void {
+  deleting.value = branches
+  if (deletingLocal.value.length) {
+    gitStore.forgetBranchLost(props.repository.id, deletingLocal.value)
+    wsStore.gitBranchLostRead(props.repository.id, deletingLocal.value)
+  }
+  deleteOpen.value = true
+}
+
+/**
+ * Deletes the branches confirmed, once the commits only each holds are counted.
+ */
+function confirmDelete (): void {
+  const [first] = deleting.value
+  if (!first) {
+    return
+  }
+  if (first.remote !== null) {
+    run({ action: 'branchDeleteRemote', branch: first.name })
+    return
+  }
+  if (lostTotal.value === null) {
+    return
+  }
+  run({ action: 'branchDelete', branches: deleting.value.map((branch, index) => ({ branch: branch.name, lost: losses.value[index]?.lost ?? 0 })) })
+  const names = new Set(deleting.value.map(branch => branch.name))
+  selected.value = new Set([...selected.value].filter(name => !names.has(name)))
+}
+</script>
+
+<template>
+  <div class="flex min-h-0 flex-1 flex-col gap-2 p-4">
+    <GitActionLine
+      v-if="repository.branchAction"
+      :action="repository.branchAction"
+      @stop="wsStore.gitAction(repository.id, 'branches', true)"
+      @dismiss="wsStore.gitAction(repository.id, 'branches', false)"
+    />
+    <GitActionLine
+      v-if="main?.action && ['switch', 'merge', 'rebase', 'conflictResolve', 'conflictContinue', 'conflictAbort', 'conflictSkip'].includes(main.action.action)"
+      :action="main.action"
+      @stop="wsStore.gitAction(repository.id, main.path, true)"
+      @dismiss="wsStore.gitAction(repository.id, main.path, false)"
+      @resolve="conflictsOpen = true"
+    />
+    <GitConflictDialog
+      v-if="main"
+      v-model:open="conflictsOpen"
+      :repository="repository"
+      :checkout="main"
+    />
+    <GitRefusal
+      v-if="main"
+      :repository="repository.id"
+      :checkout="main.path"
+    />
+    <div class="flex flex-wrap items-center gap-2">
+      <div
+        class="flex h-8 items-center gap-0.5 rounded-md border p-0.5"
+        role="tablist"
+        aria-label="Kind of branches"
+      >
+        <button
+          v-for="entry in [{ value: 'local', label: 'Local', count: list?.local.length }, { value: 'remote', label: 'Remote', count: list?.remote.length }, { value: 'tags', label: 'Tags', count: list?.tags.length }] as const"
+          :key="entry.value"
+          type="button"
+          role="tab"
+          :aria-selected="tab === entry.value"
+          :class="cn('flex h-full items-center gap-1.5 rounded px-2.5 text-sm text-muted-foreground hover:text-foreground', tab === entry.value && 'bg-accent text-foreground')"
+          @click="tab = entry.value"
+        >
+          {{ entry.label }}
+          <span
+            v-if="entry.count !== undefined"
+            class="text-xs tabular-nums text-muted-foreground"
+          >{{ entry.count }}</span>
+        </button>
+      </div>
+      <Input
+        v-model="filter"
+        class="h-8 min-w-40 flex-1 text-sm"
+        :placeholder="tab === 'tags' ? 'Search tags' : 'Search branches'"
+        :aria-label="tab === 'tags' ? 'Search tags' : 'Search branches'"
+      />
+      <div
+        v-if="!filter.trim() && tab !== 'tags'"
+        class="flex h-8 items-center rounded-md border p-0.5"
+      >
+        <GitFoldButtons
+          @expand="closed = new Set()"
+          @collapse="closed = new Set(branchFolderKeys(branchTree(branches.map(branch => branch.name))))"
+        />
+      </div>
+      <Button
+        v-if="tab === 'tags'"
+        size="sm"
+        variant="outline"
+        class="h-8 gap-1"
+        :disabled="busy || !main?.lastCommit"
+        :title="main?.lastCommit ? `Tag the commit the main folder is on, ${main.lastCommit.hash.slice(0, 7)}` : 'The main folder has no commit'"
+        @click="tagOpen = true"
+      >
+        <Plus class="size-3.5" />
+        New tag
+      </Button>
+      <Button
+        v-else
+        size="sm"
+        variant="outline"
+        class="h-8 gap-1"
+        :disabled="busy || !main"
+        @click="creating = !creating; newName = ''; newBase = HEAD"
+      >
+        <Plus class="size-3.5" />
+        New branch
+      </Button>
+    </div>
+    <div
+      v-if="tab === 'local' && list && !list.error"
+      class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+    >
+      <span>Select</span>
+      <Button
+        size="sm"
+        variant="outline"
+        class="h-6 px-2 text-xs"
+        :disabled="!gone.length"
+        title="Select the branches whose remote branch is gone"
+        @click="selected = new Set(gone.map(branch => branch.name))"
+      >
+        Remote gone · {{ gone.length }}
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        class="h-6 px-2 text-xs"
+        :disabled="!merged.length"
+        :title="`Select the branches ${list.base ?? 'the default branch'} holds`"
+        @click="selected = new Set(merged.map(branch => branch.name))"
+      >
+        Merged · {{ merged.length }}
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        class="h-6 px-2 text-xs"
+        :disabled="!selected.size"
+        @click="selected = new Set()"
+      >
+        None
+      </Button>
+      <span class="flex-1" />
+      <Button
+        size="sm"
+        variant="destructive"
+        class="h-7 gap-1 px-2.5 text-xs"
+        :disabled="busy || !selected.size"
+        @click="askDelete(deletable.filter(branch => selected.has(branch.name)))"
+      >
+        <Trash2 class="size-3.5" />
+        Delete {{ selected.size }} {{ selected.size === 1 ? 'branch' : 'branches' }}
+      </Button>
+    </div>
+    <form
+      v-if="creating && main && tab !== 'tags'"
+      class="flex flex-wrap items-end gap-3 rounded-lg border border-dashed p-3"
+      @submit.prevent="create"
+    >
+      <label class="flex min-w-40 flex-1 flex-col gap-1 text-xs text-muted-foreground">
+        Name
+        <Input
+          v-model="newName"
+          class="h-8 text-sm"
+          placeholder="feat/x"
+        />
+      </label>
+      <label class="flex min-w-40 flex-1 flex-col gap-1 text-xs text-muted-foreground">
+        From
+        <GitBranchPicker
+          :repository="repository.id"
+          :selected="newBase"
+          :head="main.branch"
+          @choose="value => newBase = value"
+        >
+          <button
+            type="button"
+            class="flex h-8 w-full min-w-0 items-center gap-2 rounded-md border bg-transparent px-3 text-left text-sm text-foreground hover:bg-accent/50"
+            aria-label="Starting point"
+          >
+            <span class="min-w-0 flex-1 truncate">{{ newBase === HEAD ? `HEAD (${main.branch || 'detached'})` : newBase }}</span>
+            <ChevronDown class="size-4 shrink-0 text-muted-foreground" />
+          </button>
+        </GitBranchPicker>
+      </label>
+      <div class="flex gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          @click="creating = false"
+        >
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          size="sm"
+          :disabled="busy || !newName.trim()"
+        >
+          Create
+        </Button>
+      </div>
+    </form>
+    <p
+      v-if="!list"
+      class="p-2 text-sm text-muted-foreground"
+    >
+      Reading…
+    </p>
+    <p
+      v-else-if="list.error"
+      class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+    >
+      {{ list.error }}
+    </p>
+    <GitTags
+      v-else-if="tab === 'tags'"
+      :repository="repository"
+      :filter="filter"
+    />
+    <p
+      v-else-if="!rows.length"
+      class="p-2 text-sm text-muted-foreground"
+    >
+      {{ filter.trim() ? 'No branch matches.' : `No ${tab} branch.` }}
+    </p>
+    <div
+      v-else
+      class="min-h-0 flex-1 overflow-y-auto rounded-md border p-1"
+      role="list"
+      :aria-label="tab === 'local' ? 'Local branches' : 'Remote branches'"
+    >
+      <template
+        v-for="row in rows"
+        :key="row.key"
+      >
+        <button
+          v-if="row.branch === null"
+          type="button"
+          class="flex h-8 w-full items-center gap-1.5 rounded pr-2 text-left text-sm text-muted-foreground hover:bg-accent/50"
+          :style="{ paddingLeft: `${row.depth * INDENT + 6}px` }"
+          :aria-expanded="!closed.has(row.key)"
+          @click="toggleFolder(row.key)"
+        >
+          <ChevronRight
+            v-if="closed.has(row.key)"
+            class="size-3.5 shrink-0"
+          />
+          <ChevronDown
+            v-else
+            class="size-3.5 shrink-0"
+          />
+          <Folder class="size-3.5 shrink-0" />
+          <span class="min-w-0 flex-1 truncate font-mono">{{ row.label }}</span>
+          <span class="shrink-0 text-xs tabular-nums">{{ row.count }}</span>
+        </button>
+        <ContextMenu
+          v-else
+          :entries="menuOf(row.branch)"
+        >
+          <div
+            class="group flex h-8 items-center gap-2 rounded pr-1 text-sm hover:bg-accent/50"
+            :style="{ paddingLeft: `${row.depth * INDENT + 6 + (filter.trim() ? 0 : 20)}px` }"
+            role="listitem"
+            :data-branch="row.branch.name"
+          >
+            <Checkbox
+              v-if="row.branch.remote === null"
+              :model-value="selected.has(row.branch.name)"
+              :disabled="row.branch.protected || !!row.branch.checkout"
+              :aria-label="`Select ${row.branch.name}`"
+              :title="row.branch.protected ? 'Protected branch' : row.branch.checkout ? 'Checked out' : undefined"
+              @update:model-value="value => choose(row.branch!.name, value === true)"
+            />
+            <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
+            <span
+              :class="cn('min-w-20 shrink truncate font-mono', row.branch.checkout === main?.path && 'font-semibold')"
+              :title="row.branch.name"
+            >{{ row.label }}</span>
+            <span
+              v-if="row.branch.checkout"
+              class="flex shrink-0 items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-1.5 text-[11px] text-primary"
+              :title="row.branch.checkout"
+            >
+              <FolderGit2 class="size-3" />
+              {{ checkoutName(row.branch.checkout) }}
+            </span>
+            <span
+              v-if="row.branch.protected"
+              class="flex shrink-0 items-center gap-1 rounded-full border px-1.5 text-[11px] text-muted-foreground"
+              title="Never deleted from the page"
+            >
+              <Lock class="size-3" />
+              protected
+            </span>
+            <span
+              v-if="row.branch.merged"
+              class="shrink-0 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-1.5 text-[11px] text-emerald-700 dark:text-emerald-300"
+              :title="`${list.base} holds every commit of it`"
+            >merged</span>
+            <template v-if="row.branch.remote === null">
+              <span
+                v-if="row.branch.upstreamGone"
+                class="shrink-0 text-[11px] text-amber-600"
+                :title="`${row.branch.upstream} is gone from its remote`"
+              >remote gone</span>
+              <span
+                v-else-if="!row.branch.upstream"
+                class="shrink-0 text-[11px] text-muted-foreground"
+              >no remote</span>
+              <template v-else>
+                <span
+                  v-if="row.branch.ahead"
+                  class="flex shrink-0 items-center text-xs text-emerald-600"
+                  :title="`${row.branch.ahead} commits ${row.branch.upstream} has not`"
+                ><ArrowUp class="size-3" />{{ row.branch.ahead }}</span>
+                <span
+                  v-if="row.branch.behind"
+                  class="flex shrink-0 items-center text-xs text-amber-600"
+                  :title="`${row.branch.behind} commits of ${row.branch.upstream} it has not`"
+                ><ArrowDown class="size-3" />{{ row.branch.behind }}</span>
+              </template>
+            </template>
+            <span
+              class="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+              :title="row.branch.lastCommit.subject"
+            >{{ row.branch.lastCommit.subject }}</span>
+            <span class="hidden shrink-0 text-xs text-muted-foreground md:inline">{{ row.branch.lastCommit.author }}</span>
+            <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(row.branch.lastCommit.date).toISOString()) }}</span>
+            <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-6"
+                :title="`Switch the main folder to ${row.branch.name}`"
+                :disabled="!canSwitch(row.branch)"
+                @click="ask(row.branch, 'switch')"
+              >
+                <ArrowRightLeft class="size-3.5" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-6"
+                :title="main?.branch ? `Merge ${row.branch.name} into ${main.branch}` : 'The main folder is on no branch'"
+                :disabled="!canJoin(row.branch)"
+                @click="ask(row.branch, 'merge')"
+              >
+                <GitMerge class="size-3.5" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-6"
+                :title="main?.branch ? `Rebase ${main.branch} onto ${row.branch.name}` : 'The main folder is on no branch'"
+                :disabled="!canJoin(row.branch)"
+                @click="ask(row.branch, 'rebase')"
+              >
+                <GitPullRequestArrow class="size-3.5" />
+              </Button>
+              <Button
+                v-if="row.branch.remote === null"
+                size="icon"
+                variant="ghost"
+                class="size-6"
+                :title="`Rename ${row.branch.name}`"
+                :disabled="busy"
+                @click="ask(row.branch, 'rename')"
+              >
+                <Pencil class="size-3.5" />
+              </Button>
+              <Button
+                v-if="!row.branch.protected"
+                size="icon"
+                variant="ghost"
+                class="size-6 text-destructive"
+                :title="row.branch.remote === null ? `Delete ${row.branch.name}` : `Delete ${row.branch.name} on ${row.branch.remote}`"
+                :disabled="busy || !!row.branch.checkout"
+                @click="askDelete([row.branch])"
+              >
+                <Trash2 class="size-3.5" />
+              </Button>
+            </div>
+          </div>
+        </ContextMenu>
+      </template>
+    </div>
+    <ConfirmDialog
+      :open="joining !== null"
+      :title="joining === 'merge' ? 'Merge a branch' : 'Rebase a branch'"
+      :confirm-label="joining === 'merge' ? 'Merge' : 'Rebase'"
+      @update:open="value => !value && (joining = null)"
+      @confirm="target && joining && run({ action: joining, branch: target.name })"
+    >
+      <p v-if="joining === 'merge'">
+        Merge <span class="font-mono">{{ target?.name }}</span> into <span class="font-mono">{{ main?.branch }}</span> in the main folder,
+        by fast-forward when it can, else with a merge commit. A conflict opens the conflict tool.
+      </p>
+      <p v-else>
+        Replay the commits of <span class="font-mono">{{ main?.branch }}</span> on top of <span class="font-mono">{{ target?.name }}</span>
+        in the main folder, which rewrites them: once pushed, pushing again needs a force push. A conflict opens the conflict tool.
+      </p>
+    </ConfirmDialog>
+    <GitTagDialog
+      v-if="main?.lastCommit"
+      v-model:open="tagOpen"
+      :repository="repository.id"
+      :checkout="main.path"
+      :commit="main.lastCommit.hash"
+      :subject="main.lastCommit.subject"
+    />
+    <ConfirmDialog
+      v-model:open="trackOpen"
+      title="Follow a remote branch"
+      confirm-label="Follow"
+      :disabled="!trackValue"
+      @confirm="target && trackValue && run({ action: 'upstreamSet', branch: target.name, upstream: trackValue })"
+    >
+      <p>
+        <span class="font-mono">{{ target?.name }}</span> pulls from and pushes to the branch chosen, and shows how far ahead or behind it is.
+      </p>
+      <Select
+        v-model="trackValue"
+        :options="remoteOptions"
+        class="mt-3 h-8 w-full text-foreground"
+        aria-label="Remote branch to follow"
+      />
+    </ConfirmDialog>
+    <ConfirmDialog
+      v-model:open="switchOpen"
+      title="Switch branch"
+      confirm-label="Switch"
+      @confirm="target && run({ action: 'switch', branch: target.name })"
+    >
+      <p>Switch the main folder to <span class="font-mono">{{ target?.name }}</span>? Git refuses when a change would be lost.</p>
+    </ConfirmDialog>
+    <PromptDialog
+      v-model:open="renameOpen"
+      v-model="renameValue"
+      title="Rename the branch"
+      confirm-label="Rename"
+      @confirm="target && renameValue.trim() !== target.name && run({ action: 'branchRename', branch: target.name, name: renameValue.trim() })"
+    >
+      <p>New name of <span class="font-mono">{{ target?.name }}</span>. The branch it follows on its remote keeps its name.</p>
+    </PromptDialog>
+    <PromptDialog
+      v-model:open="fromOpen"
+      v-model="fromName"
+      :title="fromWorktree ? 'New worktree' : 'New branch'"
+      confirm-label="Create"
+      @confirm="createFrom"
+    >
+      <p v-if="fromWorktree">
+        A worktree in <span class="font-mono">.worktrees/{{ fromName.trim().replaceAll('/', '-') || '…' }}</span>, on a new branch of this name
+        from <span class="font-mono">{{ target?.name }}</span>, following nothing.
+      </p>
+      <p v-else>
+        A new branch from <span class="font-mono">{{ target?.name }}</span>, following nothing.
+      </p>
+    </PromptDialog>
+    <ConfirmDialog
+      v-model:open="deleteOpen"
+      :title="deleting[0]?.remote ? 'Delete a branch on its remote' : deleting.length === 1 ? 'Delete a branch' : `Delete ${deleting.length} branches`"
+      :confirm-label="deleting[0]?.remote ? 'Delete on the remote' : lostTotal ? `Delete anyway, ${lostTotal} ${lostTotal === 1 ? 'commit' : 'commits'} lost` : 'Delete'"
+      :disabled="!deleting[0]?.remote && lostTotal === null"
+      @confirm="confirmDelete"
+    >
+      <p v-if="deleting[0]?.remote">
+        <span class="font-mono">{{ deleting[0].name }}</span> is deleted on <span class="font-mono">{{ deleting[0].remote }}</span>, for everyone working with it.
+        {{ deleting[0].merged ? `${list?.base} holds all its commits.` : `${list?.base ?? 'No default branch'} does not hold all its commits.` }}
+      </p>
+      <template v-else>
+        <p>
+          {{ lostTotal === null ? 'Counting the commits only each branch holds…' : lostTotal === 0 ? 'Every commit of these branches is on another branch or tag: nothing is lost.' : 'Commits no other branch or tag holds are lost with their branch, git keeping them only in its reflog for a while.' }}
+        </p>
+        <ul class="mt-2 max-h-56 space-y-0.5 overflow-y-auto font-mono text-xs">
+          <li
+            v-for="(branch, index) in deleting"
+            :key="branch.name"
+            class="flex gap-2"
+          >
+            <span class="min-w-0 flex-1 truncate">{{ branch.name }}</span>
+            <span
+              v-if="losses[index]?.error"
+              class="shrink-0 text-destructive"
+            >{{ losses[index]?.error }}</span>
+            <span
+              v-else-if="losses[index]?.lost"
+              class="shrink-0 text-destructive"
+            >{{ losses[index]?.lost }} lost</span>
+          </li>
+        </ul>
+      </template>
+    </ConfirmDialog>
+  </div>
+</template>

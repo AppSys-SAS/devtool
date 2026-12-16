@@ -1,7 +1,7 @@
 import type { ConfigSources, RawConfig } from '@appsys-sas/devtool-config'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { McpUiMessage } from '@appsys-sas/devtool-mcp'
-import type { CommandInputValue, EnvironmentAction, FileEntryPayload, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { CommandInputValue, EnvironmentAction, FileEntryPayload, GitActionRequest, GitChosenLines, GitDiffTarget, GitLinesAction, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
@@ -65,6 +65,8 @@ export interface CommandStreamCreatePayload {
     inputs?: CommandInputValue[]
     /** Runs the command of the configuration bringing back the folder of a missing project, or of its missing directory. */
     restore?: boolean
+    /** Runs the command of the configuration bringing back a missing repository of `adt.git.repositories`, named by its folder. */
+    restoreRepository?: string
     /** The agent starting the command, absent for a person. */
     origin?: string
     /** The values of the variables `%{ADT:<NAME>}` of its arguments, replaced once their value blocks are read. */
@@ -76,9 +78,14 @@ export interface CommandStreamCreatePayload {
 export interface AgentStartPayload {
   /** The slug of the agent. */
   agent: string
-  projectSlug: string
+  /** The project the agent works in, null for a repository of the Git page. */
+  projectSlug: string | null
   /** The directory the agent works in, null for the project itself. */
   directorySlug: string | null
+  /** The repository of the Git page the agent works in, by identifier, when no project is given. */
+  repository?: string | null
+  /** The checkout of that repository the agent works in, by folder, its main working tree when none is given. */
+  checkout?: string | null
   prompt: string
   /** The name of the terminal. */
   name: string
@@ -161,6 +168,89 @@ export type ConnectionMessage
   | {
     type: 'agentStart'
     data: AgentStartPayload
+  }
+  | {
+    /** `commit`: one of its commits, null or absent for the whole pull request. */
+    type: 'forgeChangesRead'
+    data: { key: string, number: number, commit?: string | null }
+  }
+  | {
+    type: 'forgeDiffRead'
+    data: { key: string, number: number, commit?: string | null, path: string }
+  }
+  | {
+    type: 'gitRead'
+    data: Record<string, never>
+  }
+  | {
+    type: 'gitBranchesRead' | 'gitBranchListRead' | 'gitStashListRead'
+    data: { repository: string }
+  }
+  | {
+    type: 'gitStashFilesRead'
+    data: { repository: string, stash: string }
+  }
+  | {
+    type: 'gitConflictRead'
+    data: { repository: string, checkout: string, path: string }
+  }
+  | {
+    type: 'gitConflictPromptRead'
+    data: { repository: string, checkout: string }
+  }
+  | {
+    type: 'gitBranchLostRead'
+    data: { repository: string, branches: string[] }
+  }
+  | {
+    type: 'gitDiffRead'
+    data: { target: GitDiffTarget }
+  }
+  | {
+    /** `base`: the commit the range starts after, null for the first parent of `tip`. */
+    type: 'gitCommitFilesRead'
+    data: { repository: string, base: string | null, tip: string }
+  }
+  | {
+    type: 'gitSyncRead'
+    data: { repository: string, checkout: string, direction: 'push' | 'pull' }
+  }
+  | {
+    /** `after`: the last commit read before the page, null for the first page. */
+    type: 'gitTreeRead'
+    data: { repository: string, skip: number, after: string | null, filter: GitTreeFilter }
+  }
+  | {
+    type: 'gitAuthorsRead'
+    data: { repository: string }
+  }
+  | {
+    type: 'gitReflogRead'
+    data: { repository: string, checkout: string }
+  }
+  | {
+    /** `staged`: whether the changes go in the index, else out of it. */
+    type: 'gitStage'
+    data: { repository: string, checkout: string, paths: string[], staged: boolean }
+  }
+  | {
+    /** `paths`: the changes someone confirmed throwing away, as shown. */
+    type: 'gitDiscard'
+    data: { repository: string, checkout: string, paths: string[] }
+  }
+  | {
+    /** `seen`: the fingerprint of the diff the lines were chosen in. */
+    type: 'gitStageLines'
+    data: { repository: string, checkout: string, path: string, action: GitLinesAction, lines: GitChosenLines, seen: string }
+  }
+  | {
+    type: 'gitRun'
+    data: GitActionRequest
+  }
+  | {
+    /** `place`: the folder of a checkout, or `branches` or `stash` for those tabs. */
+    type: 'gitActionStop' | 'gitActionDismiss'
+    data: { repository: string, place: string }
   }
   | {
     type: 'sidebarSetOrder'

@@ -1,5 +1,6 @@
-import type { ForgeEventKind, ForgeItemBase, ForgeItemState, ForgeLabel, ForgeTimelineEvent, PullRequestReview } from '@appsys-sas/devtool-shared'
-import { type ForgeItems, type GitForge, joinStates, LIST_SIZE, requestJson } from './forge.js'
+import type { ForgeEventKind, ForgeItemBase, ForgeItemState, ForgeLabel, ForgeTimelineEvent, GitCommit, GitFileChange, PullRequestReview } from '@appsys-sas/devtool-shared'
+import { CHANGE_PAGE_SIZE, CHANGE_PAGES, countPatchLines, ForgeError, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from './forge.js'
+import { MAX_CHANGE_BYTES } from './status.js'
 import type { ForgeRepository } from './repository.js'
 
 const REVIEWS: Record<string, PullRequestReview> = { requested_changes: 'changesRequested', not_approved: 'required' }
@@ -326,6 +327,51 @@ function baseOf (item: GitlabItem, viewer: string | null, state: ForgeItemState)
   }
 }
 
+/** A file a merge request or a commit changes, as GitLab gives it. */
+export interface GitlabDiff {
+  old_path: string
+  new_path: string
+  diff: string
+  new_file: boolean
+  renamed_file: boolean
+  deleted_file: boolean
+  /** Whether the diff is left out, to be read on request. */
+  collapsed?: boolean
+  /** Whether the diff is left out for good. */
+  too_large?: boolean
+}
+
+/** A commit of a merge request, as GitLab gives it. */
+export interface GitlabCommit {
+  id: string
+  title: string
+  author_name: string
+  committed_date: string
+  parent_ids?: string[]
+}
+
+/**
+ * Reads a file a merge request or a commit changes as GitLab gives it, the lines added and removed counted from its
+ * diff, unknown when GitLab left the diff out.
+ * @param entry The file.
+ * @returns The file.
+ */
+export function gitlabFileChange (entry: GitlabDiff): GitFileChange {
+  const omitted = entry.too_large === true || entry.collapsed === true
+  const counts = omitted ? { additions: null, deletions: null } : countPatchLines(entry.diff)
+  const status = entry.new_file ? 'A' : entry.deleted_file ? 'D' : entry.renamed_file ? 'R' : 'M'
+  return { status, path: entry.new_path, from: entry.renamed_file ? entry.old_path : null, ...counts }
+}
+
+/**
+ * Reads a commit of a merge request as GitLab gives it.
+ * @param entry The commit.
+ * @returns The commit.
+ */
+export function gitlabCommit (entry: GitlabCommit): GitCommit {
+  return { hash: entry.id, parents: entry.parent_ids ?? [], subject: entry.title, author: entry.author_name, date: Date.parse(entry.committed_date) || 0 }
+}
+
 /** GitLab, hosted or on gitlab.com, read through its REST API. */
 export const gitlab: GitForge = {
   name: 'gitlab',
@@ -368,5 +414,41 @@ export const gitlab: GitForge = {
     const end = 'before' in page ? Math.min(Number(page.before) || 0, placed.length) : placed.length
     const start = 'last' in page ? Math.max(end - page.last, 0) : 0
     return { events: await withExcerpts(item, init, placed.slice(start, end)), before: start > 0 ? String(start) : null, remaining: start }
+  },
+
+  async pullRequestChanges (repository, token, number, commit) {
+    const { project, init } = projectApi(repository, token)
+    const page = (route: string) => async (read: number) => requestJson<GitlabDiff[]>('GitLab', `${project}/${route}?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init)
+    const listed = await readPages(async read => requestJson<GitlabCommit[]>('GitLab', `${project}/merge_requests/${number}/commits?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), CHANGE_PAGES.commits)
+    const commits = listed.entries.map(gitlabCommit).reverse()
+    if (commit !== null && !commits.some(entry => entry.hash === commit)) {
+      throw new ForgeError(404, `GitLab: ${commit} is not a commit of !${number}`)
+    }
+    const files = await readPages(page(commit === null ? `merge_requests/${number}/diffs` : `repository/commits/${commit}/diff`), CHANGE_PAGES.files)
+    const range = commit === null
+      ? (await requestJson<{ diff_refs: { base_sha: string | null, head_sha: string | null } | null }>('GitLab', `${project}/merge_requests/${number}`, init)).diff_refs
+      : { base_sha: commits.find(entry => entry.hash === commit)?.parents[0] ?? null, head_sha: commit }
+    return { commits, base: range?.base_sha ?? null, head: range?.head_sha ?? null, files: files.entries.map(gitlabFileChange), truncated: files.full }
+  },
+
+  async fileSide (repository, token, commit, file) {
+    const { project, init } = projectApi(repository, token)
+    const address = `${project}/repository/files/${encodeURIComponent(file)}`
+    const head = await requestFile('GitLab', `${address}?ref=${encodeURIComponent(commit)}`, { ...init, method: 'HEAD' })
+    if (!head) {
+      return { kind: 'absent' }
+    }
+    const size = Number(head.headers.get('x-gitlab-size'))
+    if (size > MAX_CHANGE_BYTES) {
+      return { kind: 'tooLarge', size }
+    }
+    const raw = await requestFile('GitLab', `${address}/raw?ref=${encodeURIComponent(commit)}`, init)
+    return raw ? readBodySide(raw) : { kind: 'absent' }
+  },
+
+  async protectedBranches (repository, token) {
+    const { project, init } = projectApi(repository, token)
+    const listed = await readPages(async read => requestJson<{ name: string }[]>('GitLab', `${project}/protected_branches?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), CHANGE_PAGES.commits)
+    return listed.entries.map(branch => branch.name)
   }
 }

@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, GitActionRequest, GitChosenLines, GitDiffTarget, GitLinesAction, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
 import type { WsConfigPayload } from '@/types'
 import configStore from './config'
@@ -8,6 +8,7 @@ import { connectStreamOutput } from './command-stream-output'
 import filesStore from './files'
 import certificatesStore from './certificates'
 import forgeItemsStore from './forge-items'
+import gitStore from './git'
 import environmentStore from './environment'
 import mcpStore from './mcp'
 import secretsStore from './secrets'
@@ -142,6 +143,57 @@ class WsStore {
             break
           case 'worktreeRemoval':
             worktreesStore.loadRemoval(payload.data as never)
+            break
+          case 'gitRepositories':
+            gitStore.loadRepositories(payload.data as never)
+            break
+          case 'gitBranches':
+            gitStore.loadBranches(payload.data as never)
+            break
+          case 'gitBranchList':
+            gitStore.loadBranchList(payload.data as never)
+            break
+          case 'gitBranchLost':
+            gitStore.loadBranchLost(payload.data as never)
+            break
+          case 'gitStashList':
+            gitStore.loadStashList(payload.data as never)
+            break
+          case 'gitStashFiles':
+            gitStore.loadStashFiles(payload.data as never)
+            break
+          case 'gitConflict':
+            gitStore.loadConflict(payload.data as never)
+            break
+          case 'gitConflictPrompt':
+            gitStore.loadConflictPrompt(payload.data as never)
+            break
+          case 'gitDiff':
+            gitStore.loadDiff(payload.data as never)
+            break
+          case 'gitCommitFiles':
+            gitStore.loadCommitFiles(payload.data as never)
+            break
+          case 'gitSync':
+            gitStore.loadSync(payload.data as never)
+            break
+          case 'gitTree':
+            gitStore.loadTree(payload.data as never)
+            break
+          case 'gitAuthors':
+            gitStore.loadAuthors(payload.data as never)
+            break
+          case 'gitReflog':
+            gitStore.loadReflog(payload.data as never)
+            break
+          case 'gitResult':
+            gitStore.loadResult(payload.data as never)
+            break
+          case 'forgeChanges':
+            gitStore.loadForgeChanges(payload.data as never)
+            break
+          case 'forgeDiff':
+            gitStore.loadForgeDiff(payload.data as never)
             break
           case 'environmentKeys':
             environmentStore.loadKeys(payload.data as never)
@@ -400,6 +452,204 @@ class WsStore {
   }
 
   /**
+   * Asks the server for the commits of a pull request and the files it, or one of its commits, changes.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @param commit One of its commits, null for the whole pull request.
+   */
+  forgeChangesRead (key: string, number: number, commit: string | null): void {
+    this.send('forgeChangesRead', { key, number, commit })
+  }
+
+  /**
+   * Asks the server for the diff of a file of a pull request, or of one of its commits.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @param commit One of its commits, null for the whole pull request.
+   * @param path The path of the file.
+   */
+  forgeDiffRead (key: string, number: number, commit: string | null, path: string): void {
+    this.send('forgeDiffRead', { key, number, commit, path })
+  }
+
+  /**
+   * Asks the server to read the repositories of the Git page again.
+   */
+  gitRead (): void {
+    gitStore.reading.value = true
+    this.send('gitRead', {})
+  }
+
+  /**
+   * Asks the server for the branches of a repository.
+   * @param repository The identifier of the repository.
+   */
+  gitBranchesRead (repository: string): void {
+    this.send('gitBranchesRead', { repository })
+  }
+
+  /**
+   * Asks the server for the branches of a repository as its Branches tab shows them.
+   * @param repository The identifier of the repository.
+   */
+  gitBranchListRead (repository: string): void {
+    this.send('gitBranchListRead', { repository })
+  }
+
+  /**
+   * Asks the server how many commits only local branches deleted together hold.
+   * @param repository The identifier of the repository.
+   * @param branches The local branches.
+   */
+  gitBranchLostRead (repository: string, branches: string[]): void {
+    this.send('gitBranchLostRead', { repository, branches })
+  }
+
+  /**
+   * Asks the server for the diff of a file of a checkout or of a range of commits.
+   * @param target The file.
+   */
+  gitDiffRead (target: GitDiffTarget): void {
+    this.send('gitDiffRead', { target })
+  }
+
+  /**
+   * Asks the server for the files a commit, or a range of commits, changes.
+   * @param repository The identifier of the repository.
+   * @param base The commit the range starts after, null for the first parent of the tip.
+   * @param tip The last commit of the range.
+   */
+  gitCommitFilesRead (repository: string, base: string | null, tip: string): void {
+    this.send('gitCommitFilesRead', { repository, base, tip })
+  }
+
+  /**
+   * Asks the server what a push or a pull of a checkout would send or bring.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @param direction Whether it is a push or a pull.
+   */
+  gitSyncRead (repository: string, checkout: string, direction: 'push' | 'pull'): void {
+    this.send('gitSyncRead', { repository, checkout, direction })
+  }
+
+  /**
+   * Asks the server for a page of the history of a repository.
+   * @param repository The identifier of the repository.
+   * @param skip How many commits are loaded.
+   * @param after The last commit loaded, null for the first page.
+   * @param filter Which commits are read.
+   */
+  gitTreeRead (repository: string, skip: number, after: string | null, filter: GitTreeFilter): void {
+    this.send('gitTreeRead', { repository, skip, after, filter })
+  }
+
+  /**
+   * Asks the server for the authors of the commits of a repository.
+   * @param repository The identifier of the repository.
+   */
+  gitAuthorsRead (repository: string): void {
+    this.send('gitAuthorsRead', { repository })
+  }
+
+  /**
+   * Asks the server for the positions HEAD of a checkout held.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   */
+  gitReflogRead (repository: string, checkout: string): void {
+    this.send('gitReflogRead', { repository, checkout })
+  }
+
+  /**
+   * Asks the server to put changes of a checkout in its index, or to take them out of it.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @param paths The changes, as shown.
+   * @param staged Whether they go in the index, else out of it.
+   */
+  gitStage (repository: string, checkout: string, paths: string[], staged: boolean): void {
+    this.send('gitStage', { repository, checkout, paths, staged })
+  }
+
+  /**
+   * Asks the server to throw away changes of a checkout someone confirmed.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @param paths The changes, as shown when confirmed.
+   */
+  gitDiscard (repository: string, checkout: string, paths: string[]): void {
+    this.send('gitDiscard', { repository, checkout, paths })
+  }
+
+  /**
+   * Asks the server to stage, unstage or throw away lines of the diff of a file of a checkout.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @param path The path of the file.
+   * @param action What is done with the lines.
+   * @param lines The lines, by their number before and after the change.
+   * @param seen The fingerprint of the diff the lines were chosen in.
+   */
+  gitStageLines (repository: string, checkout: string, path: string, action: GitLinesAction, lines: GitChosenLines, seen: string): void {
+    this.send('gitStageLines', { repository, checkout, path, action, lines, seen })
+  }
+
+  /**
+   * Asks the server to run a command changing a checkout, its outcome shown on the checkout.
+   * @param request The command.
+   */
+  gitRun (request: GitActionRequest): void {
+    this.send('gitRun', request)
+  }
+
+  /**
+   * Asks the server to stop the command running in a checkout or on a tab, or to forget the last one once it ended.
+   * @param repository The identifier of the repository.
+   * @param place The folder of the checkout, or `branches` or `stash` for those tabs.
+   * @param stop Whether to stop it, else to forget it.
+   */
+  gitAction (repository: string, place: string, stop: boolean): void {
+    this.send(stop ? 'gitActionStop' : 'gitActionDismiss', { repository, place })
+  }
+
+  /**
+   * Asks the server for the versions of a conflicted file of a checkout.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @param path The path of the file.
+   */
+  gitConflictRead (repository: string, checkout: string, path: string): void {
+    this.send('gitConflictRead', { repository, checkout, path })
+  }
+
+  /**
+   * Asks the server for the prompt of an agent resolving the conflicts of a checkout.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   */
+  gitConflictPromptRead (repository: string, checkout: string): void {
+    this.send('gitConflictPromptRead', { repository, checkout })
+  }
+
+  /**
+   * Asks the server for the stashes of a repository.
+   * @param repository The identifier of the repository.
+   */
+  gitStashListRead (repository: string): void {
+    this.send('gitStashListRead', { repository })
+  }
+
+  /**
+   * Asks the server for the files a stash holds.
+   * @param repository The identifier of the repository.
+   * @param stash The whole hash of the stash.
+   */
+  gitStashFilesRead (repository: string, stash: string): void {
+    this.send('gitStashFilesRead', { repository, stash })
+  }
+
+  /**
    * Asks the server for the local files a worktree is missing, or to copy those shown.
    * @param section The copy of a section in the worktree.
    * @param approved The files shown and their folders, to copy them; null to list the files missing only.
@@ -450,16 +700,18 @@ class WsStore {
   }
 
   /**
-   * Asks the server to start an agent run by a command, in a terminal of a project or of one of its
-   * directories, shown once started.
+   * Asks the server to start an agent run by a command, in a terminal of a project, of one of its directories or of a
+   * repository of the Git page, shown once started.
    * @param agent The slug of the agent.
-   * @param projectSlug The project the agent works in.
+   * @param projectSlug The project the agent works in, null for a repository.
    * @param directorySlug The directory the agent works in, null for the project itself.
    * @param prompt The prompt given to the agent.
    * @param name The name of the terminal.
+   * @param repository The repository of the Git page the agent works in when no project is given.
+   * @param checkout The checkout of that repository the agent works in, its main working tree when null.
    */
-  agentStart (agent: string, projectSlug: string, directorySlug: string | null, prompt: string, name: string): void {
-    this.send('agentStart', { agent, projectSlug, directorySlug, prompt, name })
+  agentStart (agent: string, projectSlug: string | null, directorySlug: string | null, prompt: string, name: string, repository: string | null = null, checkout: string | null = null): void {
+    this.send('agentStart', { agent, projectSlug, directorySlug, prompt, name, repository, checkout })
   }
 
   /**

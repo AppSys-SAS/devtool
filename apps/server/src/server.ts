@@ -24,6 +24,7 @@ import { DevtoolLB } from './lb.js'
 import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange, type McpServerHost, type McpUiMessage } from '@appsys-sas/devtool-mcp'
 import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
+import { DevtoolGitPage } from './git-page.js'
 import { SecretPrompts } from './secret-prompts.js'
 import { isInFolder, realPathOf } from './utils.js'
 import { copyWorktreeFiles, listWorktreeFiles, type WorktreeFilesPlace } from './worktree-files.js'
@@ -96,6 +97,9 @@ export class DevtoolServer implements McpServerHost {
   readonly forgeItems: DevtoolForgeItems
 
   readonly fileSpaces = new DevtoolFileSpaces()
+
+  /** The repositories of the Git page and the changes asked for in them. */
+  readonly gitPage: DevtoolGitPage
 
   private readonly mcp: DevtoolMcp
 
@@ -170,6 +174,13 @@ export class DevtoolServer implements McpServerHost {
         await this.http?.sendToWsConnections('forgeItems', payload)
       },
       readAuth: async value => this.authSession.value(value)
+    })
+    this.gitPage = new DevtoolGitPage({
+      config: () => this.config,
+      publish: async payload => {
+        await this.http.sendToWsConnections('gitRepositories', payload)
+      },
+      forgeProtected: async key => this.forgeItems.protectedBranches(key)
     })
     this.mcp = new DevtoolMcp(this)
   }
@@ -404,6 +415,22 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'forgeChangesRead') {
+      await this.http.sendToWsConnections('forgeChanges', await this.forgeItems.changes(message.data.key, message.data.number, message.data.commit ?? null), ws)
+      return
+    }
+
+    if (message.type === 'forgeDiffRead') {
+      const { key, number, commit, path: file } = message.data
+      await this.http.sendToWsConnections('forgeDiff', await this.forgeItems.diff(key, number, commit ?? null, file), ws)
+      return
+    }
+
+    if (message.type.startsWith('git')) {
+      await this.onGitMessage(message, ws)
+      return
+    }
+
     if (message.type === 'sidebarSetOrder') {
       await this.setSidebarOrder(message.data.changes)
       return
@@ -571,6 +598,70 @@ export class DevtoolServer implements McpServerHost {
 
     logger.warn('Server', 'WS', `Unknown message type ${type}`)
     ws.send(JSON.stringify({ type: 'error', data: { message: `Unknown WS action type: ${type}` } }))
+  }
+
+  /**
+   * Handles a message of the Git page: the reads are answered to the interface asking, a change of a checkout tells it
+   * why it was refused, and the repository changed is read again and sent to every interface; a command started from
+   * the page sends the repositories itself when it starts and when it ends.
+   * @param message The message.
+   * @param ws The connection of the interface.
+   */
+  private async onGitMessage (message: ConnectionMessage, ws: WebSocket): Promise<void> {
+    const git = this.gitPage
+    const send = async (type: string, payload: unknown): Promise<void> => this.http.sendToWsConnections(type, payload, ws)
+    switch (message.type) {
+      case 'gitRead':
+        return send('gitRepositories', await git.repositories())
+      case 'gitBranchesRead':
+        return send('gitBranches', await git.branches(message.data.repository))
+      case 'gitBranchListRead':
+        return send('gitBranchList', await git.branchList(message.data.repository))
+      case 'gitBranchLostRead':
+        return send('gitBranchLost', await git.branchLost(message.data.repository, message.data.branches))
+      case 'gitStashListRead':
+        return send('gitStashList', await git.stashList(message.data.repository))
+      case 'gitStashFilesRead':
+        return send('gitStashFiles', await git.stashFiles(message.data.repository, message.data.stash))
+      case 'gitConflictRead':
+        return send('gitConflict', await git.conflict(message.data.repository, message.data.checkout, message.data.path))
+      case 'gitConflictPromptRead':
+        return send('gitConflictPrompt', await git.conflictPrompt(message.data.repository, message.data.checkout))
+      case 'gitDiffRead':
+        return send('gitDiff', await git.diff(message.data.target))
+      case 'gitCommitFilesRead':
+        return send('gitCommitFiles', await git.commitFiles(message.data.repository, message.data.base, message.data.tip))
+      case 'gitSyncRead':
+        return send('gitSync', await git.sync(message.data.repository, message.data.checkout, message.data.direction))
+      case 'gitTreeRead':
+        return send('gitTree', await git.tree(message.data.repository, message.data.skip, message.data.after, message.data.filter))
+      case 'gitAuthorsRead':
+        return send('gitAuthors', await git.authors(message.data.repository))
+      case 'gitReflogRead':
+        return send('gitReflog', await git.reflog(message.data.repository, message.data.checkout))
+      case 'gitStage':
+      case 'gitDiscard':
+      case 'gitStageLines':
+      case 'gitRun': {
+        const result = message.type === 'gitStage'
+          ? await git.stage(message.data.repository, message.data.checkout, message.data.paths, message.data.staged)
+          : message.type === 'gitDiscard'
+            ? await git.discard(message.data.repository, message.data.checkout, message.data.paths)
+            : message.type === 'gitStageLines'
+              ? await git.stageLines(message.data.repository, message.data.checkout, message.data.path, message.data.action, message.data.lines, message.data.seen)
+              : await git.run(message.data)
+        await send('gitResult', result)
+        if (message.type !== 'gitRun') {
+          await this.http.sendToWsConnections('gitRepositories', await git.repositoryChanged(message.data.repository))
+        }
+        return
+      }
+      case 'gitActionStop':
+      case 'gitActionDismiss':
+        return git.action(message.data.repository, message.data.place, message.type === 'gitActionStop')
+      default:
+        logger.warn('Server', 'WS', `Unknown message type ${message.type}`)
+    }
   }
 
   /**
@@ -1455,26 +1546,28 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Starts an agent of the configuration run by a command in a terminal of a project or of one of its
-   * directories, its prompt given once the value blocks of the command are read, and shows the terminal
-   * to the interface.
+   * Starts an agent of the configuration run by a command in a terminal of a project, of one of its directories, or
+   * of a repository of the Git page or one of its checkouts, its prompt given once the value blocks of the command
+   * are read, and shows the terminal to the interface.
    * @param data The agent, the project and directory, the prompt and the terminal.
    */
   private async startAgent (data: AgentStartPayload): Promise<void> {
     const agent = this.config.adt.agents.find(item => item.slug === data.agent)
-    const project = this.config.projects[data.projectSlug]
-    if (!agent?.args || !project || (data.directorySlug !== null && !project.directories[data.directorySlug])) {
-      logger.warn('Server', 'Agents', `No agent ${data.agent} run by a command in ${data.projectSlug}/${data.directorySlug ?? ''}`)
+    const project = data.projectSlug === null ? undefined : this.config.projects[data.projectSlug]
+    const repository = data.projectSlug === null && data.repository ? (await this.gitPage.find()).find(candidate => candidate.id === data.repository && candidate.commonDir !== '') : undefined
+    const checkout = repository && data.checkout ? repository.worktrees.find(worktree => !worktree.bare && worktree.path === data.checkout) : undefined
+    if (!agent?.args || !(project || repository) || (project && data.directorySlug !== null && !project.directories[data.directorySlug]) || (data.checkout && !checkout)) {
+      logger.warn('Server', 'Agents', `No agent ${data.agent} run by a command in ${data.projectSlug ?? data.repository ?? ''}/${data.directorySlug ?? data.checkout ?? ''}`)
       return
     }
     await this.newCommandStream(
       {
-        projectSlug: data.projectSlug,
-        directorySlug: data.directorySlug,
+        projectSlug: project ? data.projectSlug : null,
+        directorySlug: project ? data.directorySlug : null,
         args: agent.args,
         env: agent.env,
         name: data.name,
-        options: { redirect: true, values: { PROMPT: data.prompt } }
+        options: { redirect: true, values: { PROMPT: data.prompt }, ...(repository ? { cwd: checkout?.path ?? repository.path } : {}) }
       },
       { automation: this.configWrapper.automations[agentAutomationKey(agent.slug)] ?? null }
     )

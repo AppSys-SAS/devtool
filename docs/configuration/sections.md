@@ -140,6 +140,11 @@ runs; it shows unfolded while you are on one of its pages.
 ports and hosts of its own, and offers a menu choosing the worktree the header shows. See
 [Worktrees](/configuration/worktrees).
 
+## The Git page
+
+The [Git page](/configuration/git) shows the repositories of the projects of every section. `git: false`
+hides those of the section, unless a project of it says `git: true`.
+
 ## Projects without a section
 
 A project without `section` goes to a section called `Uncategorized`, slug `uncategorized`. Like any
@@ -183,6 +188,7 @@ sections:
 | `order` | list | `[]` | With `manual`: project slugs and line shortcuts shown first. |
 | `collapsible` | boolean | `false` | Whether the section folds in the sidebar. |
 | `worktrees` | `true`, `false` or `{ copy }` | `false` | Copies of the section in the worktrees of its repositories. See [Worktrees](/configuration/worktrees). |
+| `git` | boolean | `true` | Whether the Git page shows the repositories of its projects. See [The Git page](/configuration/git#hide-a-repository). |
 | `meta.icon` | Iconify name | `lucide:folder-tree` | Icon of the section. |
 
 ### Warnings

@@ -275,6 +275,7 @@
           "properties": {
             "environment": { "type": "boolean", "default": false, "description": "Show the link to the Environment page." },
             "configs": { "type": "boolean", "default": false, "description": "Show the link to the Configs page." },
+            "git": { "type": "boolean", "default": false, "description": "Show the link to the Git page." },
             "login": { "type": "boolean", "default": false, "description": "Show the sign-in state of the identity provider." },
             "sort": { "type": "string", "enum": ["config", "name", "manual"], "default": "config", "description": "Order of the sections, and default order of their content." },
             "order": { "type": "array", "items": { "type": "string" }, "description": "With sort: manual, the section slugs shown first." },
@@ -289,6 +290,34 @@
           "description": "How the projects of the git worktrees run.",
           "properties": {
             "ports": { "type": "string", "pattern": "^\\d{1,5}-\\d{1,5}$", "default": "20000-29999", "description": "The ports given to the worktrees, <from>-<to>, each kept while its worktree exists." }
+          }
+        },
+        "git": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The Git page: repositories besides those of the projects, repositories hidden, and the prompt of the agent resolving conflicts.",
+          "properties": {
+            "repositories": {
+              "type": "array",
+              "description": "Repositories shown on the Git page: a folder, relative to the workspace, or { path, integrations, restore }.",
+              "items": {
+                "oneOf": [
+                  { "type": "string" },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["path"],
+                    "properties": {
+                      "path": { "type": "string", "description": "A folder of the repository, relative to the workspace." },
+                      "integrations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/integration" }, "description": "pullRequests and issues of the repository, each replacing the one of its kind its projects declare." },
+                      "restore": { "$ref": "#/$defs/restore" }
+                    }
+                  }
+                ]
+              }
+            },
+            "ignore": { "type": "array", "items": { "type": "string" }, "description": "Folders of repositories never shown on the Git page, relative to the workspace." },
+            "conflictPrompt": { "type": "string", "minLength": 1, "description": "Prompt of the agent resolving the conflicts of a checkout: %{ADT:OPERATION}, %{ADT:BRANCH} and %{ADT:FILES} are replaced by the operation, the branch and the files in conflict." }
           }
         },
         "agents": {
@@ -724,6 +753,7 @@
         "sort": { "type": "string", "enum": ["config", "name", "manual"], "description": "Order of the content. Default: adt.sidebar.sort." },
         "order": { "type": "array", "items": { "type": "string" }, "description": "With sort: manual, project slugs and rows (integration:<slug>) shown first." },
         "collapsible": { "type": "boolean", "default": false, "description": "Whether the section folds in the sidebar." },
+        "git": { "type": "boolean", "default": true, "description": "false hides the repositories of the projects of the section from the Git page, unless a project says otherwise." },
         "worktrees": {
           "description": "Run copies of the projects of the section in the git worktrees of their repositories, each with its folder there, its own ports and the hosts %{ADT:WORKTREE} builds; %{ADT:WORKTREE_SHARED} keeps the host of the section too, served by the section until the worktree serves it.",
           "oneOf": [
@@ -777,6 +807,7 @@
           "description": "Ports of the project, by name, given by %{ADT:PORT:<name>}: the port written here in the folder of the section, a free port of adt.worktrees.ports in a worktree."
         },
         "worktrees": { "type": "boolean", "description": "false leaves the project out of the worktrees its section offers, such as a stack shared by every worktree." },
+        "git": { "type": "boolean", "description": "Whether the Git page shows the repository of the folder of the project. Default: git of its section." },
         "meta": { "$ref": "#/$defs/meta" }
       }
     },

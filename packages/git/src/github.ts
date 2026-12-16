@@ -1,5 +1,6 @@
-import type { ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeTimelinePage, PullRequestChecks, PullRequestReview } from '@appsys-sas/devtool-shared'
-import { ForgeError, type GitForge, joinStates, LIST_SIZE, requestJson } from './forge.js'
+import type { ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeTimelinePage, GitCommit, GitFileChange, PullRequestChecks, PullRequestReview } from '@appsys-sas/devtool-shared'
+import { CHANGE_PAGE_SIZE, CHANGE_PAGES, ForgeError, type GitForge, joinStates, LIST_SIZE, readPages, requestFile, requestJson } from './forge.js'
+import { type ChangeSide, MAX_CHANGE_BYTES } from './status.js'
 import {
   GITHUB_REVIEW_THREADS_QUERY,
   githubReviewThread,
@@ -202,6 +203,121 @@ async function readItems<T extends ForgeItemBase, R extends GithubItem> (
   return { viewer, items: joinStates(states.map(state => (lists[state]?.nodes ?? []).map(item => read(item, viewer, state)))) }
 }
 
+/** A file a pull request or a commit changes, as the REST API of GitHub gives it. */
+export interface GithubDiffEntry {
+  filename: string
+  status: string
+  additions: number
+  deletions: number
+  previous_filename?: string
+}
+
+/** A file, a folder, a link or a submodule of a commit, as the contents API of GitHub gives it in its object form. */
+export interface GithubContent {
+  type: string
+  size: number
+  /** `base64` for a file of at most 1 MB, `none` beyond, the content then left out. */
+  encoding?: string
+  content?: string
+  /** What a link leads to. */
+  target?: string
+}
+
+/**
+ * Reads a file of a commit as the contents API of GitHub gives it in its object form.
+ * @param content The answer, null when the commit holds no such file.
+ * @returns The file.
+ */
+export function githubContentSide (content: GithubContent | null): ChangeSide {
+  if (!content) {
+    return { kind: 'absent' }
+  }
+  if (content.type === 'symlink') {
+    return { kind: 'bytes', bytes: Buffer.from(content.target ?? '') }
+  }
+  if (content.type !== 'file') {
+    return { kind: 'folder' }
+  }
+  if (content.size > MAX_CHANGE_BYTES || content.encoding !== 'base64') {
+    return { kind: 'tooLarge', size: content.size }
+  }
+  return { kind: 'bytes', bytes: Buffer.from(content.content ?? '', 'base64') }
+}
+
+/** A commit of a pull request, as the REST API of GitHub gives it. */
+export interface GithubCommit {
+  sha: string
+  commit: { message: string, author: { name?: string, date?: string } | null }
+  author: { login?: string } | null
+  parents: { sha: string }[]
+}
+
+/** The status letter of each status of a file GitHub gives. */
+const FILE_STATUSES: Record<string, string> = { added: 'A', removed: 'D', modified: 'M', renamed: 'R', copied: 'C', changed: 'M', unchanged: 'M' }
+
+/**
+ * Reads a file a pull request or a commit changes as GitHub gives it.
+ * @param entry The file.
+ * @returns The file.
+ */
+export function githubFileChange (entry: GithubDiffEntry): GitFileChange {
+  return {
+    status: FILE_STATUSES[entry.status] ?? 'M',
+    path: entry.filename,
+    from: entry.previous_filename ?? null,
+    additions: entry.additions,
+    deletions: entry.deletions
+  }
+}
+
+/**
+ * Reads a commit of a pull request as GitHub gives it.
+ * @param entry The commit.
+ * @returns The commit.
+ */
+export function githubCommit (entry: GithubCommit): GitCommit {
+  return {
+    hash: entry.sha,
+    parents: entry.parents.map(parent => parent.sha),
+    subject: entry.commit.message.split('\n')[0],
+    author: entry.author?.login ?? entry.commit.author?.name ?? '',
+    date: Date.parse(entry.commit.author?.date ?? '') || 0
+  }
+}
+
+/**
+ * Reads a list of the REST API of GitHub, or of GitHub Enterprise Server, page by page.
+ * @param repository The repository, `<owner>/<name>`.
+ * @param token The access token, null to read as an anonymous person.
+ * @param route The route of the list in the repository, such as `pulls/1/files`.
+ * @param pages The most pages read.
+ * @param pick Gives the entries of an answer.
+ * @returns The entries, and whether the last page read was full.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+async function readRestList<A, T> (repository: ForgeRepository, token: string | null, route: string, pages: number, pick: (answer: A) => T[]): Promise<{ entries: T[], full: boolean }> {
+  return readPages(async page => pick(await requestJson<A>('GitHub', `${restApi(repository)}/${route}${route.includes('?') ? '&' : '?'}per_page=${CHANGE_PAGE_SIZE}&page=${page}`, restInit(token))), pages)
+}
+
+/**
+ * Gives the address of a repository in the REST API of GitHub, or of GitHub Enterprise Server.
+ * @param repository The repository, `<owner>/<name>`.
+ * @returns The address.
+ */
+function restApi (repository: ForgeRepository): string {
+  return `${repository.host === 'github.com' ? 'https://api.github.com' : `${new URL(repository.webUrl).origin}/api/v3`}/repos/${repository.path}`
+}
+
+/**
+ * Gives the options of a request to the REST API of GitHub.
+ * @param token The access token, null to read as an anonymous person.
+ * @param accept The media type asked for.
+ * @returns The options.
+ */
+function restInit (token: string | null, accept = 'application/vnd.github+json'): RequestInit {
+  return { headers: token ? { Accept: accept, Authorization: `Bearer ${token}` } : { Accept: accept } }
+}
+
 /** GitHub and GitHub Enterprise Server, read through their GraphQL API. */
 export const github: GitForge = {
   name: 'github',
@@ -241,5 +357,31 @@ export const github: GitForge = {
       return thread ? [thread] : []
     }))
     return { events: timeline.nodes.flatMap(node => githubTimelineEvent(node, threads) ?? []), before: timeline.before, remaining: timeline.remaining }
+  },
+
+  async pullRequestChanges (repository, token, number, commit) {
+    const commits = (await readRestList(repository, token, `pulls/${number}/commits`, CHANGE_PAGES.commits, (answer: GithubCommit[]) => answer)).entries.map(githubCommit)
+    if (commit !== null && !commits.some(entry => entry.hash === commit)) {
+      throw new ForgeError(404, `GitHub: ${commit} is not a commit of #${number}`)
+    }
+    if (commit !== null) {
+      const files = await readRestList(repository, token, `commits/${commit}`, CHANGE_PAGES.files, (answer: { files?: GithubDiffEntry[] }) => answer.files ?? [])
+      const parent = commits.find(entry => entry.hash === commit)?.parents[0] ?? null
+      return { commits, base: parent, head: commit, files: files.entries.map(githubFileChange), truncated: files.full }
+    }
+    const files = await readRestList(repository, token, `pulls/${number}/files`, CHANGE_PAGES.files, (answer: GithubDiffEntry[]) => answer)
+    const pull = await requestJson<{ base: { sha: string }, head: { sha: string } }>('GitHub', `${restApi(repository)}/pulls/${number}`, restInit(token))
+    const compared = await requestJson<{ merge_base_commit: { sha: string } }>('GitHub', `${restApi(repository)}/compare/${pull.base.sha}...${pull.head.sha}?per_page=1`, restInit(token))
+    return { commits, base: compared.merge_base_commit.sha, head: pull.head.sha, files: files.entries.map(githubFileChange), truncated: files.full }
+  },
+
+  async fileSide (repository, token, commit, file) {
+    const route = file.split('/').map(encodeURIComponent).join('/')
+    const response = await requestFile('GitHub', `${restApi(repository)}/contents/${route}?ref=${encodeURIComponent(commit)}`, restInit(token, 'application/vnd.github.object+json'))
+    return githubContentSide(response ? await response.json() as GithubContent : null)
+  },
+
+  async protectedBranches (repository, token) {
+    return (await readRestList(repository, token, 'branches?protected=true', CHANGE_PAGES.commits, (answer: { name: string }[]) => answer)).entries.map(branch => branch.name)
   }
 }

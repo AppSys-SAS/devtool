@@ -1,0 +1,239 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
+import { X } from '@lucide/vue'
+import type { GitCheckoutPayload, GitPullMode } from '@appsys-sas/devtool-shared'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
+import { Button } from '@/components/ui/button'
+import { DialogPortal } from '@/components/ui/dialog'
+import { cn } from '@/lib/utils'
+import gitStore, { commitFilesKey, diffKey } from '@/stores/git'
+import wsStore from '@/stores/ws'
+
+const props = defineProps<{
+  /** The identifier of the repository. */
+  repository: string
+  checkout: GitCheckoutPayload
+  /** Whether the commits a push sends are shown, else those a pull brings. */
+  direction: 'push' | 'pull'
+}>()
+
+const emit = defineEmits<{
+  close: []
+}>()
+
+const commit = ref<string | null>(null)
+const file = ref<string | null>(null)
+const forceOpen = ref(false)
+const sync = computed(() => {
+  const payload = gitStore.sync.value
+  return payload?.repository === props.repository && payload.checkout === props.checkout.path && payload.direction === props.direction ? payload : null
+})
+/** The range shown: the whole range, or one commit compared with its first parent. */
+const range = computed(() => {
+  if (!sync.value?.tip) {
+    return null
+  }
+  return commit.value === null ? { base: sync.value.base, tip: sync.value.tip } : { base: null, tip: commit.value }
+})
+const files = computed(() => (range.value ? gitStore.commitFiles.value[commitFilesKey(props.repository, range.value.base, range.value.tip)] ?? null : null))
+const target = computed(() => (range.value && file.value ? { repository: props.repository, base: range.value.base, tip: range.value.tip, path: file.value } : null))
+const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.value)] ?? null : null))
+const title = computed(() => {
+  const count = sync.value?.commits.length ?? 0
+  const commits = sync.value ? `${count}${sync.value.more ? '+' : ''} ${count === 1 ? 'commit' : 'commits'}` : 'commits'
+  return props.direction === 'push' ? `Push ${commits}` : `Pull ${commits}`
+})
+const subtitle = computed(() => {
+  if (!sync.value) {
+    return ''
+  }
+  if (props.direction === 'pull') {
+    return sync.value.fastForward
+      ? `From ${sync.value.upstream ?? 'no remote branch'}, as last fetched: a fast-forward brings them`
+      : `From ${sync.value.upstream ?? 'no remote branch'}, as last fetched: the branches diverged, rebase or merge them`
+  }
+  if (!sync.value.upstream) {
+    return `To a new branch origin/${sync.value.branch}, followed afterwards`
+  }
+  return sync.value.upstream.endsWith(`/${sync.value.branch}`) ? `To ${sync.value.upstream}` : `To ${sync.value.upstream}, the branch it follows under another name`
+})
+const action = computed(() => (sync.value?.upstream ? 'Push' : `Push and track origin/${sync.value?.branch ?? ''}`))
+
+wsStore.gitSyncRead(props.repository, props.checkout.path, props.direction)
+watch(range, value => {
+  file.value = null
+  if (value) {
+    wsStore.gitCommitFilesRead(props.repository, value.base, value.tip)
+  }
+}, { immediate: true })
+watch(files, value => {
+  if (value && file.value === null) {
+    file.value = value.files[0]?.path ?? null
+  }
+})
+watch(target, value => {
+  if (value) {
+    wsStore.gitDiffRead(value)
+  }
+})
+
+/**
+ * Runs the push, or the pull in the way chosen, its outcome shown on the checkout, and closes the dialog.
+ * @param mode How the pull brings the commits, unused for a push.
+ */
+function run (mode: GitPullMode = 'ff'): void {
+  wsStore.gitRun(props.direction === 'push' ? { repository: props.repository, checkout: props.checkout.path, action: 'push' } : { repository: props.repository, checkout: props.checkout.path, action: 'pull', mode })
+  emit('close')
+}
+
+/**
+ * Pushes replacing the remote branch, refused by git when it holds commits not fetched yet, and closes the dialog.
+ */
+function forcePush (): void {
+  wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'push', force: true })
+  emit('close')
+}
+</script>
+
+<template>
+  <DialogRoot
+    :open="true"
+    @update:open="value => !value && emit('close')"
+  >
+    <DialogPortal>
+      <DialogOverlay class="fixed inset-0 z-50 bg-black/50" />
+      <DialogContent :class="cn('fixed z-50 flex min-h-0 flex-col rounded-lg border bg-background shadow-lg', sync?.commits.length ? 'inset-6' : 'top-1/2 left-1/2 w-[min(32rem,calc(100%-3rem))] -translate-x-1/2 -translate-y-1/2')">
+        <div class="flex shrink-0 items-start justify-between gap-2 border-b px-4 py-3">
+          <div class="min-w-0">
+            <DialogTitle class="truncate text-base font-semibold">
+              {{ title }}
+            </DialogTitle>
+            <DialogDescription class="truncate text-xs text-muted-foreground">
+              {{ subtitle }}
+            </DialogDescription>
+          </div>
+          <DialogClose as-child>
+            <Button
+              size="icon"
+              variant="ghost"
+              class="size-7"
+              title="Close"
+            >
+              <X class="size-4" />
+            </Button>
+          </DialogClose>
+        </div>
+        <div :class="cn('flex min-h-0 flex-col p-3', sync?.commits.length && 'flex-1')">
+          <p
+            v-if="!sync"
+            class="p-3 text-sm text-muted-foreground"
+          >
+            Reading…
+          </p>
+          <p
+            v-else-if="sync.error"
+            class="p-3 text-sm text-destructive"
+          >
+            {{ sync.error }}
+          </p>
+          <p
+            v-else-if="!sync.commits.length"
+            class="p-3 text-sm text-muted-foreground"
+          >
+            <template v-if="direction === 'pull'">
+              Nothing to pull since the last fetch.
+            </template>
+            <template v-else-if="sync.upstream">
+              Nothing to push: the remote branch has every commit.
+            </template>
+            <template v-else>
+              Every commit is already on a remote: the push only creates origin/{{ sync.branch }}.
+            </template>
+          </p>
+          <GitChangeColumns
+            v-else
+            v-model:commit="commit"
+            v-model:file="file"
+            class="flex-1"
+            fixed
+            auto-save-id="devtool-git-sync"
+            :commits="sync.commits"
+            :files="files?.files ?? null"
+            :files-error="files?.error"
+            :content="diff?.content ?? null"
+            :diff-error="diff?.error"
+          />
+        </div>
+        <div class="flex shrink-0 justify-end gap-2 border-t px-4 py-3">
+          <DialogClose as-child>
+            <Button
+              size="sm"
+              variant="outline"
+            >
+              Cancel
+            </Button>
+          </DialogClose>
+          <template v-if="sync?.canRun && direction === 'pull'">
+            <Button
+              size="sm"
+              :variant="sync.fastForward ? 'outline' : 'default'"
+              title="Replay the local commits on top of the remote branch"
+              @click="run('rebase')"
+            >
+              Rebase
+            </Button>
+            <Button
+              size="sm"
+              :variant="sync.fastForward ? 'outline' : 'default'"
+              title="Merge the remote branch, fast-forwarding when it can"
+              @click="run('merge')"
+            >
+              Merge
+            </Button>
+            <Button
+              v-if="sync.fastForward"
+              size="sm"
+              @click="run('ff')"
+            >
+              Fast-forward
+            </Button>
+          </template>
+          <template v-else-if="sync?.canRun">
+            <Button
+              v-if="sync.upstream && checkout.behind"
+              size="sm"
+              variant="outline"
+              class="text-destructive"
+              :title="`Replace ${sync.upstream} with the branch, git refusing if it holds commits not fetched yet`"
+              @click="forceOpen = true"
+            >
+              Force push
+            </Button>
+            <Button
+              size="sm"
+              @click="run()"
+            >
+              {{ action }}
+            </Button>
+          </template>
+        </div>
+      </DialogContent>
+    </DialogPortal>
+  </DialogRoot>
+  <ConfirmDialog
+    v-model:open="forceOpen"
+    title="Force push"
+    confirm-label="Replace the remote branch"
+    @confirm="forcePush"
+  >
+    <p>
+      {{ sync?.upstream }} and {{ sync?.branch }} diverged: the {{ checkout.behind }} {{ checkout.behind === 1 ? 'commit' : 'commits' }} of
+      {{ sync?.upstream }} that {{ sync?.branch }} lacks are dropped from it, which others may have pulled.
+    </p>
+    <p class="mt-2">
+      Git refuses if {{ sync?.upstream }} holds commits not fetched yet: fetch and look at them first.
+    </p>
+  </ConfirmDialog>
+</template>

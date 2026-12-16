@@ -1,0 +1,520 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useLocalStorage, useVirtualList } from '@vueuse/core'
+import { useRouter } from 'vue-router'
+import { ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Undo2 } from '@lucide/vue'
+import type { GitChange, GitCheckoutPayload, GitChosenLines, GitDiffTarget, GitIgnoreKind, GitLinesAction } from '@appsys-sas/devtool-shared'
+import { isConflict, isStaged, isUnstaged } from '@appsys-sas/devtool-shared'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
+import GitDiffView from '@/components/git/GitDiffView.vue'
+import GitExpandable from '@/components/git/GitExpandable.vue'
+import GitFilesViewToggle from '@/components/git/GitFilesViewToggle.vue'
+import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { changeLetter, fileFolderKeys, type FileRow, fileRows, FILES_TREE_KEY, statusClass } from '@/lib/git'
+import { cn } from '@/lib/utils'
+import gitStore, { diffKey } from '@/stores/git'
+import wsStore from '@/stores/ws'
+
+const ROW_HEIGHT = 28
+/** The height of the bar above the list, in pixels. */
+const HEADER_HEIGHT = 32
+const MIN_BOX_HEIGHT = 256
+const MAX_BOX_HEIGHT = 448
+/** How far each level of the tree of files is indented, in pixels. */
+const INDENT = 12
+
+/** A row of the list of changes: the header of a group, or a folder or a change in it. */
+type ChangeRow = { kind: 'header', staged: boolean, count: number } | { kind: 'entry', staged: boolean, row: FileRow<GitChange> }
+
+const props = defineProps<{
+  /** The identifier of the repository. */
+  repository: string
+  checkout: GitCheckoutPayload
+  /** Whether a git command runs in the checkout, no commit then started. */
+  busy: boolean
+}>()
+
+const router = useRouter()
+const selected = ref<{ path: string, staged: boolean } | null>(null)
+const message = ref('')
+/** Whether the next commit replaces the last one, its message given again. */
+const amend = ref(false)
+/** Whether a change of lines was sent, the diff then read again once the checkout is. */
+const linesPending = ref(false)
+/** The lines asked to be thrown away, kept until their confirmation closes. */
+const discardingLines = ref<GitChosenLines | null>(null)
+const discardLinesOpen = ref(false)
+/** Whether the last commit is on the branch the checkout follows already, amending it then needing a forced push. */
+const lastPushed = computed(() => props.checkout.upstream !== null && props.checkout.ahead === 0)
+/** The changes asked to be thrown away, kept until the confirmation closes. */
+const discarding = ref<GitChange[]>([])
+const discardOpen = ref(false)
+
+const expanded = ref(false)
+const sideHidden = ref(false)
+const tree = useLocalStorage(FILES_TREE_KEY, false)
+/** The folders closed, each key preceded by its group, `staged:` or `unstaged:`. */
+const closed = ref(new Set<string>())
+
+const staged = computed(() => props.checkout.changes.filter(isStaged))
+const unstaged = computed(() => props.checkout.changes.filter(isUnstaged))
+const discardable = computed(() => unstaged.value.filter(change => !isConflict(change)))
+const rows = computed<ChangeRow[]>(() => [true, false].flatMap(inIndex => {
+  const changes = inIndex ? staged.value : unstaged.value
+  const group = groupOf(inIndex)
+  const closedHere = new Set([...closed.value].filter(key => key.startsWith(group)).map(key => key.slice(group.length)))
+  return [
+    { kind: 'header' as const, staged: inIndex, count: changes.length },
+    ...fileRows(changes, change => change.path, tree.value, closedHere).map(row => ({ kind: 'entry' as const, staged: inIndex, row }))
+  ]
+}))
+const { list, containerProps, wrapperProps } = useVirtualList(rows, { itemHeight: ROW_HEIGHT, overscan: 10 })
+/** The height of the files and their diff: the rows of the list, within bounds leaving the diff room and the page in view. */
+const boxHeight = computed(() => Math.min(Math.max(rows.value.length * ROW_HEIGHT + HEADER_HEIGHT + 10, MIN_BOX_HEIGHT), MAX_BOX_HEIGHT))
+
+const target = computed<GitDiffTarget | null>(() => (selected.value ? { repository: props.repository, checkout: props.checkout.path, path: selected.value.path, staged: selected.value.staged } : null))
+const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.value)] ?? null : null))
+
+watch(() => props.checkout.changes, changes => {
+  const current = selected.value
+  if (current && !changes.some(change => change.path === current.path && (current.staged ? isStaged(change) : isUnstaged(change)))) {
+    selected.value = null
+  }
+  if (target.value) {
+    wsStore.gitDiffRead(target.value)
+  }
+})
+watch(target, value => {
+  if (value) {
+    wsStore.gitDiffRead(value)
+  }
+})
+watch(() => props.checkout.lastCommit?.hash, () => {
+  message.value = ''
+})
+
+/**
+ * Gives the prefix of the keys of the folders closed in a group.
+ * @param inIndex Whether it is the group of the changes in the index.
+ * @returns The prefix.
+ */
+function groupOf (inIndex: boolean): string {
+  return inIndex ? 'staged:' : 'unstaged:'
+}
+
+/**
+ * Opens a folder of a group, or closes it.
+ * @param inIndex Whether it is in the group of the changes in the index.
+ * @param key The key of the folder.
+ */
+function toggleFolder (inIndex: boolean, key: string): void {
+  const next = new Set(closed.value)
+  const entry = `${groupOf(inIndex)}${key}`
+  if (!next.delete(entry)) {
+    next.add(entry)
+  }
+  closed.value = next
+}
+
+/**
+ * Gives the entries of the menu of a file or a folder of a group.
+ * @param inIndex Whether it is in the group of the changes in the index.
+ * @param changes The changes of the file, or those under the folder.
+ * @param path The path of the file or of the folder.
+ * @param folder Whether it is a folder.
+ * @returns The entries.
+ */
+function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: boolean): ContextMenuEntry[] {
+  const thrown = changes.filter(change => !isConflict(change))
+  const untracked = thrown.length > 0 && thrown.every(change => change.status === '??')
+  const name = path.replace(/\/+$/, '').split('/').pop() ?? ''
+  const extension = !folder && name.lastIndexOf('.') > 0 ? name.slice(name.lastIndexOf('.') + 1) : ''
+  const ignore = (kind: GitIgnoreKind): void => wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'ignore', path, kind })
+  const ignoring: ContextMenuEntry[] = inIndex || !changes.some(change => change.status === '??')
+    ? []
+    : folder
+      ? [{ label: 'Ignore the folder', icon: EyeOff, disabled: props.busy, run: () => ignore('folder') }]
+      : untracked
+        ? [
+            { label: 'Ignore the file', icon: EyeOff, disabled: props.busy, run: () => ignore('file') },
+            ...(extension ? [{ label: `Ignore every .${extension} file`, icon: EyeOff, disabled: props.busy, run: () => ignore('extension') }] : [])
+          ]
+        : []
+  return [
+    inIndex
+      ? { label: folder ? 'Unstage the folder' : 'Unstage', icon: Minus, run: () => stage(changes, false) }
+      : { label: folder ? 'Stage the folder' : 'Stage', icon: Plus, run: () => stage(changes, true) },
+    ...(inIndex
+      ? []
+      : [{ label: folder ? 'Discard the changes of the folder' : untracked ? 'Remove the file' : 'Discard the changes', icon: Undo2, destructive: true, disabled: !thrown.length, run: () => askDiscard(thrown) }]),
+    ...(ignoring.length ? ['separator' as const, ...ignoring] : []),
+    'separator',
+    ...(untracked ? [] : [{ label: folder ? 'Show the history of the folder' : 'Show the history of the file', icon: History, run: () => void router.push({ name: 'git', params: { repository: props.repository, tab: 'tree' }, query: { path: path.replace(/\/+$/, '') } }) }]),
+    { label: 'Copy the path', icon: Copy, run: () => void navigator.clipboard.writeText(path) }
+  ]
+}
+
+/**
+ * Closes every folder of both groups.
+ */
+function collapseAll (): void {
+  closed.value = new Set([true, false].flatMap(inIndex => fileFolderKeys(inIndex ? staged.value : unstaged.value, change => change.path).map(key => `${groupOf(inIndex)}${key}`)))
+}
+
+/**
+ * Lists the changes of a group under a folder.
+ * @param inIndex Whether it is the group of the changes in the index.
+ * @param key The key of the folder, ending with `/`.
+ * @returns The changes.
+ */
+function changesUnder (inIndex: boolean, key: string): GitChange[] {
+  return (inIndex ? staged.value : unstaged.value).filter(change => change.path.startsWith(key))
+}
+
+/**
+ * Puts changes in the index, or takes them out of it.
+ * @param changes The changes.
+ * @param stage Whether they go in the index.
+ */
+function stage (changes: GitChange[], stage: boolean): void {
+  if (changes.length) {
+    wsStore.gitStage(props.repository, props.checkout.path, changes.map(change => change.path), stage)
+  }
+}
+
+/**
+ * Asks to confirm throwing away changes.
+ * @param changes The changes.
+ */
+function askDiscard (changes: GitChange[]): void {
+  discarding.value = changes
+  discardOpen.value = true
+}
+
+/**
+ * Throws away the changes confirmed.
+ */
+function discard (): void {
+  if (discarding.value.length) {
+    wsStore.gitDiscard(props.repository, props.checkout.path, discarding.value.map(change => change.path))
+  }
+}
+
+/**
+ * Tells whether a change is staged or thrown away as a whole only: a file not tracked, renamed, or in conflict.
+ * @param file The file shown, and whether its change in the index is shown.
+ * @param file.path The path of the file.
+ * @param file.staged Whether its change in the index is shown.
+ * @returns True when its lines cannot be changed one by one.
+ */
+function isWhole (file: { path: string, staged: boolean }): boolean {
+  const change = props.checkout.changes.find(entry => entry.path === file.path)
+  return !change || change.status === '??' || change.folder || change.from !== null || isConflict(change)
+}
+
+/**
+ * Stages, unstages or throws away lines of the diff shown, once confirmed for throwing away, the diff read again
+ * once the checkout is read again.
+ * @param action What is done with the lines.
+ * @param chosen The lines.
+ */
+function changeLines (action: GitLinesAction, chosen: GitChosenLines): void {
+  if (action === 'discard') {
+    discardingLines.value = chosen
+    discardLinesOpen.value = true
+    return
+  }
+  sendLines(action, chosen)
+}
+
+/**
+ * Sends a change of lines of the diff shown.
+ * @param action What is done with the lines.
+ * @param chosen The lines.
+ */
+function sendLines (action: GitLinesAction, chosen: GitChosenLines): void {
+  if (selected.value && diff.value?.seen) {
+    wsStore.gitStageLines(props.repository, props.checkout.path, selected.value.path, action, chosen, diff.value.seen)
+    linesPending.value = true
+  }
+}
+
+watch(() => props.checkout, () => {
+  if (linesPending.value && target.value) {
+    linesPending.value = false
+    wsStore.gitDiffRead(target.value)
+  }
+})
+
+/**
+ * Commits what the index holds, or replaces the last commit with it and the message given, its outcome shown on the
+ * checkout.
+ */
+function commit (): void {
+  wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'commit', message: message.value, amend: amend.value, head: props.checkout.lastCommit?.hash })
+  amend.value = false
+}
+
+watch(amend, value => {
+  if (value && !message.value.trim()) {
+    message.value = props.checkout.lastCommit?.subject ?? ''
+  }
+})
+
+const discardTitle = computed(() => {
+  const changes = discarding.value
+  if (changes.length !== 1) {
+    return `Throw away ${changes.length} changes`
+  }
+  return changes[0].status === '??' ? 'Remove a file not tracked' : 'Throw away the changes of a file'
+})
+</script>
+
+<template>
+  <div class="mt-2 space-y-2">
+    <GitExpandable
+      v-model:expanded="expanded"
+      v-model:side-hidden="sideHidden"
+      :title="selected?.path ?? 'Changes'"
+      side
+      :style="{ height: `${boxHeight}px` }"
+    >
+      <ResizablePanelGroup
+        :key="expanded ? 'expanded' : 'inline'"
+        direction="horizontal"
+        :auto-save-id="expanded ? 'devtool-git-checkout-expanded' : 'devtool-git-checkout'"
+        class="min-h-0 flex-1 rounded-md border"
+      >
+        <template v-if="!(expanded && sideHidden)">
+          <ResizablePanel
+            id="files"
+            :default-size="35"
+            :min-size="22"
+            :order="1"
+            class="flex flex-col"
+          >
+            <div class="flex h-8 shrink-0 items-center gap-1 border-b px-2 text-xs text-muted-foreground">
+              <span class="min-w-0 flex-1 truncate">{{ checkout.changes.length }} {{ checkout.changes.length === 1 ? 'change' : 'changes' }}</span>
+              <GitFoldButtons
+                v-if="tree"
+                @expand="closed = new Set()"
+                @collapse="collapseAll"
+              />
+              <GitFilesViewToggle v-model="tree" />
+            </div>
+            <div
+              v-bind="containerProps"
+              class="min-h-0 flex-1 p-1"
+            >
+              <div v-bind="wrapperProps">
+                <div
+                  v-for="{ data: entry } in list"
+                  :key="entry.kind === 'header' ? `header:${entry.staged}` : `${entry.staged}:${entry.row.key}`"
+                  class="h-7"
+                >
+                  <div
+                    v-if="entry.kind === 'header'"
+                    class="flex h-7 items-center gap-1 px-2 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase"
+                  >
+                    <span class="flex-1 truncate">{{ entry.staged ? 'Staged' : 'Unstaged' }} · {{ entry.count }}</span>
+                    <Button
+                      v-if="entry.staged"
+                      size="icon"
+                      variant="ghost"
+                      class="size-5"
+                      title="Unstage all"
+                      :disabled="!entry.count"
+                      @click="stage(staged, false)"
+                    >
+                      <Minus class="size-3.5" />
+                    </Button>
+                    <template v-else>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        class="size-5"
+                        title="Stage all"
+                        :disabled="!entry.count"
+                        @click="stage(unstaged, true)"
+                      >
+                        <Plus class="size-3.5" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        class="size-5 text-destructive"
+                        title="Discard all"
+                        :disabled="!discardable.length"
+                        @click="askDiscard(discardable)"
+                      >
+                        <Undo2 class="size-3.5" />
+                      </Button>
+                    </template>
+                  </div>
+                  <ContextMenu
+                    v-else-if="entry.row.item === null"
+                    :entries="menuOf(entry.staged, changesUnder(entry.staged, entry.row.key), entry.row.key, true)"
+                  >
+                    <div
+                      class="flex h-7 items-center gap-1.5 rounded pr-2 text-xs text-muted-foreground hover:bg-accent/50"
+                      :style="{ paddingLeft: `${entry.row.depth * INDENT + 8}px` }"
+                    >
+                      <Checkbox
+                        :model-value="entry.staged"
+                        :aria-label="entry.staged ? `Unstage the folder ${entry.row.key}` : `Stage the folder ${entry.row.key}`"
+                        @update:model-value="stage(changesUnder(entry.staged, entry.row.key), !entry.staged)"
+                      />
+                      <button
+                        type="button"
+                        class="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        :title="entry.row.key"
+                        :aria-expanded="!closed.has(`${groupOf(entry.staged)}${entry.row.key}`)"
+                        @click="toggleFolder(entry.staged, entry.row.key)"
+                      >
+                        <ChevronRight
+                          v-if="closed.has(`${groupOf(entry.staged)}${entry.row.key}`)"
+                          class="size-3.5 shrink-0"
+                        />
+                        <ChevronDown
+                          v-else
+                          class="size-3.5 shrink-0"
+                        />
+                        <Folder class="size-3.5 shrink-0" />
+                        <span class="min-w-0 flex-1 truncate font-mono">{{ entry.row.label }}</span>
+                        <span class="shrink-0 tabular-nums">{{ entry.row.count }}</span>
+                      </button>
+                    </div>
+                  </ContextMenu>
+                  <ContextMenu
+                    v-else
+                    :entries="menuOf(entry.staged, [entry.row.item], entry.row.item.path, false)"
+                  >
+                    <div
+                      :class="cn('group flex h-7 items-center gap-2 rounded pr-2 text-xs hover:bg-accent/50', selected?.path === entry.row.item.path && selected.staged === entry.staged && 'bg-accent')"
+                      :style="{ paddingLeft: `${entry.row.depth * INDENT + 8}px` }"
+                    >
+                      <Checkbox
+                        :model-value="entry.staged"
+                        :aria-label="entry.staged ? `Unstage ${entry.row.item.path}` : `Stage ${entry.row.item.path}`"
+                        @update:model-value="stage([entry.row.item!], !entry.staged)"
+                      />
+                      <button
+                        type="button"
+                        class="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        :title="entry.row.item.from ? `${entry.row.item.from} → ${entry.row.item.path}` : entry.row.item.path"
+                        @click="selected = { path: entry.row.item!.path, staged: entry.staged }"
+                      >
+                        <span :class="cn('w-3 shrink-0 font-mono', statusClass(changeLetter(entry.row.item, entry.staged)))">{{ changeLetter(entry.row.item, entry.staged) }}</span>
+                        <span class="min-w-0 flex-1 truncate font-mono">{{ entry.row.label }}</span>
+                      </button>
+                      <Button
+                        v-if="!entry.staged && !isConflict(entry.row.item)"
+                        size="icon"
+                        variant="ghost"
+                        class="size-5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                        :title="entry.row.item.status === '??' ? `Remove ${entry.row.item.path}` : `Throw away the changes of ${entry.row.item.path}`"
+                        @click="askDiscard([entry.row.item!])"
+                      >
+                        <Undo2 class="size-3" />
+                      </Button>
+                    </div>
+                  </ContextMenu>
+                </div>
+              </div>
+            </div>
+          </ResizablePanel>
+          <ResizableHandle />
+        </template>
+        <ResizablePanel
+          id="diff"
+          :default-size="65"
+          :min-size="25"
+          :order="2"
+        >
+          <GitDiffView
+            :path="selected?.path ?? null"
+            :content="diff?.content ?? null"
+            :error="diff?.error"
+            :lines="selected && !isWhole(selected) ? (selected.staged ? 'staged' : 'unstaged') : null"
+            :busy="busy || !diff?.seen"
+            @lines="changeLines"
+          />
+        </ResizablePanel>
+      </ResizablePanelGroup>
+    </GitExpandable>
+    <form
+      class="flex flex-wrap gap-2"
+      @submit.prevent="commit"
+    >
+      <Input
+        v-model="message"
+        class="h-8 min-w-48 flex-1 text-sm"
+        placeholder="Message of the commit"
+        aria-label="Message of the commit"
+      />
+      <label
+        class="flex items-center gap-1.5 text-xs"
+        :title="lastPushed ? 'The last commit is on the remote branch already: pushing it amended replaces it there' : 'Replace the last commit with what the index holds and this message'"
+      >
+        <Checkbox
+          :model-value="amend"
+          :disabled="!checkout.lastCommit || !!checkout.operation"
+          @update:model-value="value => amend = value === true"
+        />
+        Amend
+      </label>
+      <Button
+        type="submit"
+        size="sm"
+        :disabled="busy || !message.trim() || (amend ? !checkout.lastCommit : !staged.length)"
+      >
+        {{ amend ? 'Amend the last commit' : `Commit · ${staged.length} ${staged.length === 1 ? 'file' : 'files'}` }}
+      </Button>
+    </form>
+    <p
+      v-if="amend && lastPushed"
+      class="text-xs text-amber-600"
+    >
+      The last commit is on {{ checkout.upstream }} already: once amended, pushing it replaces it there, which others may have pulled.
+    </p>
+    <ConfirmDialog
+      v-model:open="discardOpen"
+      :title="discardTitle"
+      confirm-label="Throw away"
+      @confirm="discard"
+    >
+      <p>These changes are lost for good, they cannot be brought back:</p>
+      <ul class="mt-2 max-h-48 overflow-y-auto font-mono text-xs">
+        <li
+          v-for="change in discarding"
+          :key="change.path"
+          class="truncate"
+          :title="change.path"
+        >
+          <template v-if="change.folder">
+            remove every file not tracked in {{ change.path }}, ignored files kept
+          </template>
+          <template v-else>
+            {{ change.status === '??' ? 'remove' : 'restore' }} {{ change.path }}
+          </template>
+        </li>
+      </ul>
+    </ConfirmDialog>
+    <ConfirmDialog
+      v-model:open="discardLinesOpen"
+      title="Throw away lines"
+      confirm-label="Throw away"
+      @confirm="discardingLines && sendLines('discard', discardingLines)"
+    >
+      <p>
+        The changes of {{ (discardingLines?.before.length ?? 0) + (discardingLines?.after.length ?? 0) }} lines of
+        <span class="font-mono">{{ selected?.path }}</span> are lost for good, the other changes of the file kept.
+      </p>
+    </ConfirmDialog>
+  </div>
+</template>

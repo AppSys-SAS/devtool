@@ -4,7 +4,7 @@ import { Icon } from '@iconify/vue'
 import { Play, RotateCcw, Square, Trash2 } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
-import type { SidebarShortcut } from '@/lib/shortcuts'
+import { BADGE_COUNT_CLASS as COUNT_CLASS, type SidebarShortcut } from '@/lib/shortcuts'
 import { cn, hoverButtonsClass } from '@/lib/utils'
 import wsStore from '@/stores/ws'
 
@@ -15,8 +15,6 @@ const props = defineProps<{
   /** Shows the row a little lower, for a row held by a project. */
   nested?: boolean
 }>()
-
-const COUNT_CLASS = 'rounded-full bg-sky-500/20 px-1.5 text-[10px] leading-4 font-semibold tabular-nums text-sky-700 dark:text-sky-300'
 
 const route = useRoute()
 const router = useRouter()
