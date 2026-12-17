@@ -5,6 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitActionState, GitAvatarAuthor, GitLineChange, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
+import { GitMediaShelf } from '../../src/git-media.js'
 import { DevtoolGitPage } from '../../src/git-page.js'
 
 let folder: string
@@ -75,7 +76,8 @@ function createPage (
       published.push(payload)
     },
     forgeProtected: async () => forgeProtected,
-    forgeAvatars
+    forgeAvatars,
+    media: new GitMediaShelf()
   })
   return { page, published }
 }
@@ -1017,7 +1019,7 @@ describe('stashes', () => {
     })
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/shop', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 }
     const config = { adt: { git: { repositories: [{ path: shop, integrations: [pulls], restore: null }], ignore: [], conflictPrompt: '' } }, projects: {} } as unknown as RuntimeConfig
-    const page = new DevtoolGitPage({ config: () => config, publish: async () => undefined, forgeProtected: async () => checked.then(() => []), forgeAvatars: async () => ({}) })
+    const page = new DevtoolGitPage({ config: () => config, publish: async () => undefined, forgeProtected: async () => checked.then(() => []), forgeAvatars: async () => ({}), media: new GitMediaShelf() })
     await page.repositories()
 
     const started = page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'feat/old', lost: 0 }] })
@@ -1447,5 +1449,16 @@ describe('history and ranges', () => {
       expect((await page.tree('shop', 5, 0, null, { ...NO_TREE_FILTER, hidden: hidden as GitRefNames, solo: solo as GitRefNames })).error).toMatch(/not a filter/)
     }
     expect(await page.tree('shop', 6, 0, null, { ...NO_TREE_FILTER, hidden: { local: ['main'], remote: ['origin/*'], tag: ['*'] } })).toMatchObject({ commits: [], error: null })
+
+    const feat = path.join(folder, 'feat')
+    git(shop, 'worktree', 'add', '-q', '-b', 'feat', feat)
+    await fs.writeFile(path.join(feat, 'c.txt'), 'c\n')
+    git(feat, 'add', '.')
+    git(feat, 'commit', '-q', '-m', 'on feat')
+    const subjects = async (checkout: string | null): Promise<unknown> => (await page.tree('shop', 7, 0, null, { ...NO_TREE_FILTER, branches: 'head', checkout })).commits.map(entry => entry.subject)
+    expect(await subjects(feat)).toEqual(['on feat', 'second', 'first'])
+    expect(await subjects(null)).toEqual(['second', 'first'])
+    expect((await page.tree('shop', 8, 0, null, { ...NO_TREE_FILTER, branches: 'head', checkout: folder })).error).toMatch(/not a checkout/)
+    expect((await page.tree('shop', 8, 0, null, { ...NO_TREE_FILTER, checkout: 3 as unknown as string })).error).toMatch(/not a filter/)
   })
 })

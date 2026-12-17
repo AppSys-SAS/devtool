@@ -93,6 +93,7 @@ import type {
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
 import { AVATARS_PER_REQUEST, gitIntegrationKey, integrationKey, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
+import type { GitMediaShelf } from './git-media.js'
 import { isInFolder, realPathOf } from './utils.js'
 
 /** What a worktree may be named: one folder of `.worktrees`, never a path. */
@@ -125,6 +126,8 @@ export interface GitPageHost {
    * @returns The address of each picture, by email in lower case, null when the forge shows none.
    */
   forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, string | null>>
+  /** Where the versions of the media of the diffs are served. */
+  media: Pick<GitMediaShelf, 'publish'>
 }
 
 /** How long the branches a forge protects are kept before they are read again. */
@@ -321,7 +324,7 @@ function isTreeFilter (value: unknown): value is GitTreeFilter {
     && typeof filter.noMerges === 'boolean' && typeof filter.firstParent === 'boolean'
     && (filter.order === 'topo' || filter.order === 'date')
     && (filter.since === null || isGitTreeDate(filter.since)) && (filter.until === null || isGitTreeDate(filter.until))
-    && (branches === 'all' || branches === 'head')
+    && (branches === 'all' || branches === 'head') && (filter.checkout === null || typeof filter.checkout === 'string')
     && isRefNames(filter.hidden, true) && isRefNames(filter.solo, false) && typeof filter.soloOwn === 'boolean'
 }
 
@@ -713,20 +716,20 @@ export class DevtoolGitPage {
         const { worktree } = await this.checkout(target.repository, target.checkout)
         const [change] = this.changesOf(await readCheckoutStatus(worktree.path), [target.path], target.staged ? isStaged : isUnstaged)
         this.checkInside(worktree.path, change.path)
-        const content = await readChangeDiff(worktree.path, change, target.staged)
+        const content = this._host.media.publish(await readChangeDiff(worktree.path, change, target.staged))
         return { target, content, seen: fingerprint(JSON.stringify(content)), error: null }
       }
       const repository = await this.repository(target.repository)
       if ('stash' in target) {
         await this.stashOf(repository.path, target.stash)
-        return { target, content: await readStashDiff(repository.path, target.stash, target.path), seen: null, error: null }
+        return { target, content: this._host.media.publish(await readStashDiff(repository.path, target.stash, target.path)), seen: null, error: null }
       }
       const { base, tip } = await this.range(repository.path, target.base, target.tip)
       const file = (await listCommitFiles(repository.path, base, tip)).find(candidate => candidate.path === target.path)
       if (!file) {
         throw new Error(`${target.path} is not changed by ${target.tip}`)
       }
-      return { target, content: await readCommitDiff(repository.path, base, tip, file), seen: null, error: null }
+      return { target, content: this._host.media.publish(await readCommitDiff(repository.path, base, tip, file)), seen: null, error: null }
     } catch (error) {
       return { target, content: null, seen: null, error: messageOf(error) }
     }
@@ -822,7 +825,8 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Reads a page of the history of a repository, the commits a filter keeps.
+   * Reads a page of the history of a repository, the commits a filter keeps, the branch of one of its checkouts read
+   * from that checkout.
    * @param id The identifier of the repository.
    * @param request The number of the request, given back with the page.
    * @param skip How many commits come before the page.
@@ -840,7 +844,15 @@ export class DevtoolGitPage {
         throw new Error('not a filter of the history')
       }
       const repository = await this.repository(id)
-      return { ...empty, ...(await readTreePage(repository.path, skip, after, filter)) }
+      let folder = repository.path
+      if (filter.branches === 'head' && filter.checkout !== null) {
+        const checkout = repository.worktrees.find(worktree => !worktree.bare && worktree.path === filter.checkout)
+        if (!checkout) {
+          throw new Error(`${filter.checkout} is not a checkout of the repository`)
+        }
+        folder = checkout.path
+      }
+      return { ...empty, ...(await readTreePage(folder, skip, after, filter)) }
     } catch (error) {
       return { ...empty, error: messageOf(error) }
     }

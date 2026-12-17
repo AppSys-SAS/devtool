@@ -90,6 +90,16 @@ describe('the changes of a GitHub pull request', () => {
 
     answer({ [contents]: { type: 'file', size: MAX_CHANGE_BYTES + 1, encoding: 'none', content: '' } })
     expect(await github.fileSide(GITHUB, 'token', 'c1', 'src/a b.ts')).toEqual({ kind: 'tooLarge', size: MAX_CHANGE_BYTES + 1 })
+    const accepted: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit = {}) => {
+      const accept = new Headers(init.headers).get('Accept') ?? ''
+      accepted.push(accept)
+      return accept.includes('raw')
+        ? new Response('large\n', { status: 200 })
+        : new Response(JSON.stringify({ type: 'file', size: 2 * 1024 * 1024, encoding: 'none', content: '' }), { status: 200 })
+    }))
+    expect(await github.fileSide(GITHUB, 'token', 'c1', 'src/a b.ts')).toEqual({ kind: 'bytes', bytes: Buffer.from('large\n') })
+    expect(accepted).toEqual(['application/vnd.github.object+json', 'application/vnd.github.raw+json'])
     answer({ [contents]: { type: 'symlink', size: 6, target: '../x' } })
     expect(await github.fileSide(GITHUB, 'token', 'c1', 'src/a b.ts')).toEqual({ kind: 'bytes', bytes: Buffer.from('../x') })
     answer({ [contents]: { type: 'dir', size: 0, entries: [] } })

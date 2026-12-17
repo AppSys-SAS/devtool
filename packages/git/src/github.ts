@@ -1,5 +1,5 @@
 import type { ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeTimelinePage, GitCommit, GitFileChange, PullRequestChecks, PullRequestReview } from '@appsys-sas/devtool-shared'
-import { CHANGE_PAGE_SIZE, CHANGE_PAGES, ForgeError, type GitForge, joinStates, LIST_SIZE, readPages, requestFile, requestJson } from './forge.js'
+import { CHANGE_PAGE_SIZE, CHANGE_PAGES, ForgeError, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from './forge.js'
 import { type ChangeSide, MAX_CHANGE_BYTES } from './status.js'
 import {
   GITHUB_REVIEW_THREADS_QUERY,
@@ -386,8 +386,19 @@ export const github: GitForge = {
 
   async fileSide (repository, token, commit, file) {
     const route = file.split('/').map(encodeURIComponent).join('/')
-    const response = await requestFile('GitHub', `${restApi(repository)}/contents/${route}?ref=${encodeURIComponent(commit)}`, restInit(token, 'application/vnd.github.object+json'))
-    return githubContentSide(response ? await response.json() as GithubContent : null)
+    const url = `${restApi(repository)}/contents/${route}?ref=${encodeURIComponent(commit)}`
+    const response = await requestFile('GitHub', url, restInit(token, 'application/vnd.github.object+json'))
+    const content = response ? await response.json() as GithubContent : null
+    if (content?.type === 'file' && content.encoding === 'none' && content.size <= MAX_CHANGE_BYTES) {
+      const raw = await requestFile('GitHub', url, restInit(token, 'application/vnd.github.raw+json'))
+      return raw ? readBodySide(raw) : { kind: 'absent' }
+    }
+    return githubContentSide(content)
+  },
+
+  async fileStream (repository, token, commit, file) {
+    const route = file.split('/').map(encodeURIComponent).join('/')
+    return requestFile('GitHub', `${restApi(repository)}/contents/${route}?ref=${encodeURIComponent(commit)}`, restInit(token, 'application/vnd.github.raw+json'))
   },
 
   async protectedBranches (repository, token) {

@@ -27,7 +27,10 @@ A repository has six tabs:
   tick it to stage it, untick it to unstage it; the arrow at its right, or its menu on a right click, throws
   its changes away after a confirmation. In the diff of a file, **Stage**, **Unstage** or **Discard** act on the
   changed lines selected, or on the change the cursor is in, the other changes of the file left as they are; a file
-  not tracked, renamed or in conflict is staged whole. Write a message and **Commit**, or tick **Amend** to replace the last commit
+  not tracked, renamed or in conflict is staged whole. A diff shows text files up to 10 MB on each side; an image
+  (PNG, JPEG, GIF, WebP, BMP, ICO, AVIF), a video (MP4, MOV, WebM, OGV) or a PDF up to 100 MB shows its two versions
+  side by side, read by the browser as it shows them, and the eye of a Markdown or SVG file shows them rendered
+  rather than as code. The up and down arrows move from file to file in the lists of files. Write a message and **Commit**, or tick **Amend** to replace the last commit
   with what the index holds and the message, the last message given first. **Undo**, next to the last commit, takes
   it off the branch, its changes back in the index. The menu of a file not tracked adds it, its folder or every file
   of its extension to the `.gitignore` of the checkout; the menu of a tracked file shows its history in Tree.
@@ -42,7 +45,9 @@ A repository has six tabs:
   months or years, or an interval to the minute), a file or folder the commits change; **Clear** shows it all again.
   The view options show the picture of the author of each commit, from the forge of the repository when it has an
   integration of pull requests (its initials otherwise), and the **Avatar graph** draws each commit as that picture
-  on wider, rounded lines. The **Branches** filter leaves merges out, and shows the history of the branch checked out, or
+  on wider, rounded lines. **Only its history**, next to the checkout chosen above the history, shows the history of the
+  branch that checkout has checked out alone, and the changes it has not committed yet sit on top, on their own row:
+  click it to stage them and commit, as in Checkouts. The **Branches** filter leaves merges out, and shows the history
   of every branch, remote branch and tag but those hidden: hide the local branches, the branches of a remote or the
   tags at once, or one branch or tag from its eye (in the filter, the Branches and Tags tabs) or the menu of its
   commit; tick branches, or **Show alone** a reference from the menu of its commit, to show only their history, or

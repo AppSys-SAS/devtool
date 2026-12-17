@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, ref, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
-import { Columns2, FoldVertical, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, UnfoldVertical } from '@lucide/vue'
-import type { GitDiffContent, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
+import { Code, Columns2, Eye, FoldVertical, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, UnfoldVertical } from '@lucide/vue'
+import { type GitDiffContent, type GitLineChange, type GitLinesAction, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
 import { GIT_EXPANDABLE } from '@/components/git/GitExpandable.vue'
+import GitDiffSides from '@/components/git/GitDiffSides.vue'
+import GitMediaDiff from '@/components/git/GitMediaDiff.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import { Button } from '@/components/ui/button'
 import { useDiffPreferences } from '@/composables/useDiffPreferences'
@@ -65,21 +67,71 @@ watch(() => props.path, () => {
 })
 
 const DiffEditor = defineAsyncComponent(() => import('@/components/DiffEditor.vue'))
+const MarkdownPreview = defineAsyncComponent(() => import('@/components/files/MarkdownPreview.vue'))
+/** The files whose change can be shown rendered rather than as code, by extension. */
+const PREVIEWS: Record<string, 'markdown' | 'svg'> = { '.md': 'markdown', '.markdown': 'markdown', '.svg': 'svg' }
 const sideBySide = useLocalStorage('devtool-git-diff-side-by-side', false)
+/** Whether the changes of files that can be rendered are shown rendered. */
+const preview = useLocalStorage('devtool-git-diff-preview', false)
+/** How the change of the file can be rendered, null when it is shown as code only. */
+const previewKind = computed(() => {
+  const extension = /\.[^./]+$/.exec(props.path ?? '')?.[0].toLowerCase() ?? ''
+  return props.content?.kind === 'text' ? PREVIEWS[extension] ?? null : null
+})
+/**
+ * The change shown rendered: both Markdown texts, or the addresses of both pictures of an SVG with their sizes; null
+ * when shown as code, or when both texts are empty and nothing would be drawn.
+ */
+const rendered = computed(() => {
+  const content = props.content
+  if (!preview.value || content?.kind !== 'text' || !previewKind.value || (!content.before && !content.after)) {
+    return null
+  }
+  if (previewKind.value === 'markdown') {
+    return { kind: 'markdown' as const, before: content.before, after: content.after }
+  }
+  const picture = (text: string): { address: string, size: number } | null => (text ? { address: `data:image/svg+xml;base64,${base64Of(text)}`, size: new TextEncoder().encode(text).length } : null)
+  return { kind: 'svg' as const, before: picture(content.before), after: picture(content.after) }
+})
+/** Whether the change is shown as media or rendered, where the options of the code diff do nothing. */
+const noCode = computed(() => props.content?.kind === 'media' || rendered.value !== null)
+
+/**
+ * Encodes a text in base64, from its UTF-8 bytes.
+ * @param text The text.
+ * @returns The base64 form.
+ */
+function base64Of (text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  let binary = ''
+  for (let start = 0; start < bytes.length; start += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
+  }
+  return btoa(binary)
+}
 const { collapsed, sticky } = useDiffPreferences()
 /** The area this diff fills, which can be enlarged to the window, null outside one. */
 const area = inject(GIT_EXPANDABLE, null)
 
 const note = computed(() => {
   const content = props.content
-  if (!content || content.kind === 'text') {
+  if (!content) {
     return null
   }
-  if (content.kind === 'folder') {
-    return 'A folder or a submodule: no diff, its files are not listed one by one.'
+  const sizes = 'beforeSize' in content ? [content.beforeSize, content.afterSize].filter((size): size is number => size !== null).map(formatBytes).join(' → ') : ''
+  switch (content.kind) {
+    case 'text':
+    case 'media':
+      return null
+    case 'folder':
+      return 'A folder or a submodule: no diff, its files are not listed one by one.'
+    case 'binary':
+      return `Binary file${sizes ? ` (${sizes})` : ''}: no diff.`
+    case 'tooLarge':
+      return `File too large for a diff${sizes ? ` (${sizes})` : ''}, the limit is ${formatBytes(MAX_CHANGE_BYTES)} on each side.`
   }
-  const sizes = [content.beforeSize, content.afterSize].filter((size): size is number => size !== null).map(formatBytes).join(' → ')
-  return content.kind === 'binary' ? `Binary file${sizes ? ` (${sizes})` : ''}: no diff.` : `File too large for a diff${sizes ? ` (${sizes})` : ''}, the limit is 1 MB on each side.`
+  const unknown: never = content
+  return unknown
 })
 </script>
 
@@ -109,7 +161,7 @@ const note = computed(() => {
         :title="path ?? undefined"
       >{{ path ?? 'Choose a file' }}</span>
       <div
-        v-if="lineActions.length && content?.kind === 'text'"
+        v-if="lineActions.length && content?.kind === 'text' && !rendered"
         class="surface flex shrink-0 overflow-hidden rounded-md border"
       >
         <Button
@@ -126,6 +178,25 @@ const note = computed(() => {
         </Button>
       </div>
       <Button
+        v-if="previewKind"
+        size="icon"
+        variant="ghost"
+        class="size-6"
+        :title="preview ? 'Show the code' : 'Show the preview'"
+        :aria-pressed="preview"
+        @click="preview = !preview"
+      >
+        <Code
+          v-if="preview"
+          class="size-3.5"
+        />
+        <Eye
+          v-else
+          class="size-3.5"
+        />
+      </Button>
+      <Button
+        v-if="!noCode"
         size="icon"
         variant="ghost"
         class="size-6"
@@ -143,6 +214,7 @@ const note = computed(() => {
         />
       </Button>
       <Button
+        v-if="!noCode"
         size="icon"
         variant="ghost"
         class="size-6"
@@ -160,6 +232,7 @@ const note = computed(() => {
         />
       </Button>
       <Button
+        v-if="!noCode"
         size="icon"
         variant="ghost"
         class="size-6"
@@ -219,6 +292,25 @@ const note = computed(() => {
       >
         {{ note }}
       </p>
+      <GitMediaDiff
+        v-else-if="rendered?.kind === 'svg'"
+        mime="image/svg+xml"
+        :before="rendered.before?.address ?? null"
+        :after="rendered.after?.address ?? null"
+        :before-size="rendered.before?.size ?? null"
+        :after-size="rendered.after?.size ?? null"
+      />
+      <GitDiffSides
+        v-else-if="rendered?.kind === 'markdown'"
+        v-slot="{ side }"
+        :before="rendered.before !== ''"
+        :after="rendered.after !== ''"
+        data-testid="git-markdown-diff"
+      >
+        <div class="surface min-h-32 flex-1 overflow-auto rounded-md border p-3">
+          <MarkdownPreview :source="rendered[side]" />
+        </div>
+      </GitDiffSides>
       <DiffEditor
         v-else-if="content.kind === 'text'"
         :path="path"
@@ -230,6 +322,14 @@ const note = computed(() => {
         :block-actions="blockActions"
         @choose="choice => selection = choice"
         @block="changeBlock"
+      />
+      <GitMediaDiff
+        v-else-if="content.kind === 'media'"
+        :mime="content.mime"
+        :before="content.before"
+        :after="content.after"
+        :before-size="content.beforeSize"
+        :after-size="content.afterSize"
       />
     </div>
   </div>

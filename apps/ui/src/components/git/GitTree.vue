@@ -9,6 +9,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
 import GitActionLine from '@/components/git/GitActionLine.vue'
 import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
+import GitChangedFiles from '@/components/git/GitChangedFiles.vue'
 import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
 import GitReflogDialog from '@/components/git/GitReflogDialog.vue'
 import GitRefusal from '@/components/git/GitRefusal.vue'
@@ -20,6 +21,7 @@ import GitRefVisibilityMenu from '@/components/git/GitRefVisibilityMenu.vue'
 import GitTreeViewMenu from '@/components/git/GitTreeViewMenu.vue'
 import PromptDialog from '@/components/PromptDialog.vue'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { useGitAvatars } from '@/composables/useGitAvatars'
@@ -40,6 +42,8 @@ const ROW_HEIGHT = 30
 /** The width of a lane of the graph and the margin around it, in pixels: classic, or wide enough for pictures of authors. */
 const LANE_SIZES = { classic: { width: 14, margin: 8 }, avatars: { width: 24, margin: 12 } }
 const LANE_MARGIN = LANE_SIZES.classic.margin
+/** Stands for the changes of a checkout not committed yet among the commits of the history, never a hash. */
+const WIP = 'uncommitted'
 /** The radius of the picture of the author drawn on a commit of the graph, in pixels. */
 const NODE_AVATAR_RADIUS = 10
 /** The width and height of the picture of the author before the name of the author, in pixels. */
@@ -117,6 +121,19 @@ const authorAvatars = useGitAvatars(() => props.repository.id)
 const brokenAvatars = ref(new Set<string>())
 /** Sets the ids of the graph of this history apart from those of another one shown at once. */
 const graphId = useId()
+/** The checkout the changes of a commit are made in and whose history may be shown alone, by folder. */
+const place = ref('')
+const checkouts = computed(() => props.repository.checkouts.filter(checkout => !checkout.gone && !checkout.error))
+const placeCheckout = computed(() => checkouts.value.find(checkout => checkout.path === place.value) ?? null)
+/** The changes of the checkout chosen not committed yet, as a row on top of its commit, null when it has none. */
+const wip = computed<GitTreeCommit | null>(() => {
+  const checkout = placeCheckout.value
+  if (!checkout?.changes.length) {
+    return null
+  }
+  const count = checkout.changes.length
+  return { hash: WIP, parents: checkout.head ? [checkout.head] : [], subject: `${count} uncommitted ${count === 1 ? 'change' : 'changes'}`, author: '', email: '', date: Date.now(), refs: [] }
+})
 /**
  * The linear branches folded, as JetBrains IDEs fold them: those of the commits loaded when folding was asked, the
  * commits loaded since left unfolded, a part leaving once unfolded.
@@ -144,18 +161,29 @@ const joined = computed(() => {
 })
 /** The commits the graph shows: the linear branches folded left out, a dotted line standing for each. */
 const graph = computed(() => foldCommits(joined.value, foldable.value ? folded.value : []))
-/** The graph of the commits shown, the lines between commits far apart cut short. */
-const layout = computed(() => layoutLanes(graph.value.commits, [], view.value.longEdges ? SHOWN_LONG_EDGES : SHORT_LONG_EDGES))
+/**
+ * The graph of the commits shown, the lines between commits far apart cut short, the changes not committed yet on top,
+ * joined to their commit only while it is shown.
+ */
+const layout = computed(() => {
+  const commits = graph.value.commits
+  const shown = new Set(commits.map(commit => commit.hash))
+  const top = wip.value ? [{ hash: WIP, parents: wip.value.parents.filter(parent => shown.has(parent)) }] : []
+  return layoutLanes([...top, ...commits], [], view.value.longEdges ? SHOWN_LONG_EDGES : SHORT_LONG_EDGES)
+})
 /** The fewest lanes a row of the graph is drawn on: the width recommended for the graph, at most {@link MIN_GRAPH_LANES}. */
 const graphFloor = computed(() => Math.min(MIN_GRAPH_LANES, recommendedWidth(layout.value.rows)))
 /** The parts folded, by the commit above them. */
 const folds = computed(() => new Map(graph.value.fragments.map(fragment => [fragment.up, fragment])))
 const rows = computed<TreeRow[]>(() => {
   const byHash = new Map(loader.commits.value.map((commit, index) => [commit.hash, { commit, index }]))
-  const commits = graph.value.commits.flatMap(entry => {
-    const found = byHash.get(entry.hash)
-    return found ? [{ kind: 'commit' as const, ...found }] : []
-  })
+  const commits = [
+    ...(wip.value ? [{ kind: 'commit' as const, commit: wip.value, index: -1 }] : []),
+    ...graph.value.commits.flatMap(entry => {
+      const found = byHash.get(entry.hash)
+      return found ? [{ kind: 'commit' as const, ...found }] : []
+    })
+  ]
   if (loader.error.value) {
     return [...commits, { kind: 'error', message: loader.error.value }]
   }
@@ -226,7 +254,7 @@ const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.
 /** The filters of the history, as chosen. */
 const searchText = ref('')
 const searchAuthors = ref<string[]>([])
-/** Whether the history is of the branch checked out only. */
+/** Whether the history is of the branch of the checkout chosen only. */
 const headOnly = ref(false)
 const searchSince = ref<string | null>(null)
 const searchUntil = ref<string | null>(null)
@@ -242,6 +270,7 @@ const filter = computed<GitTreeFilter>(() => ({
   text: searchText.value,
   authors: searchAuthors.value,
   branches: headOnly.value ? 'head' : 'all',
+  checkout: headOnly.value && place.value ? place.value : null,
   since: searchSince.value,
   until: searchUntil.value,
   noMerges: hideMerges.value,
@@ -279,10 +308,6 @@ function clearFilters (): void {
   hideMerges.value = false
 }
 
-/** The checkout the changes of a commit are made in, by folder. */
-const place = ref('')
-const checkouts = computed(() => props.repository.checkouts.filter(checkout => !checkout.gone && !checkout.error))
-const placeCheckout = computed(() => checkouts.value.find(checkout => checkout.path === place.value) ?? null)
 const places = computed(() => checkouts.value.map(checkout => ({ label: `${nameOf(checkout.path, checkout.main)} · ${checkout.branch || 'detached HEAD'}`, value: checkout.path })))
 const placeName = computed(() => (placeCheckout.value ? nameOf(placeCheckout.value.path, placeCheckout.value.main) : 'the checkout'))
 const busy = computed(() => !placeCheckout.value || placeCheckout.value.action?.status === 'running')
@@ -308,11 +333,12 @@ const mainCheckout = computed(() => props.repository.checkouts.find(checkout => 
 const conflictsOpen = ref(false)
 /** The names the user commits under: those of the authors with the email git commits as. */
 const myNames = computed(() => new Set((authors.value?.authors ?? []).filter(entry => entry.email === authors.value?.me).map(entry => entry.name)))
-/** The commits loaded the main folder has checked out: its commit and every commit before it. */
+/** The commits loaded the checkout chosen has checked out: its commit and every commit before it. */
 const onCurrentBranch = computed(() => {
   const byHash = new Map(loader.commits.value.map(entry => [entry.hash, entry]))
   const reached = new Set<string>()
-  const next = mainCheckout.value?.head ? [mainCheckout.value.head] : []
+  const head = placeCheckout.value?.head ?? mainCheckout.value?.head
+  const next = head ? [head] : []
   for (let hash = next.pop(); hash !== undefined; hash = next.pop()) {
     const entry = byHash.get(hash)
     if (entry && !reached.has(hash)) {
@@ -330,21 +356,32 @@ watch(checkouts, value => {
     place.value = value.find(checkout => checkout.main)?.path ?? value[0]?.path ?? ''
   }
 }, { immediate: true })
+watch(wip, value => {
+  if (!value && selected.value === WIP) {
+    selected.value = null
+  }
+})
+watch(() => refVisibility.soloCount.value, (count, before) => {
+  if (count > before) {
+    headOnly.value = false
+  }
+})
 watch(heads, () => loader.start())
 
 watch([selected, compareBase], ([hash, base]) => {
   file.value = null
-  if (hash) {
+  if (hash && hash !== WIP) {
     wsStore.gitCommitFilesRead(props.repository.id, base, hash)
   }
 })
 /**
- * Selects a commit, or, with Ctrl or Cmd held, compares the commit selected with it.
+ * Selects a commit, or, with Ctrl or Cmd held, compares the commit selected with it; the changes not committed yet
+ * are only selected.
  * @param hash The commit.
  * @param event The click.
  */
 function pick (hash: string, event: MouseEvent): void {
-  if ((event.metaKey || event.ctrlKey) && selected.value && selected.value !== hash) {
+  if ((event.metaKey || event.ctrlKey) && selected.value && selected.value !== hash && ![selected.value, hash].includes(WIP)) {
     compare(selected.value, hash)
     return
   }
@@ -411,11 +448,15 @@ function nameOf (folder: string, main: boolean): string {
 }
 
 /**
- * Gives the entries of the menu of a commit: its changes in the checkout chosen, a branch from it, and copies.
+ * Gives the entries of the menu of a commit: its changes in the checkout chosen, a branch from it, and copies; none
+ * for the changes not committed yet.
  * @param entry The commit.
  * @returns The entries.
  */
 function menuOf (entry: GitTreeCommit): ContextMenuEntry[] {
+  if (entry.hash === WIP) {
+    return []
+  }
   const ask = (action: CommitChange['action']): (() => void) => () => {
     if (!placeCheckout.value) {
       return
@@ -874,6 +915,14 @@ function refClass (label: GitRef): string {
         class="h-8 w-64"
         aria-label="The checkout the changes of a commit are made in"
       />
+      <label class="flex items-center gap-1.5 text-xs">
+        <Checkbox
+          :model-value="headOnly"
+          aria-label="Show only the history of the checkout chosen"
+          @update:model-value="value => headOnly = value === true"
+        />
+        Only its history
+      </label>
       <Button
         size="sm"
         variant="outline"
@@ -910,7 +959,6 @@ function refClass (label: GitRef): string {
         v-model:no-merges="hideMerges"
         :repository="repository.id"
         :remotes="remotes"
-        :head="mainCheckout?.branch ?? ''"
       />
       <GitPeriodFilter
         v-model:since="searchSince"
@@ -1139,8 +1187,18 @@ function refClass (label: GitRef): string {
                       stroke-linejoin="round"
                     />
                   </g>
+                  <circle
+                    v-if="row.commit.hash === WIP"
+                    :cx="laneX(layout.rows[index]?.lane ?? 0)"
+                    :cy="ROW_HEIGHT / 2"
+                    r="5"
+                    class="fill-background"
+                    :stroke="laneColor(layout.rows[index]?.lane ?? 0)"
+                    stroke-width="2"
+                    stroke-dasharray="2.5 2"
+                  />
                   <g
-                    v-if="view.avatarGraph && row.commit.parents.length < 2"
+                    v-else-if="view.avatarGraph && row.commit.parents.length < 2"
                     data-graph-avatar
                   >
                     <clipPath :id="`${graphId}-avatar-${row.commit.hash}`">
@@ -1201,7 +1259,7 @@ function refClass (label: GitRef): string {
               </span>
               <span class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                 <span
-                  :class="cn('min-w-16 truncate text-sm', view.myCommits && myNames.has(row.commit.author) && 'font-semibold', view.mergeCommits && row.commit.parents.length > 1 && 'text-muted-foreground')"
+                  :class="cn('min-w-16 truncate text-sm', view.myCommits && myNames.has(row.commit.author) && 'font-semibold', view.mergeCommits && row.commit.parents.length > 1 && 'text-muted-foreground', row.commit.hash === WIP && 'text-muted-foreground italic')"
                   :style="{ order: view.referencesLeft ? 1 : 0 }"
                   :title="row.commit.subject"
                 >{{ row.commit.subject }}</span>
@@ -1243,7 +1301,7 @@ function refClass (label: GitRef): string {
                 :title="row.commit.author"
               >
                 <GitAuthorAvatar
-                  v-if="view.avatar"
+                  v-if="view.avatar && row.commit.hash !== WIP"
                   :name="row.commit.author"
                   :email="row.commit.email"
                   :url="avatarUrl(row.commit)"
@@ -1258,12 +1316,12 @@ function refClass (label: GitRef): string {
                 v-if="view.date"
                 class="hidden shrink-0 truncate text-xs text-muted-foreground md:inline"
                 :style="{ width: `${columnWidths.date}px` }"
-              >{{ commitDate(row.commit) }}</span>
+              >{{ row.commit.hash === WIP ? '' : commitDate(row.commit) }}</span>
               <span
                 v-if="view.hash"
                 class="shrink-0 truncate font-mono text-xs text-primary"
                 :style="{ width: `${columnWidths.hash}px` }"
-              >{{ shortHash(row.commit.hash) }}</span>
+              >{{ row.commit.hash === WIP ? '' : shortHash(row.commit.hash) }}</span>
             </button>
           </ContextMenu>
           <p
@@ -1344,6 +1402,17 @@ function refClass (label: GitRef): string {
         :folder-menu="folder => [{ label: 'Show the history of the folder', icon: History, run: () => { searchPath = folder.replace(/\/$/, '') } }]"
       />
     </template>
+    <div
+      v-else-if="selected === WIP && placeCheckout"
+      class="flex min-h-0 flex-1 flex-col"
+      data-testid="git-tree-changes"
+    >
+      <GitChangedFiles
+        :repository="repository.id"
+        :checkout="placeCheckout"
+        :busy="busy"
+      />
+    </div>
     <p
       v-else
       class="text-sm text-muted-foreground"

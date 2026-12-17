@@ -2,14 +2,15 @@ import { constants } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { GitChange, GitCommit, GitDiffContent } from '@appsys-sas/devtool-shared'
-import { isConflict } from '@appsys-sas/devtool-shared'
+import { isConflict, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
+import { type ChangeDiff, findRevisionMedia, findWorkingMedia, mediaChange, mediaTypeOf } from './media.js'
 import { repositoryOf } from './repository.js'
 import { git, gitBytes, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
 import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
 
+export { MAX_CHANGE_BYTES }
+
 const REMOTE_PREFIX = 'refs/remotes/'
-/** The most bytes of each side of a change shown. */
-export const MAX_CHANGE_BYTES = 1024 * 1024
 /** How long a command writing the index or the working tree may run, a large set of files included, before it is stopped. */
 export const INDEX_WRITE_TIMEOUT_MS = 120_000
 /** How many first bytes of a file tell whether it is binary, as git reads them. */
@@ -328,9 +329,9 @@ export async function readWorkingSide (file: string): Promise<ChangeSide> {
     if (opened.size > MAX_CHANGE_BYTES) {
       return { kind: 'tooLarge', size: opened.size }
     }
-    const bytes = Buffer.alloc(MAX_CHANGE_BYTES + 1)
+    const bytes = Buffer.allocUnsafe(MAX_CHANGE_BYTES + 1)
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
-    return bytesRead > MAX_CHANGE_BYTES ? { kind: 'tooLarge', size: bytesRead } : { kind: 'bytes', bytes: bytes.subarray(0, bytesRead) }
+    return bytesRead > MAX_CHANGE_BYTES ? { kind: 'tooLarge', size: bytesRead } : { kind: 'bytes', bytes: Buffer.from(bytes.subarray(0, bytesRead)) }
   } finally {
     await handle.close()
   }
@@ -466,25 +467,39 @@ export async function removeFromIndex (folder: string, paths: readonly string[])
 /**
  * Reads the diff of a change of a checkout: in the index, the file in the last commit, under its former path when it
  * was renamed or copied, against the index; in the working tree, the index, or the last commit for a conflict and
- * nothing for a file not tracked, against the file on disk. A folder has no diff.
+ * nothing for a file not tracked, against the file on disk. A folder has no diff; an image, a video or a PDF gives
+ * where both versions are read rather than their bytes.
  * @param folder The folder of the checkout.
  * @param change The change, as the status of the checkout lists it.
  * @param staged Whether the change in the index is read, else the one in the working tree.
  * @returns The diff.
  * @throws When git cannot be run, refuses or does not answer in time, or when the file on disk cannot be read.
  */
-export async function readChangeDiff (folder: string, change: GitChange, staged: boolean): Promise<GitDiffContent> {
+export async function readChangeDiff (folder: string, change: GitChange, staged: boolean): Promise<ChangeDiff> {
   if (change.folder) {
     return { kind: 'folder' }
   }
+  let before: string | null = `:0:${change.path}`
   if (staged) {
-    return diffOf(await readRevisionSide(folder, `HEAD:${change.from ?? change.path}`), await readRevisionSide(folder, `:0:${change.path}`))
+    before = `HEAD:${change.from ?? change.path}`
+  } else if (isConflict(change)) {
+    before = `HEAD:${change.path}`
+  } else if (change.status === '??') {
+    before = null
   }
-  let before: ChangeSide = { kind: 'absent' }
-  if (isConflict(change)) {
-    before = await readRevisionSide(folder, `HEAD:${change.path}`)
-  } else if (change.status !== '??') {
-    before = await readRevisionSide(folder, `:0:${change.path}`)
+  const after = staged ? `:0:${change.path}` : null
+  const working = path.join(folder, change.path)
+  const mime = mediaTypeOf(change.path)
+  const media = mime && mediaChange(
+    mime,
+    before === null ? 'absent' : await findRevisionMedia(folder, before),
+    after === null ? await findWorkingMedia(working) : await findRevisionMedia(folder, after)
+  )
+  if (media) {
+    return media
   }
-  return diffOf(before, await readWorkingSide(path.join(folder, change.path)))
+  return diffOf(
+    before === null ? { kind: 'absent' } : await readRevisionSide(folder, before),
+    after === null ? await readWorkingSide(working) : await readRevisionSide(folder, after)
+  )
 }

@@ -5,7 +5,6 @@ import GitBranchPicker from '@/components/git/GitBranchPicker.vue'
 import GitRefVisibilityToggle from '@/components/git/GitRefVisibilityToggle.vue'
 import { Button } from '@/components/ui/button'
 import { type GitRefKind, useGitRefVisibility } from '@/composables/useGitRefVisibility'
-import { HEAD } from '@/lib/git'
 import { cn } from '@/lib/utils'
 import gitStore from '@/stores/git'
 
@@ -14,11 +13,9 @@ const props = defineProps<{
   repository: string
   /** The remotes of the repository, by name. */
   remotes: string[]
-  /** The branch checked out in the main folder, empty when HEAD is detached. */
-  head: string
 }>()
 
-/** Whether the history is of the branch checked out only, rather than of every reference not hidden. */
+/** Whether the history is of the branch of the checkout chosen only, rather than of every reference not hidden. */
 const headOnly = defineModel<boolean>('headOnly', { required: true })
 /** Whether the merge commits are left out of the history. */
 const noMerges = defineModel<boolean>('noMerges', { required: true })
@@ -43,8 +40,8 @@ const listed = computed(() => {
   }
 })
 
-/** The values the branch list marks: HEAD for the branch checked out, else the branches shown alone. */
-const marked = computed(() => (headOnly.value ? [HEAD] : [...refs.visibility.value.solo.local, ...refs.visibility.value.solo.remote]))
+/** The branches the branch list marks: those shown alone. */
+const marked = computed(() => [...refs.visibility.value.solo.local, ...refs.visibility.value.solo.remote])
 
 /** The references shown alone the repository still holds, as the history shows them, all of them until its list is read. */
 const presentSolo = computed(() => {
@@ -66,7 +63,7 @@ const label = computed(() => `${refsLabel.value}${noMerges.value ? ' · no merge
 /** The references the history shows, in a few words. */
 const refsLabel = computed(() => {
   if (headOnly.value) {
-    return 'Branch checked out'
+    return 'History of the checkout'
   }
   const solo = presentSolo.value
   if (solo.length) {
@@ -77,15 +74,10 @@ const refsLabel = computed(() => {
 })
 
 /**
- * Shows the history of the branch checked out, of every reference, or a branch alone, or no longer alone.
- * @param value `HEAD`, or a branch, local or of a remote.
+ * Shows a branch alone in the history of every reference, or no longer alone.
+ * @param value The branch, local or of a remote.
  */
 function choose (value: string): void {
-  if (value === HEAD) {
-    headOnly.value = !headOnly.value
-    refs.leaveSolo()
-    return
-  }
   headOnly.value = false
   const kind = gitStore.branches.value[props.repository]?.local.includes(value) ? 'local' : 'remote'
   refs.setSolo(kind, value, !refs.isSolo(kind, value))
@@ -107,7 +99,6 @@ const ITEM_CLASS = 'relative flex w-full shrink-0 items-center gap-2 rounded-sm 
   <GitBranchPicker
     :repository="repository"
     :selected="marked"
-    :head="head"
     :tabs="[{ value: 'alone', label: 'Alone', count: refs.soloCount.value }, { value: 'hidden', label: 'Hidden', count: refs.hiddenCount.value }]"
     @choose="choose"
   >

@@ -1,6 +1,7 @@
-import type { GitCommit, GitDiffContent, GitFileChange, GitRef, GitRefNames, GitReflogEntry, GitTreeCommit, GitTreeFilter } from '@appsys-sas/devtool-shared'
+import type { GitCommit, GitFileChange, GitRef, GitRefNames, GitReflogEntry, GitTreeCommit, GitTreeFilter } from '@appsys-sas/devtool-shared'
 import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { readDefaultBranch } from './branches.js'
+import { type ChangeDiff, findRevisionMedia, mediaChange, mediaTypeOf } from './media.js'
 import { git, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
 import { COMMIT_FORMAT, diffOf, LOG_OPTIONS, parseCommits, readCommits, readRevisionSide } from './status.js'
 import { unlessAbsent } from './worktrees.js'
@@ -122,13 +123,13 @@ function excluding (names: string[]): string[] {
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 async function treeFilterArgs (folder: string, filter: GitTreeFilter): Promise<string[]> {
-  const solo = await presentRefs(folder, filter.solo)
+  const solo = filter.branches === 'head' ? [] : await presentRefs(folder, filter.solo)
   let refs: string[]
-  if (solo.length) {
+  if (filter.branches === 'head') {
+    refs = ['HEAD']
+  } else if (solo.length) {
     const base = filter.soloOwn ? await readDefaultBranch(folder) : null
     refs = base ? [...solo, '--not', base] : solo
-  } else if (filter.branches === 'head') {
-    refs = ['HEAD']
   } else {
     refs = [
       ...excluding(filter.hidden.local),
@@ -313,7 +314,8 @@ export async function listCommitFiles (folder: string, base: string, tip: string
 }
 
 /**
- * Reads the diff of a file between two commits of a repository, its former path read before when it was renamed.
+ * Reads the diff of a file between two commits of a repository, its former path read before when it was renamed; an
+ * image, a video or a PDF gives where both versions are read rather than their bytes.
  * @param folder A folder of the repository.
  * @param base The whole hash of the commit, or tree, the range starts after.
  * @param tip The whole hash of the last commit of the range.
@@ -321,8 +323,11 @@ export async function listCommitFiles (folder: string, base: string, tip: string
  * @returns The diff.
  * @throws When git cannot be run, refuses or does not answer in time.
  */
-export async function readCommitDiff (folder: string, base: string, tip: string, file: GitFileChange): Promise<GitDiffContent> {
-  return diffOf(await readRevisionSide(folder, `${base}:${file.from ?? file.path}`), await readRevisionSide(folder, `${tip}:${file.path}`))
+export async function readCommitDiff (folder: string, base: string, tip: string, file: GitFileChange): Promise<ChangeDiff> {
+  const [before, after] = [`${base}:${file.from ?? file.path}`, `${tip}:${file.path}`]
+  const mime = mediaTypeOf(file.path)
+  const media = mime && mediaChange(mime, await findRevisionMedia(folder, before), await findRevisionMedia(folder, after))
+  return media || diffOf(await readRevisionSide(folder, before), await readRevisionSide(folder, after))
 }
 
 /**

@@ -24,6 +24,7 @@ import { DevtoolLB } from './lb.js'
 import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange, type McpServerHost, type McpUiMessage } from '@appsys-sas/devtool-mcp'
 import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
+import { GitMediaShelf } from './git-media.js'
 import { DevtoolGitPage } from './git-page.js'
 import { SecretPrompts } from './secret-prompts.js'
 import { isInFolder, realPathOf } from './utils.js'
@@ -95,6 +96,8 @@ export class DevtoolServer implements McpServerHost {
   readonly certificates: DevtoolCertificates
 
   readonly forgeItems: DevtoolForgeItems
+  /** The versions of the media of the diffs, served at addresses of their own. */
+  private readonly gitMedia = new GitMediaShelf()
 
   readonly fileSpaces = new DevtoolFileSpaces()
 
@@ -173,7 +176,8 @@ export class DevtoolServer implements McpServerHost {
       publish: async payload => {
         await this.http?.sendToWsConnections('forgeItems', payload)
       },
-      readAuth: async value => this.authSession.value(value)
+      readAuth: async value => this.authSession.value(value),
+      media: this.gitMedia
     })
     this.gitPage = new DevtoolGitPage({
       config: () => this.config,
@@ -181,7 +185,8 @@ export class DevtoolServer implements McpServerHost {
         await this.http.sendToWsConnections('gitRepositories', payload)
       },
       forgeProtected: async key => this.forgeItems.protectedBranches(key),
-      forgeAvatars: async (key, authors) => this.forgeItems.avatars(key, authors)
+      forgeAvatars: async (key, authors) => this.forgeItems.avatars(key, authors),
+      media: this.gitMedia
     })
     this.mcp = new DevtoolMcp(this)
   }
@@ -297,6 +302,15 @@ export class DevtoolServer implements McpServerHost {
    */
   async onMcpRequest (req: IncomingMessage, res: ServerResponse): Promise<void> {
     await this.mcp.handle(req, res)
+  }
+
+  /**
+   * Answers a request for a version of a medium of a diff.
+   * @param req The request.
+   * @param res Its response.
+   */
+  async onGitMediaRequest (req: IncomingMessage, res: ServerResponse): Promise<void> {
+    await this.gitMedia.serve(req, res)
   }
 
   /**

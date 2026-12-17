@@ -81,6 +81,16 @@ export interface GitForge {
    */
   fileSide(repository: ForgeRepository, token: string | null, commit: string, file: string): Promise<ChangeSide>
   /**
+   * Opens a file of a commit as the forge holds it, its body read as it arrives.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param commit The whole hash of the commit.
+   * @param file The path of the file.
+   * @returns The answer of the forge, null when the commit does not hold the file.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  fileStream(repository: ForgeRepository, token: string | null, commit: string, file: string): Promise<Response | null>
+  /**
    * Reads which branches the forge protects: branch names, or patterns where `*` stands for any characters.
    * @param repository The repository.
    * @param token The access token, null to read as an anonymous person.

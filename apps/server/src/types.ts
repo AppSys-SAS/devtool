@@ -379,4 +379,6 @@ export interface ServerContextLike {
   onConnectionMessage(type: string, data: unknown, ws: WebSocket): Promise<void>
   onConnectionClose(ws: WebSocket): void
   onMcpRequest(req: IncomingMessage, res: ServerResponse): Promise<void>
+  /** Answers a request for a version of a medium of a diff. */
+  onGitMediaRequest(req: IncomingMessage, res: ServerResponse): Promise<void>
 }

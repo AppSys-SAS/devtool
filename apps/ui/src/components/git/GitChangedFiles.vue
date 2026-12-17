@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { useArrowKeys } from '@/composables/useArrowKeys'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { changeLetter, fileFolderKeys, type FileRow, fileRows, FILES_TREE_KEY, statusClass } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -77,6 +78,17 @@ const rows = computed<ChangeRow[]>(() => [true, false].flatMap(inIndex => {
   ]
 }))
 const { list, containerProps, wrapperProps } = useVirtualRows(rows, { itemHeight: ROW_HEIGHT })
+const moveWithArrows = useArrowKeys(rows, {
+  container: containerProps.ref,
+  rowHeight: ROW_HEIGHT,
+  chosen: row => row.kind === 'entry' && row.row.item !== null && selected.value?.path === row.row.item.path && selected.value.staged === row.staged,
+  choosable: row => row.kind === 'entry' && row.row.item !== null,
+  choose: row => {
+    if (row.kind === 'entry' && row.row.item) {
+      selected.value = { path: row.row.item.path, staged: row.staged }
+    }
+  }
+})
 /** The height of the files and their diff: the rows of the list, within bounds leaving the diff room and the page in view. */
 const boxHeight = computed(() => Math.min(Math.max(rows.value.length * ROW_HEIGHT + HEADER_HEIGHT + 10, MIN_BOX_HEIGHT), MAX_BOX_HEIGHT))
 
@@ -342,7 +354,9 @@ const discardTitle = computed(() => {
             </div>
             <div
               v-bind="containerProps"
-              class="min-h-0 flex-1 p-1"
+              class="min-h-0 flex-1 p-1 outline-none"
+              tabindex="-1"
+              @keydown="moveWithArrows"
             >
               <div v-bind="wrapperProps">
                 <div

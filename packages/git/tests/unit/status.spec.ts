@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { GitChange } from '@appsys-sas/devtool-shared'
+import { MAX_MEDIA_BYTES, type MediaChange, type MediaRange, type MediaSource, openMedia } from '../../src/media.js'
 import { gitBytes, MAX_OUTPUT_BYTES } from '../../src/run.js'
 import { gitPath, isBranchName, isIgnored, listBranches, MAX_CHANGE_BYTES, parseCheckoutStatus, readChangeDiff, readCheckoutStatus, readLastCommit, repositoryName, restoreWorkingFiles, stageChanges, unstageChanges } from '../../src/status.js'
 
@@ -240,6 +241,44 @@ describe('readChangeDiff', GIT_TESTS, () => {
     expect(await readChangeDiff(clone, change, true)).toEqual({ kind: 'text', before: lines, after: `${lines}more\n` })
   })
 
+  it('gives where both versions of an image, a video or a PDF are read, their bytes read later and in ranges, and an SVG as text', async () => {
+    const clone = await createClone()
+    const before = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1])
+    const after = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 2, 3])
+    const bytes = async (source: MediaSource | null, range: MediaRange | null = null): Promise<Buffer> => {
+      const stream = source && await openMedia(source, range)
+      return Buffer.concat(stream ? await stream.toArray() as Buffer[] : [])
+    }
+    await fs.writeFile(path.join(clone, 'logo.PNG'), before)
+    const added = await readChangeDiff(clone, await changeOf(clone, 'logo.PNG'), false)
+    expect(added).toMatchObject({ kind: 'mediaSources', mime: 'image/png', before: null, after: { kind: 'file', size: 6 } })
+    expect(await bytes((added as MediaChange).after)).toEqual(before)
+    git(clone, 'add', 'logo.PNG')
+    git(clone, 'commit', '-q', '-m', 'logo')
+    await fs.writeFile(path.join(clone, 'logo.PNG'), after)
+    const changed = await readChangeDiff(clone, await changeOf(clone, 'logo.PNG'), false) as MediaChange
+    expect(changed).toMatchObject({ kind: 'mediaSources', before: { kind: 'blob', size: 6 }, after: { kind: 'file', size: 7 } })
+    expect(await bytes(changed.before)).toEqual(before)
+    expect(await bytes(changed.before, { start: 1, end: 3 })).toEqual(before.subarray(1, 4))
+    expect(await bytes(changed.after, { start: 5, end: 6 })).toEqual(after.subarray(5))
+    git(clone, 'add', 'logo.PNG')
+    const staged = await readChangeDiff(clone, await changeOf(clone, 'logo.PNG'), true) as MediaChange
+    expect(staged).toMatchObject({ kind: 'mediaSources', before: { kind: 'blob', size: 6 }, after: { kind: 'blob', size: 7 } })
+    expect(await bytes(staged.after)).toEqual(after)
+    expect((await readChangeDiff(clone, await changeOf(clone, 'logo.PNG'), true) as MediaChange).after?.identity).toBe(staged.after?.identity)
+
+    await fs.writeFile(path.join(clone, 'clip.mov'), Buffer.from([0, 0, 0, 1]))
+    expect(await readChangeDiff(clone, await changeOf(clone, 'clip.mov'), false)).toMatchObject({ kind: 'mediaSources', mime: 'video/quicktime', before: null })
+    await fs.writeFile(path.join(clone, 'doc.pdf'), '%PDF-1.4\n')
+    expect(await readChangeDiff(clone, await changeOf(clone, 'doc.pdf'), false)).toMatchObject({ kind: 'mediaSources', mime: 'application/pdf', after: { size: 9 } })
+
+    await fs.writeFile(path.join(clone, 'icon.svg'), '<svg/>\n')
+    expect(await readChangeDiff(clone, await changeOf(clone, 'icon.svg'), false)).toEqual({ kind: 'text', before: '', after: '<svg/>\n' })
+    await fs.writeFile(path.join(clone, 'big.png'), '')
+    await fs.truncate(path.join(clone, 'big.png'), MAX_MEDIA_BYTES + 1)
+    expect(await readChangeDiff(clone, await changeOf(clone, 'big.png'), false)).toEqual({ kind: 'tooLarge', beforeSize: null, afterSize: MAX_MEDIA_BYTES + 1 })
+  })
+
   it('gives no content for a binary file, a file too large on either side, or a repository inside, with the sizes', async () => {
     const clone = await createClone()
     await fs.writeFile(path.join(clone, 'bin'), Buffer.from([1, 0, 2]))
@@ -330,7 +369,7 @@ describe('running git', GIT_TESTS, () => {
     const clone = await createClone()
     await fs.writeFile(path.join(clone, 'big.txt'), 'x'.repeat(MAX_OUTPUT_BYTES + 1))
     git(clone, 'add', 'big.txt')
-    await expect(gitBytes(clone, ['cat-file', 'blob', ':0:big.txt'])).rejects.toThrow('git cat-file wrote more than 8 MB')
+    await expect(gitBytes(clone, ['cat-file', 'blob', ':0:big.txt'])).rejects.toThrow(`git cat-file wrote more than ${MAX_OUTPUT_BYTES / 1024 / 1024} MB`)
   })
 })
 

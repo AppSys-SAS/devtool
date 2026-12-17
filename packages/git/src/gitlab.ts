@@ -477,6 +477,11 @@ export const gitlab: GitForge = {
     return raw ? readBodySide(raw) : { kind: 'absent' }
   },
 
+  async fileStream (repository, token, commit, file) {
+    const { project, init } = projectApi(repository, token)
+    return requestFile('GitLab', `${project}/repository/files/${encodeURIComponent(file)}/raw?ref=${encodeURIComponent(commit)}`, init)
+  },
+
   async protectedBranches (repository, token) {
     const { project, init } = projectApi(repository, token)
     const listed = await readPages(async read => requestJson<{ name: string }[]>('GitLab', `${project}/protected_branches?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), CHANGE_PAGES.commits)

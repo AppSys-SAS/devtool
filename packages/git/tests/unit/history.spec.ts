@@ -202,7 +202,7 @@ describe('filters of the history', () => {
     expect(await subjects({ hidden: names({ local: ['other'] }) })).toEqual(['Docs', 'first'])
     expect(await subjects({ hidden: names({ local: ['*'], tag: ['v1'] }) })).toEqual(['first'])
     expect(await subjects({ solo: names({ local: ['side', 'gone'] }) })).toEqual(['Docs', 'first'])
-    expect(await subjects({ branches: 'head', solo: names({ tag: ['v1'] }) })).toEqual(['Docs', 'first'])
+    expect(await subjects({ branches: 'head', solo: names({ tag: ['v1'] }) })).toEqual(['Other', 'first'])
     expect(await subjects({ solo: names({ local: ['gone'] }) })).toEqual(['Docs', 'Other', 'first'])
     expect(await subjects({ solo: names({ local: ['side', 'other'] }), soloOwn: true })).toEqual(['Docs', 'Other'])
     expect(await subjects({ solo: names({ local: ['main'] }), soloOwn: true })).toEqual([])

@@ -1,8 +1,11 @@
 import { execFile } from 'node:child_process'
+import { Readable } from 'node:stream'
+import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { promisify } from 'node:util'
 import type { ForgeChangesPayload, ForgeDiffPayload, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeTimelinePayload, ForgeKind, GitAvatarAuthor, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { gitIntegrationKey, integrationKey, logger } from '@appsys-sas/devtool-shared'
-import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
+import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, type MediaSource, mediaTypeOf, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
+import type { GitMediaShelf } from './git-media.js'
 import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
 import { integrationAutomationKey } from './configure.js'
 
@@ -53,6 +56,8 @@ export interface ForgeItemsHost {
   publish: (payload: ForgeItemsPayload[]) => Promise<void>
   /** Reads the values of the signed-in developer for the value blocks of the tokens. */
   readAuth: AuthReader
+  /** Where the versions of the media of the diffs are served. */
+  media: Pick<GitMediaShelf, 'publish'>
 }
 
 /** An integration listing what a forge holds, with what reading it needs. */
@@ -281,10 +286,28 @@ export class DevtoolForgeItems {
       const { repository, forge } = this.forgeOf(source)
       used = this.token(key, source)
       const token = await used
+      const beforeCommit = change.status === 'A' || !changes.base ? null : changes.base
+      const afterCommit = change.status === 'D' ? null : changes.head
+      const mime = mediaTypeOf(change.path)
+      if (mime) {
+        const version = (commit: string | null, path: string): MediaSource | null => (commit === null
+          ? null
+          : {
+              kind: 'stream',
+              identity: `forge:${key}:${commit}:${path}`,
+              size: null,
+              open: async () => {
+                const body = (await forge.fileStream(repository, token, commit, path))?.body
+                return body ? Readable.fromWeb(body as WebReadableStream<Uint8Array>) : null
+              }
+            })
+        const content = this._host.media.publish({ kind: 'mediaSources', mime, before: version(beforeCommit, change.from ?? change.path), after: version(afterCommit, change.path) })
+        return { ...payload, content, error: null }
+      }
       const absent = { kind: 'absent' } as const
       const [before, after] = await Promise.all([
-        change.status === 'A' || !changes.base ? absent : forge.fileSide(repository, token, changes.base, change.from ?? change.path),
-        change.status === 'D' ? absent : forge.fileSide(repository, token, changes.head, change.path)
+        beforeCommit === null ? absent : forge.fileSide(repository, token, beforeCommit, change.from ?? change.path),
+        afterCommit === null ? absent : forge.fileSide(repository, token, afterCommit, change.path)
       ])
       return { ...payload, content: diffOf(before, after), error: null }
     } catch (error) {

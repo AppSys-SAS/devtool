@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommandAutomation } from '../../src/command-automation.js'
 import { integrationAutomationKey } from '../../src/configure.js'
 import { DevtoolForgeItems } from '../../src/forge-items.js'
+import { GitMediaShelf } from '../../src/git-media.js'
 
 /** The settings of the devtool the items read: no repository of the Git page. */
 const NO_GIT = { git: { repositories: [], ignore: [] } }
@@ -29,7 +30,7 @@ describe('the token of an integration', () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
     const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
     let published: ForgeItemsPayload[] = []
-    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '' })
+    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '', media: new GitMediaShelf() })
     items.configure(config, { [integrationAutomationKey('main/pulls')]: { unless: null, opAccount: null, answers: [] } }, { 'main/pulls': '{{ $(echo secret-1 >&2; exit 2) }}' })
 
     await items.refresh('main/pulls')
@@ -41,7 +42,7 @@ describe('the token of an integration', () => {
   it('keeps the token read for a new configuration when a read started before it fails', async () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
     const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
-    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '' })
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
     const automations = { [integrationAutomationKey('main/pulls')]: { unless: null, opAccount: null, answers: [] } }
     const token = async (): Promise<string | null> => {
       const forge = items as unknown as { token: (key: string, source: unknown) => Promise<string | null>, _sources: Map<string, unknown> }
@@ -70,7 +71,8 @@ describe('the token of an integration', () => {
           items.configure(config, automations, { 'main/pulls': 'new-token' })
         }
       },
-      readAuth: async () => ''
+      readAuth: async () => '',
+      media: new GitMediaShelf()
     })
     const forge = items as unknown as { token: (key: string, source: unknown) => Promise<string | null>, _sources: Map<string, unknown> }
     const sent: (string | null)[] = []
@@ -95,7 +97,7 @@ describe('the token of an integration', () => {
   it('keeps the token read for a new configuration when the forge refuses a token read before it', async () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
     const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
-    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '' })
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
     const automations = { [integrationAutomationKey('main/pulls')]: { unless: null, opAccount: null, answers: [] } }
     const forge = items as unknown as { token: (key: string, source: unknown) => Promise<string | null>, _sources: Map<string, unknown> }
     const runs = async (): Promise<number> => (await fs.readFile(path.join(folder, 'runs.txt'), 'utf-8')).split('\n').filter(Boolean).length
@@ -127,7 +129,7 @@ describe('the states read', () => {
   async function statesRead (integration: Partial<IntegrationDefinition>): Promise<unknown[]> {
     const read = { slug: 'items', name: 'Items', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0, ...integration } as IntegrationDefinition
     const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [read], directories: {} } } } as unknown as RuntimeConfig
-    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '' })
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
     const asked: unknown[] = []
     const list = async (_repository: unknown, _token: unknown, states: unknown): Promise<{ items: [], viewer: null }> => {
       asked.push(states)
@@ -177,7 +179,7 @@ describe('a read of the items in other states than open', () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [merged], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
     const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
     let published: ForgeItemsPayload[] = []
-    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '' })
+    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '', media: new GitMediaShelf() })
     items.configure(config, {}, {})
     vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
       repository: { host: 'github.com', path: 'example/api' },
@@ -230,7 +232,7 @@ describe('a read of the items in other states than open', () => {
     const integration = (filters: unknown[]): IntegrationDefinition => ({ slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters, agentActions: [], refresh: 0 }) as unknown as IntegrationDefinition
     const config = (filters: unknown[]): RuntimeConfig => ({ adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [integration(filters)], directories: {} } } }) as unknown as RuntimeConfig
     let published: ForgeItemsPayload[] = []
-    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '' })
+    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '', media: new GitMediaShelf() })
     items.configure(config([merged]), {}, {})
     vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
       repository: { host: 'github.com', path: 'example/api' },
@@ -255,7 +257,7 @@ describe('a read of the items in other states than open', () => {
       items.configure(config(next.url, next.provider, next.path), automations(next.account), { 'main/pulls': next.token })
     }
     let published: ForgeItemsPayload[] = []
-    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '' })
+    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '', media: new GitMediaShelf() })
     vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
       repository: { host: 'github.com', path: 'example/api' },
       forge: { pullRequests: async () => ({ viewer: 'ada', items: [pullRequest(1, 'open', '2026-12-01T09:00:00Z')] }) }
@@ -281,7 +283,7 @@ describe('a read of the items in other states than open', () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
     const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
     let published: ForgeItemsPayload[] = []
-    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '' })
+    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '', media: new GitMediaShelf() })
     items.configure(config, {}, {})
     let release: () => void = () => undefined
     const reads: string[] = []
@@ -338,7 +340,7 @@ describe('the files of a pull request', () => {
   it('reads the pull requests of a repository of the Git page, and the diff of a file only among the files read last', async () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
     const config = { adt: { git: { repositories: [{ path: folder, integrations: [pulls], restore: null }], ignore: [] } }, projects: {} } as unknown as RuntimeConfig
-    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '' })
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
     items.configure(config, {}, {})
     const key = `git:${folder}:pulls`
     const sides: string[] = []

@@ -52,12 +52,17 @@ export interface GitFileChange {
   deletions: number | null
 }
 
+/** The most bytes of each side of a change shown. */
+export const MAX_CHANGE_BYTES = 10 * 1024 * 1024
+
 /**
- * The two sides of a change of a file, or why neither is shown: one side is binary or larger than the limit, sizes in
- * bytes given, or the entry is a folder.
+ * The two sides of a change of a file: both texts, the addresses the browser reads both versions of an image, a video
+ * or a PDF of the media type given from, null when absent, or why neither is shown: one side is binary or larger than
+ * the limit, sizes in bytes given, or the entry is a folder.
  */
 export type GitDiffContent
   = | { kind: 'text', before: string, after: string }
+    | { kind: 'media', mime: string, before: string | null, after: string | null, beforeSize: number | null, afterSize: number | null }
     | { kind: 'binary' | 'tooLarge', beforeSize: number | null, afterSize: number | null }
     | { kind: 'folder' }
 
@@ -445,9 +450,11 @@ export interface GitTreeFilter {
   authors: string[]
   /**
    * The history shown: of every branch, remote branch and tag but the hidden ones (`all`), or of the branch checked
-   * out in the main folder (`head`).
+   * out in a checkout (`head`).
    */
   branches: 'all' | 'head'
+  /** The folder of the checkout whose branch `head` shows, null for the main folder. */
+  checkout: string | null
   /** The date it starts at, as {@link isGitTreeDate} reads it, null from the first commit. */
   since: string | null
   /** The date it ends at, the day given included, null up to now. */
@@ -468,7 +475,7 @@ export interface GitTreeFilter {
    * every branch of a remote. The commits only they lead to are left out with them.
    */
   hidden: GitRefNames
-  /** The only references whose history is shown, by short name, whatever the branches chosen; none for every one. */
+  /** The only references whose history is shown, by short name, unless the branch of a checkout is; none for every one. */
   solo: GitRefNames
   /** Whether the references shown alone show only the commits the default branch of the repository does not hold. */
   soloOwn: boolean
@@ -501,7 +508,7 @@ export function isGitRefName (kind: keyof GitRefNames, name: unknown, patterns: 
 }
 
 /** The history shown when nothing is filtered. */
-export const NO_TREE_FILTER: GitTreeFilter = { text: '', authors: [], branches: 'all', since: null, until: null, noMerges: false, path: '', firstParent: false, order: 'topo', hidden: NO_REF_NAMES, solo: NO_REF_NAMES, soloOwn: false }
+export const NO_TREE_FILTER: GitTreeFilter = { text: '', authors: [], branches: 'all', checkout: null, since: null, until: null, noMerges: false, path: '', firstParent: false, order: 'topo', hidden: NO_REF_NAMES, solo: NO_REF_NAMES, soloOwn: false }
 
 /** The authors of the commits of a repository, the most frequent first, and the author the repository commits as. */
 export interface GitAuthorsPayload {

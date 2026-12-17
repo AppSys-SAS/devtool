@@ -10,6 +10,7 @@ import GitExpandable from '@/components/git/GitExpandable.vue'
 import GitFilesViewToggle from '@/components/git/GitFilesViewToggle.vue'
 import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { useArrowKeys } from '@/composables/useArrowKeys'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { commitDate, fileFolderKeys, fileRows, FILES_TREE_KEY, shortHash, statusClass } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -56,6 +57,15 @@ const side = computed(() => !(expanded.value && sideHidden.value))
 
 const rows = computed(() => fileRows(props.files ?? [], change => change.path, tree.value, closed.value))
 const { list: shownRows, containerProps, wrapperProps } = useVirtualRows(rows, { itemHeight: FILE_ROW_HEIGHT })
+const moveWithArrows = useArrowKeys(rows, {
+  container: containerProps.ref,
+  rowHeight: FILE_ROW_HEIGHT,
+  chosen: row => row.item !== null && row.item.path === file.value,
+  choosable: row => row.item !== null,
+  choose: row => {
+    file.value = row.item?.path ?? file.value
+  }
+})
 const { list: shownCommits, containerProps: commitsContainerProps, wrapperProps: commitsWrapperProps } = useVirtualRows(computed(() => props.commits ?? []), { itemHeight: COMMIT_ROW_HEIGHT })
 
 /**
@@ -168,7 +178,9 @@ function toggleFolder (key: string): void {
           </p>
           <div
             v-bind="containerProps"
-            class="min-h-0 flex-1 p-1"
+            class="min-h-0 flex-1 p-1 outline-none"
+            tabindex="-1"
+            @keydown="moveWithArrows"
           >
             <div v-bind="wrapperProps">
               <template
