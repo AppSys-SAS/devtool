@@ -7,13 +7,18 @@ const REPOSITORY: ForgeRepository = { host: 'gitlab.example.dev', path: 'team/ap
 const NO_BREAK_SPACE = String.fromCodePoint(0xa0)
 
 /**
- * Answers every GraphQL query sent to GitLab with one answer and keeps the variables sent.
+ * Answers every GraphQL query sent to GitLab with one answer, and the REST list of the discussions with the discussions
+ * given, keeping the variables of the queries sent.
  * @param data The data of the answer.
+ * @param discussions The discussions the REST API lists, none by default.
  * @returns The variables of the queries sent, in order.
  */
-function answerTimeline (data: unknown): Record<string, unknown>[] {
+function answerTimeline (data: unknown, discussions: unknown[] = []): Record<string, unknown>[] {
   const sent: Record<string, unknown>[] = []
-  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+    if (url.includes('/discussions?')) {
+      return Response.json(new URL(url).searchParams.get('page') === '1' ? discussions : [])
+    }
     sent.push((JSON.parse(init.body as string) as { variables: Record<string, unknown> }).variables)
     return new Response(JSON.stringify({ data }), { status: 200 })
   }))
@@ -117,6 +122,36 @@ describe('the timeline of a GitLab merge request', () => {
         ]
       }
     }])
+  })
+
+  it('reads the first line of a discussion about several lines from the REST API, which alone tells it', async () => {
+    const thread = (id: string, newLine: number | null, oldLine: number | null): unknown => ({
+      id: `gid://gitlab/Discussion/${id}`,
+      resolvable: true,
+      resolved: false,
+      resolvedBy: null,
+      userPermissions: { resolveNote: true },
+      notes: { nodes: [gitlabNote(`n${id}`, { position: { filePath: 'src/app.ts', newPath: 'src/app.ts', oldPath: 'src/app.ts', newLine, oldLine, diffRefs: null } })] }
+    })
+    const range = (start: [number | null, number | null], end: [number | null, number | null]): unknown => ({
+      start: { old_line: start[0], new_line: start[1] },
+      end: { old_line: end[0], new_line: end[1] }
+    })
+    answerTimeline(timelineAnswer([thread('a', 3, null), thread('b', null, 9), thread('c', 5, null), thread('d', 6, null)]), [
+      { id: 'a', notes: [{ position: { new_line: 3, line_range: range([null, 1], [null, 3]) } }] },
+      { id: 'b', notes: [{ position: { new_line: null, line_range: range([7, null], [9, null]) } }] },
+      { id: 'c', notes: [{ position: { new_line: 5, line_range: range([null, 5], [null, 5]) } }] },
+      { id: 'd', notes: [{ position: { new_line: 6, line_range: null } }] }
+    ])
+
+    const { events } = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 30 })
+
+    expect(events.map(event => (event.type === 'discussion' ? [event.discussion.position?.startLine, event.discussion.position?.line, event.discussion.position?.side] : null))).toEqual([
+      [1, 3, 'new'],
+      [7, 9, 'old'],
+      [null, 5, 'new'],
+      [null, 6, 'new']
+    ])
   })
 
   it('heads the lines of a discussion about the code with the numbers of their first lines when GitLab gives no header', async () => {

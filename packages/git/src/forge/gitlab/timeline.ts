@@ -1,5 +1,5 @@
 import type { ForgeDiscussion, ForgeEventKind, ForgeKind, ForgeNote, ForgeTimelineEvent, ForgeTimelinePage, ForgeTimelinePart, ForgeUser } from '@appsys-sas/devtool-shared'
-import { absoluteUrl, ForgeError } from '../forge.js'
+import { absoluteUrl, CHANGE_PAGE_SIZE, ForgeError, readPages, requestJson } from '../forge.js'
 import { AWARD_FIELDS, type GitlabAwarded, queryGitlab, reactionsOf } from './items.js'
 import type { ForgeRepository } from '../../repository.js'
 
@@ -182,9 +182,10 @@ function diffHunkOf (lines: GitlabDiscussionNode['truncatedDiffLines']): string 
  * @param origin The origin of the instance.
  * @param head The last commit of the merge request, null for an issue or when unknown.
  * @param canReply Whether the person may comment on the item.
+ * @param startLine The first line of the code the discussion is about when it spans several, null for one line.
  * @returns The events.
  */
-function discussionEvents (discussion: GitlabDiscussionNode, viewer: string | null, origin: string, head: string | null, canReply: boolean): ForgeTimelineEvent[] {
+function discussionEvents (discussion: GitlabDiscussionNode, viewer: string | null, origin: string, head: string | null, canReply: boolean, startLine: number | null): ForgeTimelineEvent[] {
   const notes = discussion.notes.nodes
   const [first] = notes
   if (!first) {
@@ -214,7 +215,7 @@ function discussionEvents (discussion: GitlabDiscussionNode, viewer: string | nu
       ? {
           path,
           line: position.newLine ?? position.oldLine,
-          startLine: null,
+          startLine,
           side: position.newLine === null && position.oldLine !== null ? 'old' : 'new',
           outdated: head !== null && position.diffRefs !== null && position.diffRefs.headSha !== head,
           diffHunk: diffHunkOf(discussion.truncatedDiffLines)
@@ -222,6 +223,50 @@ function discussionEvents (discussion: GitlabDiscussionNode, viewer: string | nu
       : null
   }
   return [{ type: 'discussion', actor: result.notes[0].author, createdAt: first.createdAt, discussion: result }]
+}
+
+/** A point of the code a discussion of GitLab is about, as its REST API gives the lines a discussion spans. */
+interface GitlabRangePoint {
+  old_line: number | null
+  new_line: number | null
+}
+
+/** A discussion of a merge request, as the REST API of GitLab lists it, which alone tells the lines it spans. */
+interface GitlabRestDiscussion {
+  id: string
+  notes: { position?: { new_line: number | null, line_range?: { start: GitlabRangePoint, end: GitlabRangePoint } | null } | null }[]
+}
+
+/** How many pages of discussions of a merge request are read at most to find the lines they span. */
+const RANGE_PAGES = 10
+
+/**
+ * Reads the first line of each discussion of a merge request of GitLab about several lines of code, which its GraphQL API
+ * does not tell.
+ * @param repository The repository.
+ * @param token The access token, null to read as an anonymous person.
+ * @param number The number of the merge request.
+ * @returns The first line, on the side of the line the discussion ends at, by the identifier of the discussion in GraphQL.
+ * @throws {ForgeError} When GitLab refuses or fails.
+ */
+async function readStartLines (repository: ForgeRepository, token: string | null, number: number): Promise<Map<string, number>> {
+  const discussions = `${new URL(repository.webUrl).origin}/api/v4/projects/${encodeURIComponent(repository.path)}/merge_requests/${number}/discussions`
+  const init = token ? { headers: { 'PRIVATE-TOKEN': token } } : {}
+  const listed = await readPages(async read => requestJson<GitlabRestDiscussion[]>('GitLab', `${discussions}?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), RANGE_PAGES)
+  const starts = new Map<string, number>()
+  for (const discussion of listed.entries) {
+    const position = discussion.notes[0]?.position
+    const range = position?.line_range
+    if (!position || !range) {
+      continue
+    }
+    const side: keyof GitlabRangePoint = position.new_line === null ? 'old_line' : 'new_line'
+    const start = range.start[side]
+    if (start !== null && start !== range.end[side]) {
+      starts.set(`gid://gitlab/Discussion/${discussion.id}`, start)
+    }
+  }
+  return starts
 }
 
 /**
@@ -236,19 +281,22 @@ function discussionEvents (discussion: GitlabDiscussionNode, viewer: string | nu
  * @throws {ForgeError} When GitLab refuses or fails, or holds no such project or item.
  */
 export async function readGitlabTimeline (repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number, page: ForgeTimelinePage): Promise<ForgeTimelinePart> {
-  const answer = await queryGitlab<GitlabTimelineAnswer>(repository, token, () => timelineQuery(kind), {
-    path: repository.path,
-    iid: String(number),
-    last: 'last' in page ? page.last : 100,
-    before: 'before' in page ? page.before : null
-  })
+  const [answer, startLines] = await Promise.all([
+    queryGitlab<GitlabTimelineAnswer>(repository, token, () => timelineQuery(kind), {
+      path: repository.path,
+      iid: String(number),
+      last: 'last' in page ? page.last : 100,
+      before: 'before' in page ? page.before : null
+    }),
+    kind === 'pullRequests' ? readStartLines(repository, token, number) : new Map<string, number>()
+  ])
   const item = answer.project?.item
   if (!item) {
     throw new ForgeError(404, `GitLab: no ${kind === 'pullRequests' ? 'merge request' : 'issue'} ${number} in ${repository.path}`)
   }
   const viewer = answer.currentUser?.username ?? null
   const origin = new URL(repository.webUrl).origin
-  const events = item.discussions.nodes.flatMap(discussion => discussionEvents(discussion, viewer, origin, item.diffHeadSha ?? null, item.userPermissions.createNote))
+  const events = item.discussions.nodes.flatMap(discussion => discussionEvents(discussion, viewer, origin, item.diffHeadSha ?? null, item.userPermissions.createNote, startLines.get(discussion.id) ?? null))
   const before = item.discussions.pageInfo.hasPreviousPage ? item.discussions.pageInfo.startCursor : null
   return { events, before, remaining: before ? 1 : 0 }
 }
