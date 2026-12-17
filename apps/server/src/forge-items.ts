@@ -1,9 +1,34 @@
 import { execFile } from 'node:child_process'
+import path from 'node:path'
 import { Readable } from 'node:stream'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { promisify } from 'node:util'
-import type { ForgeChangesPayload, ForgeDiffPayload, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeTimelinePayload, ForgeKind, GitAvatarAuthor, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
-import { gitIntegrationKey, integrationKey, logger } from '@appsys-sas/devtool-shared'
+import type {
+  ForgeAction,
+  ForgeActionPayload,
+  ForgeChangesPayload,
+  ForgeChangesTarget,
+  ForgeDiffPayload,
+  ForgeItemBase,
+  ForgeItemPayload,
+  ForgeJobLogPayload,
+  ForgeMarkdownPayload,
+  ForgeUploadPayload,
+  ForgePipelinesPayload,
+  ForgeItemsPayload,
+  ForgeItemState,
+  ForgeKind,
+  ForgeListPayload,
+  ForgeOptionField,
+  ForgeOptionsPayload,
+  ForgeTimelineEvent,
+  ForgeTimelinePayload,
+  GitAvatarAuthor,
+  ForgeItemDetail,
+  IntegrationDefinition,
+  RuntimeConfig
+} from '@appsys-sas/devtool-shared'
+import { forgeChangesTargetName, MAX_FORGE_UPLOAD_BYTES, forgeCriteriaQuery, forgeListQuery, gitIntegrationKey, integrationKey, logger } from '@appsys-sas/devtool-shared'
 import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, type MediaSource, mediaTypeOf, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
 import type { GitMediaShelf } from './git-media.js'
 import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
@@ -13,14 +38,43 @@ const execFileAsync = promisify(execFile)
 const MINUTE_MS = 60_000
 /** How many of the last events of a timeline are read first, the others on demand. */
 const TIMELINE_LAST = 30
+/** The longest words a search of the suggestions of a filter keeps. */
+const SEARCH_LENGTH = 256
+
+/** The kinds of items a text may refer to. */
+const FORGE_KINDS: readonly ForgeKind[] = ['pullRequests', 'issues']
+/** How many first pages of lists of each integration the server keeps, to answer them at once. */
+const KEPT_LISTS = 20
+/** How old the items of an integration may be before reading one of its lists reads them again. */
+const STALE_ITEMS_MS = 30_000
+/** How many items read alone, and timelines, the server keeps, to answer them at once. */
+const KEPT_READS = 100
+/** A link of a text of GitLab to a file uploaded to its project: the secret of its folder, then its name. */
+const UPLOAD_LINK = /\/uploads\/([\da-f]{32})\/([^\s)"'<>\]]+)/g
 
 /**
- * Lists the states of the items of an integration a read asks for: open, and those its filters and actions of agents name.
+ * Gives the texts of an event of a timeline, in Markdown: those of its comments and of the comments of its discussions.
+ * @param event The event.
+ * @returns The texts.
+ */
+function eventTexts (event: ForgeTimelineEvent): string[] {
+  if (event.type === 'discussion') {
+    return event.discussion.notes.map(note => note.body)
+  }
+  if (event.type === 'review') {
+    return [event.note?.body ?? '', ...event.discussions.flatMap(discussion => discussion.notes.map(note => note.body))]
+  }
+  return []
+}
+
+/**
+ * Lists the states of the items of an integration a read asks for: open, and those its actions of agents and its
+ * filters counted in the sidebar name, the forge counting the others.
  * @param integration The integration.
  * @returns The states, open first.
  */
 function readStates (integration: IntegrationDefinition): ForgeItemState[] {
-  return [...new Set<ForgeItemState>(['open', ...[...integration.filters, ...integration.agentActions].flatMap(entry => entry.criteria.states)])]
+  return [...new Set<ForgeItemState>(['open', ...[...integration.filters.filter(filter => filter.badge), ...integration.agentActions].flatMap(entry => entry.criteria.states)])]
 }
 
 /**
@@ -40,14 +94,22 @@ async function readOpenFirst<T extends ForgeItemBase> (read: (states: readonly F
 }
 
 /**
- * Names the changes of a pull request, or of one of its commits, read for an integration.
+ * Names the changes of a pull request, or of part of it, read for an integration.
  * @param key The integration.
  * @param number The number of the pull request.
- * @param commit The commit, null for the whole pull request.
+ * @param target Which of its changes, null for the whole pull request.
  * @returns The name.
  */
-function changesKey (key: string, number: number, commit: string | null): string {
-  return `${key}\0${number}\0${commit ?? ''}`
+function changesKey (key: string, number: number, target: ForgeChangesTarget | null): string {
+  return `${key}\0${number}\0${forgeChangesTargetName(target)}`
+}
+
+/** Where the end of an action on an item of a forge, and what is read again after it, is sent. */
+export interface ForgeActionReplies {
+  action: (payload: ForgeActionPayload) => Promise<void>
+  item: (payload: ForgeItemPayload) => Promise<void>
+  timeline: (payload: ForgeTimelinePayload) => Promise<void>
+  pipelines: (payload: ForgePipelinesPayload) => Promise<void>
 }
 
 /** What the items of the forges need from the server. */
@@ -56,8 +118,8 @@ export interface ForgeItemsHost {
   publish: (payload: ForgeItemsPayload[]) => Promise<void>
   /** Reads the values of the signed-in developer for the value blocks of the tokens. */
   readAuth: AuthReader
-  /** Where the versions of the media of the diffs are served. */
-  media: Pick<GitMediaShelf, 'publish'>
+  /** Where the versions of the media of the diffs, and the files uploaded to the forges, are served. */
+  media: Pick<GitMediaShelf, 'publish' | 'address'>
 }
 
 /** An integration listing what a forge holds, with what reading it needs. */
@@ -100,6 +162,18 @@ export class DevtoolForgeItems {
   /** The commits and files of the pull requests read last, by integration, number and commit. */
   private readonly _changes = new Map<string, ForgeChanges>()
 
+  /** The first pages of the lists read last, by integration then by query. */
+  private readonly _lists = new Map<string, Map<string, ForgeListPayload>>()
+
+  /** The items read alone last, by `<integration>#<number>`. */
+  private readonly _items = new Map<string, ForgeItemPayload>()
+
+  /** The last events of the timelines read last, by `<integration>#<number>`. */
+  private readonly _timelines = new Map<string, ForgeTimelinePayload>()
+
+  /** The pipelines of the pull requests read last, by `<integration>#<number>`. */
+  private readonly _pipelines = new Map<string, ForgePipelinesPayload>()
+
   /**
    * @param _host What the items of the forges need from the server.
    */
@@ -133,16 +207,21 @@ export class DevtoolForgeItems {
       }
     }
     this._changes.clear()
+    this._lists.clear()
+    this._items.clear()
+    this._timelines.clear()
+    this._pipelines.clear()
     const states = new Map<string, ForgeItemsPayload>()
     for (const [key, source] of this._sources) {
       const kept = readsAlike(previous.get(key), source) ? this._states.get(key) : undefined
       const read = readStates(source.integration)
+      const counts = JSON.stringify(previous.get(key)?.integration.filters) === JSON.stringify(source.integration.filters) ? (kept?.counts ?? {}) : {}
       if (kept?.kind === 'pullRequests' && source.kind === 'pullRequests') {
-        states.set(key, { ...kept, loading: false, items: kept.items.filter(item => read.includes(item.state)) })
+        states.set(key, { ...kept, loading: false, counts, items: kept.items.filter(item => read.includes(item.state)) })
       } else if (kept?.kind === 'issues' && source.kind === 'issues') {
-        states.set(key, { ...kept, loading: false, items: kept.items.filter(item => read.includes(item.state)) })
+        states.set(key, { ...kept, loading: false, counts, items: kept.items.filter(item => read.includes(item.state)) })
       } else {
-        states.set(key, { key, kind: source.kind, items: [], viewer: null, updatedAt: null, loading: false, error: null })
+        states.set(key, { key, kind: source.kind, items: [], viewer: null, updatedAt: null, loading: false, error: null, counts: {} })
       }
     }
     this._states.clear()
@@ -205,8 +284,16 @@ export class DevtoolForgeItems {
       const { failure, ...read } = source.kind === 'pullRequests'
         ? { kind: 'pullRequests' as const, ...(await readOpenFirst(states => forge.pullRequests(repository, token, states), others)) }
         : { kind: 'issues' as const, ...(await readOpenFirst(states => forge.issues(repository, token, states.filter((state): state is IssueState => state !== 'merged')), others)) }
-      const error = failure ? `the ${others.join(' and ')} items cannot be read: ${this.failure(key, failure.error, used)}` : null
-      next = { key, updatedAt: new Date().toISOString(), loading: false, error, ...read }
+      const counted = source.integration.filters.flatMap(filter => {
+        const query = forgeCriteriaQuery(filter.criteria, read.viewer, source.kind)
+        return query ? [{ slug: filter.slug, query }] : []
+      })
+      const counts = await (counted.length ? forge.count(repository, token, source.kind, counted.map(entry => entry.query)) : Promise.resolve([])).then(
+        found => ({ value: Object.fromEntries(counted.map((entry, index) => [entry.slug, found[index]])), error: null }),
+        (error: unknown) => ({ value: {}, error: `the filters cannot be counted: ${this.failure(key, error, used)}` })
+      )
+      const error = [failure ? `the ${others.join(' and ')} items cannot be read: ${this.failure(key, failure.error, used)}` : null, counts.error].filter(Boolean).join('; ') || null
+      next = { key, updatedAt: new Date().toISOString(), loading: false, error, counts: counts.value, ...read }
     } catch (error) {
       next = { ...state, loading: false, error: this.failure(key, error, used) }
     }
@@ -224,40 +311,414 @@ export class DevtoolForgeItems {
    * @param before Where the events read start, null for the last events.
    * @returns What happened to it, or why it could not be read.
    */
-  async timeline (key: string, number: number, before: string | null): Promise<ForgeTimelinePayload> {
-    const payload = { key, number, previous: before !== null }
+  async timeline (key: string, number: number, before: string | null, reply: (payload: ForgeTimelinePayload) => Promise<void>): Promise<void> {
+    const payload = { key, number, previous: before !== null, media: {} }
     const source = this._sources.get(key)
     if (!source) {
-      return { ...payload, events: [], before: null, remaining: 0, error: `no integration ${key}` }
+      await reply({ ...payload, events: [], before: null, remaining: 0, error: `no integration ${key}` })
+      return
+    }
+    const name = `${key}#${number}`
+    const kept = before === null ? this._timelines.get(name) : undefined
+    if (kept) {
+      await reply(kept)
     }
     let used: Promise<string | null> | null = null
+    let read: ForgeTimelinePayload
     try {
       const { repository, forge } = this.forgeOf(source)
       const page = before === null ? { last: TIMELINE_LAST } : { before }
       used = this.token(key, source)
-      return { ...payload, ...(await forge.timeline(repository, await used, source.kind, number, page)), error: null }
+      const part = await forge.timeline(repository, await used, source.kind, number, page)
+      read = { ...payload, ...part, media: this.uploads(key, source, part.events.flatMap(eventTexts)), error: null }
     } catch (error) {
-      return { ...payload, events: [], before, remaining: 0, error: this.failure(key, error, used) }
+      read = { ...payload, events: [], before, remaining: 0, error: this.failure(key, error, used) }
+    }
+    if (before === null && read.error === null && this._sources.get(key) === source) {
+      this.keep(this._timelines, name, read)
+    }
+    await reply(read)
+  }
+
+  /**
+   * Reads a page of the list of the items of an integration matching a query. A first page kept from an earlier read
+   * is answered at once, before the page read again; reading a first page also reads the items of the integration
+   * again when they were read long ago.
+   * @param key The integration, `<section>[/<project>]/<slug>`.
+   * @param id The number the interface gave the read.
+   * @param query What the items match, and their order, as the interface sent it.
+   * @param after Where the page starts, as the page before gave it, null for the first page.
+   * @param reply Sends a page, or why it could not be read.
+   */
+  async list (key: string, id: number, query: unknown, after: string | null, reply: (payload: ForgeListPayload) => Promise<void>): Promise<void> {
+    const source = this._sources.get(key)
+    const payload = { key, id, after, cached: false, next: null }
+    if (!source) {
+      await reply({ ...payload, kind: 'pullRequests', items: [], error: `no integration ${key}` })
+      return
+    }
+    const read = forgeListQuery(query, source.kind)
+    const name = JSON.stringify(read)
+    if (after === null) {
+      const kept = this._lists.get(key)?.get(name)
+      if (kept) {
+        await reply({ ...kept, id, cached: true })
+      }
+      this.refreshIfOld(key)
+    }
+    let used: Promise<string | null> | null = null
+    let page: ForgeListPayload
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      const token = await used
+      if (source.kind === 'pullRequests') {
+        const { items, next } = await forge.pullRequestList(repository, token, read, after)
+        page = { ...payload, kind: 'pullRequests', items, next, error: null }
+      } else {
+        const { items, next } = await forge.issueList(repository, token, read, after)
+        page = { ...payload, kind: 'issues', items, next, error: null }
+      }
+    } catch (error) {
+      page = { ...payload, kind: source.kind, items: [], error: this.failure(key, error, used) }
+    }
+    if (after === null && page.error === null && this._sources.get(key) === source) {
+      this.keepList(key, name, page)
+    }
+    await reply(page)
+  }
+
+  /**
+   * Keeps the first page of a list of an integration, the lists of the integration read longest ago forgotten beyond
+   * {@link KEPT_LISTS}.
+   * @param key The integration.
+   * @param name The query of the list.
+   * @param page The page.
+   */
+  private keepList (key: string, name: string, page: ForgeListPayload): void {
+    const lists = this._lists.get(key) ?? new Map<string, ForgeListPayload>()
+    lists.delete(name)
+    lists.set(name, page)
+    for (const oldest of lists.keys()) {
+      if (lists.size <= KEPT_LISTS) {
+        break
+      }
+      lists.delete(oldest)
+    }
+    this._lists.set(key, lists)
+  }
+
+  /**
+   * Reads the items of an integration again when they were last read longer ago than {@link STALE_ITEMS_MS}, unless a
+   * read is running.
+   * @param key The integration.
+   */
+  private refreshIfOld (key: string): void {
+    const state = this._states.get(key)
+    if (state && !state.loading && (state.updatedAt === null || Date.now() - Date.parse(state.updatedAt) > STALE_ITEMS_MS)) {
+      void this.refresh(key)
     }
   }
 
   /**
-   * Reads the commits of a pull request of an integration and the files it, or one of its commits, changes, kept to
-   * find the files whose diff is asked for next.
+   * Reads an item of an integration alone.
+   * @param key The integration, `<section>[/<project>]/<slug>`.
+   * @param number The number of the item.
+   * @returns The item, null when the repository holds none of that number, or why it could not be read.
+   */
+  async item (key: string, number: number, reply: (payload: ForgeItemPayload) => Promise<void>): Promise<void> {
+    const source = this._sources.get(key)
+    const payload = { key, number, cached: false, detail: null }
+    if (!source) {
+      await reply({ ...payload, kind: 'pullRequests', item: null, error: `no integration ${key}` })
+      return
+    }
+    const name = `${key}#${number}`
+    const kept = this._items.get(name)
+    if (kept) {
+      await reply({ ...kept, cached: true })
+    }
+    let used: Promise<string | null> | null = null
+    let read: ForgeItemPayload
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      const token = await used
+      const withMedia = (detail: Omit<ForgeItemDetail, 'media'> | null, item: { body: string } | null): ForgeItemDetail | null => (detail && item ? { ...detail, media: this.uploads(key, source, [item.body]) } : null)
+      if (source.kind === 'pullRequests') {
+        const [{ item }, detail] = await Promise.all([forge.pullRequest(repository, token, number), forge.detail(repository, token, source.kind, number)])
+        read = { ...payload, kind: 'pullRequests', item, detail: withMedia(detail, item), error: null }
+      } else {
+        const [{ item }, detail] = await Promise.all([forge.issue(repository, token, number), forge.detail(repository, token, source.kind, number)])
+        read = { ...payload, kind: 'issues', item, detail: withMedia(detail, item), error: null }
+      }
+    } catch (error) {
+      read = { ...payload, kind: source.kind, item: null, error: this.failure(key, error, used) }
+    }
+    if (read.error === null && this._sources.get(key) === source) {
+      this.keep(this._items, name, read)
+    }
+    await reply(read)
+  }
+
+  /**
+   * Reads the pipelines of a pull request of an integration, answering first with those kept from an earlier read.
+   * @param key The integration, `<section>[/<project>]/<slug>`.
+   * @param number The number of the pull request.
+   * @param reply Sends the pipelines kept, then those read.
+   */
+  async pipelines (key: string, number: number, reply: (payload: ForgePipelinesPayload) => Promise<void>): Promise<void> {
+    const source = this._sources.get(key)
+    if (!source) {
+      await reply({ key, number, cached: false, error: `no integration ${key}`, pipelines: [] })
+      return
+    }
+    const name = `${key}#${number}`
+    const kept = this._pipelines.get(name)
+    if (kept) {
+      await reply({ ...kept, cached: true })
+    }
+    let used: Promise<string | null> | null = null
+    let read: ForgePipelinesPayload
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      const token = await used
+      const head = this._items.get(name)?.detail?.pullRequest?.head ?? (await forge.detail(repository, token, source.kind, number))?.pullRequest?.head ?? null
+      read = { key, number, cached: false, error: null, pipelines: await forge.pipelines(repository, token, number, head) }
+    } catch (error) {
+      read = { key, number, cached: false, error: this.failure(key, error, used), pipelines: [] }
+    }
+    if (read.error === null && this._sources.get(key) === source) {
+      this.keep(this._pipelines, name, read)
+    }
+    await reply(read)
+  }
+
+  /**
+   * Renders a text as the forge of an integration shows it, the files it links served by the devtool.
+   * @param key The integration, `<section>[/<project>]/<slug>`.
+   * @param id The number the interface gave the read.
+   * @param text The text, in Markdown.
+   * @returns The HTML, or why the forge could not render it.
+   */
+  async markdown (key: string, id: number, text: string): Promise<ForgeMarkdownPayload> {
+    const source = this._sources.get(key)
+    if (!source) {
+      return { key, id, html: null, media: {}, error: `no integration ${key}` }
+    }
+    let used: Promise<string | null> | null = null
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      return { key, id, html: await forge.renderMarkdown(repository, await used, text), media: this.uploads(key, source, [text]), error: null }
+    } catch (error) {
+      return { key, id, html: null, media: {}, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
+   * Sends a file to the forge of an integration, to attach it to a text.
+   * @param key The integration, `<section>[/<project>]/<slug>`.
+   * @param id The number the interface gave the sending.
+   * @param name The name of the file.
+   * @param mime Its media type.
+   * @param data Its content, in base64.
+   * @returns The Markdown linking the file, or why the forge refused it.
+   */
+  async upload (key: string, id: number, name: string, mime: string, data: string): Promise<ForgeUploadPayload> {
+    const source = this._sources.get(key)
+    if (!source) {
+      return { key, id, markdown: null, error: `no integration ${key}` }
+    }
+    const bytes = Buffer.from(data, 'base64')
+    if (bytes.byteLength > MAX_FORGE_UPLOAD_BYTES) {
+      return { key, id, markdown: null, error: `${name} is larger than ${MAX_FORGE_UPLOAD_BYTES / 1024 / 1024} MiB` }
+    }
+    let used: Promise<string | null> | null = null
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      return { key, id, markdown: await forge.uploadFile(repository, await used, path.basename(name) || 'file', mime || 'application/octet-stream', bytes), error: null }
+    } catch (error) {
+      return { key, id, markdown: null, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
+   * Reads the end of the log of a job of a pipeline of a pull request of an integration.
+   * @param key The integration, `<section>[/<project>]/<slug>`.
+   * @param number The number of the pull request.
+   * @param job The job, as its pipeline gives it.
+   * @param reply Sends the log.
+   */
+  async jobLog (key: string, number: number, job: string, reply: (payload: ForgeJobLogPayload) => Promise<void>): Promise<void> {
+    const source = this._sources.get(key)
+    if (!source) {
+      await reply({ key, number, job, error: `no integration ${key}`, sections: null, truncated: false })
+      return
+    }
+    let used: Promise<string | null> | null = null
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      const { sections, truncated } = await forge.jobLog(repository, await used, job)
+      await reply({ key, number, job, error: null, sections, truncated })
+    } catch (error) {
+      await reply({ key, number, job, error: this.failure(key, error, used), sections: null, truncated: false })
+    }
+  }
+
+  /**
+   * Does something to an item of an integration, or to one of its comments, discussions or checks, then reads the item,
+   * its timeline and its pipelines when they were read, again for the interface that asked.
+   * @param key The integration, `<section>[/<project>]/<slug>`.
+   * @param number The number of the item.
+   * @param id The number the interface gave the action.
+   * @param action What is done.
+   * @param reply Sends the end of the action, then what was read again.
+   */
+  async act (key: string, number: number, id: number, action: ForgeAction, reply: ForgeActionReplies): Promise<void> {
+    const source = this._sources.get(key)
+    if (!source) {
+      await reply.action({ key, number, id, error: `no integration ${key}` })
+      return
+    }
+    let used: Promise<string | null> | null = null
+    let error: string | null = null
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      const token = await used
+      const detail = this._items.get(`${key}#${number}`)?.detail ?? await forge.detail(repository, token, source.kind, number)
+      if (!detail) {
+        throw new Error(`no item ${number} in ${repository.path}`)
+      }
+      await forge.act(repository, token, source.kind, number, detail, action)
+    } catch (failure) {
+      error = this.failure(key, failure, used)
+    }
+    await reply.action({ key, number, id, error })
+    const name = `${key}#${number}`
+    const pipelines = this._pipelines.has(name)
+    this._items.delete(name)
+    this._timelines.delete(name)
+    this._pipelines.delete(name)
+    await this.item(key, number, reply.item)
+    await Promise.all([this.timeline(key, number, null, reply.timeline), pipelines ? this.pipelines(key, number, reply.pipelines) : null])
+  }
+
+  /**
+   * Gives an address of the devtool to each file uploaded to the forge of an integration that texts of its items link to,
+   * the file read through the forge with the token of the integration when the address is asked for.
+   * @param key The integration.
+   * @param source What reading its items needed when the texts were read.
+   * @param texts The texts, in Markdown.
+   * @returns The address of each file, by its path among the uploads, `<secret>/<name>`.
+   */
+  private uploads (key: string, source: ForgeSource, texts: string[]): Record<string, string> {
+    const found = new Set(texts.flatMap(text => [...text.matchAll(UPLOAD_LINK)].map(match => `${match[1]}/${match[2]}`)))
+    return Object.fromEntries([...found].map(upload => [upload, this._host.media.address({
+      kind: 'stream',
+      identity: `forge-upload:${key}:${upload}`,
+      size: null,
+      open: async () => this.openUpload(key, source, upload)
+    }, mediaTypeOf(upload) ?? 'application/octet-stream')]))
+  }
+
+  /**
+   * Opens a file uploaded to the forge of an integration, while the integration still reads it as it did.
+   * @param key The integration.
+   * @param source What reading its items needed when the file was offered.
+   * @param upload The path of the file among the uploads, `<secret>/<name>`.
+   * @returns The bytes, null when the integration changed or was removed since, or when the forge has no such file.
+   * @throws When the forge refuses or cannot be reached.
+   */
+  private async openUpload (key: string, source: ForgeSource, upload: string): Promise<Readable | null> {
+    const current = this._sources.get(key)
+    if (!current || !readsAlike(source, current)) {
+      return null
+    }
+    const { repository, forge } = this.forgeOf(current)
+    const used = this.token(key, current)
+    try {
+      const body = (await forge.upload(repository, await used, upload))?.body
+      return body ? Readable.fromWeb(body as WebReadableStream<Uint8Array>) : null
+    } catch (error) {
+      this.failure(key, error, used)
+      throw error
+    }
+  }
+
+  /**
+   * Keeps what was read last of an integration under a name, what was read longest ago forgotten beyond
+   * {@link KEPT_READS}.
+   * @param kept Where it is kept.
+   * @param name Its name.
+   * @param value What was read.
+   */
+  private keep<T> (kept: Map<string, T>, name: string, value: T): void {
+    kept.delete(name)
+    kept.set(name, value)
+    for (const oldest of kept.keys()) {
+      if (kept.size <= KEPT_READS) {
+        break
+      }
+      kept.delete(oldest)
+    }
+  }
+
+  /**
+   * Reads what the forge of an integration suggests for a filter of its list, or for a text: people, labels,
+   * milestones, or the pull requests and issues a text may refer to.
+   * @param key The integration, `<section>[/<project>]/<slug>`.
+   * @param id The number the interface gave the read.
+   * @param field What is suggested, as the interface sent it.
+   * @param search Words the suggestions hold, as the interface sent them.
+   * @param after Where the page starts, as the page before it gave it, absent for the first page.
+   * @param kinds For references, the kinds of items suggested, as the interface sent them, absent for every kind.
+   * @returns A page of the suggestions, or why they could not be read.
+   */
+  async options (key: string, id: number, field: unknown, search: unknown, after: unknown, kinds: unknown): Promise<ForgeOptionsPayload> {
+    const asked: ForgeOptionField = field === 'labels' || field === 'milestones' || field === 'references' ? field : 'users'
+    const start = typeof after === 'string' && after ? after : null
+    const source = this._sources.get(key)
+    if (!source) {
+      return { key, id, field: asked, options: [], after: start, next: null, error: `no integration ${key}` }
+    }
+    let used: Promise<string | null> | null = null
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      const token = await used
+      const words = typeof search === 'string' ? search.trim().slice(0, SEARCH_LENGTH) : ''
+      if (asked === 'references') {
+        const wanted = Array.isArray(kinds) ? FORGE_KINDS.filter(kind => kinds.includes(kind)) : [...FORGE_KINDS]
+        return { key, id, field: asked, after: start, ...(await forge.references(repository, token, wanted, words, start)), error: null }
+      }
+      return { key, id, after: start, ...(await forge.options(repository, token, asked, words, start)), error: null }
+    } catch (error) {
+      return { key, id, field: asked, options: [], after: start, next: null, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
+   * Reads the commits of a pull request of an integration and the files it, or part of it, changes, kept to find the
+   * files whose diff is asked for next.
    * @param key The integration.
    * @param number The number of the pull request.
-   * @param commit The whole hash of one of its commits, null for the whole pull request.
+   * @param target Which of its changes, null for the whole pull request.
    * @returns The commits and files, or why they could not be read.
    */
-  async changes (key: string, number: number, commit: string | null): Promise<ForgeChangesPayload> {
-    const payload = { key, number, commit }
+  async changes (key: string, number: number, target: ForgeChangesTarget | null): Promise<ForgeChangesPayload> {
+    const payload = { key, number, target }
     let used: Promise<string | null> | null = null
     try {
       const source = this.pullRequestSource(key)
       const { repository, forge } = this.forgeOf(source)
       used = this.token(key, source)
-      const changes = await forge.pullRequestChanges(repository, await used, number, commit)
-      this._changes.set(changesKey(key, number, commit), changes)
+      const changes = await forge.pullRequestChanges(repository, await used, number, target)
+      this._changes.set(changesKey(key, number, target), changes)
       return { ...payload, ...changes, error: null }
     } catch (error) {
       return { ...payload, commits: [], base: null, head: null, files: [], truncated: false, error: this.failure(key, error, used) }
@@ -265,20 +726,20 @@ export class DevtoolForgeItems {
   }
 
   /**
-   * Reads the diff of a file of a pull request of an integration, or of one of its commits, among the files read
-   * last for it: the file at the commit compared with, under its former path when renamed, against the file changed.
+   * Reads the diff of a file of a pull request of an integration, or of part of it, among the files read last for it:
+   * the file at the commit compared with, under its former path when renamed, against the file changed.
    * @param key The integration.
    * @param number The number of the pull request.
-   * @param commit The whole hash of one of its commits, null for the whole pull request.
+   * @param target Which of its changes, null for the whole pull request.
    * @param file The path of the file.
    * @returns The diff, or why it could not be read.
    */
-  async diff (key: string, number: number, commit: string | null, file: string): Promise<ForgeDiffPayload> {
-    const payload = { key, number, commit, path: file }
+  async diff (key: string, number: number, target: ForgeChangesTarget | null, file: string): Promise<ForgeDiffPayload> {
+    const payload = { key, number, target, path: file }
     let used: Promise<string | null> | null = null
     try {
       const source = this.pullRequestSource(key)
-      const changes = this._changes.get(changesKey(key, number, commit))
+      const changes = this._changes.get(changesKey(key, number, target))
       const change = changes?.files.find(candidate => candidate.path === file)
       if (!changes?.head || !change) {
         throw new Error(`${file} is not among the files read last, read them again`)

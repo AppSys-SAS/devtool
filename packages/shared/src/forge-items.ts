@@ -1,5 +1,5 @@
 import { replaceVariables } from './command-args.js'
-import type { AgentDefinition, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeKind, IssuePayload, PullRequestPayload } from './types.js'
+import type { AgentDefinition, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeKind, ForgeListQuery, ForgeListSort, ForgeListState, ForgePersonFilter, IssuePayload, PullRequestPayload } from './types.js'
 
 /** The states the items of each kind may be in. */
 export const FORGE_ITEM_STATES: Record<ForgeKind, readonly ForgeItemState[]> = {
@@ -93,6 +93,72 @@ export function forgeCriteriaKeep (criteria: ForgeCriteria, entry: ForgeEntry): 
   )
 }
 
+/** The query of a list showing every open item, the newest first, as the forges show them by default. */
+export const DEFAULT_FORGE_LIST_QUERY: ForgeListQuery = { state: 'open', search: '', author: null, assignee: null, reviewer: null, labels: [], milestone: null, draft: null, sort: 'createdDesc' }
+
+/** The states a list of each kind shows, in the order of its tabs. */
+export const FORGE_LIST_STATES: Record<ForgeKind, readonly ForgeListState[]> = { pullRequests: ['open', 'merged', 'closed', 'all'], issues: ['open', 'closed', 'all'] }
+
+/** The orders of the items of a list. */
+export const FORGE_LIST_SORTS: readonly ForgeListSort[] = ['createdDesc', 'createdAsc', 'updatedDesc', 'updatedAsc']
+
+/** The longest words searched, or name filtered on, a query keeps. */
+const QUERY_TEXT_LENGTH = 256
+
+/** The most labels a query filters on. */
+const QUERY_LABELS = 20
+
+/**
+ * Reads a query of a list of a kind from any value, what it does not hold, or holds in another form, left at its default.
+ * @param value The query, as sent or parsed.
+ * @param kind What the list shows: a query of issues keeps no reviewer, no draft and no merged state.
+ * @returns The query.
+ */
+export function forgeListQuery (value: unknown, kind: ForgeKind): ForgeListQuery {
+  const query = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
+  const text = (entry: unknown): string | null => (typeof entry === 'string' && entry.trim() ? entry.trim().slice(0, QUERY_TEXT_LENGTH) : null)
+  const person = (entry: unknown): ForgePersonFilter | null => {
+    const filter = (typeof entry === 'object' && entry !== null ? entry : {}) as Record<string, unknown>
+    const username = text(filter.username)
+    return username ? { username, exclude: filter.exclude === true } : null
+  }
+  const pullRequests = kind === 'pullRequests'
+  return {
+    state: FORGE_LIST_STATES[kind].find(state => state === query.state) ?? 'open',
+    search: text(query.search) ?? '',
+    author: person(query.author),
+    assignee: person(query.assignee),
+    reviewer: pullRequests ? person(query.reviewer) : null,
+    labels: Array.isArray(query.labels) ? [...new Set(query.labels.flatMap(label => text(label) ?? []))].slice(0, QUERY_LABELS) : [],
+    milestone: text(query.milestone),
+    draft: pullRequests && typeof query.draft === 'boolean' ? query.draft : null,
+    sort: FORGE_LIST_SORTS.find(sort => sort === query.sort) ?? 'createdDesc'
+  }
+}
+
+/**
+ * Gives the query of a list keeping the items criteria keep: their only state, or every state when they keep several.
+ * @param criteria The criteria, as a filter of the configuration declares them.
+ * @param viewer The username of the person, null when unknown.
+ * @param kind What the list shows.
+ * @returns The query, null when the criteria are about the person and the person is unknown.
+ */
+export function forgeCriteriaQuery (criteria: ForgeCriteria, viewer: string | null, kind: ForgeKind): ForgeListQuery | null {
+  const wanted = [criteria.author, criteria.assignee, ...(kind === 'pullRequests' ? [criteria.reviewer] : [])]
+  if (viewer === null && wanted.some(entry => entry !== null)) {
+    return null
+  }
+  const person = (entry: boolean | null): ForgePersonFilter | null => (entry === null || viewer === null ? null : { username: viewer, exclude: !entry })
+  return forgeListQuery({
+    state: criteria.states.length === 1 ? criteria.states[0] : 'all',
+    author: person(criteria.author),
+    assignee: person(criteria.assignee),
+    reviewer: person(criteria.reviewer),
+    labels: criteria.labels,
+    draft: criteria.draft
+  }, kind)
+}
+
 /**
  * Lists the items of an integration with their kind.
  * @param state The items of the integration.
@@ -138,7 +204,7 @@ function itemValues (prefix: string, item: ForgeItemBase): Record<string, string
     [`${prefix}_URL`]: item.url,
     [`${prefix}_NUMBER`]: String(item.number),
     [`${prefix}_TITLE`]: item.title,
-    [`${prefix}_AUTHOR`]: item.author ?? ''
+    [`${prefix}_AUTHOR`]: item.author?.username ?? ''
   }
 }
 

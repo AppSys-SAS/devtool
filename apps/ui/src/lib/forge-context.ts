@@ -1,0 +1,29 @@
+import type { InjectionKey } from 'vue'
+import type { ForgeAction, ForgeKind, ForgePermissions } from '@appsys-sas/devtool-shared'
+
+/** What the parts of the page of an item of a forge need to act on it. */
+export interface ForgeItemContext {
+  /**
+   * Does something to the item, or to one of its comments, discussions or checks.
+   * @param action What is done.
+   * @returns Why the forge refused it or could not be reached, null once done.
+   */
+  act: (action: ForgeAction) => Promise<string | null>
+  /** The name of the forge, telling what it allows, such as internal notes on GitLab. */
+  provider: string | null
+  /** The integration the item belongs to, `<section>[/<project>]/<slug>`. */
+  forgeKey: string
+  /** What the item is. */
+  kind: ForgeKind
+  /** The address of the repository on the forge, which the links of its texts are relative to. */
+  baseUrl: string
+  /** What the person may do with the item, null before it is read. */
+  permissions: ForgePermissions | null
+  /** How many comments wait in the review the person has not submitted yet. */
+  pendingComments: number
+  /** The username of the author of the item, null when unknown. */
+  author: string | null
+}
+
+/** The context the page of an item of a forge gives its parts. */
+export const FORGE_ITEM_CONTEXT: InjectionKey<ForgeItemContext> = Symbol('forge item')

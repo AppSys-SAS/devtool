@@ -1,16 +1,24 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { computedAsync } from '@vueuse/core'
-import DOMPurify from 'dompurify'
 import MarkdownIt, { type StateCore } from 'markdown-it'
 import { splitFrontMatter } from '@appsys-sas/devtool-shared'
 import { replaceEmojiShortcodes } from '@/lib/emoji'
 import type { EditorTheme } from '@/lib/palettes'
+import { adoptForgeHtml, purify } from '@/lib/sanitize'
 import appearanceStore from '@/stores/appearance'
 
 const props = defineProps<{
   /** The Markdown text, its HTML kept once sanitized, its task lists shown as checkboxes, its alerts as callouts, its emoji shortcodes as emoji and its YAML front matter left out. */
   source: string
+  /** HTML a forge rendered, shown in place of the Markdown text once sanitized. */
+  html?: string
+  /** The address the links and images of the HTML of a forge are relative to. */
+  baseUrl?: string
+  /** The address of the devtool serving each file uploaded to the forge, by its path among the uploads, `<secret>/<name>`. */
+  media?: Record<string, string>
+  /** Whether the text sits inside a block that gives its own margins, as a comment. */
+  compact?: boolean
 }>()
 
 /** The titles of the alerts, by their marker. */
@@ -64,13 +72,6 @@ function taskLists (state: StateCore): void {
 const markdown = new MarkdownIt({ html: true, linkify: true })
 markdown.core.ruler.after('inline', 'task-lists', taskLists)
 markdown.core.ruler.after('inline', 'alerts', alerts)
-const purify = DOMPurify(window)
-purify.addHook('afterSanitizeAttributes', node => {
-  if (node.tagName === 'A') {
-    node.setAttribute('target', '_blank')
-    node.setAttribute('rel', 'noopener noreferrer')
-  }
-})
 
 /** The languages whose tokens come from a language service started by an editor, colored with a close grammar. */
 const COLORIZED_AS: Record<string, string> = { json: 'javascript' }
@@ -123,15 +124,22 @@ async function highlight (root: DocumentFragment, theme: EditorTheme): Promise<v
 }
 
 /**
- * Renders a Markdown text to HTML with its emoji shortcodes replaced and its code blocks colored, before sanitizing.
+ * Renders a Markdown text, or takes the HTML a forge rendered, to HTML with its emoji shortcodes replaced and its code
+ * blocks colored, before sanitizing.
  * @param source The Markdown text.
+ * @param html The HTML a forge rendered, in place of the text, undefined for none.
  * @param theme The editor theme the code colors come from.
  * @returns The rendered HTML, not sanitized yet.
  */
-async function render (source: string, theme: EditorTheme): Promise<string> {
+async function render (source: string, html: string | undefined, theme: EditorTheme): Promise<string> {
   const template = document.createElement('template')
-  template.innerHTML = markdown.render(splitFrontMatter(source).body)
-  replaceEmojis(template.content)
+  if (html === undefined) {
+    template.innerHTML = markdown.render(splitFrontMatter(source).body)
+    replaceEmojis(template.content)
+  } else {
+    template.innerHTML = html
+    adoptForgeHtml(template.content, props.baseUrl, props.media)
+  }
   await highlight(template.content, theme)
   return template.innerHTML
 }
@@ -142,7 +150,7 @@ const codeColors = computed(() => {
 })
 
 const rendered = computedAsync(
-  async () => purify.sanitize(await render(props.source, appearanceStore.editorTheme.value)),
+  async () => purify.sanitize(await render(props.source, props.html, appearanceStore.editorTheme.value)),
   ''
 )
 </script>
@@ -150,7 +158,8 @@ const rendered = computedAsync(
 <template>
   <!-- eslint-disable vue/no-v-html -- the HTML is sanitized by DOMPurify -->
   <div
-    class="markdown-preview overflow-auto px-6 py-4 text-sm"
+    class="markdown-preview overflow-auto text-sm"
+    :class="compact ? 'py-1' : 'px-6 py-4'"
     :style="codeColors"
     v-html="rendered"
   />
@@ -197,7 +206,7 @@ const rendered = computedAsync(
 .markdown-preview :deep(ol) {
   list-style: decimal;
 }
-.markdown-preview :deep(a) {
+.markdown-preview :deep(a:not(.gl-label-link)) {
   text-decoration: underline;
 }
 .markdown-preview :deep(code) {
@@ -266,10 +275,9 @@ const rendered = computedAsync(
 }
 .markdown-preview :deep(li.task-list-item) {
   list-style: none;
-  margin-left: -1.25em;
 }
 .markdown-preview :deep(li.task-list-item input) {
-  margin-right: 0.4em;
+  margin: 0 0.4em 0 -1.4em;
   vertical-align: middle;
 }
 </style>

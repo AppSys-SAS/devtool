@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, useId, useTemplateRef, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, useId, useTemplateRef, watch } from 'vue'
 import { applyLineChanges, type GitLineChange, invertLineChange } from '@appsys-sas/devtool-shared'
 import * as monaco from '@/lib/monaco'
 import { chooseChanges, type DiffChoice, type LineRange, NO_CHOICE } from '@/lib/staging'
@@ -11,6 +11,48 @@ export interface DiffBlockAction {
   title: string
   /** The icon, as a codicon name such as `add`. */
   icon: string
+}
+
+/** A place of the diff, under one line of one version, where the page shows its own content. */
+export interface DiffAnchor {
+  /** Names it, its content kept while it stays. */
+  key: string
+  /** The version the line belongs to: before or after. */
+  side: 'old' | 'new'
+  line: number
+}
+
+/** A line of one version, with where it stands in the other version. */
+export interface DiffCodeLine {
+  line: number
+  /** The line of the other version at the same place: the same line when unchanged, else as a unified diff counts it. */
+  other: number
+  /** Whether the line is the same in both versions. */
+  unchanged: boolean
+}
+
+/** The lines of one version the person asks to comment on. */
+export interface DiffCommentTarget {
+  side: 'old' | 'new'
+  /** The last line. */
+  end: DiffCodeLine
+  /** The first line of several lines, null for one line. */
+  start: DiffCodeLine | null
+  /** The code of the lines. */
+  code: string
+}
+
+/** A place of the diff the page shows content under: the space kept under the line, and the layer holding the content. */
+interface DiffZone {
+  anchor: DiffAnchor
+  /** The element the page puts its content in. */
+  content: HTMLDivElement
+  /** The layer over the space, holding the content, out of the reach of the editor's own handling of the pointer. */
+  layer: HTMLDivElement
+  widget: monaco.editor.IOverlayWidget
+  /** The editor the space is in, and the space, once placed. */
+  placed: { side: monaco.editor.ICodeEditor, id: string, zone: monaco.editor.IViewZone } | null
+  observer: ResizeObserver
 }
 
 /**
@@ -52,6 +94,10 @@ const props = defineProps<{
   draft?: string | null
   /** The name of those edits, given back when they change; the path by default. */
   draftKey?: string
+  /** The places the page shows its own content under; none by default. */
+  anchors?: DiffAnchor[]
+  /** Whether a button next to each line asks to comment on it, or on the lines selected around it. */
+  commentable?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -65,6 +111,10 @@ const emit = defineEmits<{
   save: []
   /** Tells whether the file shown is being replaced by the next one, the file shown then read-only. */
   swapping: [swapping: boolean]
+  /** Gives the element of each place the page shows its content under, by the key of the place. */
+  zones: [elements: Record<string, HTMLElement>]
+  /** Asks to comment on lines. */
+  comment: [target: DiffCommentTarget]
 }>()
 
 /** How long the edits wait for more typing before they are told. */
@@ -215,6 +265,232 @@ let ahead: monaco.DiffAhead | null = null
 let drawnListener: monaco.IDisposable | null = null
 /** Shows the fold icons of each version again. */
 const refolds: (() => void)[] = []
+/** The places the page shows its content under, by their key. */
+const zones = new Map<string, DiffZone>()
+/** The space kept between the content of a place and the lines around it, in pixels. */
+const ZONE_GAP = 8
+
+/**
+ * Gives the line of the version after shown where a line of the version before stands when only the version after is
+ * shown: the last line a change gives in place of the lines it removes, else the line moved by the changes above.
+ * @param line The line of the version before.
+ * @returns The line of the version after.
+ */
+function shownLineOf (line: number): number {
+  let shift = 0
+  for (const change of editor?.getLineChanges() ?? []) {
+    const removed = change.originalEndLineNumber === 0 ? 0 : change.originalEndLineNumber - change.originalStartLineNumber + 1
+    const added = change.modifiedEndLineNumber === 0 ? 0 : change.modifiedEndLineNumber - change.modifiedStartLineNumber + 1
+    if (removed && line >= change.originalStartLineNumber && line <= change.originalEndLineNumber) {
+      return added ? change.modifiedEndLineNumber : change.modifiedStartLineNumber
+    }
+    if ((removed ? change.originalEndLineNumber : change.originalStartLineNumber) < line) {
+      shift += added - removed
+    }
+  }
+  return Math.max(1, line + shift)
+}
+
+/**
+ * Tells where a line of one version stands in the other: the same line moved by the changes above when unchanged,
+ * else the line the other version is at there, as a unified diff counts the lines, the lines removed coming first.
+ * @param version The version of the line.
+ * @param line The line.
+ * @returns The line with where it stands in the other version.
+ */
+function codeLineOf (version: 'old' | 'new', line: number): DiffCodeLine {
+  let shift = 0
+  for (const change of editor?.getLineChanges() ?? []) {
+    const [fromStart, fromEnd, toStart, toEnd] = version === 'new'
+      ? [change.modifiedStartLineNumber, change.modifiedEndLineNumber, change.originalStartLineNumber, change.originalEndLineNumber]
+      : [change.originalStartLineNumber, change.originalEndLineNumber, change.modifiedStartLineNumber, change.modifiedEndLineNumber]
+    const fromCount = fromEnd === 0 ? 0 : fromEnd - fromStart + 1
+    const toCount = toEnd === 0 ? 0 : toEnd - toStart + 1
+    if (fromCount && line >= fromStart && line <= fromEnd) {
+      const other = version === 'new' ? (toCount ? toEnd + 1 : toStart + 1) : (toCount ? toStart : toStart + 1)
+      return { line, other, unchanged: false }
+    }
+    if ((fromCount ? fromEnd : fromStart) < line) {
+      shift += toCount - fromCount
+    }
+  }
+  return { line, other: line + shift, unchanged: true }
+}
+
+/**
+ * Lays the layer of a place over the space kept for it, across the width of the code.
+ * @param zone The place.
+ * @param top Where the space starts in the view, null to keep where it was.
+ */
+function layoutZone (zone: DiffZone, top: number | null): void {
+  const side = zone.placed?.side
+  if (!side) {
+    return
+  }
+  const info = side.getLayoutInfo()
+  zone.layer.style.left = `${info.contentLeft}px`
+  zone.layer.style.width = `${Math.max(0, info.width - info.contentLeft - info.verticalScrollbarWidth - ZONE_GAP)}px`
+  if (top !== null) {
+    zone.layer.style.top = `${top + ZONE_GAP / 2}px`
+    zone.layer.style.display = ''
+  }
+}
+
+/**
+ * Takes a place out of the editor, its content kept for when it is placed again.
+ * @param zone The place.
+ */
+function unplaceZone (zone: DiffZone): void {
+  const placed = zone.placed
+  if (!placed) {
+    return
+  }
+  placed.side.changeViewZones(accessor => accessor.removeZone(placed.id))
+  placed.side.removeOverlayWidget(zone.widget)
+  zone.placed = null
+}
+
+/**
+ * Keeps under the line of a place the room its content takes.
+ * @param zone The place.
+ */
+function resizeZone (zone: DiffZone): void {
+  const placed = zone.placed
+  if (!placed) {
+    return
+  }
+  placed.zone.heightInPx = zone.content.offsetHeight + ZONE_GAP
+  placed.side.changeViewZones(accessor => accessor.layoutZone(placed.id))
+}
+
+/**
+ * Places a place under its line: in the version it belongs to when both are shown side by side, else under the line of
+ * the version after where its line stands.
+ * @param zone The place.
+ */
+function placeZone (zone: DiffZone): void {
+  unplaceZone(zone)
+  if (!editor) {
+    return
+  }
+  const sideBySide = props.sideBySide ?? false
+  const old = zone.anchor.side === 'old'
+  const side = old && sideBySide ? editor.getOriginalEditor() : editor.getModifiedEditor()
+  const space = document.createElement('div')
+  new MutationObserver(() => {
+    if (space.style.display === 'none') {
+      zone.layer.style.display = 'none'
+    }
+  }).observe(space, { attributes: true, attributeFilter: ['style'] })
+  const view: monaco.editor.IViewZone = {
+    afterLineNumber: old && !sideBySide ? shownLineOf(zone.anchor.line) : zone.anchor.line,
+    heightInPx: zone.content.offsetHeight + ZONE_GAP,
+    domNode: space,
+    onDomNodeTop: top => layoutZone(zone, top)
+  }
+  zone.layer.style.display = 'none'
+  side.addOverlayWidget(zone.widget)
+  side.changeViewZones(accessor => {
+    zone.placed = { side, id: accessor.addZone(view), zone: view }
+  })
+  layoutZone(zone, null)
+}
+
+/**
+ * Places the places the page asked for, makes the element of each new one and drops those no longer asked for, then
+ * gives the page the elements.
+ */
+function placeZones (): void {
+  const wanted = new Map((props.anchors ?? []).map(anchor => [anchor.key, anchor]))
+  for (const [key, zone] of zones) {
+    if (!wanted.has(key)) {
+      unplaceZone(zone)
+      zone.observer.disconnect()
+      zones.delete(key)
+    }
+  }
+  for (const [key, anchor] of wanted) {
+    let zone = zones.get(key)
+    if (!zone) {
+      const layer = document.createElement('div')
+      layer.className = 'diff-zone'
+      layer.style.position = 'absolute'
+      const content = document.createElement('div')
+      layer.append(content)
+      const made: DiffZone = {
+        anchor,
+        content,
+        layer,
+        widget: { getId: () => `diff-zone-${instance}-${key}`, getDomNode: () => layer, getPosition: () => null },
+        placed: null,
+        observer: new ResizeObserver(() => resizeZone(made))
+      }
+      made.observer.observe(content)
+      zone = made
+      zones.set(key, zone)
+    }
+    zone.anchor = anchor
+    placeZone(zone)
+  }
+  emit('zones', Object.fromEntries([...zones].map(([key, zone]) => [key, zone.content])))
+}
+
+/** The button asking to comment on a line, one in each version, null on its line until the pointer is on a line. */
+const commentButtons = new Map<monaco.editor.ICodeEditor, { node: HTMLButtonElement, widget: monaco.editor.IOverlayWidget, line: number | null }>()
+
+/**
+ * Makes the button asking to comment on the lines of one version.
+ * @param side The editor of the version.
+ * @param version The version.
+ */
+function addCommentButton (side: monaco.editor.ICodeEditor, version: 'old' | 'new'): void {
+  const node = document.createElement('button')
+  node.type = 'button'
+  node.className = 'diff-comment-button codicon codicon-add'
+  node.title = 'Comment on this line, or on the lines selected'
+  node.setAttribute('aria-label', 'Comment on this line')
+  node.style.display = 'none'
+  const button = { node, widget: { getId: () => `diff-comment-${instance}-${version}`, getDomNode: () => node, getPosition: () => null }, line: null as number | null }
+  node.addEventListener('mousedown', event => event.preventDefault())
+  node.addEventListener('click', () => {
+    const line = button.line
+    if (line === null) {
+      return
+    }
+    const selection = side.getSelection()
+    const last = selection && selection.endColumn === 1 && selection.endLineNumber > selection.startLineNumber ? selection.endLineNumber - 1 : selection?.endLineNumber
+    const spans = selection && last !== undefined && last > selection.startLineNumber && line >= selection.startLineNumber && line <= last
+    const first = spans ? selection.startLineNumber : line
+    const end = spans ? last : line
+    const model = side.getModel()
+    const code = model ? model.getValueInRange({ startLineNumber: first, startColumn: 1, endLineNumber: end, endColumn: model.getLineMaxColumn(end) }) : ''
+    emit('comment', { side: version, end: codeLineOf(version, end), start: spans ? codeLineOf(version, first) : null, code })
+  })
+  side.addOverlayWidget(button.widget)
+  commentButtons.set(side, button)
+  side.onMouseMove(event => {
+    const line = event.target.position?.lineNumber
+    const onLine = [monaco.editor.MouseTargetType.CONTENT_TEXT, monaco.editor.MouseTargetType.CONTENT_EMPTY, monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS, monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS].includes(event.target.type)
+    if (!props.commentable || event.target.type === monaco.editor.MouseTargetType.OVERLAY_WIDGET) {
+      node.style.display = props.commentable ? node.style.display : 'none'
+      return
+    }
+    if (!onLine || line === undefined) {
+      return
+    }
+    button.line = line
+    node.style.top = `${side.getTopForLineNumber(line) - side.getScrollTop()}px`
+    node.style.left = `${side.getLayoutInfo().lineNumbersLeft}px`
+    node.style.height = `${side.getOption(monaco.editor.EditorOption.lineHeight)}px`
+    node.style.display = ''
+  })
+  side.onMouseLeave(() => {
+    node.style.display = 'none'
+  })
+  side.onDidScrollChange(() => {
+    node.style.display = 'none'
+  })
+}
 
 /**
  * Gives the changes of the current diff, none while the diff of new content is computed.
@@ -579,7 +855,10 @@ onMounted(() => {
     lineDecorationsWidth: SIGNS_WIDTH,
     stickyScroll: { enabled: props.sticky ?? true }
   })
+  addCommentButton(editor.getOriginalEditor(), 'old')
+  addCommentButton(editor.getModifiedEditor(), 'new')
   for (const side of [editor.getOriginalEditor(), editor.getModifiedEditor()]) {
+    side.onDidLayoutChange(() => zones.forEach(zone => zone.placed?.side === side && layoutZone(zone, null)))
     const refold = { icons: side.createDecorationsCollection(), lines: '' }
     side.onDidChangeModelDecorations(() => showRefolds(side, refold))
     side.onDidChangeModel(() => {
@@ -627,6 +906,7 @@ onMounted(() => {
     hideBar()
     tellChosen()
     markPlainLines()
+    placeZones()
   })
   showModels()
   alignFoldIcons()
@@ -636,6 +916,15 @@ watch(() => [props.path, props.before, props.after, props.draft, props.draftKey]
 watch(() => props.sideBySide, sideBySide => {
   editor?.updateOptions({ renderSideBySide: sideBySide ?? false })
   refolds.forEach(refold => refold())
+  void nextTick(placeZones)
+})
+watch(() => JSON.stringify(props.anchors ?? []), placeZones)
+watch(() => props.commentable, commentable => {
+  if (!commentable) {
+    commentButtons.forEach(button => {
+      button.node.style.display = 'none'
+    })
+  }
 })
 watch(() => props.collapsed, collapsed => editor?.updateOptions({ hideUnchangedRegions: { enabled: collapsed ?? false } }))
 watch(() => props.sticky, sticky => editor?.updateOptions({ stickyScroll: { enabled: sticky ?? true } }))
@@ -660,6 +949,13 @@ onBeforeUnmount(() => {
   deletedLinesWatcher = null
   const model = editor?.getModel()
   editor?.getModifiedEditor().removeOverlayWidget(barWidget)
+  zones.forEach(zone => {
+    unplaceZone(zone)
+    zone.observer.disconnect()
+  })
+  zones.clear()
+  commentButtons.forEach((button, side) => side.removeOverlayWidget(button.widget))
+  commentButtons.clear()
   editor?.dispose()
   model?.original.dispose()
   model?.modified.dispose()
@@ -689,6 +985,26 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: center;
   width: var(--diff-fold-width, auto);
+}
+
+.diff-editor .monaco-editor .diff-comment-button {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  border-radius: 4px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.diff-editor .monaco-editor .diff-zone {
+  z-index: 4;
+  font-family: var(--font-sans, system-ui, sans-serif);
+  white-space: normal;
 }
 
 .diff-editor .monaco-editor .insert-sign,

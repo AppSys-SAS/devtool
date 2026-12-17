@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
 import type { WsConfigPayload } from '@/types'
 import configStore from './config'
@@ -8,6 +8,7 @@ import { connectStreamOutput } from './command-stream-output'
 import filesStore from './files'
 import certificatesStore from './certificates'
 import forgeItemsStore from './forge-items'
+import forgeListsStore from './forge-lists'
 import gitStore from './git'
 import environmentStore from './environment'
 import mcpStore from './mcp'
@@ -137,6 +138,28 @@ class WsStore {
             break
           case 'forgeTimeline':
             forgeItemsStore.loadTimeline(payload.data as never)
+            break
+          case 'forgeList':
+            forgeListsStore.load(payload.data as never)
+            break
+          case 'forgeItem':
+            forgeListsStore.loadItem(payload.data as never)
+            break
+          case 'forgeAction':
+            forgeListsStore.loadAction(payload.data as never)
+            break
+          case 'forgePipelines':
+            forgeListsStore.loadPipelines(payload.data as never)
+            break
+          case 'forgeJobLog':
+            forgeListsStore.loadJobLog(payload.data as never)
+            break
+          case 'forgeMarkdown':
+          case 'forgeUpload':
+            forgeListsStore.loadAnswer(payload.data as never)
+            break
+          case 'forgeOptions':
+            forgeListsStore.loadOptions(payload.data as never)
             break
           case 'worktreeFiles':
             worktreesStore.loadFiles(payload.data as never)
@@ -458,24 +481,24 @@ class WsStore {
   }
 
   /**
-   * Asks the server for the commits of a pull request and the files it, or one of its commits, changes.
+   * Asks the server for the commits of a pull request and the files it, or part of it, changes.
    * @param key The integration.
    * @param number The number of the pull request.
-   * @param commit One of its commits, null for the whole pull request.
+   * @param target Which of its changes, null for the whole pull request.
    */
-  forgeChangesRead (key: string, number: number, commit: string | null): void {
-    this.send('forgeChangesRead', { key, number, commit })
+  forgeChangesRead (key: string, number: number, target: ForgeChangesTarget | null): void {
+    this.send('forgeChangesRead', { key, number, target })
   }
 
   /**
-   * Asks the server for the diff of a file of a pull request, or of one of its commits.
+   * Asks the server for the diff of a file of a pull request, or of part of it.
    * @param key The integration.
    * @param number The number of the pull request.
-   * @param commit One of its commits, null for the whole pull request.
+   * @param target Which of its changes, null for the whole pull request.
    * @param path The path of the file.
    */
-  forgeDiffRead (key: string, number: number, commit: string | null, path: string): void {
-    this.send('forgeDiffRead', { key, number, commit, path })
+  forgeDiffRead (key: string, number: number, target: ForgeChangesTarget | null, path: string): void {
+    this.send('forgeDiffRead', { key, number, target, path })
   }
 
   /**
@@ -880,6 +903,7 @@ class WsStore {
     secretsStore.reset()
     certificatesStore.load([])
     forgeItemsStore.load([])
+    forgeListsStore.disconnected()
   }
 }
 

@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { type Component, computed } from 'vue'
-import { Circle, CircleX, Eye, FilePen, GitCommitHorizontal, GitMerge, Link, LoaderCircle, Pencil, RotateCcw, Tag, Upload, UserPlus } from '@lucide/vue'
+import { CheckCheck, Circle, CircleX, Eye, FilePen, FileText, GitCommitHorizontal, GitMerge, Link, LoaderCircle, Milestone, Pencil, RotateCcw, Tag, Upload, UserPlus } from '@lucide/vue'
 import type { ForgeEventKind, ForgeReviewState, ForgeTimelineEvent } from '@appsys-sas/devtool-shared'
-import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
-import ForgeReviewThread from '@/components/forge/ForgeReviewThread.vue'
+import ForgeLabelBadge from '@/components/forge/ForgeLabelBadge.vue'
+import ForgeNoteView from '@/components/forge/ForgeNoteView.vue'
 import ForgeThread from '@/components/forge/ForgeThread.vue'
+import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import type { ForgeActivityFilter } from '@/lib/forge'
 import { formatRelativeDate } from '@/lib/format'
+import { forgeHtml } from '@/lib/sanitize'
 
 const props = defineProps<{
   /** What happened, the oldest first. */
@@ -16,6 +19,14 @@ const props = defineProps<{
   remaining: number
   /** Whether the events before these are being read. */
   loading: boolean
+  /** The address the links of the events are relative to. */
+  baseUrl: string
+  /** The address of the devtool serving each file uploaded to the forge. */
+  media: Record<string, string>
+  /** What is shown: everything, the comments and reviews only, or the other events only. */
+  filter: ForgeActivityFilter
+  /** Whether the most recent events come first. */
+  newestFirst: boolean
 }>()
 
 const emit = defineEmits<{
@@ -41,6 +52,9 @@ const EVENT_ICONS: Record<ForgeEventKind, Component> = {
   rename: Pencil,
   reference: Link,
   draft: FilePen,
+  approve: CheckCheck,
+  milestone: Milestone,
+  description: FileText,
   other: Circle
 }
 
@@ -51,24 +65,26 @@ const REVIEWS: Record<ForgeReviewState, { label: string, class: string }> = {
   dismissed: { label: 'review dismissed', class: 'text-muted-foreground' }
 }
 
-const entries = computed(() =>
-  [...props.events].reverse().reduce<Entry[]>((list, event, index) => {
+const entries = computed(() => {
+  const shown = props.events.filter(event => props.filter === 'all' || (props.filter === 'comments') === (event.type === 'discussion' || event.type === 'review'))
+  return (props.newestFirst ? shown.reverse() : shown).reduce<Entry[]>((list, event, index) => {
     const last = list.at(-1)
+    const key = String(props.newestFirst ? index : shown.length - 1 - index)
     if (event.type !== 'commit') {
-      list.push({ key: `${index}`, event })
+      list.push({ key, event })
     } else if (last?.commits) {
       last.commits.push(event)
     } else {
-      list.push({ key: `${index}`, commits: [event] })
+      list.push({ key, commits: [event] })
     }
     return list
   }, [])
-)
+})
 </script>
 
 <template>
-  <div class="space-y-3">
-    <ol class="relative space-y-3 border-l pl-5">
+  <div class="flex flex-col items-start gap-3">
+    <ol class="relative w-full space-y-3 border-l pl-5">
       <li
         v-for="entry in entries"
         :key="entry.key"
@@ -90,24 +106,32 @@ const entries = computed(() =>
               <code class="shrink-0 text-[11px]">{{ commit.sha }}</code>
               <span class="min-w-0 truncate text-foreground">{{ commit.message }}</span>
               <span
-                v-if="commit.author"
+                v-if="commit.actor"
                 class="shrink-0"
-              >{{ commit.author }}</span>
+              >{{ commit.actor.name }}</span>
             </li>
           </ul>
         </div>
         <ForgeThread
-          v-else-if="entry.event.type === 'thread'"
-          :thread="entry.event"
+          v-else-if="entry.event.type === 'discussion'"
+          :discussion="entry.event.discussion"
+          :base-url="baseUrl"
+          :media="media"
         />
         <article
-          v-else-if="entry.event.type === 'comment' || entry.event.type === 'review'"
+          v-else-if="entry.event.type === 'review'"
           class="rounded-lg border"
         >
           <div class="flex items-center gap-2 border-b bg-muted/40 px-4 py-1.5 text-xs text-muted-foreground">
-            <span class="font-medium text-foreground">{{ entry.event.author ?? "Someone" }}</span>
+            <GitAuthorAvatar
+              v-if="entry.event.actor"
+              :name="entry.event.actor.name"
+              :email="entry.event.actor.username"
+              :url="entry.event.actor.avatarUrl"
+              :size="16"
+            />
+            <span class="font-medium text-foreground">{{ entry.event.actor?.name ?? "Someone" }}</span>
             <Badge
-              v-if="entry.event.type === 'review'"
               variant="outline"
               :class="REVIEWS[entry.event.state].class"
             >
@@ -115,43 +139,59 @@ const entries = computed(() =>
             </Badge>
             <span>{{ formatRelativeDate(entry.event.createdAt) }}</span>
           </div>
-          <MarkdownPreview
-            v-if="entry.event.body.trim()"
-            :source="entry.event.body"
+          <ForgeNoteView
+            v-if="entry.event.note"
+            :note="entry.event.note"
+            :base-url="baseUrl"
+            :media="media"
           />
           <div
-            v-if="entry.event.type === 'review' && entry.event.threads.length"
+            v-if="entry.event.discussions.length"
             class="space-y-2 border-t px-4 py-3"
           >
-            <ForgeReviewThread
-              v-for="(thread, index) in entry.event.threads"
-              :key="index"
-              :thread="thread"
+            <ForgeThread
+              v-for="discussion in entry.event.discussions"
+              :key="discussion.id"
+              :discussion="discussion"
+              :base-url="baseUrl"
+              :media="media"
             />
           </div>
         </article>
         <div
           v-else
-          class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+          class="flex items-start gap-1.5 text-xs leading-5 text-muted-foreground"
         >
           <component
             :is="EVENT_ICONS[entry.event.kind]"
-            class="size-3.5"
+            class="mt-0.5 size-3.5 shrink-0"
           />
-          <span class="font-medium text-foreground">{{ entry.event.author ?? "Someone" }}</span>
-          <span>{{ entry.event.text }}</span>
-          <Badge
-            v-if="entry.event.label"
-            variant="outline"
-            class="gap-1"
-          >
+          <GitAuthorAvatar
+            v-if="entry.event.actor"
+            class="mt-0.5"
+            :name="entry.event.actor.name"
+            :email="entry.event.actor.username"
+            :url="entry.event.actor.avatarUrl"
+            :size="16"
+          />
+          <span class="shrink-0 font-medium text-foreground">{{ entry.event.actor?.name ?? "Someone" }}</span>
+          <div class="min-w-0 flex-1">
+            <!-- eslint-disable vue/no-v-html -- sanitized by DOMPurify -->
             <span
-              class="size-2 rounded-full"
-              :style="{ backgroundColor: entry.event.label.color ?? 'currentColor' }"
+              class="forge-event"
+              v-html="forgeHtml(entry.event.html, baseUrl, media)"
             />
-            {{ entry.event.label.name }}
-          </Badge>
-          <span>{{ formatRelativeDate(entry.event.createdAt) }}</span>
+            <!-- eslint-enable vue/no-v-html -->
+            <ForgeLabelBadge
+              v-if="entry.event.label"
+              class="ml-1.5"
+              :label="entry.event.label"
+            />
+          </div>
+          <span
+            class="shrink-0"
+            :title="new Date(entry.event.createdAt).toLocaleString()"
+          >{{ formatRelativeDate(entry.event.createdAt) }}</span>
         </div>
       </li>
     </ol>
@@ -160,6 +200,7 @@ const entries = computed(() =>
       variant="outline"
       size="sm"
       class="gap-2"
+      :class="!newestFirst && '-order-1'"
       :disabled="loading"
       @click="emit('loadPrevious')"
     >
@@ -172,3 +213,31 @@ const entries = computed(() =>
     </Button>
   </div>
 </template>
+
+<style scoped>
+.forge-event :deep(p) {
+  display: inline;
+  margin: 0;
+}
+.forge-event :deep(ul) {
+  margin: 0.125rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.forge-event :deep(li) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.forge-event :deep(a) {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.forge-event :deep(a:hover) {
+  text-decoration-thickness: 2px;
+}
+.forge-event :deep(code) {
+  font-size: 11px;
+}
+</style>

@@ -615,12 +615,30 @@ export interface GitSavedPayload {
   written: string | null
 }
 
-/** The commits and files of a pull request, or of one of its commits, as its forge gives them. */
+/**
+ * Which changes of a pull request are read besides the whole pull request: those from a commit to another, or those of
+ * a version of its diff as GitLab keeps them, against its base or against a commit.
+ */
+export type ForgeChangesTarget = { type: 'range', from: string, to: string } | { type: 'version', version: string, from: string | null }
+
+/**
+ * Names which changes of a pull request are read, the same name for the same changes.
+ * @param target The changes, null for the whole pull request.
+ * @returns The name, empty for the whole pull request.
+ */
+export function forgeChangesTargetName (target: ForgeChangesTarget | null): string {
+  if (!target) {
+    return ''
+  }
+  return target.type === 'range' ? `${target.from}..${target.to}` : `version ${target.version}${target.from ? ` from ${target.from}` : ''}`
+}
+
+/** The commits and files of a pull request, or of part of it, as its forge gives them. */
 export interface ForgeChangesPayload {
   key: string
   number: number
-  /** The commit whose files are given, null for the whole pull request. */
-  commit: string | null
+  /** Which of its changes the files are, null for the whole pull request. */
+  target: ForgeChangesTarget | null
   /** The commits of the pull request, the oldest first. */
   commits: GitCommit[]
   /** The commit the files are compared with, null when there is none. */
@@ -633,11 +651,12 @@ export interface ForgeChangesPayload {
   error: string | null
 }
 
-/** The diff of a file of a pull request, or of one of its commits, read through its forge. */
+/** The diff of a file of a pull request, or of part of it, read through its forge. */
 export interface ForgeDiffPayload {
   key: string
   number: number
-  commit: string | null
+  /** Which of its changes the diff is of, null for the whole pull request. */
+  target: ForgeChangesTarget | null
   path: string
   /** The diff, null when it could not be read. */
   content: GitDiffContent | null

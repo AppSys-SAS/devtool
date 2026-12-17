@@ -58,14 +58,21 @@ export function hasIntegrationPage (integration: IntegrationDefinition): boolean
 }
 
 /**
- * Counts the items of an integration kept by at least one of its filters with `badge`, each item once.
+ * Counts the items of an integration its filters with `badge` keep: the sum of the counts of the forge when it
+ * counted every one of them, else the items read kept by at least one of them, each item once.
  * @param integration The integration.
  * @param state Its items.
  * @returns Their number, 0 before they are read.
  */
 export function badgeCount (integration: IntegrationDefinition, state: ForgeItemsPayload | null): number {
   const counted = integration.filters.filter(filter => filter.badge)
-  return state ? forgeEntries(state).filter(entry => counted.some(filter => forgeCriteriaKeep(filter.criteria, entry))).length : 0
+  if (!state) {
+    return 0
+  }
+  if (counted.every(filter => state.counts[filter.slug] !== undefined)) {
+    return counted.reduce((total, filter) => total + state.counts[filter.slug], 0)
+  }
+  return forgeEntries(state).filter(entry => counted.some(filter => forgeCriteriaKeep(filter.criteria, entry))).length
 }
 
 /**

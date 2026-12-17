@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_FORGE_FILTERS, type ForgeEntry, forgeCriteriaKeep, OPEN_ITEMS } from '../../src/forge-items.js'
+import { agentPrompt, DEFAULT_FORGE_FILTERS, DEFAULT_FORGE_LIST_QUERY, type ForgeEntry, forgeCriteriaKeep, forgeCriteriaQuery, forgeListQuery, OPEN_ITEMS } from '../../src/forge-items.js'
 import type { ForgeCriteria, IssuePayload, PullRequestPayload } from '../../src/types.js'
 
-const BASE = { title: 'Title', url: 'https://github.com/example/api/pull/1', author: 'ada', body: '', updatedAt: '2026-12-01T10:00:00Z', assignees: [] }
+const BASE = {
+  title: 'Title',
+  url: 'https://github.com/example/api/pull/1',
+  author: { username: 'ada', name: 'Ada Lovelace', avatarUrl: null, url: null },
+  body: '',
+  createdAt: '2026-11-30T10:00:00Z',
+  updatedAt: '2026-12-01T10:00:00Z',
+  milestone: null,
+  comments: 0,
+  assignees: []
+}
 
 /**
  * Builds a pull request.
@@ -23,6 +33,8 @@ function pullRequest (fields: Partial<PullRequestPayload> = {}): ForgeEntry {
     checks: null,
     review: null,
     reviewRequested: false,
+    reviewers: [],
+    approvals: { given: 0, required: null },
     ...fields
   }
   return { kind: 'pullRequests', item }
@@ -34,7 +46,7 @@ function pullRequest (fields: Partial<PullRequestPayload> = {}): ForgeEntry {
  * @returns The issue with its kind.
  */
 function issue (fields: Partial<IssuePayload> = {}): ForgeEntry {
-  return { kind: 'issues', item: { ...BASE, number: 2, labels: [], state: 'open', mine: false, assigned: false, comments: 0, ...fields } }
+  return { kind: 'issues', item: { ...BASE, number: 2, labels: [], state: 'open', mine: false, assigned: false, ...fields } }
 }
 
 /**
@@ -86,5 +98,61 @@ describe('forgeCriteriaKeep', () => {
     expect(tabs(pullRequest({ reviewRequested: true, mine: true, draft: true }))).toEqual(['Open', 'Review requested', 'Mine', 'Draft'])
     expect(tabs(issue({ assigned: true, mine: true }))).toEqual(['Open', 'Assigned', 'Mine'])
     expect(tabs(pullRequest({ state: 'closed', reviewRequested: true }))).toEqual([])
+  })
+})
+
+describe('forgeListQuery', () => {
+  it('keeps what a query holds in the expected form, and the default of the rest', () => {
+    expect(forgeListQuery({
+      state: 'merged',
+      search: '  login  ',
+      author: { username: 'ada', exclude: true },
+      assignee: { username: '  ' },
+      reviewer: { username: 'bob' },
+      labels: ['bug', 'bug', 3, ' docs '],
+      milestone: 'v2',
+      draft: false,
+      sort: 'updatedAsc'
+    }, 'pullRequests')).toEqual({
+      state: 'merged',
+      search: 'login',
+      author: { username: 'ada', exclude: true },
+      assignee: null,
+      reviewer: { username: 'bob', exclude: false },
+      labels: ['bug', 'docs'],
+      milestone: 'v2',
+      draft: false,
+      sort: 'updatedAsc'
+    })
+    expect(forgeListQuery('anything', 'pullRequests')).toEqual(DEFAULT_FORGE_LIST_QUERY)
+    expect(forgeListQuery({ state: 'nope', sort: 'random' }, 'pullRequests')).toEqual(DEFAULT_FORGE_LIST_QUERY)
+  })
+
+  it('keeps no reviewer, no draft and no merged state for issues', () => {
+    expect(forgeListQuery({ state: 'merged', reviewer: { username: 'bob' }, draft: true }, 'issues')).toEqual(DEFAULT_FORGE_LIST_QUERY)
+  })
+})
+
+describe('forgeCriteriaQuery', () => {
+  it('turns criteria about the person into filters on the person, left out when false', () => {
+    expect(forgeCriteriaQuery(criteria({ reviewer: true, author: false, labels: ['bug'], draft: false }), 'ada', 'pullRequests')).toEqual({
+      ...DEFAULT_FORGE_LIST_QUERY,
+      author: { username: 'ada', exclude: true },
+      reviewer: { username: 'ada', exclude: false },
+      labels: ['bug'],
+      draft: false
+    })
+  })
+
+  it('lists every state for criteria keeping several, and none about the person without knowing the person', () => {
+    expect(forgeCriteriaQuery(criteria({ states: ['merged', 'closed'] }), null, 'pullRequests')).toEqual({ ...DEFAULT_FORGE_LIST_QUERY, state: 'all' })
+    expect(forgeCriteriaQuery(criteria({ states: ['merged'] }), null, 'pullRequests')).toEqual({ ...DEFAULT_FORGE_LIST_QUERY, state: 'merged' })
+    expect(forgeCriteriaQuery(criteria({ assignee: true }), null, 'issues')).toBeNull()
+  })
+})
+
+describe('agentPrompt', () => {
+  it('gives the username of the author', () => {
+    expect(agentPrompt('%{ADT:PR_AUTHOR} %{ADT:ISSUE_AUTHOR}', pullRequest())).toBe('ada %{ADT:ISSUE_AUTHOR}')
   })
 })

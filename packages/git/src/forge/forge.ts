@@ -1,0 +1,558 @@
+import type {
+  ForgeAction,
+  ForgeChangesTarget,
+  ForgeItemBase,
+  ForgeItemDetail,
+  ForgeItemState,
+  ForgeJobLogSection,
+  ForgeKind,
+  ForgeLabel,
+  ForgeListQuery,
+  ForgeOptionField,
+  ForgePipeline,
+  ForgeReference,
+  ForgeTimelinePage,
+  ForgeTimelinePart,
+  ForgeUser,
+  GitAvatarAuthor,
+  GitCommit,
+  GitFileChange,
+  IssuePayload,
+  PullRequestPayload
+} from '@appsys-sas/devtool-shared'
+import type { ForgeRepository } from '../repository.js'
+import { type ChangeSide, MAX_CHANGE_BYTES } from '../status.js'
+
+const REQUEST_TIMEOUT = 15_000
+
+/** The most items of each state a list reads. */
+export const LIST_SIZE = 50
+
+/** How many items a page of a list read when asked for holds. */
+export const LIST_PAGE_SIZE = 30
+
+/** The states an issue may be in. */
+export type IssueState = Exclude<ForgeItemState, 'merged'>
+
+/** Items of a repository, as the owner of a token sees them. */
+export interface ForgeItems<T> {
+  /** The username the token belongs to, null without token. */
+  viewer: string | null
+  items: T[]
+}
+
+/** A page of a list of the items of a repository, as the owner of a token sees them. */
+export interface ForgeList<T> extends ForgeItems<T> {
+  /** Where the next page starts, null after the last page. */
+  next: string | null
+}
+
+/** A page of what a forge suggests for a filter of a list, with where the next page starts, null after the last. */
+export type ForgeOptions = { next: string | null } & ({ field: 'users', options: ForgeUser[] } | { field: 'labels', options: ForgeLabel[] } | { field: 'milestones', options: string[] })
+
+/**
+ * Reads the color of a label, `#rrggbb` with or without its `#`.
+ * @param color The color the forge gives.
+ * @returns The color as `#rrggbb` in lower case, null for any other form.
+ */
+export function labelColor (color: string | null | undefined): string | null {
+  const found = /^#?([\da-f]{6})$/i.exec(color ?? '')
+  return found ? `#${found[1].toLowerCase()}` : null
+}
+
+/**
+ * Makes an address a forge gives absolute, an address on the forge itself resolved from its origin.
+ * @param address The address, absolute or from the root of the forge.
+ * @param origin The origin of the forge.
+ * @returns The absolute address, null when there is none or when it is not a web address.
+ */
+export function absoluteUrl (address: string | null | undefined, origin: string): string | null {
+  if (!address) {
+    return null
+  }
+  try {
+    const url = new URL(address, origin)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
+  } catch {
+    return null
+  }
+}
+
+/** A service hosting git repositories, their pull requests and their issues. */
+export interface GitForge {
+  /** Its name in the configuration. */
+  name: string
+  /** The name shown to people. */
+  label: string
+  /** Iconify name of its icon. */
+  icon: string
+  /**
+   * Tells whether a host is one of the forge when the configuration does not name it.
+   * @param host The host, with its port.
+   * @returns Whether the host belongs to the forge.
+   */
+  matches(host: string): boolean
+  /**
+   * Reads the pull requests of a repository, the {@link LIST_SIZE} last changed of each state asked for.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param states The states read.
+   * @returns The pull requests, the last changed first.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  pullRequests(repository: ForgeRepository, token: string | null, states: readonly ForgeItemState[]): Promise<ForgeItems<PullRequestPayload>>
+  /**
+   * Reads the issues of a repository, the {@link LIST_SIZE} last changed of each state asked for.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param states The states read.
+   * @returns The issues, the last changed first.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  issues(repository: ForgeRepository, token: string | null, states: readonly IssueState[]): Promise<ForgeItems<IssuePayload>>
+  /**
+   * Reads a page of the pull requests of a repository matching a query.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param query What the pull requests match, and their order.
+   * @param after Where the page starts, as the page before gave it, null for the first page.
+   * @returns The page.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  pullRequestList(repository: ForgeRepository, token: string | null, query: ForgeListQuery, after: string | null): Promise<ForgeList<PullRequestPayload>>
+  /**
+   * Reads a page of the issues of a repository matching a query.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param query What the issues match, and their order; a query for merged items reads the open ones.
+   * @param after Where the page starts, as the page before gave it, null for the first page.
+   * @returns The page.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  issueList(repository: ForgeRepository, token: string | null, query: ForgeListQuery, after: string | null): Promise<ForgeList<IssuePayload>>
+  /**
+   * Reads what the page of a pull request or an issue shows besides its row.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param kind What the item is.
+   * @param number Its number.
+   * @returns What its page shows, the files its description holds aside, null when the repository has no such item.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  detail(repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number): Promise<Omit<ForgeItemDetail, 'media'> | null>
+  /**
+   * Opens a file uploaded to the repository and linked from the text of its items, its body read as it arrives.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param upload The path of the file among the uploads, `<secret>/<name>`.
+   * @returns The answer of the forge, null when it holds no such file or keeps no uploads apart.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  upload(repository: ForgeRepository, token: string | null, upload: string): Promise<Response | null>
+  /**
+   * Does something to an item of a repository, or to one of its comments, discussions or checks.
+   * @param repository The repository.
+   * @param token The access token.
+   * @param kind What the item is.
+   * @param number Its number.
+   * @param detail What its page shows, as read before the action: its identifier for the forge and its last commit.
+   * @param action What is done.
+   * @throws {ForgeError} When the forge refuses or fails, or the action does not apply to the item.
+   */
+  act(repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number, detail: Pick<ForgeItemDetail, 'id' | 'pullRequest'>, action: ForgeAction): Promise<void>
+  /**
+   * Reads the pipelines of a pull request, the last first, with their jobs.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param number The number of the pull request.
+   * @param head The whole hash of its last commit, null when unknown.
+   * @returns The pipelines, none when the forge holds none for it.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  pipelines(repository: ForgeRepository, token: string | null, number: number, head: string | null): Promise<ForgePipeline[]>
+  /**
+   * Reads the end of the log of a job of a pipeline.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param job The identifier of the job, as its pipeline gives it.
+   * @returns The end of its log, with its terminal colors, by step or section, and whether the log was cut.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  jobLog(repository: ForgeRepository, token: string | null, job: string): Promise<{ sections: ForgeJobLogSection[], truncated: boolean }>
+  /**
+   * Renders a text as the forge shows it in the repository: its references, mentions and labels as links.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param text The text, in Markdown.
+   * @returns The HTML.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  renderMarkdown(repository: ForgeRepository, token: string | null, text: string): Promise<string>
+  /**
+   * Sends a file to attach to a text of the repository.
+   * @param repository The repository.
+   * @param token The access token.
+   * @param name The name of the file.
+   * @param mime Its media type.
+   * @param bytes Its content.
+   * @returns The Markdown linking the file.
+   * @throws {ForgeError} When the forge takes no files from its API, refuses the file or fails.
+   */
+  uploadFile(repository: ForgeRepository, token: string | null, name: string, mime: string, bytes: Uint8Array): Promise<string>
+  /**
+   * Counts the items of a kind each query keeps, in one request.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param kind What is counted.
+   * @param queries What the items counted match, their order ignored.
+   * @returns How many items each query keeps, in the order of the queries.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  count(repository: ForgeRepository, token: string | null, kind: ForgeKind, queries: readonly ForgeListQuery[]): Promise<number[]>
+  /**
+   * Reads a pull request of a repository.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param number Its number.
+   * @returns The username the token belongs to and the pull request, null when the repository has none of that number.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  pullRequest(repository: ForgeRepository, token: string | null, number: number): Promise<{ viewer: string | null, item: PullRequestPayload | null }>
+  /**
+   * Reads an issue of a repository.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param number Its number.
+   * @returns The username the token belongs to and the issue, null when the repository has none of that number.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  issue(repository: ForgeRepository, token: string | null, number: number): Promise<{ viewer: string | null, item: IssuePayload | null }>
+  /**
+   * Reads what the forge suggests for a filter of the lists of a repository.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param field What is suggested: people, labels or milestones.
+   * @param search Words the suggestions hold, empty for any.
+   * @param after Where the page starts, as the page before it gave it, null for the first page.
+   * @returns A page of the suggestions, the most relevant first.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  options(repository: ForgeRepository, token: string | null, field: Exclude<ForgeOptionField, 'references'>, search: string, after: string | null): Promise<ForgeOptions>
+  /**
+   * Reads a page of the pull requests and issues of a repository a text may refer to: those whose number starts with
+   * the digits searched, the last first, or those whose title holds the words searched.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param kinds The kinds of items read.
+   * @param search The digits or the words searched, empty for the last items.
+   * @param after Where the page starts, as the page before it gave it, null for the first page.
+   * @returns The items of the page, and where the next page starts, null after the last.
+   * @throws {ForgeError} When the start of the page is not one a page gave, or when the forge refuses or fails.
+   */
+  references(repository: ForgeRepository, token: string | null, kinds: ForgeKind[], search: string, after: string | null): Promise<{ options: ForgeReference[], next: string | null }>
+  /**
+   * Reads a part of the timeline of a pull request or of an issue: comments, reviews, commits and changes.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param kind Whether the item is a pull request or an issue.
+   * @param number The number of the item.
+   * @param page The last events, or every event before a place a previous part gave.
+   * @returns What happened, the oldest first, and what comes before.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  timeline(repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number, page: ForgeTimelinePage): Promise<ForgeTimelinePart>
+  /**
+   * Reads the commits of a pull request and the files it changes, or those changed in part of it.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param number The number of the pull request.
+   * @param target Which of its changes are read, null for the whole pull request.
+   * @returns Its commits, the oldest first, and the files.
+   * @throws {ForgeError} When the forge refuses or fails, or when it keeps no such changes.
+   */
+  pullRequestChanges(repository: ForgeRepository, token: string | null, number: number, target: ForgeChangesTarget | null): Promise<ForgeChanges>
+  /**
+   * Reads a file of a commit as the forge holds it, without reading a file larger than {@link MAX_CHANGE_BYTES}.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param commit The whole hash of the commit.
+   * @param file The path of the file.
+   * @returns The file, absent when the commit does not hold it, a folder for a folder or a submodule.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  fileSide(repository: ForgeRepository, token: string | null, commit: string, file: string): Promise<ChangeSide>
+  /**
+   * Opens a file of a commit as the forge holds it, its body read as it arrives.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param commit The whole hash of the commit.
+   * @param file The path of the file.
+   * @returns The answer of the forge, null when the commit does not hold the file.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  fileStream(repository: ForgeRepository, token: string | null, commit: string, file: string): Promise<Response | null>
+  /**
+   * Reads which branches the forge protects: branch names, or patterns where `*` stands for any characters.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @returns The names and patterns.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  protectedBranches(repository: ForgeRepository, token: string | null): Promise<string[]>
+  /**
+   * Reads the pictures the forge shows for authors of commits.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param authors The authors, by email and name.
+   * @returns The address of the picture of each author, by email in lower case, null when the forge shows none; and of
+   * other authors the forge gave on the way.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  avatars(repository: ForgeRepository, token: string | null, authors: readonly GitAvatarAuthor[]): Promise<Record<string, string | null>>
+}
+
+/** The commits of a pull request and the files it, or one of its commits, changes. */
+export interface ForgeChanges {
+  /** The commits, the oldest first. */
+  commits: GitCommit[]
+  /** The commit the files are compared with: the common ancestor of the pull request with its target, or the first parent of the commit. */
+  base: string | null
+  /** The commit holding the files as changed. */
+  head: string | null
+  files: GitFileChange[]
+  /** Whether the forge gave only part of the files, from its own limit. */
+  truncated: boolean
+}
+
+/**
+ * Reads the body of an answer of a forge holding a file, never more than {@link MAX_CHANGE_BYTES} and one byte.
+ * @param response The answer.
+ * @returns The file, too large when the body holds more than the limit.
+ */
+export async function readBodySide (response: Response): Promise<ChangeSide> {
+  const chunks: Buffer[] = []
+  let size = 0
+  const reader = response.body?.getReader()
+  while (reader) {
+    const { done, value } = await reader.read()
+    if (done) {
+      break
+    }
+    chunks.push(Buffer.from(value))
+    size += value.length
+    if (size > MAX_CHANGE_BYTES) {
+      await reader.cancel()
+      return { kind: 'tooLarge', size }
+    }
+  }
+  return { kind: 'bytes', bytes: Buffer.concat(chunks) }
+}
+
+/**
+ * Asks a forge for a file, a missing file being told rather than refused.
+ * @param label The name of the forge, in the messages.
+ * @param url The address called.
+ * @param init The other request options.
+ * @returns The answer, null when the forge holds no such file.
+ * @throws {ForgeError} When the forge cannot be reached or answers another error.
+ */
+export async function requestFile (label: string, url: string, init: RequestInit): Promise<Response | null> {
+  let response: Response
+  try {
+    response = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT) })
+  } catch (error) {
+    throw new ForgeError(0, `${label} unreachable: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (response.status === 404) {
+    await response.body?.cancel()
+    return null
+  }
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new ForgeError(response.status, `${label} ${response.status}: ${response.statusText}`)
+  }
+  return response
+}
+
+/** The most bytes of the log of a job kept, its end. */
+export const MAX_LOG_BYTES = 2 * 1024 * 1024
+
+/** How many numbers of items are looked up at once when references are searched by the start of their number. */
+export const REFERENCE_NUMBERS = 50
+
+/** How many references are read at once when they are searched by words. */
+export const REFERENCE_PAGE = 20
+
+/**
+ * Gives the numbers of items starting with some digits, the biggest first: those of as many digits as the last item,
+ * then of fewer digits, down to the digits themselves.
+ * @param digits The digits the numbers start with.
+ * @param last The number of the last item, none being bigger.
+ * @param offset How many numbers of the run are skipped.
+ * @param count How many numbers are given at most.
+ * @returns The numbers.
+ */
+export function numbersStartingWith (digits: string, last: number, offset: number, count: number): number[] {
+  if (!/^[1-9]\d*$/.test(digits)) {
+    return []
+  }
+  const numbers: number[] = []
+  let skipped = offset
+  for (let length = String(last).length; length >= digits.length && numbers.length < count; length -= 1) {
+    const scale = 10 ** (length - digits.length)
+    const high = Math.min(last, (Number(digits) + 1) * scale - 1)
+    const low = Number(digits) * scale
+    const size = Math.max(0, high - low + 1)
+    if (skipped >= size) {
+      skipped -= size
+      continue
+    }
+    for (let number = high - skipped; number >= low && numbers.length < count; number -= 1) {
+      numbers.push(number)
+    }
+    skipped = 0
+  }
+  return numbers
+}
+
+/**
+ * Reads where the next page of references starts, as a page of them gave it.
+ * @param after The start given by the page before, null for the first page.
+ * @returns The start of the page, null for the first page.
+ * @throws {ForgeError} When it is not a start a page of references gave.
+ */
+export function referencePage (after: string | null): Record<string, unknown> | null {
+  if (after === null) {
+    return null
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(after)
+  } catch {
+    parsed = null
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ForgeError(400, 'Not the start of a page of references')
+  }
+  return parsed as Record<string, unknown>
+}
+
+/**
+ * Reads the end of a log as it arrives, without holding more than {@link MAX_LOG_BYTES} of it, a log cut starting at
+ * its first whole line kept.
+ * @param response The answer of the forge holding the log.
+ * @returns The text kept, and whether the log was cut.
+ */
+export async function readLogTail (response: Response): Promise<{ log: string, truncated: boolean }> {
+  const chunks: Uint8Array[] = []
+  let size = 0
+  let truncated = false
+  for await (const chunk of response.body ?? []) {
+    chunks.push(chunk)
+    size += chunk.byteLength
+    while (size - (chunks[0]?.byteLength ?? 0) >= MAX_LOG_BYTES) {
+      size -= chunks.shift()?.byteLength ?? 0
+      truncated = true
+    }
+  }
+  const bytes = Buffer.concat(chunks)
+  const kept = size > MAX_LOG_BYTES ? bytes.subarray(size - MAX_LOG_BYTES) : bytes
+  truncated ||= kept.byteLength < bytes.byteLength
+  const start = truncated ? kept.indexOf(0x0a) + 1 : 0
+  return { log: kept.subarray(start).toString('utf8'), truncated }
+}
+
+/** The most pages of a list read from a forge, by kind of list. */
+export const CHANGE_PAGES = { files: 30, commits: 10 }
+/** How many entries a page of a list read from a forge holds. */
+export const CHANGE_PAGE_SIZE = 100
+
+/**
+ * Reads the pages of a list of a forge, until one holds fewer entries than a page holds or the most pages are read.
+ * @param read Reads a page, from 1.
+ * @param pages The most pages read.
+ * @returns The entries, and whether the last page read was full, more entries then possibly left unread.
+ */
+export async function readPages<T> (read: (page: number) => Promise<T[]>, pages: number): Promise<{ entries: T[], full: boolean }> {
+  const entries: T[] = []
+  for (let page = 1; page <= pages; page += 1) {
+    const answer = await read(page)
+    entries.push(...answer)
+    if (answer.length < CHANGE_PAGE_SIZE) {
+      return { entries, full: false }
+    }
+  }
+  return { entries, full: true }
+}
+
+/**
+ * Counts the lines a patch in the unified format adds and removes.
+ * @param patch The patch.
+ * @returns The lines added and removed.
+ */
+export function countPatchLines (patch: string): { additions: number, deletions: number } {
+  let additions = 0
+  let deletions = 0
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('+') && !line.startsWith('+++ ')) {
+      additions += 1
+    } else if (line.startsWith('-') && !line.startsWith('--- ')) {
+      deletions += 1
+    }
+  }
+  return { additions, deletions }
+}
+
+/** A refusal or a failure of a forge. */
+export class ForgeError extends Error {
+  /**
+   * @param status The HTTP status of the answer, 0 when the forge was not reached.
+   * @param message Why the request failed.
+   */
+  constructor (
+    readonly status: number,
+    message: string
+  ) {
+    super(message)
+    this.name = 'ForgeError'
+  }
+}
+
+/**
+ * Joins the items read for each state into one list, the last changed first, an item read twice kept as
+ * last changed.
+ * @param lists The items of each state, in the order of the states.
+ * @returns The items.
+ */
+export function joinStates<T extends ForgeItemBase> (lists: T[][]): T[] {
+  const numbers = new Set<number>()
+  return lists
+    .flat()
+    .sort((first, second) => Date.parse(second.updatedAt) - Date.parse(first.updatedAt))
+    .filter(item => !numbers.has(item.number) && numbers.add(item.number))
+}
+
+/**
+ * Calls a JSON API of a forge.
+ * @param label The name of the forge, in the messages.
+ * @param url The address called.
+ * @param init The other request options.
+ * @returns The decoded answer.
+ * @throws {ForgeError} When the forge cannot be reached or answers an error.
+ */
+export async function requestJson<T> (label: string, url: string, init: RequestInit = {}): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT) })
+  } catch (error) {
+    throw new ForgeError(0, `${label} unreachable: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  const body = (await response.json().catch(() => null)) as { message?: unknown, error?: unknown, errors?: { message?: unknown }[] } | null
+  if (!response.ok) {
+    const graphql = Array.isArray(body?.errors) ? body.errors[0]?.message : undefined
+    const message = typeof body?.message === 'string' ? body.message : typeof body?.error === 'string' ? body.error : typeof graphql === 'string' ? graphql : response.statusText
+    throw new ForgeError(response.status, `${label} ${response.status}: ${message}`)
+  }
+  return body as T
+}

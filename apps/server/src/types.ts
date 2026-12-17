@@ -1,7 +1,7 @@
 import type { ConfigSources, RawConfig } from '@appsys-sas/devtool-config'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { McpUiMessage } from '@appsys-sas/devtool-mcp'
-import type { CommandInputValue, EnvironmentAction, FileEntryPayload, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { CommandInputValue, EnvironmentAction, FileEntryPayload, ForgeAction, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
@@ -161,6 +161,45 @@ export type ConnectionMessage
     data: { key: string }
   }
   | {
+    type: 'forgeListRead'
+    /** `id`: numbers the read, given back with the page; `after`: where the page starts, absent for the first page. */
+    data: { key: string, id: number, query: unknown, after?: string | null }
+  }
+  | {
+    type: 'forgeItemRead'
+    data: { key: string, number: number }
+  }
+  | {
+    type: 'forgeMarkdownRead'
+    data: { key: string, id: number, text: string }
+  }
+  | {
+    type: 'forgeUpload'
+    /** `data`: the content of the file, in base64. */
+    data: { key: string, id: number, name: string, mime: string, data: string }
+  }
+  | {
+    type: 'forgePipelinesRead'
+    data: { key: string, number: number }
+  }
+  | {
+    type: 'forgeJobLogRead'
+    data: { key: string, number: number, job: string }
+  }
+  | {
+    type: 'forgeAction'
+    /** `id`: numbers the action, given back with its end. */
+    data: { key: string, number: number, id: number, action: ForgeAction }
+  }
+  | {
+    type: 'forgeOptionsRead'
+    /**
+     * `id`: numbers the read, given back with the suggestions. `after`: where the page starts, as the page before it
+     * gave it. `kinds`: for references, the kinds of items suggested.
+     */
+    data: { key: string, id: number, field: unknown, search: unknown, after?: unknown, kinds?: unknown }
+  }
+  | {
     type: 'forgeTimelineRead'
     /** `before`: where the events read start, as a previous part gave it, absent for the last events. */
     data: { key: string, number: number, before?: string | null }
@@ -170,13 +209,13 @@ export type ConnectionMessage
     data: AgentStartPayload
   }
   | {
-    /** `commit`: one of its commits, null or absent for the whole pull request. */
+    /** `target`: which of its changes, null or absent for the whole pull request. */
     type: 'forgeChangesRead'
-    data: { key: string, number: number, commit?: string | null }
+    data: { key: string, number: number, target?: ForgeChangesTarget | null }
   }
   | {
     type: 'forgeDiffRead'
-    data: { key: string, number: number, commit?: string | null, path: string }
+    data: { key: string, number: number, target?: ForgeChangesTarget | null, path: string }
   }
   | {
     type: 'gitRead'

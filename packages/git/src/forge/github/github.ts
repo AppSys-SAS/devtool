@@ -1,6 +1,21 @@
-import type { ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeTimelinePage, GitCommit, GitFileChange, PullRequestChecks, PullRequestReview } from '@appsys-sas/devtool-shared'
-import { CHANGE_PAGE_SIZE, CHANGE_PAGES, ForgeError, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from './forge.js'
-import { type ChangeSide, MAX_CHANGE_BYTES } from './status.js'
+import type { ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeTimelinePage, ForgeUser, GitCommit, GitFileChange } from '@appsys-sas/devtool-shared'
+import { CHANGE_PAGE_SIZE, CHANGE_PAGES, ForgeError, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
+import { type ChangeSide, MAX_CHANGE_BYTES } from '../../status.js'
+import {
+  GITHUB_ISSUE_FIELDS,
+  GITHUB_PULL_REQUEST_FIELDS,
+  githubDetail,
+  type GithubDetailAnswer,
+  githubDetailQuery,
+  githubIssue,
+  type GithubItemNode,
+  githubList,
+  type GithubListAnswer,
+  githubListQuery,
+  githubPullRequest,
+  type GithubPullRequestNode,
+  githubSearch
+} from './items.js'
 import {
   GITHUB_REVIEW_THREADS_QUERY,
   githubReviewThread,
@@ -9,17 +24,21 @@ import {
   type GithubTimelineNode,
   type GithubTimelinePage,
   githubTimelineQuery
-} from './github-timeline.js'
-import type { ForgeRepository } from './repository.js'
-
-const ITEM_FIELDS = 'number title url body updatedAt author { login } labels(first: 20) { nodes { name color } } assignees(first: 20) { nodes { login } }'
+} from './timeline.js'
+import type { ForgeRepository } from '../../repository.js'
+import { githubAct } from './actions.js'
+import { readGithubJobLog, readGithubPipelines } from './pipelines.js'
+import { readGithubReferences } from './references.js'
+import { queryGithub, restApi, restInit } from './api.js'
 
 /** The fields read of the items of each kind. */
-const KIND_FIELDS: Record<ForgeKind, string> = {
-  pullRequests: `${ITEM_FIELDS} isDraft headRefName baseRefName reviewDecision
-        reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
-        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`,
-  issues: `${ITEM_FIELDS} comments { totalCount }`
+const KIND_FIELDS: Record<ForgeKind, string> = { pullRequests: GITHUB_PULL_REQUEST_FIELDS, issues: GITHUB_ISSUE_FIELDS }
+
+/** The fields read of each field the filters of a list suggest, under the name `found`. */
+const OPTION_QUERIES = {
+  users: 'found: assignableUsers(query: $search, first: 20, after: $after) { nodes { login name avatarUrl url } pageInfo { hasNextPage endCursor } }',
+  labels: 'found: labels(query: $search, first: 30, after: $after) { nodes { name color } pageInfo { hasNextPage endCursor } }',
+  milestones: 'found: milestones(query: $search, first: 30, after: $after, orderBy: { field: DUE_DATE, direction: DESC }) { nodes { title } pageInfo { hasNextPage endCursor } }'
 }
 
 /**
@@ -100,87 +119,22 @@ async function readTimeline (repository: ForgeRepository, token: string | null, 
   return { nodes, before, remaining: before ? Math.max(total - nodes.length, 1) : 0 }
 }
 
-const CHECKS: Record<string, PullRequestChecks> = { SUCCESS: 'success', PENDING: 'pending', EXPECTED: 'pending', FAILURE: 'failure', ERROR: 'failure' }
-
-const REVIEWS: Record<string, PullRequestReview> = { APPROVED: 'approved', CHANGES_REQUESTED: 'changesRequested', REVIEW_REQUIRED: 'required' }
-
-interface GithubItem {
-  number: number
-  title: string
-  url: string
-  body: string
-  updatedAt: string
-  author: { login: string } | null
-  labels: { nodes: { name: string, color: string }[] } | null
-  assignees: { nodes: { login: string }[] }
-}
-
-interface GithubPullRequest extends GithubItem {
-  isDraft: boolean
-  headRefName: string
-  baseRefName: string
-  reviewDecision: string | null
-  reviewRequests: { nodes: { requestedReviewer: { login?: string } | null }[] }
-  commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] }
-}
-
-interface GithubIssue extends GithubItem {
-  comments: { totalCount: number }
-}
-
 /**
  * Sends a GraphQL query about a repository to GitHub, or to GitHub Enterprise Server.
  * @param repository The repository, `<owner>/<name>`.
  * @param token The access token.
  * @param query The query, taking `$owner` and `$name`.
  * @param variables Its other variables.
+ * @param missing Whether an object of the repository GitHub cannot find is read as null rather than refused.
  * @returns The username of the token and the repository as the query reads it.
  * @throws {ForgeError} Without token, for a path GitHub does not hold, or when GitHub refuses or fails.
  */
-async function queryRepository<T> (repository: ForgeRepository, token: string | null, query: string, variables: Record<string, unknown> = {}): Promise<{ viewer: string, repository: T }> {
-  if (!token) {
-    throw new ForgeError(401, 'GitHub needs a token')
+async function queryRepository<T> (repository: ForgeRepository, token: string | null, query: string, variables: Record<string, unknown> = {}, missing = false): Promise<{ viewer: string, repository: T }> {
+  const data = await queryGithub<{ viewer: { login: string }, repository: T | null }>(repository, token, query, variables, missing)
+  if (!data.repository) {
+    throw new ForgeError(200, `GitHub: no repository ${repository.path}`)
   }
-  const [owner, name, ...rest] = repository.path.split('/')
-  if (rest.length) {
-    throw new ForgeError(400, `GitHub repositories are <owner>/<name>, not ${repository.path}`)
-  }
-
-  const endpoint = repository.host === 'github.com' ? 'https://api.github.com/graphql' : `${new URL(repository.webUrl).origin}/api/graphql`
-  const answer = await requestJson<{ data?: { viewer: { login: string }, repository: T | null }, errors?: { message: string }[] }>('GitHub', endpoint, {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, variables: { owner, name, ...variables } })
-  })
-  if (answer.errors?.length || !answer.data?.repository) {
-    throw new ForgeError(200, `GitHub: ${answer.errors?.map(error => error.message).join(', ') || `no repository ${repository.path}`}`)
-  }
-  return { viewer: answer.data.viewer.login, repository: answer.data.repository }
-}
-
-/**
- * Reads what every item of GitHub has.
- * @param item The pull request or the issue.
- * @param viewer The username of the token.
- * @param state The state it was read in.
- * @returns Its number, title, link, author, description, labels, last change, state, assignees and whether
- * the person wrote it or is assigned to it.
- */
-function baseOf (item: GithubItem, viewer: string, state: ForgeItemState) {
-  const assignees = item.assignees.nodes.map(assignee => assignee.login)
-  return {
-    number: item.number,
-    title: item.title,
-    url: item.url,
-    author: item.author?.login ?? null,
-    body: item.body,
-    labels: (item.labels?.nodes ?? []).map((label): ForgeLabel => ({ name: label.name, color: `#${label.color}` })),
-    updatedAt: item.updatedAt,
-    state,
-    mine: item.author?.login === viewer,
-    assignees,
-    assigned: assignees.includes(viewer)
-  }
+  return { viewer: data.viewer.login, repository: data.repository }
 }
 
 /**
@@ -189,18 +143,63 @@ function baseOf (item: GithubItem, viewer: string, state: ForgeItemState) {
  * @param token The access token.
  * @param kind What is read.
  * @param states The states read.
- * @param read Turns an item of GitHub read in a state into an item of the devtool.
+ * @param read Turns an item of GitHub into an item of the devtool.
  * @returns The username of the token and the items, the last changed first.
  */
-async function readItems<T extends ForgeItemBase, R extends GithubItem> (
+async function readItems<T extends ForgeItemBase, R> (
   repository: ForgeRepository,
   token: string | null,
   kind: ForgeKind,
   states: readonly ForgeItemState[],
-  read: (item: R, viewer: string, state: ForgeItemState) => T
+  read: (item: R, viewer: string) => T
 ): Promise<{ viewer: string, items: T[] }> {
   const { viewer, repository: lists } = await queryRepository<Partial<Record<ForgeItemState, { nodes: R[] }>>>(repository, token, listQuery(kind, states))
-  return { viewer, items: joinStates(states.map(state => (lists[state]?.nodes ?? []).map(item => read(item, viewer, state)))) }
+  return { viewer, items: joinStates(states.map(state => (lists[state]?.nodes ?? []).map(item => read(item, viewer)))) }
+}
+
+/**
+ * Reads a page of a list of a repository, through a search of GitHub.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param kind What the list shows.
+ * @param query What the items match, and their order.
+ * @param after Where the page starts, null for the first page.
+ * @param read Turns an item of GitHub into an item of the devtool.
+ * @returns The page.
+ */
+async function readList<T, R extends object> (repository: ForgeRepository, token: string | null, kind: ForgeKind, query: ForgeListQuery, after: string | null, read: (node: R, viewer: string) => T): Promise<ForgeList<T>> {
+  const pullRequests = kind === 'pullRequests'
+  const answer = await queryGithub<GithubListAnswer<R>>(repository, token, githubListQuery(pullRequests), { search: githubSearch(pullRequests, repository.path, query), after })
+  return githubList(answer, read)
+}
+
+/**
+ * Reads a pull request or an issue of a repository.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param kind What is read.
+ * @param number The number of the item.
+ * @param read Turns an item of GitHub into an item of the devtool.
+ * @returns The username of the token and the item, null when the repository holds none of that kind and number.
+ */
+async function readItem<T, R> (repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number, read: (node: R, viewer: string) => T): Promise<{ viewer: string, item: T | null }> {
+  const field = kind === 'pullRequests' ? 'pullRequest' : 'issue'
+  const query = `query ($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) { item: ${field}(number: $number) { ${KIND_FIELDS[kind]} } }
+}`
+  const { viewer, repository: found } = await queryRepository<{ item: R | null }>(repository, token, query, { number }, true)
+  return { viewer, item: found.item ? read(found.item, viewer) : null }
+}
+
+/** A person, a label or a milestone GitHub suggests, as {@link OPTION_QUERIES} read them. */
+interface GithubOption {
+  login?: string
+  name?: string | null
+  avatarUrl?: string
+  url?: string
+  color?: string
+  title?: string
 }
 
 /** A file a pull request or a commit changes, as the REST API of GitHub gives it. */
@@ -308,25 +307,6 @@ async function readRestList<A, T> (repository: ForgeRepository, token: string | 
   return readPages(async page => pick(await requestJson<A>('GitHub', `${restApi(repository)}/${route}${route.includes('?') ? '&' : '?'}per_page=${CHANGE_PAGE_SIZE}&page=${page}`, restInit(token))), pages)
 }
 
-/**
- * Gives the address of a repository in the REST API of GitHub, or of GitHub Enterprise Server.
- * @param repository The repository, `<owner>/<name>`.
- * @returns The address.
- */
-function restApi (repository: ForgeRepository): string {
-  return `${repository.host === 'github.com' ? 'https://api.github.com' : `${new URL(repository.webUrl).origin}/api/v3`}/repos/${repository.path}`
-}
-
-/**
- * Gives the options of a request to the REST API of GitHub.
- * @param token The access token, null to read as an anonymous person.
- * @param accept The media type asked for.
- * @returns The options.
- */
-function restInit (token: string | null, accept = 'application/vnd.github+json'): RequestInit {
-  return { headers: token ? { Accept: accept, Authorization: `Bearer ${token}` } : { Accept: accept } }
-}
-
 /** GitHub and GitHub Enterprise Server, read through their GraphQL API. */
 export const github: GitForge = {
   name: 'github',
@@ -338,22 +318,93 @@ export const github: GitForge = {
   },
 
   pullRequests (repository, token, states) {
-    return readItems(repository, token, 'pullRequests', states, (pullRequest: GithubPullRequest, viewer, state) => {
-      const checks = pullRequest.commits.nodes[0]?.commit.statusCheckRollup?.state
-      return {
-        ...baseOf(pullRequest, viewer, state),
-        branch: pullRequest.headRefName,
-        base: pullRequest.baseRefName,
-        draft: pullRequest.isDraft,
-        checks: checks ? (CHECKS[checks] ?? null) : null,
-        review: pullRequest.reviewDecision ? (REVIEWS[pullRequest.reviewDecision] ?? null) : null,
-        reviewRequested: pullRequest.reviewRequests.nodes.some(request => request.requestedReviewer?.login === viewer)
-      }
-    })
+    return readItems(repository, token, 'pullRequests', states, (node: GithubPullRequestNode, viewer) => githubPullRequest(node, viewer))
   },
 
   issues (repository, token, states) {
-    return readItems(repository, token, 'issues', states, (issue: GithubIssue, viewer, state) => ({ ...baseOf(issue, viewer, state), comments: issue.comments.totalCount }))
+    return readItems(repository, token, 'issues', states, (node: GithubItemNode, viewer) => githubIssue(node, viewer))
+  },
+
+  pullRequestList (repository, token, query, after) {
+    return readList(repository, token, 'pullRequests', query, after, (node: GithubPullRequestNode, viewer) => githubPullRequest(node, viewer))
+  },
+
+  issueList (repository, token, query, after) {
+    return readList(repository, token, 'issues', query, after, (node: GithubItemNode, viewer) => githubIssue(node, viewer))
+  },
+
+  pullRequest (repository, token, number) {
+    return readItem(repository, token, 'pullRequests', number, (node: GithubPullRequestNode, viewer) => githubPullRequest(node, viewer))
+  },
+
+  issue (repository, token, number) {
+    return readItem(repository, token, 'issues', number, (node: GithubItemNode, viewer) => githubIssue(node, viewer))
+  },
+
+  async detail (repository, token, kind, number) {
+    const pullRequests = kind === 'pullRequests'
+    return githubDetail(await queryGithub<GithubDetailAnswer>(repository, token, githubDetailQuery(pullRequests), { number }, true), pullRequests)
+  },
+
+  upload () {
+    return Promise.resolve(null)
+  },
+
+  act (repository, token, kind, number, detail, action) {
+    return githubAct(repository, token, kind, number, detail, action)
+  },
+
+  async renderMarkdown (repository, token, text) {
+    const init = restInit(token)
+    const api = restApi(repository).replace(/\/repos\/[^/]+\/[^/]+$/, '')
+    const response = await requestFile('GitHub', `${api}/markdown`, {
+      ...init,
+      method: 'POST',
+      headers: { ...init.headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, mode: 'gfm', context: repository.path })
+    })
+    return response ? response.text() : ''
+  },
+
+  uploadFile () {
+    return Promise.reject(new ForgeError(400, 'GitHub takes no attached files from its API: drop the file on its page'))
+  },
+
+  pipelines (repository, token, _number, head) {
+    return head ? readGithubPipelines(repository, token, head) : Promise.resolve([])
+  },
+
+  jobLog (repository, token, job) {
+    return readGithubJobLog(repository, token, job)
+  },
+
+  async count (repository, token, kind, queries) {
+    if (!queries.length) {
+      return []
+    }
+    const pullRequests = kind === 'pullRequests'
+    const variables = Object.fromEntries(queries.map((query, index) => [`c${index}`, githubSearch(pullRequests, repository.path, query)]))
+    const query = `query (${Object.keys(variables).map(name => `$${name}: String!`).join(', ')}) { ${Object.keys(variables).map(name => `${name}: search(type: ISSUE, query: $${name}, first: 0) { issueCount }`).join(' ')} }`
+    const counts = await queryGithub<Record<string, { issueCount: number } | undefined>>(repository, token, query, variables)
+    return queries.map((_query, index) => counts[`c${index}`]?.issueCount ?? 0)
+  },
+
+  async options (repository, token, field, search, after) {
+    const query = `query ($owner: String!, $name: String!, $search: String, $after: String) { viewer { login } repository(owner: $owner, name: $name) { ${OPTION_QUERIES[field]} } }`
+    const { repository: found } = await queryRepository<{ found: { nodes: GithubOption[], pageInfo: { hasNextPage: boolean, endCursor: string | null } } }>(repository, token, query, { search: search || null, after })
+    const { nodes, pageInfo } = found.found
+    const next = pageInfo.hasNextPage ? pageInfo.endCursor : null
+    if (field === 'users') {
+      return { field, next, options: nodes.flatMap((node): ForgeUser[] => (node.login ? [{ username: node.login, name: node.name || node.login, avatarUrl: node.avatarUrl || null, url: node.url || null }] : [])) }
+    }
+    if (field === 'labels') {
+      return { field, next, options: nodes.flatMap((node): ForgeLabel[] => (node.name ? [{ name: node.name, color: labelColor(node.color) }] : [])) }
+    }
+    return { field, next, options: nodes.flatMap(node => (node.title ? [node.title] : [])) }
+  },
+
+  references (repository, token, kinds, search, after) {
+    return readGithubReferences(repository, token, kinds, search, after)
   },
 
   async timeline (repository, token, kind, number, page) {
@@ -368,15 +419,16 @@ export const github: GitForge = {
     return { events: timeline.nodes.flatMap(node => githubTimelineEvent(node, threads) ?? []), before: timeline.before, remaining: timeline.remaining }
   },
 
-  async pullRequestChanges (repository, token, number, commit) {
+  async pullRequestChanges (repository, token, number, target) {
     const commits = (await readRestList(repository, token, `pulls/${number}/commits`, CHANGE_PAGES.commits, (answer: GithubCommit[]) => answer)).entries.map(githubCommit)
-    if (commit !== null && !commits.some(entry => entry.hash === commit)) {
-      throw new ForgeError(404, `GitHub: ${commit} is not a commit of #${number}`)
+    if (target?.type === 'version') {
+      throw new ForgeError(400, 'GitHub keeps no versions of a pull request')
     }
-    if (commit !== null) {
-      const files = await readRestList(repository, token, `commits/${commit}`, CHANGE_PAGES.files, (answer: { files?: GithubDiffEntry[] }) => answer.files ?? [])
-      const parent = commits.find(entry => entry.hash === commit)?.parents[0] ?? null
-      return { commits, base: parent, head: commit, files: files.entries.map(githubFileChange), truncated: files.full }
+    if (target !== null) {
+      const route = `compare/${encodeURIComponent(target.from)}...${encodeURIComponent(target.to)}`
+      const compared = await requestJson<{ merge_base_commit: { sha: string } }>('GitHub', `${restApi(repository)}/${route}?per_page=1`, restInit(token))
+      const files = await readRestList(repository, token, route, CHANGE_PAGES.files, (answer: { files?: GithubDiffEntry[] }) => answer.files ?? [])
+      return { commits, base: compared.merge_base_commit.sha, head: target.to, files: files.entries.map(githubFileChange), truncated: files.full }
     }
     const files = await readRestList(repository, token, `pulls/${number}/files`, CHANGE_PAGES.files, (answer: GithubDiffEntry[]) => answer)
     const pull = await requestJson<{ base: { sha: string }, head: { sha: string } }>('GitHub', `${restApi(repository)}/pulls/${number}`, restInit(token))

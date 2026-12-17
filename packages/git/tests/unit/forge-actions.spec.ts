@@ -1,0 +1,210 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ForgeAction, ForgeItemDetail } from '@appsys-sas/devtool-shared'
+import { gitlabAct } from '../../src/forge/gitlab/actions.js'
+import { githubAct } from '../../src/forge/github/actions.js'
+import type { ForgeRepository } from '../../src/repository.js'
+
+const GITLAB: ForgeRepository = { host: 'gitlab.example.dev', path: 'team/api', webUrl: 'https://gitlab.example.dev/team/api' }
+const GITHUB: ForgeRepository = { host: 'github.com', path: 'acme/api', webUrl: 'https://github.com/acme/api' }
+const PROJECT = 'https://gitlab.example.dev/api/v4/projects/team%2Fapi'
+const SHA = 'abcdef0123456789abcdef0123456789abcdef01'
+
+/** A call made to a forge: its method, its address and what was sent. */
+interface Call {
+  method: string
+  url: string
+  body: Record<string, unknown> | null
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+/**
+ * Answers each call with the answer of the first route its method and address hold, and keeps the calls made.
+ * @param routes The answers, by `<method> <part of the address>`, a GraphQL call routed by the name of its mutation.
+ * @returns The calls made, in order.
+ */
+function answer (routes: Record<string, (call: Call) => Response>): Call[] {
+  const calls: Call[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : null
+    const call = { method: init.method ?? 'GET', url, body }
+    calls.push(call)
+    const mutation = typeof body?.query === 'string' ? /result: (\w+)/.exec(body.query)?.[1] : undefined
+    const key = Object.keys(routes).find(route => {
+      const [method, part] = route.split(' ')
+      return method === call.method && (part === mutation || url.includes(part))
+    })
+    return key ? routes[key](call) : new Response('{}', { status: 404 })
+  }))
+  return calls
+}
+
+/** Answers a GraphQL mutation of GitLab that went through. */
+const gitlabDone = (): Response => Response.json({ data: { result: { errors: [] } } })
+/** Answers a GraphQL mutation of GitHub that went through. */
+const githubDone = (): Response => Response.json({ data: { result: { clientMutationId: null } } })
+
+const merged: NonNullable<ForgeItemDetail['pullRequest']>['merged'] = { by: null, at: '2026-12-17T10:00:00Z', commit: SHA, squashed: false, sourceBranchExists: true, closedIssues: [], cherryPickable: true }
+const detail = (pullRequest: Partial<NonNullable<ForgeItemDetail['pullRequest']>> | null = {}): Pick<ForgeItemDetail, 'id' | 'pullRequest'> => ({
+  id: 'gid://gitlab/MergeRequest/1',
+  pullRequest: pullRequest === null ? null : { head: SHA, merged: null, ...pullRequest } as NonNullable<ForgeItemDetail['pullRequest']>
+})
+const comment = (changes: Partial<Extract<ForgeAction, { type: 'comment' }>>): ForgeAction => ({ type: 'comment', body: 'text', internal: false, discussionId: null, thread: false, pending: false, resolve: null, ...changes })
+
+describe('the comments of GitLab', () => {
+  it('starts a thread, or writes a plain comment', async () => {
+    const calls = answer({ 'POST createDiscussion': gitlabDone, 'POST createNote': gitlabDone })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), comment({ thread: true }))
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), comment({ thread: false }))
+
+    expect(calls.map(call => /result: (\w+)/.exec(String(call.body?.query))?.[1])).toEqual(['createDiscussion', 'createNote'])
+  })
+
+  it('replies then resolves the thread, or keeps the reply in the review with the thread to resolve on submit', async () => {
+    const discussionId = 'gid://gitlab/Discussion/0123abcd'
+    const calls = answer({ 'POST createNote': gitlabDone, 'POST discussionToggleResolve': gitlabDone, 'POST draft_notes': () => Response.json({ id: 1 }) })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), comment({ discussionId, resolve: true }))
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), comment({ discussionId, resolve: true, pending: true }))
+
+    expect(calls[1].body?.variables).toEqual({ input: { id: discussionId, resolve: true } })
+    expect(calls[2]).toMatchObject({ method: 'POST', url: `${PROJECT}/merge_requests/3/draft_notes`, body: { note: 'text', in_reply_to_discussion_id: '0123abcd', resolve_discussion: true } })
+    expect(calls).toHaveLength(3)
+  })
+
+  it('refuses to reopen a thread with a reply that waits in the review', async () => {
+    const calls = answer({})
+
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), comment({ discussionId: 'gid://gitlab/Discussion/0123abcd', pending: true, resolve: false }))).rejects.toThrow('only with a reply sent now')
+    expect(calls).toEqual([])
+  })
+
+  it('refuses a review on an issue', async () => {
+    answer({})
+
+    await expect(gitlabAct(GITLAB, 'token', 'issues', 3, detail(null), comment({ pending: true }))).rejects.toThrow('only on a merge request')
+  })
+})
+
+describe('the changes of a merged merge request of GitLab', () => {
+  it('reverts them straight onto a branch', async () => {
+    const calls = answer({ 'POST /revert': () => Response.json({ id: 'b'.repeat(40) }) })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: false })
+
+    expect(calls).toEqual([{ method: 'POST', url: `${PROJECT}/repository/commits/${SHA}/revert`, body: { branch: 'main' } }])
+  })
+
+  it('picks them onto a new branch with a new merge request into the branch chosen', async () => {
+    const calls = answer({
+      'GET merge_requests/3': () => Response.json({ title: 'Add login' }),
+      'POST repository/branches': () => Response.json({}),
+      'POST /cherry_pick': () => Response.json({}),
+      'POST merge_requests': () => Response.json({ iid: 4 })
+    })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'cherryPick', branch: 'release', newRequest: true })
+
+    expect(calls.map(call => [call.method, call.url.replace(`${PROJECT}/`, ''), call.body])).toEqual([
+      ['GET', 'merge_requests/3', null],
+      ['POST', 'repository/branches', { branch: 'cherry-pick-abcdef01', ref: 'release' }],
+      ['POST', `repository/commits/${SHA}/cherry_pick`, { branch: 'cherry-pick-abcdef01' }],
+      ['POST', 'merge_requests', { source_branch: 'cherry-pick-abcdef01', target_branch: 'release', title: 'Add login', description: 'Picks the changes of !3', remove_source_branch: true }]
+    ])
+  })
+
+  it('deletes the new branch again when the changes do not apply', async () => {
+    const calls = answer({
+      'GET merge_requests/3': () => Response.json({ title: 'Add login' }),
+      'POST repository/branches': () => Response.json({}),
+      'POST /revert': () => Response.json({ message: 'Commit revert failed', error_code: 'conflict' }, { status: 400 }),
+      'DELETE repository/branches': () => new Response(null, { status: 204 })
+    })
+
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: true })).rejects.toThrow('Commit revert failed')
+
+    expect(calls.at(-1)).toMatchObject({ method: 'DELETE', url: `${PROJECT}/repository/branches/revert-abcdef01` })
+    expect(calls.some(call => call.url.endsWith('/merge_requests') && call.method === 'POST')).toBe(false)
+  })
+
+  it('refuses to pick the changes of a merge request not merged', async () => {
+    answer({})
+
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'revert', branch: 'main', newRequest: false })).rejects.toThrow('merged merge request')
+  })
+
+  it('deletes the source branch, or makes it again at the last commit', async () => {
+    const calls = answer({
+      'GET merge_requests/3': () => Response.json({ source_branch: 'feature/login', sha: SHA }),
+      'DELETE repository/branches': () => new Response(null, { status: 204 }),
+      'POST repository/branches': () => Response.json({})
+    })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'sourceBranch', exists: false })
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'sourceBranch', exists: true })
+
+    expect(calls[1]).toMatchObject({ method: 'DELETE', url: `${PROJECT}/repository/branches/feature%2Flogin` })
+    expect(calls[3]).toMatchObject({ method: 'POST', body: { branch: 'feature/login', ref: SHA } })
+  })
+})
+
+describe('the comments and merged pull requests of GitHub', () => {
+  it('refuses a thread or a review comment about the pull request itself', async () => {
+    answer({})
+
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), comment({ thread: true }))).rejects.toThrow('only on the code')
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), comment({ pending: true }))).rejects.toThrow('only on the code')
+  })
+
+  it('replies to a thread in the review of the person, or replies now then resolves the thread', async () => {
+    const calls = answer({
+      'POST graphql': call => (String(call.body?.query).includes('reviews(states: PENDING')
+        ? Response.json({ data: { viewer: { login: 'ada' }, repository: { pullRequest: { reviews: { nodes: [{ id: 'PRR_1', author: { login: 'ada' } }] } } } } })
+        : githubDone())
+    })
+
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), comment({ discussionId: 'PRRT_1', pending: true }))
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), comment({ discussionId: 'PRRT_1', resolve: true }))
+
+    const mutations = calls.filter(call => String(call.body?.query).startsWith('mutation'))
+    expect(mutations.map(call => [/result: (\w+)/.exec(String(call.body?.query))?.[1], call.body?.variables])).toEqual([
+      ['addPullRequestReviewThreadReply', { input: { pullRequestReviewThreadId: 'PRRT_1', body: 'text', pullRequestReviewId: 'PRR_1' } }],
+      ['addPullRequestReviewThreadReply', { input: { pullRequestReviewThreadId: 'PRRT_1', body: 'text' } }],
+      ['resolveReviewThread', { input: { threadId: 'PRRT_1' } }]
+    ])
+  })
+
+  it('refuses to resolve a thread with a reply that waits in the review', async () => {
+    const calls = answer({ 'POST graphql': githubDone })
+
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), comment({ discussionId: 'PRRT_1', pending: true, resolve: true }))).rejects.toThrow('only with a reply sent now')
+    expect(calls).toEqual([])
+  })
+
+  it('reverts a pull request through a new pull request only, and picks no changes', async () => {
+    const calls = answer({ 'POST graphql': githubDone })
+
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: true })
+
+    expect(/result: (\w+)/.exec(String(calls[0].body?.query))?.[1]).toBe('revertPullRequest')
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: false })).rejects.toThrow('new pull request')
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'cherryPick', branch: 'main', newRequest: true })).rejects.toThrow('cannot pick')
+  })
+
+  it('deletes the head branch, or restores it at its last commit', async () => {
+    const calls = answer({
+      'GET pulls/3': () => Response.json({ head: { ref: 'feature/login', sha: SHA } }),
+      'DELETE git/refs': () => new Response(null, { status: 204 }),
+      'POST git/refs': () => Response.json({})
+    })
+
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'sourceBranch', exists: false })
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'sourceBranch', exists: true })
+
+    expect(calls[1]).toMatchObject({ method: 'DELETE', url: 'https://api.github.com/repos/acme/api/git/refs/heads/feature/login' })
+    expect(calls[3]).toMatchObject({ method: 'POST', url: 'https://api.github.com/repos/acme/api/git/refs', body: { ref: 'refs/heads/feature/login', sha: SHA } })
+  })
+})

@@ -1,126 +1,59 @@
-import type { ForgeReviewThread, ForgeTimelineEvent } from '@appsys-sas/devtool-shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { gitlab } from '../../src/gitlab.js'
+import { gitlab } from '../../src/forge/gitlab/gitlab.js'
 import type { ForgeRepository } from '../../src/repository.js'
 
 const REPOSITORY: ForgeRepository = { host: 'gitlab.example.dev', path: 'team/api', webUrl: 'https://gitlab.example.dev/team/api' }
-const PROJECT = 'https://gitlab.example.dev/api/v4/projects/team%2Fapi'
-const MERGE_REQUEST = `${PROJECT}/merge_requests/7`
-const DISCUSSIONS = `${MERGE_REQUEST}/discussions?per_page=100&page=1`
-const VERSIONS = `${MERGE_REQUEST}/versions?per_page=100`
 const NO_BREAK_SPACE = String.fromCodePoint(0xa0)
 
-const APP_DIFF = [
-  '@@ -1,4 +1,5 @@',
-  ' import a',
-  '-const x = 1',
-  '+const x = 2',
-  '+const y = 3',
-  ' export a',
-  '@@ -20,3 +21,3 @@',
-  ' line20',
-  '-old21',
-  '+new22',
-  ' line22',
-  ''
-].join('\n')
-
-/** The versions of the merge request, as GitLab lists them, the last pushed first. */
-const VERSION_LIST = [
-  { id: 13, head_commit_sha: 'head3', base_commit_sha: 'base', start_commit_sha: 'base', created_at: '2026-12-01T12:00:00.000+01:00', merge_request_id: 70, state: 'collected', real_size: '3' },
-  { id: 12, head_commit_sha: 'head2', base_commit_sha: 'base', start_commit_sha: 'base', created_at: '2026-12-01T11:00:00.000+01:00', merge_request_id: 70, state: 'collected', real_size: '3' },
-  { id: 11, head_commit_sha: 'head1', base_commit_sha: 'base', start_commit_sha: 'base', created_at: '2026-12-01T10:00:00.000+01:00', merge_request_id: 70, state: 'collected', real_size: '4' }
-]
-
 /**
- * Builds a file of the changes of a version, as GitLab gives it.
- * @param oldPath Its path before the changes.
- * @param newPath Its path after them.
- * @param diff Its unified diff, empty when too large.
- * @param flags What else GitLab tells about it.
- * @returns The file.
+ * Answers every GraphQL query sent to GitLab with one answer and keeps the variables sent.
+ * @param data The data of the answer.
+ * @returns The variables of the queries sent, in order.
  */
-function file (oldPath: string, newPath: string, diff: string, flags: Record<string, boolean> = {}): Record<string, unknown> {
-  return { diff, old_path: oldPath, new_path: newPath, a_mode: '100644', b_mode: '100644', new_file: false, renamed_file: false, deleted_file: false, generated_file: false, too_large: false, collapsed: false, ...flags }
-}
-
-const VERSION_11 = {
-  ...VERSION_LIST[2],
-  commits: [],
-  diffs: [
-    file('src/app.ts', 'src/app.ts', APP_DIFF),
-    file('src/new.ts', 'src/new.ts', '@@ -0,0 +1,3 @@\n+one\n+two\n+three\n', { new_file: true }),
-    file('src/old-name.ts', 'src/new-name.ts', '@@ -3,2 +3,2 @@\n keep\n-before\n+after\n', { renamed_file: true }),
-    file('src/gone.ts', 'src/gone.ts', '@@ -1,2 +0,0 @@\n-first\n-second\n', { deleted_file: true }),
-    file('data/big.json', 'data/big.json', '', { too_large: true })
-  ]
+function answerTimeline (data: unknown): Record<string, unknown>[] {
+  const sent: Record<string, unknown>[] = []
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    sent.push((JSON.parse(init.body as string) as { variables: Record<string, unknown> }).variables)
+    return new Response(JSON.stringify({ data }), { status: 200 })
+  }))
+  return sent
 }
 
 /**
- * Builds a note of GitLab.
- * @param body Its text.
+ * Builds a note as the GraphQL API of GitLab gives it.
+ * @param id Its identifier.
  * @param fields What else it holds.
  * @returns The note.
  */
-function note (body: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
-  return { id: 1, type: null, body, author: { id: 1, username: 'ada', name: 'Ada' }, created_at: '2026-12-01T10:00:00.000+01:00', system: false, resolvable: false, ...fields }
+function gitlabNote (id: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id,
+    body: 'Why?',
+    bodyHtml: '<p>Why?</p>',
+    system: false,
+    systemNoteIconName: null,
+    internal: false,
+    createdAt: '2026-12-01T10:00:00Z',
+    lastEditedAt: null,
+    author: { username: 'ada', name: 'Ada', avatarUrl: '/uploads/ada.png', webUrl: 'https://gitlab.example.dev/ada' },
+    awardEmoji: { nodes: [] },
+    userPermissions: { adminNote: false },
+    position: null,
+    ...fields
+  }
 }
 
 /**
- * Builds a discussion about a line of the code.
- * @param position Where its first note points.
- * @param resolved Whether it is resolved.
- * @returns The discussion.
+ * Builds the answer of GitLab to a page of the discussions of a merge request.
+ * @param discussions The discussions.
+ * @param before Where the discussions before them start, null when there is none.
+ * @returns The answer.
  */
-function diffDiscussion (position: Record<string, unknown>, resolved = false): Record<string, unknown> {
-  const full = { base_sha: 'base', start_sha: 'base', head_sha: 'head1', old_line: null, new_line: null, position_type: 'text', line_range: null, ...position }
-  return { id: 'd', individual_note: false, resolvable: true, resolved, notes: [note('Why?', { type: 'DiffNote', position: full, resolvable: true, resolved }), note('Because.', { type: 'DiffNote', position: full, resolvable: true, resolved })] }
-}
-
-const CODE_DISCUSSIONS = [
-  diffDiscussion({ old_path: 'src/app.ts', new_path: 'src/app.ts', new_line: 3 }),
-  diffDiscussion({ old_path: 'src/app.ts', new_path: 'src/app.ts', old_line: 21 }),
-  diffDiscussion({ old_path: 'src/new.ts', new_path: 'src/new.ts', new_line: 2 }, true),
-  diffDiscussion({ old_path: 'src/old-name.ts', new_path: 'src/new-name.ts', old_line: 3, new_line: 3 }),
-  diffDiscussion({ old_path: 'src/gone.ts', new_path: 'src/gone.ts', old_line: 2 }),
-  diffDiscussion({ old_path: 'src/app.ts', new_path: 'src/app.ts', new_line: 100 }),
-  diffDiscussion({ old_path: 'data/big.json', new_path: 'data/big.json', new_line: 1 }),
-  diffDiscussion({ old_path: 'src/app.ts', new_path: 'src/app.ts', new_line: 3, head_sha: 'head2' }),
-  diffDiscussion({ old_path: 'src/app.ts', new_path: 'src/app.ts', new_line: 3, head_sha: 'unknown' })
-]
-
-const OTHER_DISCUSSIONS = [
-  { id: 's', individual_note: true, notes: [note('added 2 commits', { system: true })] },
-  { id: 'r', individual_note: false, resolvable: true, resolved: true, notes: [note('Is the README up to date?', { type: 'DiscussionNote', resolvable: true, resolved: true }), note('It is now.', { type: 'DiscussionNote', author: { id: 2, username: 'grace' }, resolvable: true, resolved: true })] },
-  { id: 'u', individual_note: false, resolvable: true, resolved: false, notes: [note('Can we ship it?', { type: 'DiscussionNote', resolvable: true, resolved: false })] },
-  { id: 'c', individual_note: true, notes: [note('Looks good.')] }
-]
-
-/**
- * Answers the requests of the forge from fixed answers, a number answering that HTTP error.
- * @param answers The answer of each address.
- * @returns The addresses requested, in order.
- */
-function answerRequests (answers: Record<string, unknown>): string[] {
-  const requested: string[] = []
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    requested.push(url)
-    const answer = answers[url]
-    if (answer === undefined || typeof answer === 'number') {
-      return new Response(JSON.stringify({ message: 'failed' }), { status: typeof answer === 'number' ? answer : 404 })
-    }
-    return new Response(JSON.stringify(answer), { status: 200 })
-  }))
-  return requested
-}
-
-/**
- * Gives the excerpt of the code each discussion about the code holds.
- * @param events The events of a timeline.
- * @returns The excerpts, in order.
- */
-function excerpts (events: ForgeTimelineEvent[]): (string | null)[] {
-  return events.flatMap(event => (event.type === 'review' ? event.threads.map((thread: ForgeReviewThread) => thread.diffHunk) : []))
+function timelineAnswer (discussions: unknown[], before: string | null = null): unknown {
+  return {
+    currentUser: { username: 'grace' },
+    project: { item: { diffHeadSha: 'head2', userPermissions: { createNote: true }, discussions: { pageInfo: { hasPreviousPage: before !== null, startCursor: before }, nodes: discussions } } }
+  }
 }
 
 afterEach(() => {
@@ -128,107 +61,128 @@ afterEach(() => {
 })
 
 describe('the timeline of a GitLab merge request', () => {
-  it('gives each discussion about the code the lines of its hunk up to the line commented, reading each version once', async () => {
-    const requested = answerRequests({ [DISCUSSIONS]: CODE_DISCUSSIONS, [VERSIONS]: VERSION_LIST, [`${MERGE_REQUEST}/versions/11`]: VERSION_11, [`${MERGE_REQUEST}/versions/12`]: 500 })
+  it('turns each system note into the change it tells, by its icon and its text', async () => {
+    const system = (id: string, icon: string, body: string): unknown => ({ id, resolvable: false, resolved: false, resolvedBy: null, userPermissions: { resolveNote: false }, truncatedDiffLines: [], notes: { nodes: [gitlabNote(id, { system: true, systemNoteIconName: icon, body, bodyHtml: `<p>${body}</p>` })] } })
+    answerTimeline(timelineAnswer([
+      system('a', 'user', 'requested review from @grace'),
+      system('b', 'user', 'assigned to @ada'),
+      system('c', 'pencil', 'marked this merge request as **draft**'),
+      system('d', 'pencil', 'changed title from **a** to **b**'),
+      system('e', 'pencil', 'changed the description'),
+      system('f', 'commit', 'added 2 commits'),
+      system('g', 'comment-dots', 'mentioned in issue #3'),
+      system('h', 'check', 'approved this merge request'),
+      system('i', 'unknown', 'did something')
+    ]))
 
     const { events } = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 30 })
 
-    expect(excerpts(events)).toEqual([
-      '@@ -1,4 +1,5 @@\n import a\n-const x = 1\n+const x = 2\n+const y = 3',
-      '@@ -20,3 +21,3 @@\n line20\n-old21',
-      '@@ -0,0 +1,3 @@\n+one\n+two',
-      '@@ -3,2 +3,2 @@\n keep',
-      '@@ -1,2 +0,0 @@\n-first\n-second',
-      null,
-      null,
-      null,
-      null
-    ])
-    expect(events[2]).toMatchObject({ type: 'review', threads: [{ path: 'src/new.ts', line: 2, resolved: true, comments: [{ body: 'Why?' }, { body: 'Because.' }] }] })
-    expect(events[3]).toMatchObject({ threads: [{ path: 'src/new-name.ts', line: 3 }] })
-    expect(events[4]).toMatchObject({ threads: [{ path: 'src/gone.ts', line: 2 }] })
-    expect(requested).toEqual([DISCUSSIONS, VERSIONS, `${MERGE_REQUEST}/versions/11`, `${MERGE_REQUEST}/versions/12`])
+    expect(events.map(event => (event.type === 'event' ? event.kind : event.type))).toEqual(['reviewRequest', 'assign', 'draft', 'rename', 'description', 'push', 'reference', 'approve', 'other'])
+    expect(events[5]).toMatchObject({ actor: { username: 'ada', avatarUrl: 'https://gitlab.example.dev/uploads/ada.png' }, html: '<p>added 2 commits</p>', label: null })
   })
 
-  it('keeps the timeline when the versions cannot be read, the discussions without excerpt', async () => {
-    const requested = answerRequests({ [DISCUSSIONS]: CODE_DISCUSSIONS.slice(0, 2), [VERSIONS]: 503 })
-
-    const { events } = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 30 })
-
-    expect(events).toHaveLength(2)
-    expect(excerpts(events)).toEqual([null, null])
-    expect(requested).toEqual([DISCUSSIONS, VERSIONS])
-  })
-
-  it('reads no change for a discussion about a whole file or an image, which points to no line', async () => {
-    const requested = answerRequests({ [DISCUSSIONS]: [diffDiscussion({ old_path: 'logo.png', new_path: 'logo.png', position_type: 'image' })] })
-
-    const { events } = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 30 })
-
-    expect(events).toMatchObject([{ type: 'review', threads: [{ path: 'logo.png', line: null, diffHunk: null }] }])
-    expect(requested).toEqual([DISCUSSIONS])
-  })
-
-  it('keeps the timeline when the forge answers changes it does not understand', async () => {
-    const discussions = [CODE_DISCUSSIONS[0], CODE_DISCUSSIONS[7]]
-    const first = answerRequests({ [DISCUSSIONS]: discussions, [VERSIONS]: { message: 'moved' } })
-    expect(excerpts((await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 30 })).events)).toEqual([null, null])
-    expect(first).toEqual([DISCUSSIONS, VERSIONS])
-
-    const second = answerRequests({ [DISCUSSIONS]: discussions, [VERSIONS]: VERSION_LIST, [`${MERGE_REQUEST}/versions/11`]: { ...VERSION_11, diffs: null }, [`${MERGE_REQUEST}/versions/12`]: { diffs: [null, { old_path: 'src/app.ts', new_path: 'src/app.ts', diff: null }] } })
-    expect(excerpts((await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 30 })).events)).toEqual([null, null])
-    expect(second).toEqual([DISCUSSIONS, VERSIONS, `${MERGE_REQUEST}/versions/11`, `${MERGE_REQUEST}/versions/12`])
-  })
-
-  it('reads the changes of the discussions of the part read only', async () => {
-    const requested = answerRequests({ [DISCUSSIONS]: [...CODE_DISCUSSIONS, ...OTHER_DISCUSSIONS], [VERSIONS]: VERSION_LIST, [`${MERGE_REQUEST}/versions/11`]: VERSION_11 })
-
-    const last = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 4 })
-    expect(last.events.map(event => event.type)).toEqual(['event', 'thread', 'thread', 'comment'])
-    expect(requested).toEqual([DISCUSSIONS])
-
-    const before = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { before: '1' })
-    expect(excerpts(before.events)).toEqual(['@@ -1,4 +1,5 @@\n import a\n-const x = 1\n+const x = 2\n+const y = 3'])
-    expect(requested).toEqual([DISCUSSIONS, DISCUSSIONS, VERSIONS, `${MERGE_REQUEST}/versions/11`])
-  })
-
-  it('gives the text of a system note, its tags removed and its character references replaced', async () => {
-    const body = '<p>changed title from <code class="idiff">l&#39;envoi &amp; &lt;b&gt; &#x41;&QUOT; &amp;lt; &unknown; &#0; &#x110000; &#99999999999999999999;</code></p>'
-    answerRequests({ [DISCUSSIONS]: [{ id: 't', individual_note: true, notes: [note(body, { system: true })] }] })
-
-    const { events } = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 30 })
-
-    expect(events).toMatchObject([{ type: 'event', kind: 'rename', text: 'changed title from l\'envoi & <b> A" &lt; &unknown; &#0; &#x110000; &#99999999999999999999;' }])
-  })
-
-  it('groups the notes of a thread that is not about the code, its replies and whether it is resolved', async () => {
-    const noteResolved = { id: 'n', individual_note: false, notes: [note('Done?', { type: 'DiscussionNote', resolvable: true, resolved: true })] }
-    answerRequests({ [`${PROJECT}/issues/7/discussions?per_page=100&page=1`]: [...OTHER_DISCUSSIONS, noteResolved] })
-
-    const { events } = await gitlab.timeline(REPOSITORY, 'token', 'issues', 7, { last: 30 })
-
-    expect(events).toEqual([
-      { type: 'event', author: 'ada', createdAt: '2026-12-01T10:00:00.000+01:00', kind: 'push', text: 'added 2 commits', label: null },
-      {
-        type: 'thread',
-        author: 'ada',
-        createdAt: '2026-12-01T10:00:00.000+01:00',
-        resolved: true,
-        comments: [
-          { author: 'ada', body: 'Is the README up to date?', createdAt: '2026-12-01T10:00:00.000+01:00' },
-          { author: 'grace', body: 'It is now.', createdAt: '2026-12-01T10:00:00.000+01:00' }
+  it('reads a discussion about the code with its excerpt, whether it is outdated, and what the person may do', async () => {
+    const position = { filePath: 'src/app.ts', newPath: 'src/app.ts', oldPath: 'src/app.ts', newLine: 3, oldLine: null, diffRefs: { headSha: 'head1' } }
+    answerTimeline(timelineAnswer([{
+      id: 'gid://gitlab/Discussion/1',
+      resolvable: true,
+      resolved: true,
+      resolvedBy: { username: 'grace', name: 'Grace', avatarUrl: null, webUrl: null },
+      userPermissions: { resolveNote: true },
+      truncatedDiffLines: [{ text: '@@ -1,2 +1,3 @@' }, { text: ' import a' }, { text: '+const y = 3' }],
+      notes: {
+        nodes: [
+          gitlabNote('n1', { position, userPermissions: { adminNote: true }, awardEmoji: { nodes: [{ name: 'thumbsup', emoji: 'x', user: { username: 'grace' } }, { name: 'thumbsup', emoji: 'x', user: { username: 'bob' } }] } }),
+          gitlabNote('n2', { internal: true, lastEditedAt: '2026-12-02T10:00:00Z', position })
         ]
-      },
-      { type: 'thread', author: 'ada', createdAt: '2026-12-01T10:00:00.000+01:00', resolved: false, comments: [{ author: 'ada', body: 'Can we ship it?', createdAt: '2026-12-01T10:00:00.000+01:00' }] },
-      { type: 'comment', author: 'ada', createdAt: '2026-12-01T10:00:00.000+01:00', body: 'Looks good.' },
-      { type: 'thread', author: 'ada', createdAt: '2026-12-01T10:00:00.000+01:00', resolved: true, comments: [{ author: 'ada', body: 'Done?', createdAt: '2026-12-01T10:00:00.000+01:00' }] }
-    ])
+      }
+    }]))
+
+    const { events } = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 30 })
+
+    expect(events).toMatchObject([{
+      type: 'discussion',
+      discussion: {
+        id: 'gid://gitlab/Discussion/1',
+        resolvable: true,
+        resolved: true,
+        resolvedBy: { username: 'grace' },
+        canReply: true,
+        canResolve: true,
+        position: { path: 'src/app.ts', line: 3, startLine: null, side: 'new', outdated: true, diffHunk: '@@ -1,2 +1,3 @@\n import a\n+const y = 3' },
+        notes: [
+          { id: 'n1', canEdit: true, internal: false, edited: false, reactions: [{ name: 'thumbsup', count: 2, mine: true }] },
+          { id: 'n2', canEdit: false, internal: true, edited: true, reactions: [] }
+        ]
+      }
+    }])
+  })
+
+  it('heads the lines of a discussion about the code with the numbers of their first lines when GitLab gives no header', async () => {
+    const lines = [{ text: ' import a', oldLine: 10, newLine: 12 }, { text: '-const x = 1', oldLine: 11, newLine: null }, { text: '+const x = 2', oldLine: null, newLine: 13 }]
+    const added = [{ text: '+one', oldLine: null, newLine: 1 }, { text: '+two', oldLine: null, newLine: 2 }]
+    const discussion = (id: string, diffLines: unknown[]): unknown => ({ id, resolvable: true, resolved: false, resolvedBy: null, userPermissions: { resolveNote: false }, truncatedDiffLines: diffLines, notes: { nodes: [gitlabNote(id, { position: { filePath: 'a.ts', newPath: 'a.ts', oldPath: 'a.ts', newLine: 13, oldLine: null, diffRefs: null } })] } })
+    answerTimeline(timelineAnswer([discussion('a', lines), discussion('b', added)]))
+
+    const { events } = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 30 })
+
+    expect(events.map(event => (event.type === 'discussion' ? event.discussion.position?.diffHunk : null))).toEqual(['@@ -10 +12 @@\n import a\n-const x = 1\n+const x = 2', '@@ -0 +1 @@\n+one\n+two'])
+  })
+
+  it('reads the part before a place, telling where the part before it starts', async () => {
+    const sent = answerTimeline(timelineAnswer([{ id: 'd', resolvable: false, resolved: false, resolvedBy: null, userPermissions: { resolveNote: false }, notes: { nodes: [gitlabNote('n')] } }], 'cursor-0'))
+
+    const part = await gitlab.timeline(REPOSITORY, null, 'issues', 7, { before: 'cursor-1' })
+
+    expect(part).toMatchObject({ before: 'cursor-0', remaining: 1, events: [{ type: 'discussion', discussion: { position: null, canResolve: false } }] })
+    expect(sent).toEqual([{ path: 'team/api', iid: '7', last: 100, before: 'cursor-1' }])
+  })
+
+  it('refuses the timeline of an item the project does not hold', async () => {
+    answerTimeline({ currentUser: null, project: { item: null } })
+
+    await expect(gitlab.timeline(REPOSITORY, null, 'issues', 7, { last: 30 })).rejects.toThrow('GitLab: no issue 7 in team/api')
   })
 })
 
 describe('the merge requests and issues of a GitLab project', () => {
+  const GRAPHQL = 'https://gitlab.example.dev/api/graphql'
+
+  /** A GraphQL query sent to GitLab. */
+  interface GraphqlCall {
+    url: string
+    query: string
+    variables: Record<string, unknown>
+    token: string | null
+  }
+
   /**
-   * Builds a merge request as GitLab lists it.
+   * Answers the GraphQL queries sent to GitLab and keeps them.
+   * @param answer Gives the answer of a query.
+   * @returns The queries sent, in order.
+   */
+  function answerGraphql (answer: (call: GraphqlCall) => unknown): GraphqlCall[] {
+    const calls: GraphqlCall[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string) as { query: string, variables: Record<string, unknown> }
+      const call = { url, query: body.query, variables: body.variables, token: (init.headers as Record<string, string>)['PRIVATE-TOKEN'] ?? null }
+      calls.push(call)
+      return new Response(JSON.stringify(answer(call)), { status: 200 })
+    }))
+    return calls
+  }
+
+  /**
+   * Builds a person as GitLab gives it, the avatar from the root of the instance.
+   * @param username The username.
+   * @returns The person.
+   */
+  function user (username: string): Record<string, unknown> {
+    return { username, name: `${username[0].toUpperCase()}${username.slice(1)}`, avatarUrl: `/uploads/-/system/user/avatar/${username}.png`, webUrl: `https://gitlab.example.dev/${username}` }
+  }
+
+  /**
+   * Builds a merge request as the GraphQL API of GitLab gives it.
    * @param iid Its number.
    * @param updatedAt Its last change.
    * @param fields What else it holds.
@@ -236,54 +190,71 @@ describe('the merge requests and issues of a GitLab project', () => {
    */
   function mergeRequest (iid: number, updatedAt: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
     return {
-      iid,
+      iid: String(iid),
       title: `!${iid}`,
-      web_url: `https://gitlab.example.dev/team/api/-/merge_requests/${iid}`,
+      webUrl: `https://gitlab.example.dev/team/api/-/merge_requests/${iid}`,
       description: null,
-      updated_at: updatedAt,
-      author: { username: 'ada' },
-      labels: [],
-      assignees: [],
-      reviewers: [],
+      createdAt: '2026-11-30T10:00:00.000+01:00',
+      updatedAt,
+      state: 'opened',
+      author: user('ada'),
+      assignees: { nodes: [] },
+      labels: { nodes: [] },
+      milestone: null,
+      userNotesCount: 0,
       draft: false,
-      source_branch: 'feature',
-      target_branch: 'main',
-      detailed_merge_status: 'mergeable',
+      sourceBranch: 'feature',
+      targetBranch: 'main',
+      detailedMergeStatus: 'MERGEABLE',
+      headPipeline: null,
+      reviewers: { nodes: [] },
+      approvedBy: { nodes: [] },
+      approvalsRequired: 0,
       ...fields
     }
   }
 
-  const QUERY = 'per_page=50&order_by=updated_at&sort=desc&with_labels_details=true'
+  /**
+   * Builds the answer of GitLab to a query of a list.
+   * @param nodes The items of the page.
+   * @param more What else the project holds, such as the counts of the states.
+   * @param next Where the next page starts, null after the last page.
+   * @returns The answer.
+   */
+  function page (nodes: unknown[], more: Record<string, unknown> = {}, next: string | null = null): Record<string, unknown> {
+    return { data: { currentUser: { username: 'grace' }, project: { page: { pageInfo: { hasNextPage: next !== null, endCursor: next }, nodes }, ...more } } }
+  }
 
-  it('reads each state asked for, the last changed first, each merge request once, with its state, assignees and the reviews still awaited', async () => {
-    const reviewer = { reviewers: [{ username: 'grace' }] }
-    const requested = answerRequests({
-      [`https://gitlab.example.dev/api/v4/user`]: { username: 'grace' },
-      [`${PROJECT}/merge_requests?state=opened&${QUERY}`]: [mergeRequest(3, '2026-12-01T12:00:00.000+01:00', { assignees: [{ username: 'grace' }], ...reviewer }), mergeRequest(1, '2026-12-01T09:00:00.000+01:00')],
-      [`${PROJECT}/merge_requests?state=merged&${QUERY}`]: [mergeRequest(2, '2026-12-01T10:30:00.000+01:00', reviewer), mergeRequest(1, '2026-12-01T10:00:00.000+01:00')]
-    })
+  it('reads each state asked for, the last changed first, each merge request once, with its state, people and the reviews still awaited', async () => {
+    const grace = { ...user('grace'), mergeRequestInteraction: { reviewState: 'UNREVIEWED' } }
+    const calls = answerGraphql(({ variables }) => (variables.state === 'opened'
+      ? page([mergeRequest(3, '2026-12-01T12:00:00.000+01:00', { assignees: { nodes: [user('grace')] }, reviewers: { nodes: [grace] } })])
+      : page([mergeRequest(2, '2026-12-01T10:30:00.000+01:00', { state: 'merged', reviewers: { nodes: [grace] } }), mergeRequest(1, '2026-12-01T10:00:00.000+01:00', { state: 'merged' })])))
 
     const { viewer, items } = await gitlab.pullRequests(REPOSITORY, 'token', ['open', 'merged'])
 
     expect(viewer).toBe('grace')
-    expect(items.map(item => [item.number, item.state, item.assignees, item.assigned, item.reviewRequested])).toEqual([
+    expect(items.map(item => [item.number, item.state, item.assignees.map(assignee => assignee.username), item.assigned, item.reviewRequested])).toEqual([
       [3, 'open', ['grace'], true, true],
       [2, 'merged', [], false, false],
       [1, 'merged', [], false, false]
     ])
-    expect([...requested].sort()).toEqual([`${PROJECT}/merge_requests?state=merged&${QUERY}`, `${PROJECT}/merge_requests?state=opened&${QUERY}`, `https://gitlab.example.dev/api/v4/user`])
+    expect(items[0].assignees[0]).toEqual({ username: 'grace', name: 'Grace', avatarUrl: 'https://gitlab.example.dev/uploads/-/system/user/avatar/grace.png', url: 'https://gitlab.example.dev/grace' })
+    expect(calls.map(call => [call.url, call.token, call.variables.state, call.variables.sort, call.variables.first])).toEqual([
+      [GRAPHQL, 'token', 'opened', 'UPDATED_DESC', 50],
+      [GRAPHQL, 'token', 'merged', 'UPDATED_DESC', 50]
+    ])
+    expect(calls[0].query).not.toContain('count')
   })
 
   it('removes from the title of a draft the marks GitLab recognizes, keeping the title of any other merge request', async () => {
-    answerRequests({
-      [`${PROJECT}/merge_requests?state=opened&${QUERY}`]: [
-        mergeRequest(5, '2026-12-01T12:00:00.000+01:00', { draft: true, title: 'Draft: fix(app): invitations' }),
-        mergeRequest(4, '2026-12-01T11:00:00.000+01:00', { draft: true, title: '[Draft](draft)DRAFT:  feat: drafts' }),
-        mergeRequest(3, '2026-12-01T10:00:00.000+01:00', { draft: true, title: 'Draft: [Draft] chore: tidy' }),
-        mergeRequest(6, '2026-12-01T09:30:00.000+01:00', { draft: true, title: `(Draft)${NO_BREAK_SPACE}docs: guide` }),
-        mergeRequest(2, '2026-12-01T09:00:00.000+01:00', { draft: false, title: 'Draft: notes about drafts' })
-      ]
-    })
+    answerGraphql(() => page([
+      mergeRequest(5, '2026-12-01T12:00:00.000+01:00', { draft: true, title: 'Draft: fix(app): invitations' }),
+      mergeRequest(4, '2026-12-01T11:00:00.000+01:00', { draft: true, title: '[Draft](draft)DRAFT:  feat: drafts' }),
+      mergeRequest(3, '2026-12-01T10:00:00.000+01:00', { draft: true, title: 'Draft: [Draft] chore: tidy' }),
+      mergeRequest(6, '2026-12-01T09:30:00.000+01:00', { draft: true, title: `(Draft)${NO_BREAK_SPACE}docs: guide` }),
+      mergeRequest(2, '2026-12-01T09:00:00.000+01:00', { draft: false, title: 'Draft: notes about drafts' })
+    ]))
 
     const { items } = await gitlab.pullRequests(REPOSITORY, null, ['open'])
 
@@ -296,13 +267,149 @@ describe('the merge requests and issues of a GitLab project', () => {
     ])
   })
 
-  it('reads the open issues alone in one request without token', async () => {
-    const requested = answerRequests({ [`${PROJECT}/issues?state=opened&${QUERY}`]: [{ ...mergeRequest(4, '2026-12-01T12:00:00.000+01:00'), user_notes_count: 2 }] })
+  it('reads the open issues alone in one query without token', async () => {
+    const calls = answerGraphql(() => ({ data: { currentUser: null, project: { page: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ ...mergeRequest(4, '2026-12-01T12:00:00.000+01:00'), userNotesCount: 2 }] } } } }))
 
     const { viewer, items } = await gitlab.issues(REPOSITORY, null, ['open'])
 
     expect(viewer).toBeNull()
     expect(items).toMatchObject([{ number: 4, state: 'open', comments: 2, assigned: false }])
-    expect(requested).toEqual([`${PROJECT}/issues?state=opened&${QUERY}`])
+    expect(calls.map(call => [call.token, call.variables.state])).toEqual([[null, 'opened']])
+    expect(calls[0].query).toContain('issues(state: $state')
+  })
+
+  it('reads a page of merge requests matching a query, then the next page', async () => {
+    const reviewers = {
+      nodes: [
+        { ...user('grace'), mergeRequestInteraction: { reviewState: 'APPROVED' } },
+        { ...user('bob'), mergeRequestInteraction: { reviewState: 'REQUESTED_CHANGES' } },
+        { ...user('eve'), mergeRequestInteraction: { reviewState: 'REVIEWED' } },
+        { ...user('dan'), mergeRequestInteraction: { reviewState: 'REVIEW_STARTED' } }
+      ]
+    }
+    const calls = answerGraphql(({ variables }) => (variables.after === null
+      ? page([mergeRequest(9, '2026-12-01T12:00:00.000+01:00', { reviewers, approvedBy: { nodes: [{ username: 'grace' }] }, approvalsRequired: 2, detailedMergeStatus: 'NOT_APPROVED', headPipeline: { status: 'RUNNING' }, labels: { nodes: [{ title: 'type::bug', color: '#DC143C' }] }, milestone: { title: 'v2' } })], {}, 'cursor-1')
+      : page([mergeRequest(8, '2026-12-01T11:00:00.000+01:00', { headPipeline: { status: 'CANCELED' } })])))
+    const query = { state: 'merged' as const, search: 'login', author: { username: 'ada', exclude: true }, assignee: { username: 'grace', exclude: false }, reviewer: null, labels: ['bug'], milestone: 'v2', draft: false, sort: 'updatedAsc' as const }
+
+    const first = await gitlab.pullRequestList(REPOSITORY, 'token', query, null)
+    const second = await gitlab.pullRequestList(REPOSITORY, 'token', query, first.next)
+
+    expect(first.next).toBe('cursor-1')
+    expect(first.items[0]).toMatchObject({
+      number: 9,
+      checks: 'pending',
+      review: 'required',
+      approvals: { given: 1, required: 2 },
+      labels: [{ name: 'type::bug', color: '#dc143c' }],
+      milestone: 'v2',
+      reviewers: [{ username: 'grace', state: 'approved' }, { username: 'bob', state: 'changesRequested' }, { username: 'eve', state: 'commented' }, { username: 'dan', state: 'pending' }]
+    })
+    expect(second).toMatchObject({ next: null, items: [{ number: 8, checks: null }] })
+    expect(calls[0].variables).toEqual({
+      path: 'team/api',
+      first: 30,
+      after: null,
+      state: 'merged',
+      sort: 'UPDATED_ASC',
+      search: 'login',
+      author: null,
+      assignee: 'grace',
+      labels: ['bug'],
+      milestone: 'v2',
+      not: { authorUsername: 'ada' },
+      reviewer: null,
+      draft: false
+    })
+    expect(calls[1].variables.after).toBe('cursor-1')
+  })
+
+  it('filters issues with the forms their arguments take, without reviewer nor draft', async () => {
+    const calls = answerGraphql(() => page([]))
+
+    const list = await gitlab.issueList(REPOSITORY, 'token', { state: 'closed', search: '', author: { username: 'ada', exclude: true }, assignee: null, reviewer: null, labels: [], milestone: 'v2', draft: null, sort: 'createdDesc' }, null)
+
+    expect(list).toEqual({ viewer: 'grace', items: [], next: null })
+    expect(calls[0].variables).toEqual({ path: 'team/api', first: 30, after: null, state: 'closed', sort: 'CREATED_DESC', search: null, author: null, assignee: null, labels: null, milestone: ['v2'], not: { authorUsername: ['ada'] } })
+    expect(calls[0].query).toContain('$milestone: [String]')
+    expect(calls[0].query).not.toContain('reviewer')
+  })
+
+  it('sends a query again without the optional fields an instance lacks, and leaves them out of its next queries', async () => {
+    const other: ForgeRepository = { host: 'gitlab.other.example.dev', path: 'team/api', webUrl: 'https://gitlab.other.example.dev/team/api' }
+    const calls = answerGraphql(({ query }) => (query.includes('approvalsRequired') || query.includes('reviewState')
+      ? { errors: [{ message: 'Field \'approvalsRequired\' doesn\'t exist on type \'MergeRequest\'' }, { message: 'Field \'mergeRequestInteraction\' doesn\'t exist on type \'MergeRequestReviewer\'' }] }
+      : page([mergeRequest(1, '2026-12-01T12:00:00.000+01:00', { approvalsRequired: undefined, reviewers: { nodes: [user('grace')] } })])))
+
+    const first = await gitlab.pullRequests(other, 'token', ['open'])
+    const next = await gitlab.pullRequests(other, 'token', ['open'])
+
+    expect(first.items[0]).toMatchObject({ approvals: { given: 0, required: null }, reviewers: [{ username: 'grace', state: 'pending' }] })
+    expect(next.items).toHaveLength(1)
+    expect(calls).toHaveLength(3)
+    expect(calls[1].query).not.toMatch(/approvalsRequired|reviewState/)
+    expect(calls[1].query).toContain('approvedBy')
+  })
+
+  it('refuses an answer telling another error, and an answer of an instance missing a field it cannot leave out', async () => {
+    answerGraphql(() => ({ errors: [{ message: 'Field \'draft\' doesn\'t exist on type \'MergeRequest\'' }] }))
+    await expect(gitlab.pullRequests(REPOSITORY, 'token', ['open'])).rejects.toThrow('GitLab: Field \'draft\' doesn\'t exist on type \'MergeRequest\'')
+
+    answerGraphql(() => ({ data: { currentUser: null, project: null } }))
+    await expect(gitlab.pullRequestList(REPOSITORY, 'token', { state: 'open', search: '', author: null, assignee: null, reviewer: null, labels: [], milestone: null, draft: null, sort: 'createdDesc' }, null)).rejects.toThrow('GitLab: no project team/api')
+  })
+
+  it('reads a merge request alone, none when the project holds no such number', async () => {
+    const calls = answerGraphql(({ variables }) => ({ data: { currentUser: { username: 'grace' }, project: { item: variables.iid === '7' ? mergeRequest(7, '2026-12-01T12:00:00.000+01:00') : null } } }))
+
+    expect((await gitlab.pullRequest(REPOSITORY, 'token', 7)).item).toMatchObject({ number: 7, state: 'open' })
+    expect(await gitlab.pullRequest(REPOSITORY, 'token', 8)).toEqual({ viewer: 'grace', item: null })
+    expect(calls[0].query).toContain('item: mergeRequest(iid: $iid)')
+  })
+
+  it('counts the items each query keeps in one query, its values written out as literals', async () => {
+    const calls = answerGraphql(() => ({ data: { project: { c0: { count: 45 }, c1: { count: 3065 }, c2: { count: 1 } } } }))
+    const query = { state: 'open' as const, search: '', author: null, assignee: null, reviewer: null, labels: [], milestone: null, draft: null, sort: 'createdDesc' as const }
+
+    const counts = await gitlab.count(REPOSITORY, 'token', 'pullRequests', [
+      query,
+      { ...query, state: 'merged' },
+      { ...query, search: 'say "hi"\n', labels: ['code::to-review'], author: { username: 'ada', exclude: true }, reviewer: { username: 'grace', exclude: false }, draft: false }
+    ])
+
+    expect(counts).toEqual([45, 3065, 1])
+    expect(calls).toHaveLength(1)
+    expect(calls[0].variables).toEqual({ path: 'team/api' })
+    expect(calls[0].query).toContain('c0: mergeRequests(state: opened) { count }')
+    expect(calls[0].query).toContain('c1: mergeRequests(state: merged) { count }')
+    expect(calls[0].query).toContain('c2: mergeRequests(state: opened, search: "say \\"hi\\"", labelName: ["code::to-review"], not: { authorUsername: "ada" }, reviewerUsername: "grace", draft: false) { count }')
+  })
+
+  it('counts issues with the forms their arguments take, and sends nothing for no query', async () => {
+    const calls = answerGraphql(() => ({ data: { project: { c0: { count: 2 } } } }))
+    const query = { state: 'merged' as const, search: '', author: null, assignee: null, reviewer: null, labels: [], milestone: 'v2', draft: null, sort: 'createdDesc' as const }
+
+    expect(await gitlab.count(REPOSITORY, null, 'issues', [query])).toEqual([2])
+    expect(calls[0].query).toContain('c0: issues(state: opened, milestoneTitle: ["v2"]) { count }')
+    expect(await gitlab.count(REPOSITORY, null, 'issues', [])).toEqual([])
+    expect(calls).toHaveLength(1)
+  })
+
+  it('suggests the members, labels and milestones of the project, page by page', async () => {
+    const calls = answerGraphql(({ query, variables }) => ({
+      data: {
+        project: {
+          found: {
+            nodes: query.includes('projectMembers') ? [{ user: user('grace') }, { user: null }] : query.includes('labels') ? [{ title: 'bug', color: '#00FF00' }] : [{ title: 'v2' }],
+            pageInfo: variables.after ? { hasNextPage: false, endCursor: 'end' } : { hasNextPage: true, endCursor: 'page-2' }
+          }
+        }
+      }
+    }))
+
+    expect(await gitlab.options(REPOSITORY, 'token', 'users', 'gr', null)).toEqual({ field: 'users', next: 'page-2', options: [{ username: 'grace', name: 'Grace', avatarUrl: 'https://gitlab.example.dev/uploads/-/system/user/avatar/grace.png', url: 'https://gitlab.example.dev/grace' }] })
+    expect(await gitlab.options(REPOSITORY, 'token', 'labels', '', 'page-2')).toEqual({ field: 'labels', next: null, options: [{ name: 'bug', color: '#00ff00' }] })
+    expect(await gitlab.options(REPOSITORY, 'token', 'milestones', '', null)).toEqual({ field: 'milestones', next: 'page-2', options: ['v2'] })
+    expect(calls.map(call => [call.variables.search, call.variables.after])).toEqual([['gr', null], [null, 'page-2'], [null, null]])
   })
 })

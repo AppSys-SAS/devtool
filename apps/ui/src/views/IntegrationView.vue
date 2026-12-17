@@ -5,6 +5,7 @@ import { ExternalLink, RotateCw } from '@lucide/vue'
 import { integrationKey } from '@appsys-sas/devtool-shared'
 import ForgeItemDetail from '@/components/forge/ForgeItemDetail.vue'
 import ForgeItemList from '@/components/forge/ForgeItemList.vue'
+import ForgeRefreshButton from '@/components/forge/ForgeRefreshButton.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
 import { Button } from '@/components/ui/button'
 import type { AgentPlace } from '@/lib/agents'
@@ -13,7 +14,6 @@ import { integrationRoute } from '@/lib/shortcuts'
 import configStore from '@/stores/config'
 import embedStore from '@/stores/embeds'
 import forgeItemsStore from '@/stores/forge-items'
-import wsStore from '@/stores/ws'
 
 const props = defineProps<{
   integration: string
@@ -77,17 +77,10 @@ watchEffect(onCleanup => {
         >
           <RotateCw class="size-3.5" />
         </Button>
-        <Button
+        <ForgeRefreshButton
           v-if="forgeKey"
-          size="icon"
-          variant="ghost"
-          class="size-7"
-          title="Read them again"
-          :disabled="forgeState?.loading"
-          @click="wsStore.forgeItemsRefresh(forgeKey)"
-        >
-          <RotateCw class="size-3.5" />
-        </Button>
+          :state="forgeState"
+        />
         <Button
           as-child
           size="icon"

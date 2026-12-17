@@ -5,6 +5,7 @@ import { ChevronDown, ChevronRight, Folder, Sigma } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { GitCommit, GitDiffContent, GitFileChange } from '@appsys-sas/devtool-shared'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
+import type { DiffAnchor, DiffCommentTarget } from '@/components/DiffEditor.vue'
 import GitDiffView from '@/components/git/GitDiffView.vue'
 import GitExpandable from '@/components/git/GitExpandable.vue'
 import GitFilesViewToggle from '@/components/git/GitFilesViewToggle.vue'
@@ -42,10 +43,25 @@ const props = defineProps<{
   fileMenu?: (file: GitFileChange) => ContextMenuEntry[]
   /** Gives the entries of the menu a right click on a folder of the tree opens, from its key and its files; none by default. */
   folderMenu?: (folder: string, files: GitFileChange[]) => ContextMenuEntry[]
+  /** Whether a click with Shift chooses the commits from the commit chosen to the one clicked. */
+  ranges?: boolean
+  /** The places of the diff of the file chosen the page shows its own content under; none by default. */
+  anchors?: DiffAnchor[]
+  /** Whether a button next to each line of the diff asks to comment on it. */
+  commentable?: boolean
+}>()
+
+const emit = defineEmits<{
+  /** Gives the element of each place the page shows its content under, by the key of the place. */
+  zones: [elements: Record<string, HTMLElement>]
+  /** Asks to comment on lines of the file chosen. */
+  comment: [target: DiffCommentTarget]
 }>()
 
 /** The commit chosen, null for the whole range. */
 const commit = defineModel<string | null>('commit', { default: null })
+/** The other end of the commits chosen with the commit chosen, null for the commit alone. */
+const through = defineModel<string | null>('through', { default: null })
 /** The path of the file chosen. */
 const file = defineModel<string | null>('file', { default: null })
 
@@ -75,9 +91,43 @@ const moveCommitWithArrows = useArrowKeys(computed(() => [null, ...commitRows.va
   chosen: hash => hash === commit.value,
   choosable: () => true,
   choose: hash => {
-    commit.value = hash
+    chooseCommit(hash, false)
   }
 })
+
+/** The places, among the commits, of the first and last commits chosen, null when the whole range is. */
+const chosenSpan = computed(() => {
+  const at = commitRows.value.findIndex(entry => entry.hash === commit.value)
+  if (at < 0) {
+    return null
+  }
+  const end = through.value === null ? at : commitRows.value.findIndex(entry => entry.hash === through.value)
+  return end < 0 ? [at, at] : [Math.min(at, end), Math.max(at, end)]
+})
+
+/**
+ * Chooses a commit, or, with Shift when ranges are offered, the commits from the commit chosen to it.
+ * @param hash The commit, null for the whole range.
+ * @param extend Whether Shift was held.
+ */
+function chooseCommit (hash: string | null, extend: boolean): void {
+  if (extend && props.ranges && hash !== null && commit.value !== null) {
+    through.value = hash === commit.value ? null : hash
+    return
+  }
+  through.value = null
+  commit.value = hash
+}
+
+/**
+ * Tells whether a commit is among those chosen.
+ * @param index Its place among the commits.
+ * @returns Whether it is chosen.
+ */
+function commitChosen (index: number): boolean {
+  const span = chosenSpan.value
+  return span !== null && index >= span[0] && index <= span[1]
+}
 
 /**
  * Opens a folder of the tree of files, or closes it.
@@ -118,7 +168,7 @@ function toggleFolder (key: string): void {
           <button
             type="button"
             :class="cn('flex w-full shrink-0 items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent/50', commit === null && 'bg-accent')"
-            @click="commit = null"
+            @click="chooseCommit(null, false)"
           >
             <Sigma class="size-3.5 shrink-0 text-primary" />
             <span class="truncate">All commits ({{ commits.length }})</span>
@@ -130,12 +180,12 @@ function toggleFolder (key: string): void {
           >
             <div v-bind="commitsWrapperProps">
               <button
-                v-for="{ data: entry } in shownCommits"
+                v-for="{ data: entry, index } in shownCommits"
                 :key="entry.hash"
                 type="button"
-                :class="cn('flex h-12 w-full flex-col items-start justify-center gap-0.5 rounded px-2 text-left hover:bg-accent/50', commit === entry.hash && 'bg-accent')"
-                :title="entry.subject"
-                @click="commit = entry.hash"
+                :class="cn('flex h-12 w-full flex-col items-start justify-center gap-0.5 rounded px-2 text-left hover:bg-accent/50', commitChosen(index) && 'bg-accent')"
+                :title="ranges ? `${entry.subject}\nShift-click to choose the commits from the one chosen to this one` : entry.subject"
+                @click="event => chooseCommit(entry.hash, event.shiftKey)"
               >
                 <span class="flex w-full min-w-0 items-center gap-2 text-sm">
                   <span class="shrink-0 font-mono text-xs text-primary">{{ shortHash(entry.hash) }}</span>
@@ -264,6 +314,10 @@ function toggleFolder (key: string): void {
           :path="file"
           :content="content"
           :error="diffError"
+          :anchors="anchors"
+          :commentable="commentable"
+          @zones="elements => emit('zones', elements)"
+          @comment="target => emit('comment', target)"
         />
       </ResizablePanel>
     </ResizablePanelGroup>

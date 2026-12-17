@@ -3,11 +3,13 @@ import { computed } from 'vue'
 import { MessageSquare } from '@lucide/vue'
 import type { ForgeEntry } from '@appsys-sas/devtool-shared'
 import { Badge } from '@/components/ui/badge'
-import { PULL_REQUEST_CHECKS, PULL_REQUEST_REVIEWS } from '@/lib/forge'
+import { forgeItemReference, PULL_REQUEST_CHECKS, PULL_REQUEST_REVIEWS } from '@/lib/forge'
 import { formatRelativeDate } from '@/lib/format'
 
 const props = defineProps<{
   entry: ForgeEntry
+  /** The name of the forge, which writes its references its own way. */
+  provider?: string | null
 }>()
 
 const WAITING_CLASS = 'border-transparent bg-sky-500/15 text-sky-700 dark:text-sky-400'
@@ -21,7 +23,7 @@ const review = computed(() => (pullRequest.value?.review ? PULL_REQUEST_REVIEWS[
 <template>
   <div class="space-y-1">
     <div
-      v-if="pullRequest?.reviewRequested || review || issue?.assigned || entry.item.labels.length"
+      v-if="pullRequest?.reviewRequested || review || issue?.assigned"
       class="flex flex-wrap items-center gap-1.5"
     >
       <Badge
@@ -43,22 +45,13 @@ const review = computed(() => (pullRequest.value?.review ? PULL_REQUEST_REVIEWS[
       >
         {{ review.label }}
       </Badge>
-      <Badge
-        v-for="label in entry.item.labels"
-        :key="label.name"
-        variant="outline"
-        class="gap-1"
-      >
-        <span
-          class="size-2 rounded-full"
-          :style="{ backgroundColor: label.color ?? 'currentColor' }"
-        />
-        {{ label.name }}
-      </Badge>
     </div>
     <div class="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-      <span>#{{ entry.item.number }}</span>
-      <span v-if="entry.item.author">{{ entry.item.author }}</span>
+      <span>{{ forgeItemReference(provider, entry.kind, entry.item.number) }}</span>
+      <span
+        v-if="entry.item.author"
+        :title="`@${entry.item.author.username}`"
+      >{{ entry.item.author.name }}</span>
       <template v-if="pullRequest">
         <span class="truncate font-mono">{{ pullRequest.branch }} → {{ pullRequest.base }}</span>
         <component
@@ -70,7 +63,7 @@ const review = computed(() => (pullRequest.value?.review ? PULL_REQUEST_REVIEWS[
         />
       </template>
       <template v-if="issue">
-        <span v-if="issue.assignees.length">→ {{ issue.assignees.join(", ") }}</span>
+        <span v-if="issue.assignees.length">→ {{ issue.assignees.map(assignee => assignee.name).join(", ") }}</span>
         <span
           v-if="issue.comments"
           class="flex items-center gap-0.5"

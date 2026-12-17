@@ -30,11 +30,14 @@ function pullRequest (number: number, { state = 'open', labels = [], reviewReque
     number,
     title: `#${number}`,
     url: `https://github.com/example/api/pull/${number}`,
-    author: 'ada',
+    author: { username: 'ada', name: 'Ada', avatarUrl: null, url: null },
     body: '',
     labels: labels.map(name => ({ name, color: null })),
+    createdAt: '2026-11-30T10:00:00Z',
     updatedAt: '2026-12-01T10:00:00Z',
     state,
+    milestone: null,
+    comments: 0,
     mine: false,
     assignees: [],
     assigned: false,
@@ -43,7 +46,9 @@ function pullRequest (number: number, { state = 'open', labels = [], reviewReque
     draft: false,
     checks: null,
     review: null,
-    reviewRequested
+    reviewRequested,
+    reviewers: [],
+    approvals: { given: 0, required: null }
   }
 }
 
@@ -94,6 +99,7 @@ describe('the count of an integration listing pull requests', () => {
     forgeItemsStore.load([{
       key: 'web/pulls',
       kind: 'pullRequests',
+      counts: {},
       viewer: 'grace',
       updatedAt: '2026-12-01T10:00:00Z',
       loading: false,
@@ -111,5 +117,15 @@ describe('the count of an integration listing pull requests', () => {
     expect(countOf(pulls)).toBe(4)
     expect(countOf({ ...pulls, badge: false })).toBeUndefined()
     expect(countOf({ ...pulls, filters: pulls.filters.map(filter => ({ ...filter, badge: false })) })).toBeUndefined()
+  })
+
+  it('adds the counts of the forge of the filters with badge once it counted each of them', () => {
+    const state = { key: 'web/pulls', kind: 'pullRequests' as const, viewer: 'grace', updatedAt: '2026-12-01T10:00:00Z', loading: false, error: null, items: [pullRequest(1, { reviewRequested: true })] }
+
+    forgeItemsStore.load([{ ...state, counts: { open: 45, review: 6, bugs: 3 } }])
+    expect(countOf(pulls)).toBe(9)
+
+    forgeItemsStore.load([{ ...state, counts: { open: 45, review: 6 } }])
+    expect(countOf(pulls)).toBe(1)
   })
 })

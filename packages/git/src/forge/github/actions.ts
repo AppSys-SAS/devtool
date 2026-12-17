@@ -1,0 +1,284 @@
+import type { ForgeAction, ForgeCodeTarget, ForgeItemDetail, ForgeKind, ForgeReviewEvent } from '@appsys-sas/devtool-shared'
+import { ForgeError, requestJson } from '../forge.js'
+import type { ForgeRepository } from '../../repository.js'
+import { queryGithub, restApi, restInit } from './api.js'
+
+/** The method of a merge of GitHub, by the way of merging of the devtool. */
+const MERGE_METHODS = { merge: 'MERGE', squash: 'SQUASH', rebase: 'REBASE' }
+
+/**
+ * Runs a mutation of the GraphQL API of GitHub.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param name The mutation, its input type named after it.
+ * @param input Its input.
+ * @param fields What the mutation gives back that is read, its client identifier by default.
+ * @returns What the mutation gave back.
+ * @throws {ForgeError} When GitHub refuses the mutation or fails.
+ */
+async function mutate<T = unknown> (repository: ForgeRepository, token: string | null, name: string, input: Record<string, unknown>, fields = 'clientMutationId'): Promise<T> {
+  const type = `${name[0].toUpperCase()}${name.slice(1)}Input`
+  const answer = await queryGithub<{ result: T }>(repository, token, `mutation ($input: ${type}!) { result: ${name}(input: $input) { ${fields} } }`, { input })
+  return answer.result
+}
+
+/**
+ * Finds the review the person has started on a pull request of GitHub and not submitted yet.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param number The number of the pull request.
+ * @returns The identifier of the review, null when none waits.
+ */
+async function pendingReview (repository: ForgeRepository, token: string | null, number: number): Promise<string | null> {
+  const answer = await queryGithub<{ viewer: { login: string }, repository: { pullRequest: { reviews: { nodes: { id: string, author: { login: string } | null }[] } } | null } | null }>(
+    repository,
+    token,
+    'query ($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviews(states: PENDING, first: 20) { nodes { id author { login } } } } } }',
+    { number }
+  )
+  return answer.repository?.pullRequest?.reviews.nodes.find(review => review.author?.login === answer.viewer.login)?.id ?? null
+}
+
+/**
+ * Finds the pending review of the person on a pull request of GitHub, or starts one.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param number The number of the pull request.
+ * @param detail The pull request: its node identifier and its head commit.
+ * @returns The node identifier of the review.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+async function startedReview (repository: ForgeRepository, token: string | null, number: number, detail: Pick<ForgeItemDetail, 'id' | 'pullRequest'>): Promise<string> {
+  return await pendingReview(repository, token, number)
+    ?? (await mutate<{ pullRequestReview: { id: string } }>(repository, token, 'addPullRequestReview', { pullRequestId: detail.id, commitOID: detail.pullRequest?.head ?? undefined }, 'pullRequestReview { id }')).pullRequestReview.id
+}
+
+/**
+ * Writes where a comment on lines of a pull request of GitHub goes: the path, the side and the lines.
+ * @param target The lines.
+ * @returns The thread, as the mutations of GitHub take it.
+ */
+function threadOf (target: ForgeCodeTarget): Record<string, unknown> {
+  const side = target.side === 'new' ? 'RIGHT' : 'LEFT'
+  return { path: target.path, line: target.end.line, side, ...(target.start ? { startLine: target.start.line, startSide: side } : {}) }
+}
+
+/** The event of GitHub ending a review in each way. */
+const REVIEW_EVENTS: Record<ForgeReviewEvent, string> = { comment: 'COMMENT', approve: 'APPROVE', requestChanges: 'REQUEST_CHANGES' }
+
+/**
+ * Changes the title, labels, assignees or milestone of a pull request or an issue of GitHub, both being issues for its
+ * REST API.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param number The number of the item.
+ * @param changes What changes, in the words of the REST API of GitHub.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+async function patchIssue (repository: ForgeRepository, token: string | null, number: number, changes: Record<string, unknown>): Promise<void> {
+  const init = restInit(token)
+  await requestJson('GitHub', `${restApi(repository)}/issues/${number}`, { ...init, method: 'PATCH', headers: { ...init.headers, 'Content-Type': 'application/json' }, body: JSON.stringify(changes) })
+}
+
+/**
+ * Finds a milestone of a repository of GitHub by its title.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param title The title of the milestone.
+ * @returns Its number.
+ * @throws {ForgeError} When the repository holds no milestone of that title, or when GitHub refuses or fails.
+ */
+async function milestoneNumber (repository: ForgeRepository, token: string | null, title: string): Promise<number> {
+  const milestones = await requestJson<{ number: number, title: string }[]>('GitHub', `${restApi(repository)}/milestones?state=all&per_page=100`, restInit(token))
+  const milestone = milestones.find(entry => entry.title === title)
+  if (!milestone) {
+    throw new ForgeError(404, `GitHub: no milestone ${title}`)
+  }
+  return milestone.number
+}
+
+/**
+ * Reads the description of a pull request or an issue of GitHub as it stands now, the node of the branch of a pull
+ * request, and whether the repository deletes that branch by itself once merged.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param kind What the item is.
+ * @param number Its number.
+ * @returns Its description, in Markdown, the identifier of the branch of a pull request, null for an issue or a
+ * branch gone, and whether the repository deletes merged branches.
+ */
+async function currentItem (repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number): Promise<{ body: string, headRef: string | null, deletedOnMerge: boolean }> {
+  const field = kind === 'pullRequests' ? 'pullRequest(number: $number) { body headRef { id } }' : 'issue(number: $number) { body }'
+  const answer = await queryGithub<{ repository: { deleteBranchOnMerge: boolean, item: { body: string, headRef?: { id: string } | null } | null } | null }>(repository, token, `query ($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { deleteBranchOnMerge item: ${field} } }`, { number })
+  return { body: answer.repository?.item?.body ?? '', headRef: answer.repository?.item?.headRef?.id ?? null, deletedOnMerge: answer.repository?.deleteBranchOnMerge === true }
+}
+
+/**
+ * Does something to a pull request or an issue of GitHub, or to one of its comments, discussions or checks.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param kind What the item is.
+ * @param number Its number.
+ * @param detail What its page shows: its identifier and its last commit.
+ * @param action What is done.
+ * @throws {ForgeError} When GitHub refuses or fails, when the description changed since it was read, or for what
+ * GitHub does not allow: taking an approval back, an internal comment, cancelling checks.
+ */
+export async function githubAct (repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number, detail: Pick<ForgeItemDetail, 'id' | 'pullRequest'>, action: ForgeAction): Promise<void> {
+  const pullRequests = kind === 'pullRequests'
+  switch (action.type) {
+    case 'comment':
+      if (action.internal) {
+        throw new ForgeError(400, 'GitHub has no internal comments')
+      }
+      if (!action.discussionId) {
+        if (action.pending || action.thread) {
+          throw new ForgeError(400, 'GitHub adds threads and review comments only on the code')
+        }
+        return mutate(repository, token, 'addComment', { subjectId: detail.id, body: action.body })
+      }
+      if (action.pending && action.resolve !== null) {
+        throw new ForgeError(400, 'GitHub resolves or reopens a thread only with a reply sent now')
+      }
+      await mutate(repository, token, 'addPullRequestReviewThreadReply', {
+        pullRequestReviewThreadId: action.discussionId,
+        body: action.body,
+        ...(action.pending ? { pullRequestReviewId: await startedReview(repository, token, number, detail) } : {})
+      })
+      if (action.resolve !== null) {
+        await mutate(repository, token, action.resolve ? 'resolveReviewThread' : 'unresolveReviewThread', { threadId: action.discussionId })
+      }
+      return
+    case 'editNote':
+      if (action.noteId.startsWith('PRRC_')) {
+        return mutate(repository, token, 'updatePullRequestReviewComment', { pullRequestReviewCommentId: action.noteId, body: action.body })
+      }
+      if (action.noteId.startsWith('PRR_')) {
+        return mutate(repository, token, 'updatePullRequestReview', { pullRequestReviewId: action.noteId, body: action.body })
+      }
+      return mutate(repository, token, 'updateIssueComment', { id: action.noteId, body: action.body })
+    case 'deleteNote':
+      if (action.noteId.startsWith('PRR_')) {
+        throw new ForgeError(400, 'GitHub keeps a review once submitted')
+      }
+      return mutate(repository, token, action.noteId.startsWith('PRRC_') ? 'deletePullRequestReviewComment' : 'deleteIssueComment', { id: action.noteId })
+    case 'resolve':
+      return mutate(repository, token, action.resolved ? 'resolveReviewThread' : 'unresolveReviewThread', { threadId: action.discussionId })
+    case 'resolveWithIssue':
+      throw new ForgeError(400, 'GitHub cannot resolve a thread with a new issue')
+    case 'react':
+      return mutate(repository, token, action.add ? 'addReaction' : 'removeReaction', { subjectId: action.subjectId, content: action.name })
+    case 'approve':
+      if (!action.approved) {
+        throw new ForgeError(400, 'GitHub cannot take an approval back: dismiss the review instead')
+      }
+      return mutate(repository, token, 'addPullRequestReview', { pullRequestId: detail.id, event: 'APPROVE' })
+    case 'requestChanges':
+      return mutate(repository, token, 'addPullRequestReview', { pullRequestId: detail.id, event: 'REQUEST_CHANGES', body: action.body })
+    case 'merge': {
+      const head = action.head ?? detail.pullRequest?.head ?? undefined
+      const [headline, ...body] = (action.method === 'rebase' ? '' : action.message ?? '').split('\n')
+      const message = headline.trim() ? { commitHeadline: headline.trim(), commitBody: body.join('\n').trim() } : {}
+      if (action.auto) {
+        return mutate(repository, token, 'enablePullRequestAutoMerge', { pullRequestId: detail.id, mergeMethod: MERGE_METHODS[action.method], expectedHeadOid: head, ...message })
+      }
+      const { headRef, deletedOnMerge } = await currentItem(repository, token, kind, number)
+      await mutate(repository, token, 'mergePullRequest', { pullRequestId: detail.id, mergeMethod: MERGE_METHODS[action.method], expectedHeadOid: head, ...message })
+      if (action.deleteBranch && headRef && !deletedOnMerge) {
+        await mutate(repository, token, 'deleteRef', { refId: headRef }).catch((error: unknown) => {
+          throw new ForgeError(error instanceof ForgeError ? error.status : 0, `GitHub merged it but kept its branch: ${error instanceof Error ? error.message : String(error)}`)
+        })
+      }
+      return
+    }
+    case 'subscribe':
+      return mutate(repository, token, 'updateSubscription', { subscribableId: detail.id, state: action.subscribed ? 'SUBSCRIBED' : 'UNSUBSCRIBED' })
+    case 'lock':
+      return mutate(repository, token, action.locked ? 'lockLockable' : 'unlockLockable', { lockableId: detail.id })
+    case 'todo':
+      throw new ForgeError(400, 'GitHub keeps no to-do items')
+    case 'time':
+      throw new ForgeError(400, 'GitHub does not track time')
+    case 'codeComment': {
+      if (!action.pending) {
+        return mutate(repository, token, 'addPullRequestReview', { pullRequestId: detail.id, commitOID: detail.pullRequest?.head ?? undefined, event: 'COMMENT', threads: [{ ...threadOf(action.target), body: action.body }] })
+      }
+      return mutate(repository, token, 'addPullRequestReviewThread', { pullRequestReviewId: await startedReview(repository, token, number, detail), ...threadOf(action.target), body: action.body })
+    }
+    case 'submitReview': {
+      const review = await pendingReview(repository, token, number)
+      const body = action.body.trim() ? { body: action.body } : {}
+      return review
+        ? mutate(repository, token, 'submitPullRequestReview', { pullRequestReviewId: review, event: REVIEW_EVENTS[action.event], ...body })
+        : mutate(repository, token, 'addPullRequestReview', { pullRequestId: detail.id, event: REVIEW_EVENTS[action.event], ...body })
+    }
+    case 'discardReview': {
+      const review = await pendingReview(repository, token, number)
+      if (!review) {
+        return
+      }
+      return mutate(repository, token, 'deletePullRequestReview', { pullRequestReviewId: review })
+    }
+    case 'updateBranch':
+      return mutate(repository, token, 'updatePullRequestBranch', { pullRequestId: detail.id, expectedHeadOid: detail.pullRequest?.head ?? undefined, updateMethod: action.rebase ? 'REBASE' : 'MERGE' })
+    case 'cancelAutoMerge':
+      return mutate(repository, token, 'disablePullRequestAutoMerge', { pullRequestId: detail.id })
+    case 'title':
+      return patchIssue(repository, token, number, { title: action.title })
+    case 'labels':
+      return patchIssue(repository, token, number, { labels: action.labels })
+    case 'assignees':
+      return patchIssue(repository, token, number, { assignees: action.usernames })
+    case 'milestone':
+      return patchIssue(repository, token, number, { milestone: action.title === null ? null : await milestoneNumber(repository, token, action.title) })
+    case 'reviewers':
+      if (action.add.length) {
+        await mutate(repository, token, 'requestReviewsByLogin', { pullRequestId: detail.id, userLogins: action.add, union: true })
+      }
+      if (action.remove.length) {
+        const init = restInit(token)
+        await requestJson('GitHub', `${restApi(repository)}/pulls/${number}/requested_reviewers`, { ...init, method: 'DELETE', headers: { ...init.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ reviewers: action.remove }) })
+      }
+      return
+    case 'rerequestReview':
+      return mutate(repository, token, 'requestReviewsByLogin', { pullRequestId: detail.id, userLogins: [action.username], union: true })
+    case 'draft':
+      return mutate(repository, token, action.draft ? 'convertPullRequestToDraft' : 'markPullRequestReadyForReview', { pullRequestId: detail.id })
+    case 'state':
+      return pullRequests
+        ? mutate(repository, token, action.open ? 'reopenPullRequest' : 'closePullRequest', { pullRequestId: detail.id })
+        : mutate(repository, token, action.open ? 'reopenIssue' : 'closeIssue', { issueId: detail.id })
+    case 'description': {
+      if ((await currentItem(repository, token, kind, number)).body !== action.base) {
+        throw new ForgeError(409, 'GitHub: the description changed since it was read, read it again')
+      }
+      return mutate(repository, token, pullRequests ? 'updatePullRequest' : 'updateIssue', pullRequests ? { pullRequestId: detail.id, body: action.body } : { id: detail.id, body: action.body })
+    }
+    case 'job':
+      if (action.operation !== 'retry') {
+        throw new ForgeError(400, `GitHub cannot ${action.operation} a job alone`)
+      }
+      await requestJson('GitHub', `${restApi(repository)}/actions/jobs/${encodeURIComponent(action.jobId)}/rerun`, { ...restInit(token), method: 'POST' })
+      return
+    case 'pipeline':
+      await requestJson('GitHub', `${restApi(repository)}/actions/runs/${encodeURIComponent(action.pipelineId)}/${action.operation === 'retry' ? 'rerun-failed-jobs' : 'cancel'}`, { ...restInit(token), method: 'POST' })
+      return
+    case 'revert':
+      if (!action.newRequest) {
+        throw new ForgeError(400, 'GitHub reverts a pull request only through a new pull request')
+      }
+      return mutate(repository, token, 'revertPullRequest', { pullRequestId: detail.id })
+    case 'cherryPick':
+      throw new ForgeError(400, 'GitHub cannot pick the changes of a pull request onto another branch')
+    case 'sourceBranch': {
+      const init = restInit(token)
+      const { head } = await requestJson<{ head: { ref: string, sha: string } }>('GitHub', `${restApi(repository)}/pulls/${number}`, init)
+      await (action.exists
+        ? requestJson('GitHub', `${restApi(repository)}/git/refs`, { ...init, method: 'POST', headers: { ...init.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ ref: `refs/heads/${head.ref}`, sha: head.sha }) })
+        : requestJson('GitHub', `${restApi(repository)}/git/refs/heads/${head.ref.split('/').map(encodeURIComponent).join('/')}`, { ...init, method: 'DELETE' }))
+      return
+    }
+  }
+  const unknown: never = action
+  throw new ForgeError(400, `GitHub: no such action ${String((unknown as { type?: unknown }).type)}`)
+}

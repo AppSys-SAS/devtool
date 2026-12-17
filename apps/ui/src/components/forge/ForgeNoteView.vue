@@ -1,0 +1,264 @@
+<script setup lang="ts">
+import { inject, ref, useTemplateRef } from 'vue'
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
+import { EllipsisVertical, Pencil, Reply, Trash2 } from '@lucide/vue'
+import type { ForgeNote } from '@appsys-sas/devtool-shared'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
+import ForgeComposer from '@/components/forge/ForgeComposer.vue'
+import ForgeReactionPicker from '@/components/forge/ForgeReactionPicker.vue'
+import ForgeReactions from '@/components/forge/ForgeReactions.vue'
+import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
+import { formatRelativeDate } from '@/lib/format'
+
+const props = defineProps<{
+  note: ForgeNote
+  /** The address the links of the note are relative to. */
+  baseUrl: string
+  /** The address of the devtool serving each file uploaded to the forge. */
+  media: Record<string, string>
+  /** Whether the note offers to reply to it. */
+  replyable?: boolean
+}>()
+
+const emit = defineEmits<{
+  /** Asks to reply to the note. */
+  reply: []
+  /** Asks to reply to the note quoting it, with the Markdown of the quote. */
+  quote: [block: string]
+}>()
+
+const context = inject(FORGE_ITEM_CONTEXT, null)
+const reactions = useTemplateRef<InstanceType<typeof ForgeReactions>>('reactions')
+const editing = ref(false)
+const confirming = ref(false)
+const busy = ref(false)
+const error = ref<string | null>(null)
+
+/**
+ * Deletes the note, once the person confirmed it.
+ */
+async function remove (): Promise<void> {
+  if (!context || busy.value) {
+    return
+  }
+  busy.value = true
+  error.value = await context.act({ type: 'deleteNote', noteId: props.note.id })
+  busy.value = false
+}
+
+/**
+ * Copies the address of the note on the forge, telling why when the clipboard refuses it.
+ */
+async function copyLink (): Promise<void> {
+  if (!props.note.url) {
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(props.note.url)
+    error.value = null
+  } catch (failure) {
+    error.value = `Could not copy the link: ${failure instanceof Error ? failure.message : String(failure)}`
+  }
+}
+
+/**
+ * Asks to reply quoting the text of the note, each of its lines marked as quoted.
+ */
+function quote (): void {
+  emit('quote', `${props.note.body.trim().split('\n').map(line => (line ? `> ${line}` : '>')).join('\n')}\n\n`)
+}
+
+/**
+ * Writes the new text of the note.
+ * @param body The text, in Markdown.
+ * @returns Why the forge refused it, null once written.
+ */
+async function save (body: string): Promise<string | null> {
+  return context ? context.act({ type: 'editNote', noteId: props.note.id, body }) : 'Nothing can be changed here'
+}
+</script>
+
+<template>
+  <div class="group/note flex gap-3 px-4 py-3">
+    <ConfirmDialog
+      v-model:open="confirming"
+      title="Delete this comment?"
+      confirm-label="Delete"
+      @confirm="remove"
+    >
+      The forge deletes it for everyone.
+    </ConfirmDialog>
+    <GitAuthorAvatar
+      v-if="note.author"
+      class="mt-0.5"
+      :name="note.author.name"
+      :email="note.author.username"
+      :url="note.author.avatarUrl"
+      :size="28"
+    />
+    <span
+      v-else
+      class="size-7 shrink-0 rounded-full bg-muted"
+    />
+    <div class="min-w-0 flex-1">
+      <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+        <a
+          :href="note.author?.url ?? undefined"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-sm font-semibold text-foreground hover:underline"
+        >{{ note.author?.name ?? "Someone" }}</a>
+        <span v-if="note.author">@{{ note.author.username }}</span>
+        <span>·</span>
+        <span :title="new Date(note.createdAt).toLocaleString()">{{ formatRelativeDate(note.createdAt) }}</span>
+        <span v-if="note.edited">· edited</span>
+        <Badge
+          v-if="note.internal"
+          variant="outline"
+          class="border-transparent bg-amber-500/15 text-[10px] text-amber-700 dark:text-amber-400"
+        >
+          Internal
+        </Badge>
+        <span class="flex-1" />
+        <Badge
+          v-if="note.author && note.author.username === context?.author"
+          variant="outline"
+          class="text-[10px] text-muted-foreground"
+          title="The author of this item"
+        >
+          Author
+        </Badge>
+        <Badge
+          v-if="note.role"
+          variant="outline"
+          class="text-[10px] text-muted-foreground"
+          :title="`${note.role} of this project`"
+        >
+          {{ note.role }}
+        </Badge>
+        <div
+          v-if="context"
+          class="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/note:opacity-100 focus-within:opacity-100"
+        >
+          <Button
+            v-if="replyable"
+            size="icon"
+            variant="ghost"
+            class="size-6"
+            title="Reply"
+            aria-label="Reply"
+            @click="emit('reply')"
+          >
+            <Reply class="size-3.5" />
+          </Button>
+          <ForgeReactionPicker
+            :reactions="note.reactions"
+            @pick="(name, add) => reactions?.react(name, add)"
+          />
+          <template v-if="note.canEdit">
+            <Button
+              size="icon"
+              variant="ghost"
+              class="size-6"
+              title="Edit"
+              aria-label="Edit"
+              @click="editing = true"
+            >
+              <Pencil class="size-3.5" />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              class="size-6 hover:text-destructive"
+              title="Delete"
+              aria-label="Delete"
+              :disabled="busy"
+              @click="confirming = true"
+            >
+              <Trash2 class="size-3.5" />
+            </Button>
+          </template>
+          <DropdownMenuRoot>
+            <DropdownMenuTrigger as-child>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-6"
+                title="More actions"
+                aria-label="More actions"
+              >
+                <EllipsisVertical class="size-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuContent
+                align="end"
+                :side-offset="4"
+                class="z-50 min-w-40 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+              >
+                <DropdownMenuItem
+                  v-if="note.url"
+                  class="cursor-default rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
+                  @select="copyLink"
+                >
+                  Copy link
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  v-if="replyable && note.body.trim()"
+                  class="cursor-default rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
+                  @select="quote"
+                >
+                  Quote reply
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  v-if="note.url"
+                  as="a"
+                  :href="note.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="block cursor-default rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
+                >
+                  Open on the forge
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenuRoot>
+        </div>
+      </div>
+      <ForgeComposer
+        v-if="editing"
+        class="mt-2"
+        submit-label="Save"
+        :initial="note.body"
+        cancellable
+        :send="body => save(body)"
+        @cancel="editing = false"
+        @sent="editing = false"
+      />
+      <MarkdownPreview
+        v-else-if="note.html.trim()"
+        compact
+        :source="note.body"
+        :html="note.html"
+        :base-url="baseUrl"
+        :media="media"
+      />
+      <p
+        v-if="error"
+        class="mt-1 text-xs text-destructive"
+      >
+        {{ error }}
+      </p>
+      <ForgeReactions
+        ref="reactions"
+        class="mt-1"
+        :reactions="note.reactions"
+        :subject-id="note.id"
+      />
+    </div>
+  </div>
+</template>

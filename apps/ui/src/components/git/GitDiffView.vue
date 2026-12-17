@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, inject, ref, shallowRef, useTemplateRef
 import { useLocalStorage } from '@vueuse/core'
 import { Code, Columns2, Eye, FoldVertical, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, UnfoldVertical } from '@lucide/vue'
 import { type GitDiffContent, type GitLineChange, type GitLinesAction, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
+import type { DiffAnchor, DiffCommentTarget } from '@/components/DiffEditor.vue'
 import { GIT_EXPANDABLE } from '@/components/git/GitExpandable.vue'
 import GitDiffSides from '@/components/git/GitDiffSides.vue'
 import GitMediaDiff from '@/components/git/GitMediaDiff.vue'
@@ -33,6 +34,10 @@ const props = defineProps<{
   draftKey?: string
   /** Whether the edits are being written. */
   saving?: boolean
+  /** The places of the diff of the file the page shows its own content under; none by default. */
+  anchors?: DiffAnchor[]
+  /** Whether a button next to each line asks to comment on it. */
+  commentable?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -42,6 +47,10 @@ const emit = defineEmits<{
   edit: [key: string, text: string | null, written: string | null]
   /** Asks to write the edits of the file. */
   save: []
+  /** Gives the element of each place the page shows its content under, by the key of the place. */
+  zones: [elements: Record<string, HTMLElement>]
+  /** Asks to comment on lines of the file. */
+  comment: [target: DiffCommentTarget]
 }>()
 
 const diffEditor = useTemplateRef<{
@@ -450,6 +459,10 @@ const note = computed(() => {
         :written="shown.written"
         :draft="shown.draft"
         :draft-key="shown.draftKey"
+        :anchors="shown.path === path ? anchors : undefined"
+        :commentable="commentable"
+        @zones="elements => emit('zones', elements)"
+        @comment="target => emit('comment', target)"
         @choose="choice => selection = choice"
         @block="changeBlock"
         @edit="(key, text, from) => emit('edit', key, text, from)"

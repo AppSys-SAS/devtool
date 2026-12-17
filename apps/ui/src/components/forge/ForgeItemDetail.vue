@@ -1,20 +1,31 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { type RouteLocationRaw, RouterLink } from 'vue-router'
+import { computed, nextTick, provide, reactive, ref, useTemplateRef, watch } from 'vue'
+import { type RouteLocationRaw, RouterLink, useRoute, useRouter } from 'vue-router'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
-import { ArrowLeft } from '@lucide/vue'
+import { useIntervalFn, useLocalStorage } from '@vueuse/core'
+import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, Pencil } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
-import type { ForgeItemsPayload, IntegrationDefinition } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeChangesTarget, ForgeEntry, ForgeItemsPayload, ForgeKind, IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { forgeEntries } from '@appsys-sas/devtool-shared'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
 import ForgeChangesView from '@/components/forge/ForgeChangesView.vue'
+import ForgeComposer, { type ForgeComposerOptions } from '@/components/forge/ForgeComposer.vue'
+import ForgeImageViewer from '@/components/forge/ForgeImageViewer.vue'
 import ForgeItemActions from '@/components/forge/ForgeItemActions.vue'
+import ForgeItemMenu from '@/components/forge/ForgeItemMenu.vue'
+import ForgeItemSidebar from '@/components/forge/ForgeItemSidebar.vue'
 import ForgeItemSummary from '@/components/forge/ForgeItemSummary.vue'
+import ForgeMergeWidget from '@/components/forge/ForgeMergeWidget.vue'
+import ForgePipelines from '@/components/forge/ForgePipelines.vue'
+import ForgeReactions from '@/components/forge/ForgeReactions.vue'
 import ForgeTimeline from '@/components/forge/ForgeTimeline.vue'
 import { Button } from '@/components/ui/button'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import type { AgentPlace } from '@/lib/agents'
-import { forgeItemIcon, startForgeAction } from '@/lib/forge'
+import { FORGE_CHECK_STATES, type ForgeActivityFilter, forgeItemIcon, forgeItemReference, forgeLink, startForgeAction, toggleTask, withListQuery } from '@/lib/forge'
+import { FORGE_ITEM_CONTEXT, type ForgeItemContext } from '@/lib/forge-context'
 import forgeItemsStore from '@/stores/forge-items'
+import forgeListsStore from '@/stores/forge-lists'
 import gitStore, { forgeChangesKey } from '@/stores/git'
 import wsStore from '@/stores/ws'
 
@@ -32,24 +43,249 @@ const props = defineProps<{
   number: number
 }>()
 
-const entry = computed(() => forgeEntries(props.state).find(item => item.item.number === props.number) ?? null)
+/** The choices of what the activity shows. */
+const ACTIVITY_FILTERS: { value: ForgeActivityFilter, label: string }[] = [
+  { value: 'all', label: 'All activity' },
+  { value: 'comments', label: 'Comments' },
+  { value: 'history', label: 'History' }
+]
+
+/** What the activity shows and in which order, kept between visits. */
+const activity = useLocalStorage<ForgeActivityFilter>('devtool-forge-activity', 'all')
+const newestFirst = useLocalStorage('devtool-forge-newest-first', true)
+
+/** The class of the triggers of the tabs of the page. */
+const TAB_CLASS = '-mb-px flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground data-[state=active]:border-foreground data-[state=active]:text-foreground'
+
+const route = useRoute()
+const router = useRouter()
+const alone = computed(() => forgeListsStore.itemOf(props.forgeKey, props.number))
+const entry = computed((): ForgeEntry | null => {
+  const read = alone.value
+  if (read?.item) {
+    return read.kind === 'pullRequests' && 'branch' in read.item ? { kind: 'pullRequests', item: read.item } : { kind: 'issues', item: read.item }
+  }
+  const listed = Object.values(forgeListsStore.views.value).flatMap(view => view.entries)
+  return [...forgeEntries(props.state), ...listed].find(item => item.item.number === props.number) ?? null
+})
+const backRoute = computed(() => withListQuery(props.listRoute, route.query))
+const detail = computed(() => alone.value?.detail ?? null)
+const provider = computed(() => props.integration.provider?.name ?? null)
+const forgeLabel = computed(() => props.integration.provider?.label ?? 'the forge')
+const reference = computed(() => forgeItemReference(provider.value, props.integration.type === 'issues' ? 'issues' : 'pullRequests', props.number))
+
+watch([() => props.forgeKey, () => props.number, wsStore.ready], ([integration, number, ready]) => {
+  if (ready) {
+    forgeListsStore.readItem(integration, number)
+  }
+}, { immediate: true })
 const icon = computed(() => (entry.value ? forgeItemIcon(entry.value) : null))
 const timeline = computed(() => forgeItemsStore.timelineOf(props.forgeKey, props.number))
 const loadingPrevious = ref(false)
-const pullRequest = computed(() => entry.value?.kind === 'pullRequests')
-const tab = ref<'conversation' | 'files'>('conversation')
+const pullRequest = computed(() => (entry.value?.kind === 'pullRequests' ? entry.value.item : null))
+/** The tabs of a pull request, the conversation being the one shown when the address names none. */
+const TABS = ['conversation', 'files', 'pipelines'] as const
+const shownTab = useRouteQuery('show')
+const tab = computed<typeof TABS[number]>({
+  get: () => TABS.find(name => name === shownTab.value) ?? 'conversation',
+  set: value => {
+    shownTab.value = value === 'conversation' ? null : value
+  }
+})
 const fileCount = computed(() => gitStore.forgeChanges.value[forgeChangesKey(props.forgeKey, props.number, null)]?.files.length ?? null)
+const checks = computed(() => detail.value?.pullRequest?.checks ?? null)
+
+/** How long between two reads of a pull request while its checks run, in milliseconds. */
+const RUNNING_CHECKS_EVERY = 10_000
+
+useIntervalFn(() => {
+  const state = checks.value?.state
+  if ((state === 'running' || state === 'pending') && wsStore.ready.value) {
+    forgeListsStore.readItem(props.forgeKey, props.number)
+  }
+}, RUNNING_CHECKS_EVERY)
+/** Which changes of the pull request the Files tab shows, null for the whole pull request. */
+const filesTarget = ref<ForgeChangesTarget | null>(null)
+/** The pipeline and the job the Pipelines tab shows, null for the last pipeline and for its jobs. */
+const shownPipeline = useRouteQuery('pipeline')
+const shownJob = useRouteQuery('job')
+/** The images of the conversation the viewer goes through, and the place of the one it shows, null when closed. */
+const images = ref<{ src: string, alt: string }[]>([])
+const imageIndex = ref<number | null>(null)
+const conversation = useTemplateRef<HTMLElement>('conversation')
+const description = useTemplateRef<HTMLElement>('description')
+const sidebar = useTemplateRef<InstanceType<typeof ForgeItemSidebar>>('sidebar')
+const editingTitle = ref(false)
+const editingDescription = ref(false)
+const title = ref('')
+const busy = ref(false)
+const error = ref<string | null>(null)
+
+/**
+ * Does something to the item shown.
+ * @param action What is done.
+ * @returns Why the forge refused it or could not be reached, null once done.
+ */
+function act (action: ForgeAction): Promise<string | null> {
+  return forgeListsStore.act(props.forgeKey, props.number, action)
+}
+
+const context: ForgeItemContext = reactive({
+  act,
+  provider,
+  forgeKey: computed(() => props.forgeKey),
+  kind: computed((): ForgeKind => (props.integration.type === 'issues' ? 'issues' : 'pullRequests')),
+  baseUrl: computed(() => props.integration.url),
+  permissions: computed(() => detail.value?.permissions ?? null),
+  pendingComments: computed(() => detail.value?.pullRequest?.pendingComments ?? 0),
+  author: computed(() => entry.value?.item.author?.username ?? null)
+})
+provide(FORGE_ITEM_CONTEXT, context)
+
+/**
+ * Does something to the item from its header, telling why the forge refused it.
+ * @param action What is done.
+ */
+async function headerAct (action: ForgeAction): Promise<void> {
+  if (busy.value) {
+    return
+  }
+  busy.value = true
+  error.value = await act(action)
+  busy.value = false
+}
+
+/**
+ * Writes the new title of the item, the field closed once the forge took it.
+ */
+async function saveTitle (): Promise<void> {
+  const value = title.value.trim()
+  if (!value || value === entry.value?.item.title) {
+    editingTitle.value = false
+    return
+  }
+  await headerAct({ type: 'title', title: value })
+  if (error.value === null) {
+    editingTitle.value = false
+  }
+}
+
+/**
+ * Opens the field of the title, filled with the title.
+ */
+function editTitle (): void {
+  title.value = entry.value?.item.title ?? ''
+  editingTitle.value = true
+}
+
+/**
+ * Opens the files of a commit of the pull request in the Files tab.
+ * @param sha The hash of the commit, whole or its start.
+ * @returns Whether the pull request holds the commit.
+ */
+function openCommit (sha: string): boolean {
+  const found = gitStore.forgeChanges.value[forgeChangesKey(props.forgeKey, props.number, null)]?.commits.find(commit => commit.hash.startsWith(sha))
+  const parent = found?.parents[0]
+  if (!found || !parent) {
+    return false
+  }
+  filesTarget.value = { type: 'range', from: parent, to: found.hash }
+  tab.value = 'files'
+  return true
+}
+
+/**
+ * Checks or unchecks a task of the description, as the description was read, the forge refusing the change when the
+ * description changed since.
+ * @param box The box of the task.
+ */
+async function toggleBox (box: HTMLInputElement): Promise<void> {
+  const body = entry.value?.item.body
+  const boxes = [...(description.value?.querySelectorAll('input.task-list-item-checkbox') ?? [])]
+  const changed = body === undefined ? null : toggleTask(body, boxes.indexOf(box), box.checked)
+  if (body === undefined || changed === null) {
+    box.checked = !box.checked
+    return
+  }
+  box.disabled = true
+  await headerAct({ type: 'description', body: changed, base: body })
+  box.disabled = false
+  if (error.value !== null) {
+    box.checked = !box.checked
+  }
+}
+
+/**
+ * Shows in the devtool what a click in the conversation leads to: an image in the viewer among the images of the
+ * conversation, a box of the description checked, a commit of the pull request in the Files tab, a pull request or an
+ * issue of the repository on its page; any other link opens as it is.
+ * @param event The click.
+ */
+function followLink (event: MouseEvent): void {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    return
+  }
+  const target = event.target instanceof Element ? event.target : null
+  if (target instanceof HTMLInputElement && target.matches('.task-list-item-checkbox') && description.value?.contains(target)) {
+    void toggleBox(target)
+    return
+  }
+  const picture = target?.closest('.markdown-preview img')
+  if (picture instanceof HTMLImageElement) {
+    event.preventDefault()
+    const all = [...(conversation.value?.querySelectorAll('.markdown-preview img') ?? [])].filter(found => found instanceof HTMLImageElement)
+    images.value = all.map(found => ({ src: found.currentSrc || found.src, alt: found.alt }))
+    imageIndex.value = Math.max(0, all.indexOf(picture))
+    return
+  }
+  const anchor = target?.closest('a')
+  const link = anchor ? forgeLink(anchor.href, props.integration.url) : null
+  if (!link) {
+    return
+  }
+  if (link.type === 'commit') {
+    if (pullRequest.value && openCommit(link.sha)) {
+      event.preventDefault()
+    }
+    return
+  }
+  if (link.type === 'changes') {
+    if (pullRequest.value && (link.number === null || link.number === props.number)) {
+      event.preventDefault()
+      filesTarget.value = link.target
+      tab.value = 'files'
+    }
+    return
+  }
+  const kind = props.integration.type === 'issues' ? 'issues' : 'pullRequests'
+  if (link.kind === kind && link.number === props.number) {
+    event.preventDefault()
+    if (anchor?.href.includes('/diffs') || anchor?.href.includes('/files')) {
+      filesTarget.value = null
+      tab.value = 'files'
+    }
+  } else if (link.kind === kind) {
+    event.preventDefault()
+    void router.push({ name: route.name ?? undefined, params: { ...route.params, number: String(link.number) } })
+  } else if (route.name === 'git') {
+    event.preventDefault()
+    void router.push({ name: 'git', params: { ...route.params, tab: link.kind === 'pullRequests' ? 'pulls' : 'issues', number: String(link.number) } })
+  }
+}
 
 watch(
   [() => props.forgeKey, () => props.number],
   ([integration, number]) => {
-    tab.value = 'conversation'
+    filesTarget.value = null
+    editingTitle.value = false
+    editingDescription.value = false
+    error.value = null
     wsStore.forgeTimelineRead(integration, number)
   },
   { immediate: true }
 )
 watch(
-  [() => props.forgeKey, () => props.number, pullRequest],
+  [() => props.forgeKey, () => props.number, () => entry.value?.kind === 'pullRequests'],
   ([integration, number, isPullRequest]) => {
     if (isPullRequest) {
       wsStore.forgeChangesRead(integration, number, null)
@@ -60,6 +296,12 @@ watch(
 watch(timeline, () => {
   loadingPrevious.value = false
 })
+watch([() => detail.value?.html, () => detail.value?.permissions.update, description], async ([, update]) => {
+  await nextTick()
+  for (const box of description.value?.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox') ?? []) {
+    box.disabled = update !== true
+  }
+}, { immediate: true, flush: 'post' })
 
 /**
  * Asks for the events of the timeline before those shown.
@@ -70,6 +312,41 @@ function loadPrevious (): void {
     wsStore.forgeTimelineRead(props.forgeKey, props.number, timeline.value.before)
   }
 }
+
+/**
+ * Writes the new description of the item, refused by the forge when the description changed since it was read.
+ * @param body The description, in Markdown.
+ * @returns Why the forge refused it, null once written.
+ */
+function saveDescription (body: string): Promise<string | null> {
+  return act({ type: 'description', body, base: entry.value?.item.body ?? '' })
+}
+
+/**
+ * Comments on the item, then closes or reopens it when asked, telling in the header why that failed once the comment
+ * is sent.
+ * @param body The comment.
+ * @param options Whether only the members of the project see it, whether it starts a thread or waits in the review,
+ * and whether the item is closed or reopened with it.
+ * @returns Why the forge refused the comment, null once sent.
+ */
+async function comment (body: string, options: ForgeComposerOptions): Promise<string | null> {
+  const failed = await act({ type: 'comment', body, internal: options.internal, discussionId: null, thread: options.thread, pending: options.pending, resolve: null })
+  if (failed === null && options.close) {
+    error.value = await act({ type: 'state', open: entry.value?.item.state !== 'open' })
+  }
+  return failed
+}
+
+/** The words of the button commenting then closing or reopening the item, none when the person cannot. */
+const closeLabel = computed(() => {
+  const state = entry.value?.item.state
+  if (!detail.value?.permissions.close || state === 'merged') {
+    return undefined
+  }
+  const noun = pullRequest.value ? (provider.value === 'gitlab' ? 'merge request' : 'pull request') : 'issue'
+  return state === 'open' ? `Comment & close ${noun}` : `Comment & reopen ${noun}`
+})
 </script>
 
 <template>
@@ -81,20 +358,31 @@ function loadPrevious (): void {
         variant="ghost"
         class="gap-1.5"
       >
-        <RouterLink :to="listRoute">
+        <RouterLink :to="backRoute">
           <ArrowLeft class="size-3.5" />
           {{ integration.name }}
         </RouterLink>
       </Button>
       <p
-        v-if="!entry"
+        v-if="!entry && alone?.error"
+        class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+      >
+        {{ alone.error }}
+      </p>
+      <LoadingRows
+        v-else-if="!entry && !alone"
+        :label="`Reading ${reference}`"
+        :rows="3"
+      />
+      <p
+        v-else-if="!entry"
         class="rounded-md border border-dashed p-4 text-sm text-muted-foreground"
       >
-        #{{ number }} is not among the items read last.
+        {{ reference }} does not exist.
       </p>
       <header
         v-else
-        class="flex items-start gap-3"
+        class="flex flex-wrap items-start gap-3"
       >
         <component
           :is="icon.icon"
@@ -102,22 +390,108 @@ function loadPrevious (): void {
           class="mt-1 size-5 shrink-0"
           :class="icon.class"
         />
-        <div class="min-w-0 flex-1 space-y-1.5">
-          <h1 class="text-lg font-semibold leading-snug">
+        <div class="min-w-64 flex-1 basis-0 space-y-1.5">
+          <form
+            v-if="editingTitle"
+            class="flex items-center gap-2"
+            @submit.prevent="saveTitle"
+          >
+            <input
+              v-model="title"
+              class="h-8 min-w-0 flex-1 rounded-md border border-input bg-card px-2 text-base font-semibold outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              aria-label="Title"
+              @keydown.esc="editingTitle = false"
+            >
+            <Button
+              type="submit"
+              size="sm"
+              class="h-8"
+              :disabled="busy"
+            >
+              Save
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              class="h-8"
+              @click="editingTitle = false"
+            >
+              Cancel
+            </Button>
+          </form>
+          <h1
+            v-else
+            class="group/title text-lg leading-snug font-semibold break-words"
+          >
             <span
-              v-if="entry.kind === 'pullRequests' && entry.item.draft"
+              v-if="pullRequest?.draft"
               class="text-muted-foreground"
             >Draft: </span>{{ entry.item.title }}
+            <button
+              v-if="detail?.permissions.update"
+              type="button"
+              class="ml-1 inline-flex rounded-sm p-1 align-middle text-muted-foreground opacity-0 group-hover/title:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100"
+              title="Edit the title"
+              aria-label="Edit the title"
+              @click="editTitle"
+            >
+              <Pencil class="size-3.5" />
+            </button>
           </h1>
-          <ForgeItemSummary :entry="entry" />
+          <ForgeItemSummary
+            :entry="entry"
+            :provider="provider"
+          />
+          <p
+            v-if="error"
+            class="text-xs text-destructive"
+          >
+            {{ error }}
+          </p>
+          <p
+            v-else-if="alone?.error"
+            class="text-xs text-destructive"
+          >
+            Could not read it again: {{ alone.error }}
+          </p>
         </div>
-        <ForgeItemActions
-          :entry="entry"
-          :forge="integration.provider?.label ?? 'the forge'"
-          :actions="integration.agentActions"
-          :compact="false"
-          @start="(action, agent) => entry && startForgeAction(place, entry, action, agent)"
-        />
+        <div class="ml-auto flex shrink-0 items-center gap-1.5">
+          <template v-if="detail && entry.item.state !== 'merged'">
+            <Button
+              v-if="pullRequest && entry.item.state === 'open' && detail.permissions.update"
+              size="sm"
+              variant="outline"
+              class="h-8"
+              :disabled="busy"
+              @click="headerAct({ type: 'draft', draft: !pullRequest.draft })"
+            >
+              {{ pullRequest.draft ? "Mark as ready" : "Mark as draft" }}
+            </Button>
+            <Button
+              v-if="detail.permissions.close"
+              size="sm"
+              variant="outline"
+              class="h-8"
+              :disabled="busy"
+              @click="headerAct({ type: 'state', open: entry.item.state !== 'open' })"
+            >
+              {{ entry.item.state === "open" ? "Close" : "Reopen" }}
+            </Button>
+          </template>
+          <ForgeItemActions
+            :entry="entry"
+            :forge="forgeLabel"
+            :actions="integration.agentActions"
+            :compact="false"
+            @start="(action, agent) => entry && startForgeAction(place, entry, action, agent)"
+          />
+          <ForgeItemMenu
+            :entry="entry"
+            :detail="detail"
+            @error="message => { error = message }"
+          />
+        </div>
       </header>
       <TabsRoot
         v-if="entry && pullRequest"
@@ -126,19 +500,31 @@ function loadPrevious (): void {
         <TabsList class="flex gap-1 border-b">
           <TabsTrigger
             value="conversation"
-            class="-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground data-[state=active]:border-foreground data-[state=active]:text-foreground"
+            :class="TAB_CLASS"
           >
             Conversation
           </TabsTrigger>
           <TabsTrigger
             value="files"
-            class="-mb-px flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground data-[state=active]:border-foreground data-[state=active]:text-foreground"
+            :class="TAB_CLASS"
           >
             Files
             <span
               v-if="fileCount !== null"
-              class="rounded-full bg-muted px-1.5 text-[11px] tabular-nums text-muted-foreground"
+              class="rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground tabular-nums"
             >{{ fileCount }}</span>
+          </TabsTrigger>
+          <TabsTrigger
+            value="pipelines"
+            :class="TAB_CLASS"
+          >
+            {{ provider === "github" ? "Checks" : "Pipelines" }}
+            <component
+              :is="FORGE_CHECK_STATES[checks.state].icon"
+              v-if="checks"
+              class="size-3.5"
+              :class="FORGE_CHECK_STATES[checks.state].class"
+            />
           </TabsTrigger>
         </TabsList>
       </TabsRoot>
@@ -148,59 +534,180 @@ function loadPrevious (): void {
       class="flex min-h-0 flex-1 flex-col p-4"
     >
       <ForgeChangesView
+        v-model:target="filesTarget"
         :forge-key="forgeKey"
         :number="number"
       />
     </div>
     <div
-      v-else-if="entry"
-      class="min-h-0 flex-1 overflow-auto"
+      v-else-if="entry && pullRequest && tab === 'pipelines'"
+      class="flex min-h-0 flex-1 flex-col p-4"
     >
-      <div class="space-y-4 p-4">
-        <section class="rounded-lg border">
-          <MarkdownPreview
-            v-if="entry.item.body.trim()"
-            :source="entry.item.body"
-          />
-          <p
-            v-else
-            class="px-6 py-4 text-sm text-muted-foreground"
+      <ForgePipelines
+        v-model:pipeline="shownPipeline"
+        v-model:job="shownJob"
+        :forge-key="forgeKey"
+        :number="number"
+        :forge="forgeLabel"
+      />
+    </div>
+    <div
+      v-else-if="entry"
+      class="flex min-h-0 flex-1 flex-col overflow-auto xl:flex-row xl:overflow-hidden"
+    >
+      <ForgeImageViewer
+        v-model="imageIndex"
+        :images="images"
+      />
+      <div
+        ref="conversation"
+        class="min-w-0 shrink-0 p-4 xl:min-h-0 xl:flex-1 xl:overflow-auto"
+        @click="followLink"
+      >
+        <div class="space-y-4">
+          <section
+            ref="description"
+            class="group/description relative rounded-lg border bg-card"
           >
-            No description.
-          </p>
-        </section>
-        <section class="space-y-3">
-          <h2 class="text-sm font-semibold">
-            Timeline
-          </h2>
-          <LoadingRows
-            v-if="!timeline"
-            label="Reading what happened"
-            :rows="5"
-            icon
-            two-lines
+            <Button
+              v-if="detail?.permissions.update && !editingDescription"
+              size="icon"
+              variant="outline"
+              class="absolute top-2 right-2 size-7 opacity-0 group-hover/description:opacity-100 focus-visible:opacity-100"
+              title="Edit the description"
+              aria-label="Edit the description"
+              @click="editingDescription = true"
+            >
+              <Pencil class="size-3.5" />
+            </Button>
+            <ForgeComposer
+              v-if="editingDescription"
+              class="p-3"
+              submit-label="Save"
+              placeholder="Describe it, in Markdown"
+              :initial="entry.item.body"
+              cancellable
+              :send="saveDescription"
+              @cancel="editingDescription = false"
+              @sent="editingDescription = false"
+            />
+            <MarkdownPreview
+              v-else-if="entry.item.body.trim()"
+              :source="entry.item.body"
+              :html="detail?.html || undefined"
+              :base-url="integration.url"
+              :media="detail?.media"
+            />
+            <p
+              v-else
+              class="px-6 py-4 text-sm text-muted-foreground"
+            >
+              No description.
+            </p>
+            <ForgeReactions
+              v-if="detail"
+              class="border-t px-6 py-3"
+              :reactions="detail.reactions"
+              :subject-id="detail.id"
+              full
+            />
+          </section>
+          <ForgeMergeWidget
+            v-if="pullRequest && detail?.pullRequest"
+            :item="pullRequest"
+            :detail="detail.pullRequest"
+            :permissions="detail.permissions"
+            @pipelines="tab = 'pipelines'"
+            @threads="conversation?.querySelector('[data-unresolved]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })"
+            @reviewers="sidebar?.edit('Reviewers')"
           />
-          <p
-            v-else-if="timeline.error"
-            class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
-          >
-            {{ timeline.error }}
-          </p>
-          <p
-            v-else-if="!timeline.events.length && !timeline.before"
-            class="text-sm text-muted-foreground"
-          >
-            Nothing happened yet.
-          </p>
-          <ForgeTimeline
-            v-else
-            :events="timeline.events"
-            :remaining="timeline.before ? timeline.remaining : 0"
-            :loading="loadingPrevious"
-            @load-previous="loadPrevious"
-          />
-        </section>
+          <section class="flex flex-col gap-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="flex-1 text-sm font-semibold">
+                Activity
+              </h2>
+              <div
+                class="flex overflow-hidden rounded-md border text-xs"
+                role="radiogroup"
+                aria-label="Activity shown"
+              >
+                <button
+                  v-for="choice in ACTIVITY_FILTERS"
+                  :key="choice.value"
+                  type="button"
+                  role="radio"
+                  :aria-checked="activity === choice.value"
+                  class="px-2.5 py-1 not-first:border-l"
+                  :class="activity === choice.value ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/50'"
+                  @click="activity = choice.value"
+                >
+                  {{ choice.label }}
+                </button>
+              </div>
+              <Button
+                size="icon"
+                variant="outline"
+                class="size-7"
+                :title="newestFirst ? 'Newest first: show the oldest first' : 'Oldest first: show the newest first'"
+                :aria-label="newestFirst ? 'Show the oldest first' : 'Show the newest first'"
+                @click="newestFirst = !newestFirst"
+              >
+                <component
+                  :is="newestFirst ? ArrowDownWideNarrow : ArrowUpNarrowWide"
+                  class="size-3.5"
+                />
+              </Button>
+            </div>
+            <ForgeComposer
+              v-if="detail?.permissions.comment"
+              :class="!newestFirst && 'order-last'"
+              submit-label="Comment"
+              :internal="provider === 'gitlab'"
+              :threadable="provider === 'gitlab'"
+              :close-label="closeLabel"
+              :review-label="provider === 'gitlab' && pullRequest ? (context.pendingComments ? 'Add to review' : 'Start a review') : undefined"
+              :send="comment"
+            />
+            <LoadingRows
+              v-if="!timeline"
+              label="Reading what happened"
+              :rows="5"
+              icon
+              two-lines
+            />
+            <p
+              v-else-if="timeline.error"
+              class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+            >
+              {{ timeline.error }}
+            </p>
+            <p
+              v-else-if="!timeline.events.length && !timeline.before"
+              class="text-sm text-muted-foreground"
+            >
+              Nothing happened yet.
+            </p>
+            <ForgeTimeline
+              v-else
+              :events="timeline.events"
+              :remaining="timeline.before ? timeline.remaining : 0"
+              :loading="loadingPrevious"
+              :base-url="integration.url"
+              :media="timeline.media"
+              :filter="activity"
+              :newest-first="newestFirst"
+              @load-previous="loadPrevious"
+            />
+          </section>
+        </div>
       </div>
+      <ForgeItemSidebar
+        ref="sidebar"
+        class="shrink-0 border-t p-4 xl:w-64 xl:overflow-y-auto xl:border-t-0 xl:border-l"
+        :entry="entry"
+        :forge-key="forgeKey"
+        :detail="detail"
+      />
     </div>
   </div>
 </template>

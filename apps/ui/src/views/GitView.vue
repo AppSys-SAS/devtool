@@ -3,12 +3,12 @@ import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, useTemp
 import { RouterLink, useRouter } from 'vue-router'
 import { useEventListener, useLocalStorage } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
-import { ArrowDown, ArrowUp, ExternalLink, FolderX, GitBranch, RefreshCw, RotateCw } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ExternalLink, FolderX, GitBranch, RefreshCw } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { ForgeKind, GitCheckoutPayload, GitRepositoryIntegration, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
-import { forgeEntries } from '@appsys-sas/devtool-shared'
 import ForgeItemDetail from '@/components/forge/ForgeItemDetail.vue'
 import ForgeItemList from '@/components/forge/ForgeItemList.vue'
+import ForgeRefreshButton from '@/components/forge/ForgeRefreshButton.vue'
 import GitBranches from '@/components/git/GitBranches.vue'
 import GitCheckouts from '@/components/git/GitCheckouts.vue'
 import GitStash from '@/components/git/GitStash.vue'
@@ -77,15 +77,16 @@ function mainOf (repository: GitRepositoryPayload): GitCheckoutPayload | null {
 }
 
 /**
- * Counts the open items of an integration of a repository.
+ * Counts the items of an integration of a repository its filters with `badge` keep, as the sidebar counts them.
  * @param repository The repository.
  * @param kind The kind of items.
- * @returns Their number, null before they are read.
+ * @returns Their number, null when nothing is counted, before they are read, or when the integration counts nothing.
  */
-function openCount (repository: GitRepositoryPayload, kind: ForgeKind): number | null {
+function tabCount (repository: GitRepositoryPayload, kind: ForgeKind): number | null {
   const entry = integrationOf(repository, kind)
   const state = entry ? forgeItemsStore.get(entry.key) : null
-  return state?.updatedAt ? forgeEntries(state).filter(item => item.item.state === 'open').length : null
+  const count = entry?.integration.badge && state?.updatedAt ? badgeCount(entry.integration, state) : 0
+  return count > 0 ? count : null
 }
 
 /**
@@ -351,22 +352,13 @@ watch([() => current.value?.id, active], ([id, shown]) => {
             >
               {{ entry.label }}
               <span
-                v-if="entry.kind && openCount(current, entry.kind) !== null"
+                v-if="entry.kind && tabCount(current, entry.kind) !== null"
                 class="rounded-full bg-muted px-1.5 text-[11px] tabular-nums text-muted-foreground"
-              >{{ openCount(current, entry.kind) }}</span>
+              >{{ tabCount(current, entry.kind) }}</span>
             </RouterLink>
             <span class="flex-1" />
             <template v-if="forgeTab">
-              <Button
-                size="icon"
-                variant="ghost"
-                class="size-7"
-                title="Read them again"
-                :disabled="forgeState?.loading"
-                @click="wsStore.forgeItemsRefresh(forgeTab.key)"
-              >
-                <RotateCw class="size-3.5" />
-              </Button>
+              <ForgeRefreshButton :state="forgeState" />
               <Button
                 as-child
                 size="icon"

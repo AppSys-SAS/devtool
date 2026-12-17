@@ -420,8 +420,54 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'forgeListRead') {
+      await this.forgeItems.list(message.data.key, message.data.id, message.data.query, message.data.after ?? null, payload => this.http.sendToWsConnections('forgeList', payload, ws))
+      return
+    }
+
+    if (message.type === 'forgeItemRead') {
+      await this.forgeItems.item(message.data.key, message.data.number, payload => this.http.sendToWsConnections('forgeItem', payload, ws))
+      return
+    }
+
+    if (message.type === 'forgeAction') {
+      await this.forgeItems.act(message.data.key, message.data.number, message.data.id, message.data.action, {
+        action: payload => this.http.sendToWsConnections('forgeAction', payload, ws),
+        item: payload => this.http.sendToWsConnections('forgeItem', payload, ws),
+        timeline: payload => this.http.sendToWsConnections('forgeTimeline', payload, ws),
+        pipelines: payload => this.http.sendToWsConnections('forgePipelines', payload, ws)
+      })
+      return
+    }
+
+    if (message.type === 'forgeMarkdownRead') {
+      await this.http.sendToWsConnections('forgeMarkdown', await this.forgeItems.markdown(message.data.key, message.data.id, String(message.data.text)), ws)
+      return
+    }
+
+    if (message.type === 'forgeUpload') {
+      const { key, id, name, mime, data } = message.data
+      await this.http.sendToWsConnections('forgeUpload', await this.forgeItems.upload(key, id, String(name), String(mime), String(data)), ws)
+      return
+    }
+
+    if (message.type === 'forgePipelinesRead') {
+      await this.forgeItems.pipelines(message.data.key, message.data.number, payload => this.http.sendToWsConnections('forgePipelines', payload, ws))
+      return
+    }
+
+    if (message.type === 'forgeJobLogRead') {
+      await this.forgeItems.jobLog(message.data.key, message.data.number, message.data.job, payload => this.http.sendToWsConnections('forgeJobLog', payload, ws))
+      return
+    }
+
+    if (message.type === 'forgeOptionsRead') {
+      await this.http.sendToWsConnections('forgeOptions', await this.forgeItems.options(message.data.key, message.data.id, message.data.field, message.data.search, message.data.after, message.data.kinds), ws)
+      return
+    }
+
     if (message.type === 'forgeTimelineRead') {
-      await this.http.sendToWsConnections('forgeTimeline', await this.forgeItems.timeline(message.data.key, message.data.number, message.data.before ?? null), ws)
+      await this.forgeItems.timeline(message.data.key, message.data.number, message.data.before ?? null, payload => this.http.sendToWsConnections('forgeTimeline', payload, ws))
       return
     }
 
@@ -431,13 +477,13 @@ export class DevtoolServer implements McpServerHost {
     }
 
     if (message.type === 'forgeChangesRead') {
-      await this.http.sendToWsConnections('forgeChanges', await this.forgeItems.changes(message.data.key, message.data.number, message.data.commit ?? null), ws)
+      await this.http.sendToWsConnections('forgeChanges', await this.forgeItems.changes(message.data.key, message.data.number, message.data.target ?? null), ws)
       return
     }
 
     if (message.type === 'forgeDiffRead') {
-      const { key, number, commit, path: file } = message.data
-      await this.http.sendToWsConnections('forgeDiff', await this.forgeItems.diff(key, number, commit ?? null, file), ws)
+      const { key, number, target, path: file } = message.data
+      await this.http.sendToWsConnections('forgeDiff', await this.forgeItems.diff(key, number, target ?? null, file), ws)
       return
     }
 

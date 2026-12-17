@@ -1,47 +1,83 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { github } from '../../src/github.js'
+import type { ForgeListQuery } from '@appsys-sas/devtool-shared'
+import { github } from '../../src/forge/github/github.js'
+import { githubSearch } from '../../src/forge/github/items.js'
 import type { ForgeRepository } from '../../src/repository.js'
 
 const REPOSITORY: ForgeRepository = { host: 'github.com', path: 'example/api', webUrl: 'https://github.com/example/api' }
+
+const QUERY: ForgeListQuery = { state: 'open', search: '', author: null, assignee: null, reviewer: null, labels: [], milestone: null, draft: null, sort: 'createdDesc' }
+
+/**
+ * Builds a person as GitHub gives it.
+ * @param login The login.
+ * @returns The person.
+ */
+function user (login: string): Record<string, unknown> {
+  return { login, name: login.toUpperCase(), avatarUrl: `https://avatars.example.dev/${login}`, url: `https://github.com/${login}` }
+}
 
 /**
  * Builds a pull request as GitHub gives it.
  * @param number Its number.
  * @param updatedAt Its last change.
- * @param assignees The logins of the people it is assigned to.
+ * @param fields What else it holds.
  * @returns The pull request.
  */
-function pullRequest (number: number, updatedAt: string, assignees: string[] = []): Record<string, unknown> {
+function pullRequest (number: number, updatedAt: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     number,
     title: `#${number}`,
     url: `https://github.com/example/api/pull/${number}`,
     body: '',
+    createdAt: '2026-11-30T10:00:00Z',
     updatedAt,
-    author: { login: 'ada' },
+    state: 'OPEN',
+    author: user('ada'),
     labels: { nodes: [] },
-    assignees: { nodes: assignees.map(login => ({ login })) },
+    assignees: { nodes: [] },
+    milestone: null,
+    comments: { totalCount: 0 },
     isDraft: false,
     headRefName: 'feature',
     baseRefName: 'main',
     reviewDecision: null,
     reviewRequests: { nodes: [] },
-    commits: { nodes: [] }
+    latestReviews: { nodes: [] },
+    commits: { nodes: [] },
+    ...fields
   }
 }
 
+/** A GraphQL query sent to GitHub. */
+interface GraphqlCall {
+  query: string
+  variables: Record<string, unknown>
+}
+
 /**
- * Answers every query with one answer and keeps the queries sent.
- * @param repository The repository the answer holds.
+ * Answers the GraphQL queries sent to GitHub and keeps them.
+ * @param answer Gives the data, or the whole answer when it holds `errors`, of a query.
  * @returns The queries sent, in order.
  */
-function answerQueries (repository: Record<string, unknown>): string[] {
-  const queries: string[] = []
+function answerGraphql (answer: (call: GraphqlCall) => Record<string, unknown>): GraphqlCall[] {
+  const calls: GraphqlCall[] = []
   vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
-    queries.push((JSON.parse(init.body as string) as { query: string }).query)
-    return new Response(JSON.stringify({ data: { viewer: { login: 'grace' }, repository } }), { status: 200 })
+    const call = JSON.parse(init.body as string) as GraphqlCall
+    calls.push(call)
+    const answered = answer(call)
+    return new Response(JSON.stringify('errors' in answered ? answered : { data: answered }), { status: 200 })
   }))
-  return queries
+  return calls
+}
+
+/**
+ * Answers every query with one repository and keeps the queries sent.
+ * @param repository The repository the answer holds.
+ * @returns The queries sent, as they are sent.
+ */
+function answerQueries (repository: Record<string, unknown>): GraphqlCall[] {
+  return answerGraphql(() => ({ viewer: { login: 'grace' }, repository }))
 }
 
 afterEach(() => {
@@ -50,20 +86,20 @@ afterEach(() => {
 
 describe('the pull requests and issues of a GitHub repository', () => {
   it('reads the open pull requests alone in one query', async () => {
-    const queries = answerQueries({ open: { nodes: [pullRequest(1, '2026-12-01T10:00:00Z', ['grace'])] } })
+    const queries = answerQueries({ open: { nodes: [pullRequest(1, '2026-12-01T10:00:00Z', { assignees: { nodes: [user('grace')] } })] } })
 
     const { items } = await github.pullRequests(REPOSITORY, 'token', ['open'])
 
-    expect(items).toMatchObject([{ number: 1, state: 'open', assignees: ['grace'], assigned: true }])
+    expect(items).toMatchObject([{ number: 1, state: 'open', assignees: [{ username: 'grace', name: 'GRACE', avatarUrl: 'https://avatars.example.dev/grace' }], assigned: true }])
     expect(queries).toHaveLength(1)
-    expect(queries[0]).toContain('open: pullRequests(states: OPEN, first: 50')
-    expect(queries[0]).not.toMatch(/MERGED|CLOSED/)
+    expect(queries[0].query).toContain('open: pullRequests(states: OPEN, first: 50')
+    expect(queries[0].query).not.toMatch(/MERGED|CLOSED/)
   })
 
   it('reads each state asked for in the same query, the last changed first, each pull request once', async () => {
     const queries = answerQueries({
       open: { nodes: [pullRequest(3, '2026-12-01T12:00:00Z'), pullRequest(1, '2026-12-01T09:00:00Z')] },
-      merged: { nodes: [pullRequest(2, '2026-12-01T10:00:00Z'), pullRequest(1, '2026-12-01T09:30:00Z')] },
+      merged: { nodes: [pullRequest(2, '2026-12-01T10:00:00Z', { state: 'MERGED' }), pullRequest(1, '2026-12-01T09:30:00Z', { state: 'MERGED' })] },
       closed: { nodes: [] }
     })
 
@@ -71,17 +107,121 @@ describe('the pull requests and issues of a GitHub repository', () => {
 
     expect(items.map(item => [item.number, item.state])).toEqual([[3, 'open'], [2, 'merged'], [1, 'merged']])
     expect(queries).toHaveLength(1)
-    expect(queries[0]).toContain('merged: pullRequests(states: MERGED, first: 50')
-    expect(queries[0]).toContain('closed: pullRequests(states: CLOSED, first: 50')
+    expect(queries[0].query).toContain('merged: pullRequests(states: MERGED, first: 50')
+    expect(queries[0].query).toContain('closed: pullRequests(states: CLOSED, first: 50')
   })
 
   it('reads the closed issues under their own name', async () => {
-    const issue = { ...pullRequest(4, '2026-12-01T12:00:00Z'), comments: { totalCount: 3 } }
+    const issue = { ...pullRequest(4, '2026-12-01T12:00:00Z', { state: 'CLOSED' }), comments: { totalCount: 3 } }
     const queries = answerQueries({ open: { nodes: [] }, closed: { nodes: [issue] } })
 
     const { items } = await github.issues(REPOSITORY, 'token', ['open', 'closed'])
 
     expect(items).toMatchObject([{ number: 4, state: 'closed', comments: 3, assigned: false }])
-    expect(queries[0]).toContain('closed: issues(states: CLOSED, first: 50')
+    expect(queries[0].query).toContain('closed: issues(states: CLOSED, first: 50')
+  })
+
+  it('gives the people asked to review and those who reviewed, a person asked again waiting, and counts the approvals', async () => {
+    answerQueries({
+      open: {
+        nodes: [pullRequest(5, '2026-12-01T12:00:00Z', {
+          reviewRequests: { nodes: [{ requestedReviewer: user('grace') }, { requestedReviewer: { slug: 'core', name: 'Core team', avatarUrl: null, url: 'https://github.com/orgs/example/teams/core' } }, { requestedReviewer: null }] },
+          latestReviews: { nodes: [{ state: 'APPROVED', author: user('bob') }, { state: 'CHANGES_REQUESTED', author: user('grace') }, { state: 'COMMENTED', author: user('eve') }, { state: 'DISMISSED', author: user('dan') }, { state: 'APPROVED', author: null }] },
+          reviewDecision: 'CHANGES_REQUESTED',
+          commits: { nodes: [{ commit: { statusCheckRollup: { state: 'ERROR' } } }] },
+          labels: { nodes: [{ name: 'bug', color: 'D73A4A' }, { name: 'odd', color: 'nope' }] }
+        })]
+      }
+    })
+
+    const { items: [item] } = await github.pullRequests(REPOSITORY, 'token', ['open'])
+
+    expect(item.reviewers.map(reviewer => [reviewer.username, reviewer.name, reviewer.state])).toEqual([
+      ['grace', 'GRACE', 'pending'],
+      ['core', 'Core team', 'pending'],
+      ['bob', 'BOB', 'approved'],
+      ['eve', 'EVE', 'commented']
+    ])
+    expect(item).toMatchObject({ reviewRequested: true, approvals: { given: 1, required: null }, review: 'changesRequested', checks: 'failure', labels: [{ name: 'bug', color: '#d73a4a' }, { name: 'odd', color: null }] })
+  })
+})
+
+describe('a page of a list of a GitHub repository', () => {
+  it('searches the items matching a query, page after page, the nodes of other kinds left out', async () => {
+    const calls = answerGraphql(({ variables }) => ({
+      viewer: { login: 'grace' },
+      page: { pageInfo: { hasNextPage: variables.after === null, endCursor: variables.after === null ? 'cursor-1' : null }, nodes: [pullRequest(variables.after === null ? 9 : 8, '2026-12-01T12:00:00Z'), {}] }
+    }))
+    const query: ForgeListQuery = { ...QUERY, state: 'closed', search: 'login', reviewer: { username: 'grace', exclude: false }, draft: true }
+
+    const first = await github.pullRequestList(REPOSITORY, 'token', query, null)
+    const second = await github.pullRequestList(REPOSITORY, 'token', query, first.next)
+
+    expect(first).toEqual({ viewer: 'grace', next: 'cursor-1', items: [expect.objectContaining({ number: 9 })] })
+    expect(second).toEqual({ viewer: 'grace', next: null, items: [expect.objectContaining({ number: 8 })] })
+    expect(calls[0].variables).toEqual({ search: 'repo:example/api is:pr is:closed is:unmerged review-requested:grace draft:true sort:created-desc login', after: null })
+    expect(calls[0].query).toContain('nodes { ... on PullRequest {')
+    expect(calls[1].variables).toEqual({ search: calls[0].variables.search, after: 'cursor-1' })
+  })
+
+  it('writes the filters of a query as qualifiers, the persons left out marked, the values with spaces quoted and other repositories ignored', () => {
+    const query: ForgeListQuery = {
+      ...QUERY,
+      search: 'fix repo:other/repo -org:other user:x crash',
+      author: { username: 'ada', exclude: true },
+      assignee: { username: 'bob', exclude: false },
+      reviewer: { username: 'eve', exclude: false },
+      labels: [':bug: bug', 'p1'],
+      milestone: 'v2 "final"',
+      draft: false,
+      sort: 'updatedAsc'
+    }
+
+    expect(githubSearch(true, 'example/api', { ...query, state: 'all' })).toBe('repo:example/api is:pr -author:ada assignee:bob review-requested:eve label:":bug: bug" label:p1 milestone:"v2 final" draft:false sort:updated-asc fix crash')
+    expect(githubSearch(false, 'example/api', { ...query, state: 'closed' })).toBe('repo:example/api is:issue is:closed -author:ada assignee:bob label:":bug: bug" label:p1 milestone:"v2 final" sort:updated-asc fix crash')
+    expect(githubSearch(false, 'example/api', { ...QUERY, state: 'merged' })).toBe('repo:example/api is:issue is:open sort:created-desc')
+  })
+
+  it('reads an item alone, none when the repository holds none of that kind and number, and refuses any other error', async () => {
+    answerGraphql(({ variables }) => (variables.number === 7
+      ? { viewer: { login: 'grace' }, repository: { item: pullRequest(7, '2026-12-01T12:00:00Z') } }
+      : { data: { viewer: { login: 'grace' }, repository: { item: null } }, errors: [{ type: 'NOT_FOUND', message: 'Could not resolve to a PullRequest' }] }))
+
+    expect((await github.pullRequest(REPOSITORY, 'token', 7)).item).toMatchObject({ number: 7, state: 'open' })
+    expect(await github.pullRequest(REPOSITORY, 'token', 8)).toEqual({ viewer: 'grace', item: null })
+
+    answerGraphql(() => ({ data: null, errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible' }] }))
+    await expect(github.issue(REPOSITORY, 'token', 7)).rejects.toThrow('GitHub: Resource not accessible')
+  })
+
+  it('counts the items each query keeps in one query of searches, and sends nothing for no query', async () => {
+    const calls = answerGraphql(() => ({ c0: { issueCount: 417 }, c1: { issueCount: 4815 } }))
+
+    expect(await github.count(REPOSITORY, 'token', 'pullRequests', [QUERY, { ...QUERY, state: 'merged' }])).toEqual([417, 4815])
+    expect(calls[0].variables).toEqual({ c0: 'repo:example/api is:pr is:open sort:created-desc', c1: 'repo:example/api is:pr is:merged sort:created-desc' })
+    expect(calls[0].query).toContain('c1: search(type: ISSUE, query: $c1, first: 0) { issueCount }')
+    expect(await github.count(REPOSITORY, 'token', 'issues', [])).toEqual([])
+    expect(calls).toHaveLength(1)
+  })
+
+  it('suggests the people who may be assigned, the labels and the milestones of the repository, page by page', async () => {
+    const calls = answerGraphql(({ query, variables }) => ({
+      viewer: { login: 'grace' },
+      repository: {
+        found: {
+          nodes: query.includes('assignableUsers') ? [user('grace')] : query.includes('labels') ? [{ name: 'bug', color: 'D73A4A' }] : [{ title: 'v2' }],
+          pageInfo: variables.after ? { hasNextPage: false, endCursor: 'end' } : { hasNextPage: true, endCursor: 'page-2' }
+        }
+      }
+    }))
+
+    expect(await github.options(REPOSITORY, 'token', 'users', 'gr', null)).toEqual({ field: 'users', next: 'page-2', options: [{ username: 'grace', name: 'GRACE', avatarUrl: 'https://avatars.example.dev/grace', url: 'https://github.com/grace' }] })
+    expect(await github.options(REPOSITORY, 'token', 'labels', '', 'page-2')).toEqual({ field: 'labels', next: null, options: [{ name: 'bug', color: '#d73a4a' }] })
+    expect(await github.options(REPOSITORY, 'token', 'milestones', '', null)).toEqual({ field: 'milestones', next: 'page-2', options: ['v2'] })
+    expect(calls.map(call => call.variables)).toEqual([
+      { owner: 'example', name: 'api', search: 'gr', after: null },
+      { owner: 'example', name: 'api', search: null, after: 'page-2' },
+      { owner: 'example', name: 'api', search: null, after: null }
+    ])
   })
 })

@@ -22,6 +22,7 @@ import type {
   GitSyncPayload,
   GitTreePayload
 } from '@appsys-sas/devtool-shared'
+import { type ForgeChangesTarget, forgeChangesTargetName } from '@appsys-sas/devtool-shared'
 import type { GitTreeLoader } from '@/lib/git-tree'
 
 /**
@@ -48,14 +49,14 @@ export function commitFilesKey (repository: string, base: string | null, tip: st
 }
 
 /**
- * Names the changes of a pull request, or of one of its commits.
+ * Names the changes of a pull request, or of part of it.
  * @param key The integration.
  * @param number The number of the pull request.
- * @param commit The commit, null for the whole pull request.
+ * @param target Which of its changes, null for the whole pull request.
  * @returns The name.
  */
-export function forgeChangesKey (key: string, number: number, commit: string | null): string {
-  return `${key}\0${number}\0${commit ?? ''}`
+export function forgeChangesKey (key: string, number: number, target: ForgeChangesTarget | null): string {
+  return `${key}\0${number}\0${forgeChangesTargetName(target)}`
 }
 
 /**
@@ -361,7 +362,7 @@ class GitStore {
    * @param payload The changes.
    */
   loadForgeChanges (payload: ForgeChangesPayload): void {
-    const key = forgeChangesKey(payload.key, payload.number, payload.commit)
+    const key = forgeChangesKey(payload.key, payload.number, payload.target)
     if (this.forgeChanges.value[key]?.head !== payload.head) {
       this.forgeDiffs.value = Object.fromEntries(Object.entries(this.forgeDiffs.value).filter(([diff]) => !diff.startsWith(`${key}\0`)))
     }
@@ -373,7 +374,7 @@ class GitStore {
    * @param payload The diff.
    */
   loadForgeDiff (payload: ForgeDiffPayload): void {
-    this.forgeDiffs.value = { ...this.forgeDiffs.value, [`${forgeChangesKey(payload.key, payload.number, payload.commit)}\0${payload.path}`]: payload }
+    this.forgeDiffs.value = { ...this.forgeDiffs.value, [`${forgeChangesKey(payload.key, payload.number, payload.target)}\0${payload.path}`]: payload }
   }
 }
 

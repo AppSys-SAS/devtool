@@ -2,8 +2,8 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { ForgeError, type MediaChange } from '@appsys-sas/devtool-git'
-import type { ForgeItemsPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
-import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
+import type { ForgeItemPayload, ForgeItemsPayload, ForgeListPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, DEFAULT_FORGE_LIST_QUERY, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommandAutomation } from '../../src/command-automation.js'
 import { integrationAutomationKey } from '../../src/configure.js'
@@ -136,24 +136,30 @@ describe('the states read', () => {
       return { items: [], viewer: null }
     }
     items.configure(config, {}, {})
-    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({ repository: { host: 'github.com', path: 'example/api' }, forge: { pullRequests: list, issues: list } })
+    const count = async (_repository: unknown, _token: unknown, _kind: unknown, queries: unknown[]): Promise<number[]> => queries.map(() => 0)
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({ repository: { host: 'github.com', path: 'example/api' }, forge: { pullRequests: list, issues: list, count } })
 
     await items.refresh('main/items')
 
     return asked
   }
 
-  it('reads the open items only unless a filter or an action of agents names another state', async () => {
+  it('reads the open items only unless a filter counted in the sidebar or an action of agents names another state', async () => {
     expect(await statesRead({ filters: [...DEFAULT_FORGE_FILTERS.pullRequests], agentActions: [...DEFAULT_AGENT_ACTIONS.pullRequests] })).toEqual([['open']])
     expect(await statesRead({ type: 'issues', filters: [...DEFAULT_FORGE_FILTERS.issues], agentActions: [...DEFAULT_AGENT_ACTIONS.issues] })).toEqual([['open']])
   })
 
-  it('reads the open items apart from once each other state the filters and the actions of agents name', async () => {
-    const merged = { slug: 'merged', name: 'Merged', badge: false, criteria: { ...OPEN_ITEMS, states: ['merged' as const] } }
+  it('reads the open items apart from once each other state the filters counted in the sidebar and the actions of agents name', async () => {
+    const merged = { slug: 'merged', name: 'Merged', badge: true, criteria: { ...OPEN_ITEMS, states: ['merged' as const] } }
     const explain = { ...DEFAULT_AGENT_ACTIONS.pullRequests[0], criteria: { ...OPEN_ITEMS, states: ['closed' as const, 'merged' as const] } }
     expect(await statesRead({ filters: [merged, ...DEFAULT_FORGE_FILTERS.pullRequests], agentActions: [explain] })).toEqual([['open'], ['merged', 'closed']])
-    const closed = { slug: 'closed', name: 'Closed', badge: false, criteria: { ...OPEN_ITEMS, states: ['closed' as const] } }
+    const closed = { slug: 'closed', name: 'Closed', badge: true, criteria: { ...OPEN_ITEMS, states: ['closed' as const] } }
     expect(await statesRead({ type: 'issues', filters: [closed] })).toEqual([['open'], ['closed']])
+  })
+
+  it('leaves to the forge the count of the states only the filters not counted in the sidebar name', async () => {
+    const merged = { slug: 'merged', name: 'Merged', badge: false, criteria: { ...OPEN_ITEMS, states: ['merged' as const] } }
+    expect(await statesRead({ filters: [merged] })).toEqual([['open']])
   })
 })
 
@@ -175,7 +181,7 @@ describe('a read of the items in other states than open', () => {
    * @returns The state published.
    */
   async function readWith (answer: (states: string[]) => Promise<unknown>): Promise<{ state: ForgeItemsPayload | undefined, tokenKept: boolean }> {
-    const merged = { slug: 'merged', name: 'Merged', badge: false, criteria: { ...OPEN_ITEMS, states: ['merged' as const] } }
+    const merged = { slug: 'merged', name: 'Merged', badge: true, criteria: { ...OPEN_ITEMS, states: ['merged' as const] } }
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [merged], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
     const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
     let published: ForgeItemsPayload[] = []
@@ -183,7 +189,7 @@ describe('a read of the items in other states than open', () => {
     items.configure(config, {}, {})
     vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
       repository: { host: 'github.com', path: 'example/api' },
-      forge: { pullRequests: async (_repository: unknown, _token: unknown, states: string[]) => answer(states) }
+      forge: { pullRequests: async (_repository: unknown, _token: unknown, states: string[]) => answer(states), count: async (_repository: unknown, _token: unknown, _kind: unknown, queries: unknown[]) => queries.map(() => 7) }
     })
 
     await items.refresh('main/pulls')
@@ -228,7 +234,7 @@ describe('a read of the items in other states than open', () => {
   })
 
   it('keeps after a reload of the configuration only the items in the states the integration still reads', async () => {
-    const merged = { slug: 'merged', name: 'Merged', badge: false, criteria: { ...OPEN_ITEMS, states: ['merged' as const] } }
+    const merged = { slug: 'merged', name: 'Merged', badge: true, criteria: { ...OPEN_ITEMS, states: ['merged' as const] } }
     const integration = (filters: unknown[]): IntegrationDefinition => ({ slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters, agentActions: [], refresh: 0 }) as unknown as IntegrationDefinition
     const config = (filters: unknown[]): RuntimeConfig => ({ adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [integration(filters)], directories: {} } } }) as unknown as RuntimeConfig
     let published: ForgeItemsPayload[] = []
@@ -236,14 +242,69 @@ describe('a read of the items in other states than open', () => {
     items.configure(config([merged]), {}, {})
     vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
       repository: { host: 'github.com', path: 'example/api' },
-      forge: { pullRequests: async (_repository: unknown, _token: unknown, states: string[]) => ({ viewer: 'ada', items: states.includes('open') ? [pullRequest(1, 'open', '2026-12-01T09:00:00Z')] : [pullRequest(2, 'merged', '2026-12-01T10:00:00Z')] }) }
+      forge: {
+        pullRequests: async (_repository: unknown, _token: unknown, states: string[]) => ({ viewer: 'ada', items: states.includes('open') ? [pullRequest(1, 'open', '2026-12-01T09:00:00Z')] : [pullRequest(2, 'merged', '2026-12-01T10:00:00Z')] }),
+        count: async () => [40]
+      }
     })
     await items.refresh('main/pulls')
     expect(published[0]?.items.map(item => item.number)).toEqual([2, 1])
+    expect(published[0]?.counts).toEqual({ merged: 40 })
+
+    items.configure(config([merged]), {}, {})
+    expect(published[0]?.counts).toEqual({ merged: 40 })
 
     items.configure(config([]), {}, {})
 
-    expect(published[0]).toMatchObject({ viewer: 'ada', loading: false })
+    expect(published[0]).toMatchObject({ viewer: 'ada', loading: false, counts: {} })
+    expect(published[0]?.items.map(item => item.number)).toEqual([1])
+  })
+
+  it('counts through the forge the items each filter keeps, those about the person once the person is known', async () => {
+    const filters = [
+      { slug: 'merged', name: 'Merged', badge: false, criteria: { ...OPEN_ITEMS, states: ['merged' as const] } },
+      { slug: 'mine', name: 'Mine', badge: false, criteria: { ...OPEN_ITEMS, author: true } }
+    ]
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters, agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    let published: ForgeItemsPayload[] = []
+    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '', media: new GitMediaShelf() })
+    items.configure({ adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig, {}, {})
+    let viewer: string | null = 'ada'
+    let refused = false
+    const read: unknown[][] = []
+    const count = vi.fn(async (_repository: unknown, _token: unknown, _kind: unknown, queries: unknown[]) => {
+      if (refused) {
+        throw new ForgeError(502, 'GitHub 502: Bad Gateway')
+      }
+      return queries.map((_query, index) => 3065 + index)
+    })
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: {
+        pullRequests: async (_repository: unknown, _token: unknown, states: unknown[]) => {
+          read.push(states)
+          return { viewer, items: [pullRequest(1, 'open', '2026-12-01T09:00:00Z')] }
+        },
+        count
+      }
+    })
+
+    await items.refresh('main/pulls')
+
+    expect(read).toEqual([['open']])
+    expect(published[0]).toMatchObject({ error: null, counts: { merged: 3065, mine: 3066 } })
+    expect(count).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, 'pullRequests', [
+      { ...DEFAULT_FORGE_LIST_QUERY, state: 'merged' },
+      { ...DEFAULT_FORGE_LIST_QUERY, author: { username: 'ada', exclude: false } }
+    ])
+
+    viewer = null
+    await items.refresh('main/pulls')
+    expect(published[0]?.counts).toEqual({ merged: 3065 })
+
+    refused = true
+    await items.refresh('main/pulls')
+    expect(published[0]).toMatchObject({ error: 'the filters cannot be counted: GitHub 502: Bad Gateway', counts: {} })
     expect(published[0]?.items.map(item => item.number)).toEqual([1])
   })
 
@@ -355,10 +416,16 @@ describe('the files of a pull request', () => {
 
     expect(items.state().map(state => state.key)).toEqual([key])
     expect((await items.diff(key, 7, null, 'new.ts')).error).toMatch(/not among the files read last/)
-    expect(await items.changes(key, 7, null)).toMatchObject({ key, number: 7, commit: null, base: 'b0', head: 'h1', error: null })
+    expect(await items.changes(key, 7, null)).toMatchObject({ key, number: 7, target: null, base: 'b0', head: 'h1', error: null })
     expect((await items.diff(key, 7, null, 'other.ts')).error).toMatch(/not among the files read last/)
     expect((await items.diff(key, 7, null, 'new.ts')).content).toEqual({ kind: 'text', before: 'b0', after: 'h1' })
     expect(sides).toEqual(['b0:old.ts', 'h1:new.ts'])
+
+    const version = { type: 'version', version: '50', from: 'b0' } as const
+    expect((await items.diff(key, 7, version, 'new.ts')).error).toMatch(/not among the files read last/)
+    expect(await items.changes(key, 7, version)).toMatchObject({ target: version, error: null })
+    expect(forge.pullRequestChanges).toHaveBeenLastCalledWith({ host: 'github.com', path: 'example/api' }, null, 7, version)
+    expect((await items.diff(key, 7, { ...version }, 'new.ts')).target).toEqual(version)
     expect((await items.changes('main/issues', 7, null)).error).toMatch(/no integration of pull requests/)
   })
 
@@ -402,3 +469,208 @@ describe('the files of a pull request', () => {
     expect(fileStream).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('the pages of a list, the items read alone and the suggestions of the filters', () => {
+  /**
+   * Builds the items of an integration of issues whose forge answers with the functions given.
+   * @param forge The functions of the forge.
+   * @returns The items, configured.
+   */
+  function issuesOf (forge: Record<string, unknown>): DevtoolForgeItems {
+    const issues = { slug: 'issues', name: 'Issues', type: 'issues', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
+    items.configure({ adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [issues], directories: {} } } } as unknown as RuntimeConfig, {}, {})
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({ repository: { host: 'github.com', path: 'example/api' }, forge })
+    return items
+  }
+
+  /**
+   * Reads a page of a list and gives every answer sent for it.
+   * @param items The items of the integrations.
+   * @param key The integration.
+   * @param id The number of the read.
+   * @param query What the items match.
+   * @param after Where the page starts.
+   * @returns The answers, in order.
+   */
+  async function list (items: DevtoolForgeItems, key: string, id: number, query: unknown, after: string | null): Promise<ForgeListPayload[]> {
+    const sent: ForgeListPayload[] = []
+    await items.list(key, id, query, after, async payload => void sent.push(payload))
+    return sent
+  }
+
+  it('reads a page of the kind of the integration, with the query as that kind reads it, and gives back the number of the read', async () => {
+    const issueList = vi.fn(async () => ({ viewer: 'ada', items: [{ number: 3 }], next: 'cursor-2' }))
+    const items = issuesOf({ issueList, pullRequestList: vi.fn() })
+
+    const pages = await list(items, 'main/issues', 12, { state: 'merged', reviewer: { username: 'bob' }, labels: ['bug'] }, 'cursor-1')
+
+    expect(pages).toEqual([{ key: 'main/issues', id: 12, after: 'cursor-1', cached: false, kind: 'issues', items: [{ number: 3 }], next: 'cursor-2', error: null }])
+    expect(issueList).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, { state: 'open', search: '', author: null, assignee: null, reviewer: null, labels: ['bug'], milestone: null, draft: null, sort: 'createdDesc' }, 'cursor-1')
+  })
+
+  it('answers a first page read before at once, then the page read again, and forgets the pages on a reload of the configuration', async () => {
+    let read = 0
+    const issueList = vi.fn(async () => ({ viewer: 'ada', items: [{ number: (read += 1) }], next: null }))
+    const items = issuesOf({ issueList, issues: async () => ({ viewer: 'ada', items: [] }) })
+
+    expect((await list(items, 'main/issues', 1, {}, null)).map(page => [page.cached, page.items])).toEqual([[false, [{ number: 1 }]]])
+    expect((await list(items, 'main/issues', 2, {}, null)).map(page => [page.id, page.cached, page.items])).toEqual([[2, true, [{ number: 1 }]], [2, false, [{ number: 2 }]]])
+    expect((await list(items, 'main/issues', 3, { search: 'other' }, null)).map(page => page.cached)).toEqual([false])
+    expect((await list(items, 'main/issues', 4, {}, 'cursor')).map(page => page.cached)).toEqual([false])
+
+    const issues = { slug: 'issues', name: 'Issues', type: 'issues', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    items.configure({ adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [issues], directories: {} } } } as unknown as RuntimeConfig, {}, {})
+    expect((await list(items, 'main/issues', 5, {}, null)).map(page => page.cached)).toEqual([false])
+  })
+
+  it('reads the items of the integration again with a first page when they were read long ago', async () => {
+    const issuesRead = vi.fn(async () => ({ viewer: 'ada', items: [] }))
+    const items = issuesOf({ issueList: async () => ({ viewer: 'ada', items: [], next: null }), issues: issuesRead })
+
+    await list(items, 'main/issues', 1, {}, null)
+    await vi.waitFor(() => expect(issuesRead).toHaveBeenCalledTimes(1))
+    await list(items, 'main/issues', 2, {}, null)
+    await list(items, 'main/issues', 3, {}, 'cursor')
+    expect(issuesRead).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells why a page, an item or suggestions could not be read, for an unknown integration or a refusal of the forge', async () => {
+    const refused = async (): Promise<never> => {
+      throw new ForgeError(502, 'GitHub 502: Bad Gateway')
+    }
+    const items = issuesOf({ issueList: refused, issue: refused, detail: refused, options: refused })
+
+    expect(await list(items, 'main/other', 1, {}, null)).toMatchObject([{ id: 1, items: [], next: null, error: 'no integration main/other' }])
+    expect(await list(items, 'main/issues', 2, {}, null)).toMatchObject([{ id: 2, kind: 'issues', items: [], next: null, error: 'GitHub 502: Bad Gateway' }])
+    expect(await list(items, 'main/issues', 3, {}, null)).toHaveLength(1)
+    expect(await answers<ForgeItemPayload>(reply => items.item('main/issues', 4, reply))).toEqual([{ key: 'main/issues', number: 4, cached: false, detail: null, kind: 'issues', item: null, error: 'GitHub 502: Bad Gateway' }])
+    expect(await items.options('main/issues', 3, 'labels', 'b', 'page-2', undefined)).toEqual({ key: 'main/issues', id: 3, field: 'labels', options: [], after: 'page-2', next: null, error: 'GitHub 502: Bad Gateway' })
+  })
+
+  it('reports a refused item once, whether the item or its page is refused, leaving no refusal unhandled', async () => {
+    const refused = async (): Promise<never> => {
+      throw new ForgeError(502, 'GitHub 502: Bad Gateway')
+    }
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      const items = issuesOf({ issue: refused, detail: refused })
+
+      expect(await answers<ForgeItemPayload>(reply => items.item('main/issues', 4, reply))).toMatchObject([{ item: null, error: 'GitHub 502: Bad Gateway' }])
+      await new Promise(resolve => {
+        setTimeout(resolve, 10)
+      })
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
+  it('reads an item alone with its page, answering it kept at once the next time, and suggestions for a known field only', async () => {
+    const options = vi.fn(async (_repository: unknown, _token: unknown, field: string) => ({ field, options: [], next: 'page-2' }))
+    const item = { number: 4, body: 'see /uploads/0123456789abcdef0123456789abcdef/a.png' }
+    const detail = { id: 'I_4', html: '<p>see</p>', permissions: { update: true, comment: true, close: true, approve: false, merge: false }, pullRequest: null }
+    const items = issuesOf({ issue: async () => ({ viewer: 'ada', item }), detail: async () => detail, options })
+
+    const [read] = await answers<ForgeItemPayload>(reply => items.item('main/issues', 4, reply))
+    expect(read).toMatchObject({ key: 'main/issues', number: 4, cached: false, kind: 'issues', item, error: null, detail: { ...detail } })
+    expect(Object.keys(read.detail?.media ?? {})).toEqual(['0123456789abcdef0123456789abcdef/a.png'])
+    expect((await answers<ForgeItemPayload>(reply => items.item('main/issues', 4, reply))).map(payload => payload.cached)).toEqual([true, false])
+    expect(await items.options('main/issues', 5, 'secrets', '  gr ', 7, undefined)).toEqual({ key: 'main/issues', id: 5, field: 'users', options: [], after: null, next: 'page-2', error: null })
+    expect(options).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, 'users', 'gr', null)
+  })
+
+  it('asks the forge for references of the kinds asked only, every kind when the interface names none, and tells why it refused', async () => {
+    const references = vi.fn(async () => ({ options: [{ kind: 'issues', number: 34, title: 'Login', state: 'open' }], next: 'page-2' }))
+    const items = issuesOf({ references })
+
+    expect(await items.options('main/issues', 1, 'references', ' 34 ', 'page-1', ['issues', 'secrets'])).toEqual({
+      key: 'main/issues', id: 1, field: 'references', after: 'page-1', next: 'page-2', error: null, options: [{ kind: 'issues', number: 34, title: 'Login', state: 'open' }]
+    })
+    expect(references).toHaveBeenLastCalledWith({ host: 'github.com', path: 'example/api' }, null, ['issues'], '34', 'page-1')
+    await items.options('main/issues', 2, 'references', 'bug', null, undefined)
+    expect(references).toHaveBeenLastCalledWith({ host: 'github.com', path: 'example/api' }, null, ['pullRequests', 'issues'], 'bug', null)
+
+    references.mockRejectedValueOnce(new ForgeError(400, 'Not the start of a page of references'))
+    expect(await items.options('main/issues', 3, 'references', 'bug', '{}', ['issues'])).toMatchObject({ options: [], next: null, error: 'Not the start of a page of references' })
+  })
+
+  it('does an action with the page read last, then reads the item, its timeline and its pipelines read before again', async () => {
+    const detail = { id: 'I_4', html: '', permissions: { update: true, comment: true, close: true, approve: false, merge: false }, pullRequest: null }
+    const act = vi.fn(async () => undefined)
+    const pipelines = vi.fn(async () => [])
+    const issue = vi.fn(async () => ({ viewer: 'ada', item: { number: 4, body: '' } }))
+    const items = issuesOf({ issue, detail: async () => detail, act, pipelines, timeline: async () => ({ events: [], before: null, remaining: 0 }) })
+    await answers(reply => items.item('main/issues', 4, reply))
+    await answers(reply => items.pipelines('main/issues', 4, reply))
+    const sent: { type: string, payload: { cached?: boolean, error?: string | null } }[] = []
+    const keep = (type: string) => async (payload: { cached?: boolean, error?: string | null }) => void sent.push({ type, payload })
+
+    await items.act('main/issues', 4, 9, { type: 'state', open: false }, { action: keep('action'), item: keep('item'), timeline: keep('timeline'), pipelines: keep('pipelines') })
+
+    expect(act).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, 'issues', 4, expect.objectContaining(detail), { type: 'state', open: false })
+    expect(sent.map(entry => [entry.type, entry.payload.cached ?? false, entry.payload.error ?? null])).toEqual([
+      ['action', false, null],
+      ['item', false, null],
+      ['timeline', false, null],
+      ['pipelines', false, null]
+    ])
+    expect(issue).toHaveBeenCalledTimes(2)
+    expect(pipelines).toHaveBeenCalledTimes(2)
+  })
+
+  it('tells why an action was refused, and reads the item again all the same', async () => {
+    const items = issuesOf({
+      issue: async () => ({ viewer: 'ada', item: null }),
+      detail: async () => ({ id: 'I_4', html: '', permissions: {}, pullRequest: null }),
+      act: async () => {
+        throw new ForgeError(422, 'GitHub: not allowed')
+      },
+      timeline: async () => ({ events: [], before: null, remaining: 0 })
+    })
+    const sent: string[] = []
+
+    await items.act('main/issues', 4, 9, { type: 'title', title: 'New' }, {
+      action: async payload => void sent.push(`action ${payload.id} ${payload.error}`),
+      item: async () => void sent.push('item'),
+      timeline: async () => void sent.push('timeline'),
+      pipelines: async () => void sent.push('pipelines')
+    })
+
+    expect(sent).toEqual(['action 9 GitHub: not allowed', 'item', 'timeline'])
+  })
+
+  it('reads the pipelines with the last commit of the page read last, answering them kept at once the next time', async () => {
+    const pipelines = vi.fn(async () => [{ id: 'P_1' }])
+    const detail = vi.fn(async () => ({ id: 'PR_4', html: '', permissions: {}, pullRequest: { head: 'h4' } }))
+    const items = issuesOf({ pipelines, detail })
+
+    expect(await answers(reply => items.pipelines('main/issues', 4, reply))).toEqual([{ key: 'main/issues', number: 4, cached: false, error: null, pipelines: [{ id: 'P_1' }] }])
+    expect(pipelines).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, 4, 'h4')
+    expect((await answers<{ cached: boolean }>(reply => items.pipelines('main/issues', 4, reply))).map(payload => payload.cached)).toEqual([true, false])
+    expect(await answers(reply => items.pipelines('main/other', 4, reply))).toEqual([{ key: 'main/other', number: 4, cached: false, error: 'no integration main/other', pipelines: [] }])
+  })
+
+  it('reads the log of a job, or tells why it could not', async () => {
+    const jobLog = vi.fn()
+      .mockResolvedValueOnce({ sections: [{ title: 'Build', log: 'done', duration: 3, state: 'success' }], truncated: true })
+      .mockRejectedValueOnce(new ForgeError(404, 'GitHub 404: Not Found'))
+    const items = issuesOf({ jobLog })
+
+    expect(await answers(reply => items.jobLog('main/issues', 4, '51', reply))).toEqual([{ key: 'main/issues', number: 4, job: '51', error: null, sections: [{ title: 'Build', log: 'done', duration: 3, state: 'success' }], truncated: true }])
+    expect(jobLog).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, '51')
+    expect(await answers(reply => items.jobLog('main/issues', 4, '52', reply))).toEqual([{ key: 'main/issues', number: 4, job: '52', error: 'GitHub 404: Not Found', sections: null, truncated: false }])
+  })
+})
+
+/**
+ * Starts a read that answers through a callback, and gives every answer it sent.
+ * @param read Starts the read with the callback.
+ * @returns The answers, in order.
+ */
+async function answers<T = unknown> (read: (reply: (payload: T) => Promise<void>) => Promise<void>): Promise<T[]> {
+  const sent: T[] = []
+  await read(async payload => void sent.push(payload))
+  return sent
+}

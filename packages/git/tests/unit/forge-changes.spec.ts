@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { countPatchLines, readPages } from '../../src/forge.js'
-import { github } from '../../src/github.js'
-import { gitlab } from '../../src/gitlab.js'
+import { countPatchLines, readPages } from '../../src/forge/forge.js'
+import { github } from '../../src/forge/github/github.js'
+import { gitlab } from '../../src/forge/gitlab/gitlab.js'
 import type { ForgeRepository } from '../../src/repository.js'
 import { MAX_CHANGE_BYTES } from '../../src/status.js'
 
@@ -73,13 +73,14 @@ describe('the changes of a GitHub pull request', () => {
     })
   })
 
-  it('reads the files of one of its commits from the commit, compared with its first parent, and refuses another commit', async () => {
+  it('reads the files changed from a commit to another, compared with their merge base, and refuses a version', async () => {
     answer({
       [`${GITHUB_API}/pulls/7/commits?per_page=100&page=1`]: [GITHUB_COMMIT],
-      [`${GITHUB_API}/commits/c1?per_page=100&page=1`]: { sha: 'c1', files: [{ ...GITHUB_FILE, status: 'added', previous_filename: undefined }] }
+      [`${GITHUB_API}/compare/p0...c1?per_page=1`]: { merge_base_commit: { sha: 'p0' } },
+      [`${GITHUB_API}/compare/p0...c1?per_page=100&page=1`]: { files: [{ ...GITHUB_FILE, status: 'added', previous_filename: undefined }] }
     })
-    expect(await github.pullRequestChanges(GITHUB, null, 7, 'c1')).toMatchObject({ base: 'p0', head: 'c1', files: [{ status: 'A', path: 'src/new.ts', from: null }] })
-    await expect(github.pullRequestChanges(GITHUB, null, 7, 'other')).rejects.toThrow('other is not a commit of #7')
+    expect(await github.pullRequestChanges(GITHUB, null, 7, { type: 'range', from: 'p0', to: 'c1' })).toMatchObject({ base: 'p0', head: 'c1', files: [{ status: 'A', path: 'src/new.ts', from: null }] })
+    await expect(github.pullRequestChanges(GITHUB, null, 7, { type: 'version', version: '3', from: null })).rejects.toThrow('GitHub keeps no versions')
   })
 
   it('reads a file of a commit in the object form, a large file without its content, a link as its target, a folder and a missing file', async () => {
@@ -135,6 +136,35 @@ describe('the changes of a GitLab merge request', () => {
       ],
       truncated: false
     })
+  })
+
+  it('reads the files changed from a commit to another, and those of a version against its base or against a commit', async () => {
+    const commits = `${GITLAB_API}/merge_requests/7/commits?per_page=100&page=1`
+    const diffs = [{ old_path: 'a.ts', new_path: 'a.ts', diff: '@@ -1 +1 @@\n-x\n+y\n', new_file: false, renamed_file: false, deleted_file: false }]
+    const requests = answer({
+      [commits]: [],
+      [`${GITLAB_API}/repository/compare?from=p0&to=c2&straight=true`]: { diffs },
+      [`${GITLAB_API}/merge_requests/7/versions/50`]: { head_commit_sha: 'v50', base_commit_sha: 'base' },
+      [`${GITLAB_API}/repository/compare?from=base&to=v50&straight=true`]: { diffs },
+      [`${GITLAB_API}/repository/compare?from=s49&to=v50&straight=true`]: { diffs: [] }
+    })
+
+    expect(await gitlab.pullRequestChanges(GITLAB, 'token', 7, { type: 'range', from: 'p0', to: 'c2' })).toEqual({
+      commits: [],
+      base: 'p0',
+      head: 'c2',
+      files: [{ status: 'M', path: 'a.ts', from: null, additions: 1, deletions: 1 }],
+      truncated: false
+    })
+    expect(await gitlab.pullRequestChanges(GITLAB, 'token', 7, { type: 'version', version: '50', from: null })).toMatchObject({ base: 'base', head: 'v50', files: [{ path: 'a.ts' }] })
+    expect(await gitlab.pullRequestChanges(GITLAB, 'token', 7, { type: 'version', version: '50', from: 's49' })).toMatchObject({ base: 's49', head: 'v50', files: [] })
+    expect(requests.filter(request => !request.endsWith(commits))).toEqual([
+      `GET ${GITLAB_API}/repository/compare?from=p0&to=c2&straight=true`,
+      `GET ${GITLAB_API}/merge_requests/7/versions/50`,
+      `GET ${GITLAB_API}/repository/compare?from=base&to=v50&straight=true`,
+      `GET ${GITLAB_API}/merge_requests/7/versions/50`,
+      `GET ${GITLAB_API}/repository/compare?from=s49&to=v50&straight=true`
+    ])
   })
 
   it('reads a file of a commit after its size, never the content of a file over the limit', async () => {

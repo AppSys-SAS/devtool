@@ -1,0 +1,473 @@
+import { shallowRef } from 'vue'
+import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload } from '@appsys-sas/devtool-shared'
+import { MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
+import wsStore from './ws'
+
+/** How many lists read are kept, to show again at once while they are read again. */
+const KEPT_VIEWS = 20
+
+/** A list of the items of an integration, as far as it was read. */
+export interface ForgeListView {
+  /** The items read, in order, each with its kind. */
+  entries: ForgeEntry[]
+  /** Where the next page starts, null after the last page. */
+  next: string | null
+  /** Whether its first page is being read, the items read before shown meanwhile. */
+  loading: boolean
+  /** Whether its next page is being read. */
+  loadingMore: boolean
+  /** Why the last read failed. */
+  error: string | null
+  /** Whether a first page was read since the list was asked for. */
+  read: boolean
+}
+
+/** A read of a list waiting for its answer. */
+interface PendingRead {
+  id: number
+  view: string
+  after: string | null
+}
+
+/**
+ * Names a list of an integration.
+ * @param key The integration.
+ * @param query What its items match.
+ * @returns Its name.
+ */
+export function forgeListViewKey (key: string, query: ForgeListQuery): string {
+  return `${key}\n${JSON.stringify(query)}`
+}
+
+/**
+ * Gives the items of a page of a list with their kind.
+ * @param payload The page.
+ * @returns The items, each with its kind.
+ */
+function entriesOf (payload: ForgeListPayload): ForgeEntry[] {
+  return payload.kind === 'pullRequests' ? payload.items.map(item => ({ kind: 'pullRequests', item })) : payload.items.map(item => ({ kind: 'issues', item }))
+}
+
+/**
+ * The lists of the items of the integrations as read page by page, the items read alone and what the forges suggest
+ * for the filters; only the last read of each integration is applied, the answers of older reads dropped.
+ */
+class ForgeListsStore {
+  views = shallowRef<Record<string, ForgeListView>>({})
+
+  items = shallowRef<Record<string, ForgeItemPayload>>({})
+
+  options = shallowRef<Record<string, ForgeOptionsPayload>>({})
+
+  /** The suggestions waiting for an answer of the forge, by `<integration>\n<field>`. */
+  optionsReading = shallowRef<Record<string, boolean>>({})
+
+  /** The pipelines of the pull requests read, by `<integration>#<number>`. */
+  pipelines = shallowRef<Record<string, ForgePipelinesPayload>>({})
+
+  /** The log of the job read last of each pull request, by `<integration>#<number>`. */
+  jobLogs = shallowRef<Record<string, ForgeJobLogPayload>>({})
+
+  private _lastId = 0
+
+  private readonly _pending = new Map<string, PendingRead>()
+
+  private readonly _optionReads = new Map<string, number>()
+
+  /** The job whose log was asked for last, by `<integration>#<number>`. */
+  private readonly _jobReads = new Map<string, string>()
+
+  /** What the last suggestions asked for of each filter were searched with, to read their next page alike. */
+  private readonly _optionSearches = new Map<string, { search: string, kinds: ForgeKind[] | null }>()
+
+  private readonly _actions = new Map<number, (error: string | null) => void>()
+
+  /**
+   * Does something to an item of a forge, or to one of its comments, discussions or checks, the item and its timeline
+   * read again once done.
+   * @param key The integration.
+   * @param number The number of the item.
+   * @param action What is done.
+   * @returns Why the forge refused it or could not be reached, null once done.
+   */
+  act (key: string, number: number, action: ForgeAction): Promise<string | null> {
+    if (!wsStore.ready.value) {
+      return Promise.resolve('The devtool is not connected')
+    }
+    this._lastId += 1
+    const id = this._lastId
+    return new Promise(resolve => {
+      this._actions.set(id, resolve)
+      wsStore.send('forgeAction', { key, number, id, action })
+    })
+  }
+
+  /**
+   * Takes the end of an action sent by the server.
+   * @param payload The end of the action.
+   */
+  loadAction (payload: ForgeActionPayload): void {
+    this._actions.get(payload.id)?.(payload.error)
+    this._actions.delete(payload.id)
+  }
+
+  private readonly _answers = new Map<number, (payload: ForgeMarkdownPayload | ForgeUploadPayload) => void>()
+
+  /**
+   * Sends a request whose answer the server numbers as the interface did, and waits for it.
+   * @param type The type of the message.
+   * @param data What the message holds besides its number.
+   * @param failed The answer given when the devtool is or gets disconnected.
+   * @returns The answer.
+   */
+  private ask<T extends ForgeMarkdownPayload | ForgeUploadPayload> (type: string, data: Record<string, unknown>, failed: (error: string) => T): Promise<T> {
+    if (!wsStore.ready.value) {
+      return Promise.resolve(failed('The devtool is not connected'))
+    }
+    this._lastId += 1
+    const id = this._lastId
+    return new Promise(resolve => {
+      this._answers.set(id, answer => resolve(answer as T))
+      wsStore.send(type, { ...data, id })
+    })
+  }
+
+  /**
+   * Renders a text as the forge of an integration shows it.
+   * @param key The integration.
+   * @param text The text, in Markdown.
+   * @returns The HTML, or why the forge could not render it.
+   */
+  renderMarkdown (key: string, text: string): Promise<ForgeMarkdownPayload> {
+    return this.ask('forgeMarkdownRead', { key, text }, error => ({ key, id: 0, html: null, media: {}, error }))
+  }
+
+  /**
+   * Sends a file to the forge of an integration, to attach it to a text.
+   * @param key The integration.
+   * @param file The file.
+   * @returns The Markdown linking the file, or why it was refused.
+   */
+  async upload (key: string, file: File): Promise<ForgeUploadPayload> {
+    if (file.size > MAX_FORGE_UPLOAD_BYTES) {
+      return { key, id: 0, markdown: null, error: `${file.name} is larger than ${MAX_FORGE_UPLOAD_BYTES / 1024 / 1024} MiB` }
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    let binary = ''
+    for (let start = 0; start < bytes.length; start += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
+    }
+    return this.ask('forgeUpload', { key, name: file.name, mime: file.type, data: btoa(binary) }, error => ({ key, id: 0, markdown: null, error }))
+  }
+
+  /**
+   * Takes an answer of the server to a numbered request.
+   * @param payload The answer.
+   */
+  loadAnswer (payload: ForgeMarkdownPayload | ForgeUploadPayload): void {
+    this._answers.get(payload.id)?.(payload)
+    this._answers.delete(payload.id)
+  }
+
+  /**
+   * Reads the first page of a list, the items read before for the same query shown meanwhile.
+   * @param key The integration.
+   * @param query What the items match, and their order.
+   */
+  read (key: string, query: ForgeListQuery): void {
+    const view = forgeListViewKey(key, query)
+    this.supersede(key, view)
+    const known = this.views.value[view]
+    this.setView(view, { entries: known?.entries ?? [], next: known?.next ?? null, loading: true, loadingMore: false, error: null, read: known?.read ?? false })
+    this.send(key, view, query, null)
+  }
+
+  /**
+   * Reads the next page of a list, unless a page of it is being read or it has no other page.
+   * @param key The integration.
+   * @param query What the items match, and their order.
+   */
+  readMore (key: string, query: ForgeListQuery): void {
+    const view = forgeListViewKey(key, query)
+    const known = this.views.value[view]
+    if (!known?.next || known.loading || known.loadingMore) {
+      return
+    }
+    this.setView(view, { ...known, loadingMore: true, error: null })
+    this.send(key, view, query, known.next)
+  }
+
+  /**
+   * Takes a page of a list sent by the server, unless a newer read of its integration replaced the one it answers; a
+   * page the server kept is shown while the page read again is awaited.
+   * @param payload The page.
+   */
+  load (payload: ForgeListPayload): void {
+    const pending = this._pending.get(payload.key)
+    if (pending?.id !== payload.id) {
+      return
+    }
+    if (payload.cached) {
+      this.setView(pending.view, { entries: entriesOf(payload), next: payload.next, loading: true, loadingMore: false, error: null, read: true })
+      return
+    }
+    this._pending.delete(payload.key)
+    const known = this.views.value[pending.view]
+    if (payload.error) {
+      this.setView(pending.view, { ...(known ?? { entries: [], next: null, read: false }), loading: false, loadingMore: false, error: payload.error })
+      return
+    }
+    const entries = entriesOf(payload)
+    if (pending.after === null) {
+      this.setView(pending.view, { entries, next: payload.next, loading: false, loadingMore: false, error: null, read: true })
+      return
+    }
+    const numbers = new Set(known?.entries.map(entry => entry.item.number))
+    this.setView(pending.view, {
+      entries: [...(known?.entries ?? []), ...entries.filter(entry => !numbers.has(entry.item.number))],
+      next: payload.next,
+      loading: false,
+      loadingMore: false,
+      error: null,
+      read: true
+    })
+  }
+
+  /**
+   * Gives a list as far as it was read.
+   * @param key The integration.
+   * @param query What its items match.
+   * @returns The list, null before it is asked for.
+   */
+  view (key: string, query: ForgeListQuery): ForgeListView | null {
+    return this.views.value[forgeListViewKey(key, query)] ?? null
+  }
+
+  /**
+   * Reads an item alone.
+   * @param key The integration.
+   * @param number The number of the item.
+   */
+  readItem (key: string, number: number): void {
+    wsStore.send('forgeItemRead', { key, number })
+  }
+
+  /**
+   * Takes an item read alone sent by the server, an item read before kept, with the reason, when reading it again
+   * failed.
+   * @param payload The item.
+   */
+  loadItem (payload: ForgeItemPayload): void {
+    const name = `${payload.key}#${payload.number}`
+    const kept = this.items.value[name]
+    const read = payload.error !== null && kept?.item ? { ...kept, error: payload.error } : payload
+    this.items.value = { ...this.items.value, [name]: read }
+  }
+
+  /**
+   * Gives an item read alone.
+   * @param key The integration.
+   * @param number The number of the item.
+   * @returns The item, null until the server sends it.
+   */
+  itemOf (key: string, number: number): ForgeItemPayload | null {
+    return this.items.value[`${key}#${number}`] ?? null
+  }
+
+  /**
+   * Reads the pipelines of a pull request.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   */
+  readPipelines (key: string, number: number): void {
+    wsStore.send('forgePipelinesRead', { key, number })
+  }
+
+  /**
+   * Takes the pipelines of a pull request sent by the server.
+   * @param payload The pipelines.
+   */
+  loadPipelines (payload: ForgePipelinesPayload): void {
+    this.pipelines.value = { ...this.pipelines.value, [`${payload.key}#${payload.number}`]: payload }
+  }
+
+  /**
+   * Gives the pipelines of a pull request.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @returns The pipelines, null until the server sends them.
+   */
+  pipelinesOf (key: string, number: number): ForgePipelinesPayload | null {
+    return this.pipelines.value[`${key}#${number}`] ?? null
+  }
+
+  /**
+   * Reads the log of a job of a pipeline of a pull request.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @param job The job.
+   */
+  readJobLog (key: string, number: number, job: string): void {
+    this._jobReads.set(`${key}#${number}`, job)
+    wsStore.send('forgeJobLogRead', { key, number, job })
+  }
+
+  /**
+   * Takes the log of a job sent by the server, the log of one job kept by pull request, unless the log of another job
+   * was asked for since.
+   * @param payload The log.
+   */
+  loadJobLog (payload: ForgeJobLogPayload): void {
+    const name = `${payload.key}#${payload.number}`
+    if (this._jobReads.get(name) === payload.job) {
+      this.jobLogs.value = { ...this.jobLogs.value, [name]: payload }
+    }
+  }
+
+  /**
+   * Gives the log of a job of a pull request.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @param job The job.
+   * @returns The log, null until the server sends it.
+   */
+  jobLogOf (key: string, number: number, job: string): ForgeJobLogPayload | null {
+    const log = this.jobLogs.value[`${key}#${number}`]
+    return log?.job === job ? log : null
+  }
+
+  /**
+   * Asks the forge of an integration the first page of what it suggests for a filter, only the last read of the
+   * filter applied.
+   * @param key The integration.
+   * @param field What is suggested.
+   * @param search Words the suggestions hold, empty for any.
+   * @param kinds For references, the kinds of items suggested, null for every kind.
+   */
+  readOptions (key: string, field: ForgeOptionField, search: string, kinds: ForgeKind[] | null = null): void {
+    const name = `${key}\n${field}`
+    this._optionSearches.set(name, { search, kinds })
+    this.sendOptionsRead(key, field, name, null)
+  }
+
+  /**
+   * Asks the forge of an integration the next page of what it suggested last for a filter, searched alike, unless
+   * a page is being read or the last one was read.
+   * @param key The integration.
+   * @param field What is suggested.
+   */
+  readMoreOptions (key: string, field: ForgeOptionField): void {
+    const name = `${key}\n${field}`
+    const next = this.options.value[name]?.next
+    if (next && !this.optionsReading.value[name] && this._optionSearches.has(name)) {
+      this.sendOptionsRead(key, field, name, next)
+    }
+  }
+
+  /**
+   * Sends a read of suggestions, numbered so that only the last read of the filter applies.
+   * @param key The integration.
+   * @param field What is suggested.
+   * @param name The filter, `<integration>\n<field>`.
+   * @param after Where the page starts, null for the first page.
+   */
+  private sendOptionsRead (key: string, field: ForgeOptionField, name: string, after: string | null): void {
+    const { search, kinds } = this._optionSearches.get(name) ?? { search: '', kinds: null }
+    this._lastId += 1
+    this._optionReads.set(name, this._lastId)
+    this.optionsReading.value = { ...this.optionsReading.value, [name]: true }
+    wsStore.send('forgeOptionsRead', { key, id: this._lastId, field, search, after, ...(kinds ? { kinds } : {}) })
+  }
+
+  /**
+   * Takes what a forge suggests for a filter, a next page added to the pages before it, unless a newer read of the
+   * filter replaced the one it answers.
+   * @param payload The suggestions.
+   */
+  loadOptions (payload: ForgeOptionsPayload): void {
+    const name = `${payload.key}\n${payload.field}`
+    if (this._optionReads.get(name) !== payload.id) {
+      return
+    }
+    const before = this.options.value[name]
+    const kept = payload.after !== null && before?.field === payload.field && !payload.error
+      ? { ...payload, options: [...before.options, ...payload.options] } as ForgeOptionsPayload
+      : payload
+    this.options.value = { ...this.options.value, [name]: kept }
+    this.optionsReading.value = { ...this.optionsReading.value, [name]: false }
+  }
+
+  /**
+   * Tells whether suggestions of a filter wait for an answer of the forge.
+   * @param key The integration.
+   * @param field What is suggested.
+   * @returns Whether a read is waiting.
+   */
+  readingOptions (key: string, field: ForgeOptionField): boolean {
+    return this.optionsReading.value[`${key}\n${field}`] === true
+  }
+
+  /**
+   * Gives what a forge suggested last for a filter.
+   * @param key The integration.
+   * @param field What is suggested.
+   * @returns The suggestions, null before the first answer.
+   */
+  optionsOf<F extends ForgeOptionField> (key: string, field: F): Extract<ForgeOptionsPayload, { field: F }> | null {
+    return (this.options.value[`${key}\n${field}`] as Extract<ForgeOptionsPayload, { field: F }> | undefined) ?? null
+  }
+
+  /**
+   * Forgets the reads waiting for an answer, which a closed connection will never give.
+   */
+  disconnected (): void {
+    this._pending.clear()
+    this._optionReads.clear()
+    this.optionsReading.value = {}
+    this._actions.forEach(resolve => resolve('The connection to the devtool closed before the forge answered'))
+    this._actions.clear()
+    this._answers.forEach(resolve => resolve({ key: '', id: 0, html: null, media: {}, markdown: null, error: 'The connection to the devtool closed before the forge answered' }))
+    this._answers.clear()
+    this.views.value = Object.fromEntries(Object.entries(this.views.value).map(([name, view]) => [name, { ...view, loading: false, loadingMore: false }]))
+  }
+
+  /**
+   * Stops waiting for the read of another list of an integration, which no longer shows.
+   * @param key The integration.
+   * @param view The list read next.
+   */
+  private supersede (key: string, view: string): void {
+    const pending = this._pending.get(key)
+    if (pending && pending.view !== view) {
+      const known = this.views.value[pending.view]
+      if (known) {
+        this.setView(pending.view, { ...known, loading: false, loadingMore: false })
+      }
+    }
+  }
+
+  /**
+   * Sends the read of a page of a list, the only one of its integration whose answer is applied.
+   * @param key The integration.
+   * @param view The list.
+   * @param query What its items match.
+   * @param after Where the page starts, null for the first page.
+   */
+  private send (key: string, view: string, query: ForgeListQuery, after: string | null): void {
+    this._lastId += 1
+    this._pending.set(key, { id: this._lastId, view, after })
+    wsStore.send('forgeListRead', { key, id: this._lastId, query, after })
+  }
+
+  /**
+   * Keeps a list, the lists read longest ago forgotten beyond {@link KEPT_VIEWS}.
+   * @param view The name of the list.
+   * @param value The list.
+   */
+  private setView (view: string, value: ForgeListView): void {
+    const kept = Object.entries(this.views.value).filter(([name]) => name !== view).slice(-(KEPT_VIEWS - 1))
+    this.views.value = { ...Object.fromEntries(kept), [view]: value }
+  }
+}
+
+export default new ForgeListsStore()

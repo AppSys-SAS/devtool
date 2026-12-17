@@ -1,0 +1,240 @@
+import type { ForgeCheckState, ForgeJob, ForgeJobLogSection, ForgeJobOperation, ForgePipeline, ForgePipelineOperation } from '@appsys-sas/devtool-shared'
+import { absoluteUrl, ForgeError, readLogTail, requestFile, requestJson } from '../forge.js'
+import type { ForgeRepository } from '../../repository.js'
+import { checkState, type GitlabUserNode, queryGitlab, USER_FIELDS, userOf } from './items.js'
+
+/** The most pipelines of a merge request read, the last first. */
+const PIPELINES = 20
+
+/** The global identifier of a job of GitLab, holding its number. */
+const JOB_ID = /^gid:\/\/gitlab\/Ci::(?:Build|Bridge|Processable)\/(\d+)$/
+
+/**
+ * The prefix GitLab gives each line of a log with timestamps: the time, the stream, then a space, or `+` for the rest
+ * of the line before.
+ */
+const LOG_LINE_PREFIX = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z [\da-f]{2}[EO]([+ ])/
+
+/** The escape character starting the terminal sequences of a log. */
+const ESCAPE = String.fromCodePoint(0x1b)
+
+/**
+ * The marks of GitLab opening and closing a section of a log, which its pages fold: whether it opens, when, and the
+ * name of the section.
+ */
+const LOG_SECTION = new RegExp(String.raw`section_(start|end):(\d+):([^\r\n\[]+)(?:\[[^\]\r\n]*\])?\r${ESCAPE}\[0K`, 'g')
+
+/** The terminal sequences of a line, left out of the title of a section. */
+const TERMINAL_SEQUENCES = new RegExp(String.raw`${ESCAPE}\[[\d;?]*[A-Za-z]`, 'g')
+
+/** The line breaks and line clearings GitLab writes around the marks of a section, left out of the edges of its text. */
+const EDGE_BREAKS = new RegExp(String.raw`^(?:\n|${ESCAPE}\[0K)+|(?:\n|${ESCAPE}\[0K)+$`, 'g')
+
+/**
+ * Splits a log of GitLab in the sections its pages fold, the timestamps of its lines and the marks of its sections left
+ * out: each section titled by its first line, the text outside the sections kept as untitled parts. A section ended
+ * passed, but the last script of a failed job; a section left open stands as the job does, running while it runs.
+ * @param raw The log as GitLab serves it, or its end.
+ * @param state Where the job stands, null when unknown.
+ * @returns The parts of the log, in their order.
+ */
+export function gitlabLogSections (raw: string, state: ForgeCheckState | null = null): ForgeJobLogSection[] {
+  let text = ''
+  for (const [index, line] of raw.split('\n').entries()) {
+    const prefix = LOG_LINE_PREFIX.exec(line)
+    text += prefix?.[1] === '+' || index === 0 ? '' : '\n'
+    text += prefix ? line.slice(prefix[0].length) : line
+  }
+  const sections: { section: ForgeJobLogSection, name: string | null }[] = []
+  let current: ForgeJobLogSection = { title: null, log: '', duration: null, state: null }
+  let name: string | null = null
+  let started = 0
+  let depth = 0
+  let last = 0
+  const close = (): void => {
+    if (current.title !== null || current.log.replace(TERMINAL_SEQUENCES, '').trim()) {
+      sections.push({ section: { ...current, log: current.log.replace(EDGE_BREAKS, '') }, name })
+    }
+  }
+  for (const mark of text.matchAll(LOG_SECTION)) {
+    current.log += text.slice(last, mark.index)
+    last = mark.index + mark[0].length
+    if (mark[1] === 'start') {
+      depth += 1
+      if (depth === 1) {
+        close()
+        const lineEnd = text.indexOf('\n', last)
+        const header = text.slice(last, lineEnd === -1 ? text.length : lineEnd)
+        current = { title: header.replace(TERMINAL_SEQUENCES, '').replace(LOG_SECTION, '').trim() || mark[3], log: '', duration: null, state: null }
+        name = mark[3]
+        started = Number(mark[2])
+        last = lineEnd === -1 ? text.length : lineEnd + 1
+      }
+    } else if (depth > 0) {
+      depth -= 1
+      if (depth === 0) {
+        current.duration = Math.max(0, Number(mark[2]) - started)
+        current.state = 'success'
+        close()
+        current = { title: null, log: '', duration: null, state: null }
+        name = null
+      }
+    }
+  }
+  current.log += text.slice(last)
+  if (current.title !== null) {
+    current.state = state === 'failure' || state === 'canceled' ? state : 'running'
+  }
+  close()
+  const scripts = sections.filter(entry => entry.name?.startsWith('step_') === true && entry.section.state === 'success')
+  const script = scripts.at(-1)
+  if (state === 'failure' && script && !sections.some(entry => entry.section.state === 'failure')) {
+    script.section.state = 'failure'
+  }
+  return sections.map(entry => entry.section)
+}
+
+/** A job of GitLab, as {@link readGitlabPipelines} reads it. */
+interface GitlabJobNode {
+  id: string | null
+  name: string | null
+  status: string | null
+  duration: number | null
+  startedAt: string | null
+  allowFailure: boolean
+  playable: boolean
+  retryable: boolean
+  cancelable: boolean
+  webPath: string | null
+  userPermissions: { updateBuild: boolean, cancelBuild: boolean }
+  needs?: { nodes: { name: string | null }[] } | null
+}
+
+/** A pipeline of GitLab, as {@link readGitlabPipelines} reads it. */
+interface GitlabPipelineNode {
+  id: string
+  iid: string
+  name: string | null
+  status: string
+  ref: string | null
+  sha: string | null
+  source: string | null
+  createdAt: string
+  duration: number | null
+  path: string | null
+  retryable: boolean
+  cancelable: boolean
+  user: GitlabUserNode | null
+  userPermissions: { updatePipeline: boolean, cancelPipeline: boolean }
+  stages: { nodes: { name: string | null, jobs: { nodes: GitlabJobNode[] } }[] } | null
+}
+
+/** The query reading the pipelines of a merge request, with their stages and jobs. */
+const PIPELINES_QUERY = `query ($path: ID!, $iid: String!, $first: Int!) { project(fullPath: $path) { mergeRequest(iid: $iid) {
+  pipelines(first: $first) { nodes { id iid name status ref sha source createdAt duration path retryable cancelable
+    user { ${USER_FIELDS} } userPermissions { updatePipeline cancelPipeline }
+    stages { nodes { name jobs { nodes { id name status duration startedAt allowFailure playable retryable cancelable webPath
+      userPermissions { updateBuild cancelBuild } needs { nodes { name } } } } } } } }
+} } }`
+
+/**
+ * Reads a job of GitLab.
+ * @param job The job as GitLab gives it.
+ * @param stage The stage it runs in.
+ * @param origin The origin of the instance.
+ * @returns The job, null for a job GitLab gives no identifier.
+ */
+function jobOf (job: GitlabJobNode, stage: string | null, origin: string): ForgeJob | null {
+  if (!job.id) {
+    return null
+  }
+  const operations: ForgeJobOperation[] = [
+    ...(job.playable && job.userPermissions.updateBuild ? ['play' as const] : []),
+    ...(job.retryable && !job.playable && job.userPermissions.updateBuild ? ['retry' as const] : []),
+    ...(job.cancelable && job.userPermissions.cancelBuild ? ['cancel' as const] : [])
+  ]
+  return {
+    id: job.id,
+    name: job.name ?? '',
+    stage,
+    state: checkState(job.status),
+    allowFailure: job.allowFailure,
+    startedAt: job.startedAt,
+    duration: job.duration,
+    url: absoluteUrl(job.webPath, origin),
+    operations,
+    needs: []
+  }
+}
+
+/**
+ * Reads the pipelines of a merge request of GitLab, the last first, with their stages and jobs.
+ * @param repository The repository.
+ * @param token The access token, null to read as an anonymous person.
+ * @param number The number of the merge request.
+ * @returns The pipelines, none when the merge request does not exist.
+ * @throws {ForgeError} When GitLab refuses or fails.
+ */
+export async function readGitlabPipelines (repository: ForgeRepository, token: string | null, number: number): Promise<ForgePipeline[]> {
+  const origin = new URL(repository.webUrl).origin
+  const answer = await queryGitlab<{ project: { mergeRequest: { pipelines: { nodes: GitlabPipelineNode[] } | null } | null } | null }>(repository, token, () => PIPELINES_QUERY, { path: repository.path, iid: String(number), first: PIPELINES })
+  return (answer.project?.mergeRequest?.pipelines?.nodes ?? []).map(pipeline => {
+    const operations: ForgePipelineOperation[] = [
+      ...(pipeline.retryable && pipeline.userPermissions.updatePipeline ? ['retry' as const] : []),
+      ...(pipeline.cancelable && pipeline.userPermissions.cancelPipeline ? ['cancel' as const] : [])
+    ]
+    return {
+      id: pipeline.id,
+      label: `#${pipeline.iid}`,
+      name: pipeline.name,
+      state: checkState(pipeline.status),
+      ref: pipeline.ref,
+      sha: pipeline.sha,
+      source: pipeline.source,
+      author: pipeline.user ? userOf(pipeline.user, origin) : null,
+      createdAt: pipeline.createdAt,
+      duration: pipeline.duration,
+      url: absoluteUrl(pipeline.path, origin),
+      operations,
+      jobs: linkedJobs((pipeline.stages?.nodes ?? []).flatMap(stage => stage.jobs.nodes.map(job => ({ node: job, stage: stage.name }))), origin)
+    }
+  })
+}
+
+/**
+ * Reads the jobs of a pipeline of GitLab, each with the jobs of the pipeline it waits for.
+ * @param jobs The jobs as GitLab gives them, with the stage each runs in.
+ * @param origin The origin of the instance.
+ * @returns The jobs, those GitLab gives no identifier left out.
+ */
+function linkedJobs (jobs: { node: GitlabJobNode, stage: string | null }[], origin: string): ForgeJob[] {
+  const read = jobs.flatMap(({ node, stage }) => {
+    const job = jobOf(node, stage, origin)
+    return job ? [{ job, needs: (node.needs?.nodes ?? []).flatMap(need => (need.name ? [need.name] : [])) }] : []
+  })
+  const byName = new Map(read.map(({ job }) => [job.name, job.id]))
+  return read.map(({ job, needs }) => ({ ...job, needs: needs.flatMap(name => byName.get(name) ?? []) }))
+}
+
+/**
+ * Reads the end of the log of a job of GitLab.
+ * @param repository The repository.
+ * @param token The access token, null to read as an anonymous person.
+ * @param job The global identifier of the job.
+ * @returns The end of the log by section and whether it was cut, no section for a job that wrote nothing yet.
+ * @throws {ForgeError} For an identifier that is not one of a job, or when GitLab refuses or fails.
+ */
+export async function readGitlabJobLog (repository: ForgeRepository, token: string | null, job: string): Promise<{ sections: ForgeJobLogSection[], truncated: boolean }> {
+  const number = JOB_ID.exec(job)?.[1]
+  if (!number) {
+    throw new ForgeError(400, `GitLab: ${job} is not a job`)
+  }
+  const path = `${new URL(repository.webUrl).origin}/api/v4/projects/${encodeURIComponent(repository.path)}/jobs/${number}`
+  const init = token ? { headers: { 'PRIVATE-TOKEN': token } } : {}
+  const [read, response] = await Promise.all([requestJson<{ status: string | null }>('GitLab', path, init), requestFile('GitLab', `${path}/trace`, init)])
+  if (!response) {
+    return { sections: [], truncated: false }
+  }
+  const { log, truncated } = await readLogTail(response)
+  return { sections: gitlabLogSections(log, checkState(read.status?.toUpperCase() ?? null)), truncated }
+}

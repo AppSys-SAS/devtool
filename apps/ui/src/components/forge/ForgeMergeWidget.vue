@@ -1,0 +1,763 @@
+<script setup lang="ts">
+import { computed, inject, ref, watch } from 'vue'
+import { Ban, ChevronDown, CircleCheck, CircleDashed, CircleMinus, CircleX, FlaskConical, GitMerge, LoaderCircle, MessagesSquare, RotateCw, ShieldAlert, ShieldCheck, Sparkles, TriangleAlert } from '@lucide/vue'
+import type { ForgeAction, ForgeCheck, ForgeCheckState, ForgeItemDetail, ForgeMergeCheck, ForgeMergeCheckState, ForgeMergeMethod, PullRequestPayload } from '@appsys-sas/devtool-shared'
+import ForgeAvatars from '@/components/forge/ForgeAvatars.vue'
+import ForgeComposer from '@/components/forge/ForgeComposer.vue'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
+import { FORGE_CHECK_STATES } from '@/lib/forge'
+import { formatRelativeDate } from '@/lib/format'
+import { shortHash } from '@/lib/git'
+
+const props = defineProps<{
+  item: PullRequestPayload
+  /** What only a pull request shows on its page. */
+  detail: NonNullable<ForgeItemDetail['pullRequest']>
+  /** What the person may do with it. */
+  permissions: ForgeItemDetail['permissions']
+}>()
+
+const emit = defineEmits<{
+  /** Asks for the pipelines of the pull request to be shown. */
+  pipelines: []
+  /** Asks for the first thread not resolved to be shown. */
+  threads: []
+  /** Asks for the reviewers to be chosen. */
+  reviewers: []
+}>()
+
+/** The words of each way of merging. */
+const METHODS: Record<ForgeMergeMethod, string> = { merge: 'Merge commit', squash: 'Squash and merge', rebase: 'Rebase and merge' }
+
+/** The words telling where the checks of the last commit stand, by their state. */
+const CHECK_WORDS: Record<ForgeCheckState, string> = {
+  success: 'passed',
+  failure: 'failed',
+  running: 'running',
+  pending: 'pending',
+  canceled: 'canceled',
+  skipped: 'skipped',
+  manual: 'waiting for a manual action',
+  neutral: 'done'
+}
+
+/** The icon and color of each state of a condition of the merge. */
+const MERGE_CHECK_ICONS: Record<ForgeMergeCheckState, { icon: typeof CircleCheck, class: string }> = {
+  success: { icon: CircleCheck, class: 'text-emerald-600 dark:text-emerald-500' },
+  failure: { icon: CircleMinus, class: 'text-destructive' },
+  pending: { icon: LoaderCircle, class: 'animate-spin text-sky-600 dark:text-sky-400' },
+  warning: { icon: TriangleAlert, class: 'text-amber-500' }
+}
+
+/** The words of the button meeting each condition that may be met from the page. */
+const FIXES: Record<NonNullable<ForgeMergeCheck['fix']>, string> = {
+  threads: 'Go to the first open thread',
+  reviewers: 'Assign reviewers',
+  update: 'Update the branch',
+  ready: 'Mark as ready'
+}
+
+const context = inject(FORGE_ITEM_CONTEXT, null)
+const busy = ref<string | null>(null)
+const error = ref<string | null>(null)
+const requesting = ref(false)
+const method = ref<ForgeMergeMethod>('merge')
+const squash = ref(false)
+const deleteBranch = ref(false)
+const editMessage = ref(false)
+const message = ref('')
+const checksOpen = ref(false)
+
+/** The changes being reverted or picked onto a branch, null while the form is closed. */
+const picking = ref<{ type: 'revert' | 'cherryPick', branch: string, newRequest: boolean } | null>(null)
+
+const merge = computed(() => props.detail.merge)
+const checks = computed(() => props.detail.checks)
+const open = computed(() => props.item.state === 'open')
+const failing = computed(() => merge.value.checks.filter(check => check.state === 'failure'))
+const passed = computed(() => merge.value.checks.filter(check => check.state === 'success').length)
+/** The conditions shown: those not met always, those met once the list is opened. */
+const shownChecks = computed(() => merge.value.checks.filter(check => check.state !== 'success' || checksOpen.value))
+const squashing = computed(() => method.value === 'squash' || squash.value)
+
+watch(merge, value => {
+  method.value = value.methods.includes(method.value) ? method.value : value.methods[0] ?? 'merge'
+  squash.value = value.squash?.value ?? false
+  deleteBranch.value = value.deleteBranch ?? false
+}, { immediate: true })
+watch([squashing, editMessage], () => {
+  if (editMessage.value) {
+    message.value = (squashing.value ? merge.value.messages.squash : merge.value.messages.merge) ?? ''
+  }
+}, { immediate: true })
+
+/** The checks by group, the groups in the order the forge gives them, with the state of each group. */
+const groups = computed(() => {
+  const found = new Map<string, ForgeCheck[]>()
+  for (const check of checks.value?.checks ?? []) {
+    const name = check.group ?? check.name
+    found.set(name, [...(found.get(name) ?? []), check])
+  }
+  return [...found].map(([name, entries]) => {
+    const order: ForgeCheckState[] = ['failure', 'running', 'pending', 'manual', 'canceled', 'success', 'skipped', 'neutral']
+    const state = order.find(candidate => entries.some(entry => entry.state === candidate)) ?? 'neutral'
+    return { name, state, title: `${name}\n${entries.map(entry => `${FORGE_CHECK_STATES[entry.state].label}: ${entry.name}`).join('\n')}` }
+  })
+})
+const checksActive = computed(() => checks.value !== null && ['running', 'pending'].includes(checks.value.state))
+
+/** What merging adds to the target branch, in words, null when unknown. */
+const added = computed(() => {
+  const count = merge.value.commits
+  if (count === null) {
+    return null
+  }
+  const commits = squashing.value ? '1 commit' : `${count} commit${count === 1 ? '' : 's'}`
+  return method.value === 'merge' && !squash.value ? `${commits} and 1 merge commit will be added to` : `${commits} will be added to`
+})
+
+/**
+ * Does something to the pull request, telling why the forge refused it.
+ * @param name What is done, marking its button busy.
+ * @param action The action.
+ * @returns Why the forge refused it, null once done.
+ */
+async function run (name: string, action: ForgeAction): Promise<string | null> {
+  if (!context || busy.value) {
+    return 'Busy'
+  }
+  busy.value = name
+  error.value = await context.act(action)
+  busy.value = null
+  return error.value
+}
+
+/**
+ * Opens the form reverting the changes of the pull request, or picking them onto another branch, its target branch and
+ * a new merge request offered first.
+ * @param type Whether the changes are reverted or picked.
+ */
+function startPick (type: 'revert' | 'cherryPick'): void {
+  picking.value = { type, branch: merge.value.target, newRequest: true }
+}
+
+/**
+ * Reverts the changes of the pull request, or picks them, as the form asks, closing the form once done.
+ */
+async function pick (): Promise<void> {
+  const asked = picking.value
+  if (!asked) {
+    return
+  }
+  const failed = await run(asked.type, { type: asked.type, branch: asked.branch.trim(), newRequest: asked.newRequest || !props.detail.merged?.cherryPickable })
+  if (failed === null) {
+    picking.value = null
+  }
+}
+
+/**
+ * Merges the pull request now, or once its checks pass, as it was last read.
+ * @param auto Whether it merges once its checks pass.
+ */
+function mergeNow (auto: boolean): void {
+  void run(auto ? 'auto' : 'merge', {
+    type: 'merge',
+    method: method.value,
+    squash: squash.value,
+    deleteBranch: deleteBranch.value,
+    auto,
+    head: props.detail.head,
+    message: editMessage.value && message.value.trim() ? message.value : null
+  })
+}
+
+/**
+ * Meets a condition of the merge from the page.
+ * @param fix What meets it.
+ */
+function fixCheck (fix: NonNullable<ForgeMergeCheck['fix']>): void {
+  if (fix === 'threads') {
+    emit('threads')
+  } else if (fix === 'reviewers') {
+    emit('reviewers')
+  } else if (fix === 'update') {
+    void run('update', { type: 'updateBranch', rebase: merge.value.update?.rebase ?? true })
+  } else {
+    void run('ready', { type: 'draft', draft: false })
+  }
+}
+
+/**
+ * Asks for changes, with a comment.
+ * @param body The comment.
+ * @returns Why the forge refused it, null once sent.
+ */
+async function requestChanges (body: string): Promise<string | null> {
+  const failed = await run('changes', { type: 'requestChanges', body })
+  if (failed === null) {
+    requesting.value = false
+  }
+  return failed
+}
+</script>
+
+<template>
+  <section class="divide-y overflow-hidden rounded-lg border bg-card shadow-xs">
+    <div
+      v-if="checks"
+      class="flex flex-wrap items-center gap-3 px-4 py-3"
+    >
+      <component
+        :is="checks.warnings && checks.state === 'success' ? TriangleAlert : FORGE_CHECK_STATES[checks.state].icon"
+        class="size-5 shrink-0"
+        :class="checks.warnings && checks.state === 'success' ? 'text-amber-500' : FORGE_CHECK_STATES[checks.state].class"
+      />
+      <div class="min-w-0 flex-1">
+        <p class="text-sm font-medium">
+          {{ checks.label ? "Pipeline" : "Checks" }}
+          <button
+            v-if="checks.label"
+            type="button"
+            class="text-primary hover:underline"
+            @click="emit('pipelines')"
+          >
+            {{ checks.label }}
+          </button>
+          {{ CHECK_WORDS[checks.state] }}{{ checks.warnings && checks.state === "success" ? " with warnings" : "" }}
+        </p>
+        <p
+          v-if="checks.sha || checks.createdAt"
+          class="text-xs text-muted-foreground"
+        >
+          <span v-if="checks.sha">for <code>{{ shortHash(checks.sha) }}</code></span>
+          <span
+            v-if="checks.createdAt"
+            :title="new Date(checks.createdAt).toLocaleString()"
+          > · {{ formatRelativeDate(checks.createdAt) }}</span>
+        </p>
+      </div>
+      <div class="flex items-center">
+        <template
+          v-for="(group, index) in groups"
+          :key="group.name"
+        >
+          <span
+            v-if="index"
+            class="h-px w-2 bg-border"
+          />
+          <component
+            :is="FORGE_CHECK_STATES[group.state].icon"
+            class="size-4"
+            :class="FORGE_CHECK_STATES[group.state].class"
+            :title="group.title"
+          />
+        </template>
+      </div>
+      <template v-if="context && checks.id">
+        <Button
+          v-if="checksActive"
+          size="sm"
+          variant="outline"
+          class="h-7 gap-1.5"
+          :disabled="busy !== null"
+          @click="run('cancel', { type: 'pipeline', pipelineId: checks.id, operation: 'cancel' })"
+        >
+          <Ban class="size-3.5" />
+          Cancel
+        </Button>
+        <Button
+          v-else-if="checks.state === 'failure' || checks.state === 'canceled'"
+          size="sm"
+          variant="outline"
+          class="h-7 gap-1.5"
+          :disabled="busy !== null"
+          @click="run('retry', { type: 'pipeline', pipelineId: checks.id, operation: 'retry' })"
+        >
+          <RotateCw class="size-3.5" />
+          Retry
+        </Button>
+      </template>
+      <Button
+        size="sm"
+        variant="outline"
+        class="h-7"
+        @click="emit('pipelines')"
+      >
+        Details
+      </Button>
+    </div>
+    <div
+      v-if="checks?.reports.tests"
+      class="flex items-center gap-3 px-4 py-2.5 text-sm"
+    >
+      <FlaskConical
+        class="size-5 shrink-0"
+        :class="checks.reports.tests.failed || checks.reports.tests.errors ? 'text-destructive' : 'text-emerald-600 dark:text-emerald-500'"
+      />
+      <span>
+        Test summary: <strong>{{ checks.reports.tests.total }}</strong> tests
+        <span v-if="checks.reports.tests.failed">, <strong class="text-destructive">{{ checks.reports.tests.failed }}</strong> failed</span>
+        <span v-if="checks.reports.tests.errors">, <strong class="text-destructive">{{ checks.reports.tests.errors }}</strong> errors</span>
+        <span v-if="checks.reports.tests.skipped">, {{ checks.reports.tests.skipped }} skipped</span>
+      </span>
+    </div>
+    <div
+      v-if="checks?.reports.codeQuality !== null && checks?.reports.codeQuality !== undefined"
+      class="flex items-center gap-3 px-4 py-2.5 text-sm"
+    >
+      <Sparkles
+        class="size-5 shrink-0"
+        :class="checks.reports.codeQuality ? 'text-amber-500' : 'text-emerald-600 dark:text-emerald-500'"
+      />
+      <span>{{ checks.reports.codeQuality ? `Code quality found ${checks.reports.codeQuality} problems` : "Code quality found no problem" }}</span>
+    </div>
+    <div
+      v-if="checks?.reports.vulnerabilities"
+      class="flex items-center gap-3 px-4 py-2.5 text-sm"
+    >
+      <ShieldAlert class="size-5 shrink-0 text-amber-500" />
+      <span>Security scans found <strong>{{ checks.reports.vulnerabilities }}</strong> vulnerabilities</span>
+    </div>
+    <div class="flex flex-wrap items-center gap-3 px-4 py-3">
+      <ShieldCheck
+        class="size-5 shrink-0"
+        :class="detail.approvals.approvedBy.length ? 'text-emerald-600 dark:text-emerald-500' : 'text-muted-foreground'"
+      />
+      <div class="min-w-64 flex-1 basis-0 space-y-1 text-sm">
+        <p class="flex flex-wrap items-center gap-2">
+          <span class="font-medium">
+            {{ item.approvals.required ? `${item.approvals.given} of ${item.approvals.required} approvals` : detail.approvals.approvedBy.length ? "Approved" : "No approval yet" }}
+          </span>
+          <ForgeAvatars
+            v-if="detail.approvals.approvedBy.length"
+            :users="detail.approvals.approvedBy"
+            role="Approved by"
+          />
+        </p>
+        <ul
+          v-if="detail.approvals.rules.length"
+          class="space-y-0.5 text-xs text-muted-foreground"
+        >
+          <li
+            v-for="rule in detail.approvals.rules"
+            :key="rule.name"
+            class="flex items-center gap-1.5"
+          >
+            <CircleCheck
+              v-if="rule.approved"
+              class="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-500"
+            />
+            <CircleDashed
+              v-else
+              class="size-3.5 shrink-0"
+            />
+            <span class="min-w-0 truncate text-foreground">{{ rule.name }}</span>
+            <span class="shrink-0">{{ rule.approvedBy.length }}/{{ rule.required }}</span>
+            <ForgeAvatars
+              v-if="rule.approvedBy.length"
+              :users="rule.approvedBy"
+              role="Approved by"
+            />
+          </li>
+        </ul>
+      </div>
+      <template v-if="context && open">
+        <template v-if="permissions.approve">
+          <Button
+            v-if="!detail.approved || detail.approvalRevocable"
+            size="sm"
+            :variant="detail.approved ? 'outline' : 'default'"
+            class="h-7"
+            :disabled="busy !== null"
+            @click="run('approve', { type: 'approve', approved: !detail.approved })"
+          >
+            {{ detail.approved ? "Revoke approval" : "Approve" }}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            class="h-7"
+            :disabled="busy !== null"
+            @click="requesting = !requesting"
+          >
+            Request changes
+          </Button>
+        </template>
+        <Button
+          v-if="permissions.update"
+          size="sm"
+          variant="ghost"
+          class="h-7"
+          @click="emit('reviewers')"
+        >
+          Assign reviewers
+        </Button>
+      </template>
+    </div>
+    <div
+      v-if="requesting"
+      class="px-4 py-3"
+    >
+      <ForgeComposer
+        submit-label="Request changes"
+        placeholder="What should change"
+        cancellable
+        :send="requestChanges"
+        @cancel="requesting = false"
+      />
+    </div>
+    <div
+      v-if="detail.threads"
+      class="flex items-center gap-3 px-4 py-2.5 text-sm"
+    >
+      <MessagesSquare
+        class="size-5 shrink-0"
+        :class="detail.threads.resolved === detail.threads.resolvable ? 'text-emerald-600 dark:text-emerald-500' : 'text-amber-500'"
+      />
+      <span class="flex-1 font-medium">{{ detail.threads.resolved }} of {{ detail.threads.resolvable }} threads resolved</span>
+      <Button
+        v-if="detail.threads.resolved < detail.threads.resolvable"
+        size="sm"
+        variant="ghost"
+        class="h-7"
+        @click="emit('threads')"
+      >
+        Go to the first open thread
+      </Button>
+    </div>
+    <div
+      v-if="open"
+      class="space-y-3 px-4 py-3"
+    >
+      <button
+        type="button"
+        class="flex w-full items-center gap-3 text-left"
+        :aria-expanded="checksOpen"
+        @click="checksOpen = !checksOpen"
+      >
+        <component
+          :is="merge.autoMerge ? GitMerge : failing.length ? CircleX : merge.mergeable ? GitMerge : CircleDashed"
+          class="size-5 shrink-0"
+          :class="merge.autoMerge ? 'text-sky-600 dark:text-sky-400' : failing.length ? 'text-destructive' : merge.mergeable ? 'text-emerald-600 dark:text-emerald-500' : 'text-muted-foreground'"
+        />
+        <span class="flex-1 text-sm">
+          <strong v-if="merge.autoMerge">Set to merge once its checks pass</strong>
+          <template v-else-if="failing.length">
+            <strong>Merge blocked:</strong> {{ failing.length }} check{{ failing.length === 1 ? "" : "s" }} failed
+          </template>
+          <strong v-else-if="merge.mergeable">Ready to merge</strong>
+          <strong v-else>Checking whether it can be merged</strong>
+        </span>
+        <span
+          v-if="passed"
+          class="text-xs text-muted-foreground"
+        >{{ passed }} check{{ passed === 1 ? "" : "s" }} passed</span>
+        <ChevronDown
+          v-if="passed"
+          class="size-4 text-muted-foreground transition-transform"
+          :class="checksOpen && 'rotate-180'"
+        />
+      </button>
+      <ul
+        v-if="shownChecks.length"
+        class="space-y-1 border-t pt-2 pl-8"
+      >
+        <li
+          v-for="check in shownChecks"
+          :key="check.id"
+          class="flex items-center gap-2 text-sm"
+        >
+          <component
+            :is="MERGE_CHECK_ICONS[check.state].icon"
+            class="size-4 shrink-0"
+            :class="MERGE_CHECK_ICONS[check.state].class"
+          />
+          <span class="min-w-0 flex-1">{{ check.label }}</span>
+          <Button
+            v-if="context && check.fix && check.state !== 'success' && (check.fix !== 'update' || merge.update)"
+            size="sm"
+            variant="ghost"
+            class="h-7 shrink-0"
+            :disabled="busy !== null || merge.update?.inProgress"
+            @click="fixCheck(check.fix)"
+          >
+            {{ check.fix === "update" && merge.update?.inProgress ? "Rebasing" : FIXES[check.fix] }}
+          </Button>
+        </li>
+      </ul>
+      <div
+        v-if="context && permissions.merge"
+        class="space-y-2 border-t pt-3 pl-8"
+      >
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div
+            v-if="merge.methods.length > 1"
+            class="flex overflow-hidden rounded-md border text-xs"
+            role="radiogroup"
+            aria-label="How it is merged"
+          >
+            <button
+              v-for="entry in merge.methods"
+              :key="entry"
+              type="button"
+              role="radio"
+              :aria-checked="method === entry"
+              class="px-2.5 py-1 not-first:border-l"
+              :class="method === entry ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/50'"
+              @click="method = entry"
+            >
+              {{ METHODS[entry] }}
+            </button>
+          </div>
+          <label
+            v-if="merge.deleteBranch !== null"
+            class="flex items-center gap-1.5 text-xs"
+          >
+            <Checkbox v-model="deleteBranch" />
+            Delete the source branch
+          </label>
+          <label
+            v-if="merge.squash !== null"
+            class="flex items-center gap-1.5 text-xs"
+            :class="!merge.squash.editable && 'text-muted-foreground'"
+            :title="merge.squash.editable ? undefined : 'The project sets it'"
+          >
+            <Checkbox
+              v-model="squash"
+              :disabled="!merge.squash.editable"
+            />
+            Squash commits
+          </label>
+          <label
+            v-if="method !== 'rebase'"
+            class="flex items-center gap-1.5 text-xs"
+          >
+            <Checkbox v-model="editMessage" />
+            Edit the commit message
+          </label>
+        </div>
+        <textarea
+          v-if="editMessage && method !== 'rebase'"
+          v-model="message"
+          class="block min-h-24 w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs field-sizing-content outline-none focus-visible:border-ring"
+          :aria-label="squashing ? 'Squashed commit message' : 'Merge commit message'"
+        />
+        <p
+          v-if="added && merge.target"
+          class="text-xs text-muted-foreground"
+        >
+          {{ added }} <code class="text-foreground">{{ merge.target }}</code>.
+        </p>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button
+            v-if="merge.autoMerge"
+            size="sm"
+            variant="outline"
+            class="h-8"
+            :disabled="busy !== null"
+            @click="run('cancelAuto', { type: 'cancelAutoMerge' })"
+          >
+            Cancel auto-merge
+          </Button>
+          <template v-else>
+            <Button
+              v-if="!merge.mergeable && merge.autoMergeAvailable"
+              size="sm"
+              class="h-8 gap-1.5"
+              :disabled="busy !== null"
+              @click="mergeNow(true)"
+            >
+              <LoaderCircle
+                v-if="busy === 'auto'"
+                class="size-3.5 animate-spin"
+              />
+              Set to auto-merge
+            </Button>
+            <Button
+              size="sm"
+              class="h-8 gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700"
+              :disabled="busy !== null || !merge.mergeable"
+              @click="mergeNow(false)"
+            >
+              <LoaderCircle
+                v-if="busy === 'merge'"
+                class="size-3.5 animate-spin"
+              />
+              {{ method === "merge" ? "Merge" : METHODS[method] }}
+            </Button>
+          </template>
+          <span
+            v-if="!merge.mergeable && merge.autoMergeAvailable && !merge.autoMerge"
+            class="text-xs text-muted-foreground"
+          >Merges once every condition is met</span>
+        </div>
+      </div>
+    </div>
+    <div
+      v-else-if="detail.merged"
+      class="space-y-3 px-4 py-3 text-sm"
+    >
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <GitMerge class="size-5 shrink-0 text-violet-600 dark:text-violet-400" />
+        <span class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          Merged by
+          <ForgeAvatars
+            v-if="detail.merged.by"
+            :users="[detail.merged.by]"
+            role="Merged by"
+          />
+          <strong>{{ detail.merged.by?.name ?? "someone" }}</strong>
+          <span
+            v-if="detail.merged.at"
+            class="text-muted-foreground"
+            :title="new Date(detail.merged.at).toLocaleString()"
+          >{{ formatRelativeDate(detail.merged.at) }}</span>
+        </span>
+        <template v-if="context && permissions.merge && detail.merged.commit">
+          <Button
+            size="sm"
+            variant="outline"
+            class="h-7"
+            :disabled="busy !== null"
+            @click="startPick('revert')"
+          >
+            Revert
+          </Button>
+          <Button
+            v-if="detail.merged.cherryPickable"
+            size="sm"
+            variant="outline"
+            class="h-7"
+            :disabled="busy !== null"
+            @click="startPick('cherryPick')"
+          >
+            Cherry-pick
+          </Button>
+        </template>
+      </div>
+      <form
+        v-if="picking"
+        class="space-y-2 rounded-md border bg-muted/30 p-3"
+        @submit.prevent="pick"
+      >
+        <p class="font-medium">
+          {{ picking.type === "revert" ? "Revert this merge request" : "Cherry-pick this merge request" }}
+        </p>
+        <label
+          v-if="detail.merged.cherryPickable"
+          class="flex items-center gap-2 text-xs"
+        >
+          <span class="shrink-0 text-muted-foreground">{{ picking.type === "revert" ? "Revert in branch" : "Pick into branch" }}</span>
+          <input
+            v-model="picking.branch"
+            class="h-7 min-w-0 flex-1 rounded-sm border bg-card px-2 font-mono text-xs outline-none focus:border-ring"
+            aria-label="Branch"
+            required
+          >
+        </label>
+        <label
+          v-if="detail.merged.cherryPickable"
+          class="flex items-center gap-2 text-xs"
+        >
+          <Checkbox v-model="picking.newRequest" />
+          Start a new merge request with these changes
+        </label>
+        <p
+          v-else
+          class="text-xs text-muted-foreground"
+        >
+          Opens a pull request reverting these changes into {{ merge.target }}.
+        </p>
+        <div class="flex gap-2">
+          <Button
+            type="submit"
+            size="sm"
+            class="h-7 gap-1.5"
+            :disabled="busy !== null || !picking.branch.trim()"
+          >
+            <LoaderCircle
+              v-if="busy === picking.type"
+              class="size-3.5 animate-spin"
+            />
+            {{ picking.type === "revert" ? "Revert" : "Cherry-pick" }}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            class="h-7"
+            @click="picking = null"
+          >
+            Cancel
+          </Button>
+        </div>
+      </form>
+      <div class="space-y-1.5 rounded-md bg-muted/30 px-3 py-2 text-xs">
+        <p class="font-medium text-foreground">
+          Merge details
+        </p>
+        <p class="text-muted-foreground">
+          Changes merged into <code class="text-foreground">{{ merge.target }}</code>
+          <template v-if="detail.merged.commit">
+            with <code class="text-foreground">{{ shortHash(detail.merged.commit) }}</code>
+          </template>
+          <template v-if="detail.merged.squashed">
+            (commits were squashed)
+          </template>.
+        </p>
+        <p class="flex flex-wrap items-center gap-2 text-muted-foreground">
+          <template v-if="detail.merged.sourceBranchExists">
+            The source branch <code class="text-foreground">{{ item.branch }}</code> still exists.
+            <Button
+              v-if="context && permissions.merge"
+              size="sm"
+              variant="outline"
+              class="h-6 px-2 text-xs"
+              :disabled="busy !== null"
+              @click="run('sourceBranch', { type: 'sourceBranch', exists: false })"
+            >
+              Delete source branch
+            </Button>
+          </template>
+          <template v-else>
+            The source branch <code class="text-foreground">{{ item.branch }}</code> has been deleted.
+            <Button
+              v-if="context && permissions.merge && !detail.merged.cherryPickable"
+              size="sm"
+              variant="outline"
+              class="h-6 px-2 text-xs"
+              :disabled="busy !== null"
+              @click="run('sourceBranch', { type: 'sourceBranch', exists: true })"
+            >
+              Restore branch
+            </Button>
+          </template>
+        </p>
+        <p
+          v-if="detail.merged.closedIssues.length"
+          class="text-muted-foreground"
+        >
+          Closed issues
+          <template
+            v-for="(issue, index) in detail.merged.closedIssues"
+            :key="issue.number"
+          >
+            <a
+              :href="issue.url ?? undefined"
+              :title="issue.title"
+              class="text-foreground underline"
+            >#{{ issue.number }}</a>{{ index < detail.merged.closedIssues.length - 1 ? ", " : "" }}
+          </template>
+        </p>
+      </div>
+    </div>
+    <p
+      v-if="error"
+      class="bg-destructive/5 px-4 py-2 text-xs text-destructive"
+    >
+      {{ error }}
+    </p>
+  </section>
+</template>
