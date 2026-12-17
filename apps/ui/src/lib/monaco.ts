@@ -176,6 +176,76 @@ export function textLineNumberDigits (...texts: string[]): number {
   return String(Math.max(1, ...texts.map(text => (text.match(/\r\n|\r|\n/g)?.length ?? 0) + 1))).length + 1
 }
 
+/**
+ * Creates a diff editor whose action bars, like those of every other editor, keep working once it is disposed: Monaco
+ * makes their hovers from the services of the editor created last, which die with a diff editor, so a plain editor,
+ * whose services live as long as the page, is created right after it.
+ * @param host The element the editor is drawn in.
+ * @param options The options of the editor.
+ * @returns The editor.
+ */
+export function createDiffEditor (host: HTMLElement, options: monaco.editor.IStandaloneDiffEditorConstructionOptions): monaco.editor.IStandaloneDiffEditor {
+  const editor = monaco.editor.createDiffEditor(host, options)
+  monaco.editor.create(document.createElement('div')).dispose()
+  return editor
+}
+
+/** Computes diffs ahead in a diff editor no one sees, one at a time. */
+export interface DiffAhead {
+  /**
+   * Computes the diff of models, which the diff editors shown then take at once, their changes drawn with their text;
+   * a new one stops the one before.
+   * @param models The models.
+   * @param maxMs The longest time the diff is waited for.
+   * @returns Once the diff is computed, the time is up or it is stopped, the models then free.
+   */
+  compute: (models: monaco.editor.IDiffEditorModel, maxMs: number) => Promise<void>
+  /** Stops the diff being computed, the models then free. */
+  stop: () => void
+  /** Stops the diff being computed and disposes of the editor. */
+  dispose: () => void
+}
+
+/**
+ * Creates a diff editor no one sees that computes diffs ahead.
+ * @returns What computes diffs with it.
+ */
+export function createDiffAhead (): DiffAhead {
+  const editor = createDiffEditor(document.createElement('div'), { ignoreTrimWhitespace: false, automaticLayout: false })
+  let finishCurrent: (() => void) | null = null
+  const stop = (): void => finishCurrent?.()
+  const compute = async (models: monaco.editor.IDiffEditorModel, maxMs: number): Promise<void> => {
+    stop()
+    await new Promise<void>(resolve => {
+      const finish = (): void => {
+        clearTimeout(timer)
+        listener.dispose()
+        if (finishCurrent === finish) {
+          finishCurrent = null
+          editor.setModel(null)
+        }
+        resolve()
+      }
+      const timer = setTimeout(finish, maxMs)
+      const listener = editor.onDidUpdateDiff(() => {
+        if (editor.getLineChanges()) {
+          finish()
+        }
+      })
+      finishCurrent = finish
+      editor.setModel(models)
+    })
+  }
+  return {
+    compute,
+    stop,
+    dispose: () => {
+      stop()
+      editor.dispose()
+    }
+  }
+}
+
 let warmed = false
 
 /**
@@ -187,20 +257,13 @@ export function warmDiffWorker (): void {
     return
   }
   warmed = true
-  const host = document.createElement('div')
-  const original = monaco.editor.createModel('a\n')
-  const modified = monaco.editor.createModel('b\n')
-  const editor = monaco.editor.createDiffEditor(host, { automaticLayout: false })
-  editor.setModel({ original, modified })
-  const done = (): void => {
-    clearTimeout(timer)
-    listener.dispose()
-    editor.dispose()
-    original.dispose()
-    modified.dispose()
-  }
-  const listener = editor.onDidUpdateDiff(done)
-  const timer = setTimeout(done, 10_000)
+  const ahead = createDiffAhead()
+  const models = { original: monaco.editor.createModel('a\n'), modified: monaco.editor.createModel('b\n') }
+  void ahead.compute(models, 10_000).then(() => {
+    ahead.dispose()
+    models.original.dispose()
+    models.modified.dispose()
+  })
 }
 
 export * from 'monaco-editor/editor'

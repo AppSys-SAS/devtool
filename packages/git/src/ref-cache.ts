@@ -209,38 +209,74 @@ export async function keptRead<T> (folder: string, key: string, read: () => Prom
   return kept
 }
 
-/** What reads depending only on objects gave, which never change, by the key of each read, the oldest first. */
-const objectReads = new Map<string, Promise<unknown>>()
+/** What reads depending only on objects gave, which never change, with their size, by the key of each read, the oldest first. */
+const objectReads = new Map<string, { read: Promise<unknown>, size: number }>()
+/** The size of everything kept in {@link objectReads}. */
+let objectReadsSize = 0
 /** How many reads depending only on objects are kept, the ones used longest ago forgotten first. */
 const KEPT_OBJECT_READS = 500
+/** The largest size of all the reads depending only on objects kept together, in characters. */
+const KEPT_OBJECT_SIZE = 64 * 1024 * 1024
+/** The largest size of one read depending only on objects kept, in characters. */
+const KEPT_OBJECT_READ_SIZE = 1024 * 1024
+
+/**
+ * Forgets a read depending only on objects.
+ * @param key What names the read.
+ */
+function forgetObjectRead (key: string): void {
+  objectReadsSize -= objectReads.get(key)?.size ?? 0
+  objectReads.delete(key)
+}
 
 /**
  * Gives what a read depending only on objects of a repository gives, such as the files a commit changes, read once
- * since objects never change; a failed read is forgotten.
+ * since objects never change; a failed read is forgotten, and so is a read larger than {@link KEPT_OBJECT_READ_SIZE},
+ * the reads used longest ago being forgotten past {@link KEPT_OBJECT_READS} reads or {@link KEPT_OBJECT_SIZE} in all.
  * @param key What names the read, the objects it reads included.
  * @param read The read.
- * @param keep Tells whether what the read gave is kept, all of it by default.
+ * @param sizeOf Gives the size of what the read gave, in characters, nothing by default.
  * @returns What it gives.
  * @throws When the read fails.
  */
-export async function keptObjectRead<T> (key: string, read: () => Promise<T>, keep: (value: T) => boolean = () => true): Promise<T> {
-  let kept = objectReads.get(key) as Promise<T> | undefined
-  if (kept) {
+export async function keptObjectRead<T> (key: string, read: () => Promise<T>, sizeOf: (value: T) => number = () => 0): Promise<T> {
+  const found = objectReads.get(key)
+  if (found) {
     objectReads.delete(key)
-  } else {
-    const reading = read()
-    kept = reading
-    reading.then(value => keep(value), () => false).then(kept => {
-      if (!kept && objectReads.get(key) === reading) {
-        objectReads.delete(key)
-      }
-    }, () => undefined)
+    objectReads.set(key, found)
+    return found.read as Promise<T>
   }
-  objectReads.set(key, kept)
-  if (objectReads.size > KEPT_OBJECT_READS) {
-    objectReads.delete(objectReads.keys().next().value!)
+  const entry = { read: read(), size: 0 }
+  objectReads.set(key, entry)
+  entry.read.then(value => {
+    if (objectReads.get(key) !== entry) {
+      return
+    }
+    const size = sizeOf(value)
+    if (size > KEPT_OBJECT_READ_SIZE) {
+      forgetObjectRead(key)
+      return
+    }
+    entry.size = size
+    objectReadsSize += size
+    trimObjectReads()
+  }, () => {
+    if (objectReads.get(key) === entry) {
+      forgetObjectRead(key)
+    }
+  })
+  trimObjectReads()
+  return entry.read
+}
+
+/**
+ * Forgets the reads depending only on objects used longest ago until at most {@link KEPT_OBJECT_READS} reads of at
+ * most {@link KEPT_OBJECT_SIZE} in all are kept.
+ */
+function trimObjectReads (): void {
+  while (objectReads.size > KEPT_OBJECT_READS || objectReadsSize > KEPT_OBJECT_SIZE) {
+    forgetObjectRead(objectReads.keys().next().value!)
   }
-  return kept
 }
 
 /**

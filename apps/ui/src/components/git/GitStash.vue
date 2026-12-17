@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { useArrowKeys } from '@/composables/useArrowKeys'
 import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { formatRelativeDate } from '@/lib/format'
@@ -55,7 +56,17 @@ const resolvingCheckout = computed(() => checkouts.value.find(checkout => checko
 const targetCheckout = computed(() => checkouts.value.find(checkout => checkout.path === target.value) ?? null)
 const targets = computed(() => checkouts.value.map(checkout => ({ label: checkout.main ? 'Main folder' : checkout.path.split('/').pop() ?? checkout.path, value: checkout.path })))
 const list = computed(() => gitStore.stashLists.value[props.repository.id] ?? null)
-const { list: shownStashes, containerProps, wrapperProps } = useVirtualRows(computed(() => list.value?.stashes ?? []), { itemHeight: ROW_HEIGHT })
+const stashes = computed(() => list.value?.stashes ?? [])
+const { list: shownStashes, containerProps, wrapperProps } = useVirtualRows(stashes, { itemHeight: ROW_HEIGHT })
+const moveWithArrows = useArrowKeys(stashes, {
+  container: containerProps.ref,
+  rowHeight: ROW_HEIGHT,
+  chosen: entry => entry.hash === selected.value,
+  choosable: () => true,
+  choose: entry => {
+    selected.value = entry.hash
+  }
+})
 const stash = computed(() => list.value?.stashes.find(entry => entry.hash === selected.value) ?? null)
 const files = computed(() => (selected.value ? gitStore.stashFiles.value[checkoutKey(props.repository.id, selected.value)] ?? null : null))
 const diffTarget = computed(() => (selected.value && file.value ? { repository: props.repository.id, stash: selected.value, path: file.value } : null))
@@ -279,9 +290,11 @@ function refOf (entry: GitStashEntry): string {
     <template v-else>
       <div
         v-bind="containerProps"
-        class="surface max-h-56 shrink-0 rounded-md border p-1"
+        class="surface max-h-56 shrink-0 rounded-md border p-1 outline-none"
         role="list"
         aria-label="Stashes"
+        tabindex="-1"
+        @keydown="moveWithArrows"
       >
         <div v-bind="wrapperProps">
           <div

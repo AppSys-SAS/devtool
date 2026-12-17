@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { useArrowKeys } from '@/composables/useArrowKeys'
 import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { useGitAvatars } from '@/composables/useGitAvatars'
 import { useGitRefVisibility } from '@/composables/useGitRefVisibility'
@@ -397,6 +398,19 @@ function pick (hash: string, event: MouseEvent): void {
   selected.value = hash
   compareBase.value = null
 }
+
+const moveWithArrows = useArrowKeys(rows, {
+  container: containerProps.ref,
+  rowHeight: ROW_HEIGHT,
+  chosen: row => row.kind === 'commit' && row.commit.hash === selected.value,
+  choosable: row => row.kind === 'commit',
+  choose: row => {
+    if (row.kind === 'commit') {
+      selected.value = row.commit.hash
+      compareBase.value = null
+    }
+  }
+})
 
 /**
  * Selects the commit a menu opens on, unless it is one of the two compared.
@@ -1115,8 +1129,10 @@ function refClass (label: GitRef): string {
     <div
       v-else
       v-bind="containerProps"
-      class="surface h-2/5 min-h-40 shrink-0 rounded-md border [scrollbar-gutter:stable]"
+      class="surface h-2/5 min-h-40 shrink-0 rounded-md border outline-none [scrollbar-gutter:stable]"
       data-testid="git-tree"
+      tabindex="-1"
+      @keydown="moveWithArrows"
     >
       <div v-bind="wrapperProps">
         <template

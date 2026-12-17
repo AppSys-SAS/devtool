@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useEventListener, useLocalStorage } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
@@ -15,6 +15,7 @@ import GitStash from '@/components/git/GitStash.vue'
 import GitTree from '@/components/git/GitTree.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
 import { Button } from '@/components/ui/button'
+import { useArrowKeys } from '@/composables/useArrowKeys'
 import { badgeCount, BADGE_COUNT_CLASS } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import commandRunsStore from '@/stores/command-runs'
@@ -147,8 +148,30 @@ function restore (repository: GitRepositoryPayload): void {
 
 /** Whether the page is shown, rather than kept aside while another page is. */
 const active = ref(true)
-/** The repository and the tab shown last, given back when the page opens without naming one. */
-const last = useLocalStorage('devtool-git-last', { repository: '', tab: '' })
+/** The repository shown last, given back when the page opens without naming one. */
+const lastRepository = useLocalStorage('devtool-git-last-repository', '')
+/** The tab shown last in each repository, by its identifier, given back when the repository is opened again. */
+const lastTabs = useLocalStorage<Record<string, string>>('devtool-git-last-tabs', {})
+
+/**
+ * Gives the page of a repository, on the tab shown last in it.
+ * @param repository The identifier of the repository.
+ * @returns The route.
+ */
+function repositoryRoute (repository: string): { name: 'git', params: Record<string, string> } {
+  const tab = lastTabs.value[repository]
+  return tab ? tabRoute(repository, tab) : { name: 'git', params: { repository } }
+}
+
+const repositoryList = useTemplateRef<HTMLElement>('repositoryList')
+const moveWithArrows = useArrowKeys(repositories, {
+  container: repositoryList,
+  chosen: repository => repository.id === current.value?.id,
+  choosable: () => true,
+  choose: repository => {
+    void router.push(repositoryRoute(repository.id))
+  }
+})
 onActivated(() => {
   if (!active.value) {
     active.value = true
@@ -161,7 +184,7 @@ onDeactivated(() => {
   active.value = false
 })
 watch([() => wsStore.ready.value, () => configStore.loadedAt.value], ([ready]) => {
-  if (ready) {
+  if (ready && active.value) {
     wsStore.gitRead(true)
   }
 }, { immediate: true })
@@ -170,12 +193,13 @@ watch([repositories, () => props.repository, active], ([list, id, shown]) => {
   if (!shown || !list.length || list.some(repository => repository.id === id)) {
     return
   }
-  const kept = list.find(repository => repository.id === last.value.repository)
-  void router.replace({ name: 'git', params: kept ? { repository: kept.id, ...(last.value.tab ? { tab: last.value.tab } : {}) } : { repository: list[0].id } })
+  const kept = list.find(repository => repository.id === lastRepository.value)
+  void router.replace(repositoryRoute(kept?.id ?? list[0].id))
 }, { immediate: true })
 watch([() => props.repository, () => props.tab, active], ([repository, shownTab, shown]) => {
   if (shown && repository) {
-    last.value = { repository, tab: shownTab ?? '' }
+    lastRepository.value = repository
+    lastTabs.value = { ...lastTabs.value, [repository]: shownTab ?? '' }
   }
 }, { immediate: true })
 onMounted(() => {
@@ -211,7 +235,12 @@ watch([() => current.value?.id, active], ([id, shown]) => {
       <SidebarToggle side="right" />
     </div>
     <div class="flex min-h-0 flex-1">
-      <nav class="flex w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r p-2">
+      <nav
+        ref="repositoryList"
+        class="flex w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r p-2 outline-none"
+        tabindex="-1"
+        @keydown="moveWithArrows"
+      >
         <LoadingRows
           v-if="!gitStore.repositories.value"
           label="Reading the repositories"
@@ -227,7 +256,8 @@ watch([() => current.value?.id, active], ([id, shown]) => {
         <RouterLink
           v-for="row in repositories"
           :key="row.id"
-          :to="{ name: 'git', params: { repository: row.id } }"
+          :to="repositoryRoute(row.id)"
+          data-arrow-row
           :class="cn('flex flex-col gap-0.5 rounded-md border border-transparent px-2.5 py-1.5 hover:bg-accent/50', row.id === current?.id && 'border-border bg-accent', row.missing && 'opacity-60')"
           :data-repository="row.id"
         >

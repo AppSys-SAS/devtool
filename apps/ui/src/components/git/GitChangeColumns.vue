@@ -66,7 +66,18 @@ const moveWithArrows = useArrowKeys(rows, {
     file.value = row.item?.path ?? file.value
   }
 })
-const { list: shownCommits, containerProps: commitsContainerProps, wrapperProps: commitsWrapperProps } = useVirtualRows(computed(() => props.commits ?? []), { itemHeight: COMMIT_ROW_HEIGHT })
+const commitRows = computed(() => props.commits ?? [])
+const { list: shownCommits, containerProps: commitsContainerProps, wrapperProps: commitsWrapperProps } = useVirtualRows(commitRows, { itemHeight: COMMIT_ROW_HEIGHT })
+const moveCommitWithArrows = useArrowKeys(computed(() => [null, ...commitRows.value.map(entry => entry.hash)]), {
+  container: commitsContainerProps.ref,
+  rowHeight: COMMIT_ROW_HEIGHT,
+  rowsBefore: 1,
+  chosen: hash => hash === commit.value,
+  choosable: () => true,
+  choose: hash => {
+    commit.value = hash
+  }
+})
 
 /**
  * Opens a folder of the tree of files, or closes it.
@@ -102,6 +113,7 @@ function toggleFolder (key: string): void {
           :min-size="12"
           :order="1"
           class="flex flex-col p-1"
+          @keydown="moveCommitWithArrows"
         >
           <button
             type="button"
@@ -113,7 +125,8 @@ function toggleFolder (key: string): void {
           </button>
           <div
             v-bind="commitsContainerProps"
-            class="min-h-0 flex-1"
+            class="min-h-0 flex-1 outline-none"
+            tabindex="-1"
           >
             <div v-bind="commitsWrapperProps">
               <button

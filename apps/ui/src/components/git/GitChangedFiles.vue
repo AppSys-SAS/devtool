@@ -530,6 +530,7 @@ const discardTitle = computed(() => {
                     <div
                       class="flex h-7 items-center gap-1.5 rounded pr-2 text-xs text-muted-foreground hover:bg-accent/50"
                       :style="{ paddingLeft: `${entry.row.depth * INDENT + 8}px` }"
+                      @click.self="toggleFolder(entry.staged, entry.row.key)"
                     >
                       <Checkbox
                         :model-value="entry.staged"
@@ -538,7 +539,7 @@ const discardTitle = computed(() => {
                       />
                       <button
                         type="button"
-                        class="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        class="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left"
                         :title="entry.row.key"
                         :aria-expanded="!closed.has(`${groupOf(entry.staged)}${entry.row.key}`)"
                         @click="toggleFolder(entry.staged, entry.row.key)"
@@ -564,6 +565,7 @@ const discardTitle = computed(() => {
                     <div
                       :class="cn('group flex h-7 items-center gap-2 rounded pr-2 text-xs hover:bg-accent/50', selected?.path === entry.row.item.path && selected.staged === entry.staged && 'bg-accent')"
                       :style="{ paddingLeft: `${entry.row.depth * INDENT + 8}px` }"
+                      @click.self="choose({ path: entry.row.item!.path, staged: entry.staged })"
                     >
                       <Checkbox
                         :model-value="entry.staged"
@@ -572,7 +574,7 @@ const discardTitle = computed(() => {
                       />
                       <button
                         type="button"
-                        class="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        class="flex min-w-0 flex-1 items-center gap-2 self-stretch text-left"
                         :title="entry.row.item.from ? `${entry.row.item.from} → ${entry.row.item.path}` : entry.row.item.path"
                         @click="choose({ path: entry.row.item!.path, staged: entry.staged })"
                       >

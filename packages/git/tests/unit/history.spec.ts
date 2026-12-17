@@ -141,6 +141,14 @@ describe('readTreePage', () => {
     expect((await readTreePage(clone, 4, next.commits[1].hash, NO_TREE_FILTER, 2))).toMatchObject({ commits: [], restart: false, end: true })
   })
 
+  it('names the references a page was read with, never those of a page whose dates are read against now', async () => {
+    const { clone } = await createClone()
+
+    expect((await readTreePage(clone, 0, null)).version).toEqual(expect.any(String))
+    expect((await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, since: '3.weeks.ago' })).version).toBeNull()
+    expect((await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, until: '2020-12-31' })).version).toBeNull()
+  })
+
   it('tells the history changed when the commit before a page is no longer the one read', async () => {
     const { clone } = await createClone()
     await commit(clone, 'a.txt', 'two\n', 'second')

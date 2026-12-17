@@ -67,12 +67,27 @@ test.describe('the Git page', () => {
     }
   })
 
-  test('opens again on the repository and the tab chosen last when the page is opened without naming one', async ({ page }) => {
+  test('opens again on the repository and the tab chosen last when the page is opened without naming one, each repository on its own tab', async ({ page }) => {
     await page.goto('/git/tools/tree')
     await expect(page.getByTestId('git-tree').locator('[data-commit]').first()).toBeVisible()
     await page.goto('/git')
     await expect(page).toHaveURL(/\/git\/tools\/tree$/)
     await expect(page.getByTestId('git-tree').locator('[data-commit]').first()).toBeVisible()
+
+    await page.locator('[data-repository="repo"]').click()
+    await page.getByRole('link', { name: 'Stash', exact: true }).click()
+    await expect(page).toHaveURL(/\/git\/repo\/stash$/)
+    await page.locator('[data-repository="tools"]').click()
+    await expect(page).toHaveURL(/\/git\/tools\/tree$/)
+    await page.locator('[data-repository="repo"]').click()
+    await expect(page).toHaveURL(/\/git\/repo\/stash$/)
+
+    const order = await page.locator('[data-repository]').evaluateAll(rows => rows.map(row => row.getAttribute('data-repository')))
+    const below = order[order.indexOf('repo') + 1]
+    await page.keyboard.press('ArrowDown')
+    await expect(page).toHaveURL(new RegExp(`/git/${below}(/|$)`))
+    await page.keyboard.press('ArrowUp')
+    await expect(page).toHaveURL(/\/git\/repo\/stash$/)
   })
 
   test('lists the repositories, a missing one greyed with its restore button, never an ignored one, and keeps the one chosen on reload', async ({ page }) => {
@@ -119,6 +134,15 @@ test.describe('the Git page', () => {
     await tree.getByRole('button', { name: /feat: side work/ }).click()
     await expect(page.getByRole('button', { name: /side\.txt/ })).toBeVisible()
     await expect(page.locator('.monaco-diff-editor')).toContainText('side')
+
+    const hashes = await tree.locator('[data-commit]').evaluateAll(rows => rows.map(row => row.getAttribute('data-commit')))
+    const side = await tree.getByRole('button', { name: /feat: side work/ }).getAttribute('data-commit')
+    const below = hashes[hashes.indexOf(side) + 1]
+    await page.keyboard.press('ArrowDown')
+    await expect(tree.locator(`[data-commit="${below}"]`)).toHaveClass(/(^|\s)bg-accent(\s|$)/)
+    await expect(tree.locator(`[data-commit="${side}"]`)).not.toHaveClass(/(^|\s)bg-accent(\s|$)/)
+    await page.keyboard.press('ArrowUp')
+    await expect(tree.locator(`[data-commit="${side}"]`)).toHaveClass(/(^|\s)bg-accent(\s|$)/)
   })
 
   test('cuts a branch line far from its fork point short with arrows leading to its other end, drawn whole from the view options', async ({ page }) => {
@@ -212,6 +236,8 @@ test.describe('the Git page', () => {
     await writeFile(wipImage, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64'))
     const wipMarkdown = path.join(tools, 'e2e-wip.md')
     await writeFile(wipMarkdown, '# E2E rendered title\n')
+    const pageErrors: string[] = []
+    page.on('pageerror', error => pageErrors.push(error.message))
     try {
       await page.goto('/git/tools/tree')
       await page.getByRole('button', { name: 'Read the repositories again' }).click()
@@ -241,7 +267,7 @@ test.describe('the Git page', () => {
       await page.keyboard.press('ArrowUp')
       await expect(image).toHaveCount(0)
 
-      await page.getByTestId('git-tree-changes').getByRole('button').filter({ hasText: 'e2e-wip.txt' }).click()
+      await page.getByTestId('git-tree-changes').locator('.group').filter({ hasText: 'e2e-wip.txt' }).click({ position: { x: 3, y: 26 } })
       const edited = page.getByTestId('git-tree-changes').locator('.monaco-diff-editor .editor.modified .view-lines:not(.line-delete)')
       await expect(edited).toContainText('wip')
       await edited.locator('.view-line').first().click()
@@ -265,6 +291,7 @@ test.describe('the Git page', () => {
       await expect(edited).not.toContainText('not saved')
       await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
       expect(await readFile(wipFile, 'utf8')).toBe('wip\nedited\n')
+      expect(pageErrors).toEqual([])
     } finally {
       await rm(wipFile, { force: true })
       await rm(wipImage, { force: true })

@@ -13,8 +13,6 @@ export const REFLOG_LIMIT = 200
 
 /** How many commits a page of the history holds. */
 export const TREE_PAGE_SIZE = 200
-/** The most characters of both versions of a diff between commits kept once read. */
-const KEPT_DIFF_CHARS = 1024 * 1024
 /** The most commits a push or a pull lists. */
 export const MAX_SYNC_COMMITS = 1000
 /** What a commit is named by when the client gives it: its hash, whole or shortened. */
@@ -29,8 +27,12 @@ export interface TreePage {
   restart: boolean
   /** Whether the page ends the history. */
   end: boolean
-  /** Names the references the page was read with: pages of the same name show the same history and references. */
-  version: string
+  /**
+   * Names the references the page was read with: pages of the same name show the same history and references; null
+   * when the page depends on more than them, such as dates read against the time it is read at, or they could not be
+   * named.
+   */
+  version: string | null
 }
 
 /** The commits a push or a pull of a checkout would send or bring, and the range they make. */
@@ -179,7 +181,7 @@ export async function readTreePage (folder: string, skip: number, after: string 
  */
 async function readTreePageNow (folder: string, skip: number, after: string | null, filter: GitTreeFilter, size: number): Promise<TreePage> {
   const follows = skip > 0 && after !== null
-  const version = await keptRefsVersion(folder).catch(() => '')
+  const version = filter.since !== null || filter.until !== null ? null : await keptRefsVersion(folder).catch(() => null)
   const read = async (): Promise<{ output: string, refs: Map<string, GitRef[]> }> => {
     const [revisions, refs] = await Promise.all([keptRevisions(folder, await treeRefArgs(folder, filter)), keptRefsByCommit(folder)])
     if (!revisions.length) {
@@ -349,7 +351,7 @@ export async function listCommitFiles (folder: string, base: string, tip: string
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function readCommitDiff (folder: string, base: string, tip: string, file: GitFileChange): Promise<ChangeDiff> {
-  return keptObjectRead(JSON.stringify(['diff', folder, base, tip, file.from, file.path]), async () => readCommitDiffNow(folder, base, tip, file), diff => diff.kind !== 'text' || diff.before.length + diff.after.length <= KEPT_DIFF_CHARS)
+  return keptObjectRead(JSON.stringify(['diff', folder, base, tip, file.from, file.path]), async () => readCommitDiffNow(folder, base, tip, file), diff => (diff.kind === 'text' ? diff.before.length + diff.after.length : 0))
 }
 
 /**

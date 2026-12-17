@@ -203,8 +203,8 @@ let diffOutdated = false
 let showing = 0
 /** The models of another file being made ready, shown once their language is loaded and their diff computed. */
 let pending: { original: monaco.editor.ITextModel, modified: monaco.editor.ITextModel } | null = null
-/** Stops computing ahead the diff of the file being made ready, null when none is computed. */
-let stopAhead: (() => void) | null = null
+/** Computes ahead the diff of the file being made ready, null until the editor is made. */
+let ahead: monaco.DiffAhead | null = null
 /** Draws the file just shown at once once its diff is set, null when none waits. */
 let drawnListener: monaco.IDisposable | null = null
 /** Shows the fold icons of each version again. */
@@ -401,7 +401,7 @@ function showModels (): void {
     return
   }
   showing += 1
-  stopAhead?.()
+  ahead?.stop()
   drawnListener?.dispose()
   drawnListener = null
   const swapped = pending !== null
@@ -446,7 +446,7 @@ function showModels (): void {
   pending = models
   setSwapping(true)
   void Promise.all([monaco.colorAhead(models.original), monaco.colorAhead(models.modified)])
-    .then(async () => (asked === showing ? computeAhead(models) : undefined))
+    .then(async () => (asked === showing ? ahead?.compute(models, MAX_AHEAD_MS) : undefined))
     .catch(() => undefined)
     .then(() => {
       if (asked !== showing || !editor) {
@@ -475,40 +475,6 @@ function showModels (): void {
 }
 
 /**
- * Computes the diff of models in a diff editor no one sees, which keeps it for the editor shown to take at once, its
- * text, colors and changes then drawn together; at most {@link MAX_AHEAD_MS}, or until another file is asked for.
- * @param models The models.
- * @returns Once the diff is computed, the time is up or another file is asked for.
- */
-async function computeAhead (models: { original: monaco.editor.ITextModel, modified: monaco.editor.ITextModel }): Promise<void> {
-  const ahead = monaco.editor.createDiffEditor(document.createElement('div'), { ignoreTrimWhitespace: false, automaticLayout: false })
-  let stop: (() => void) | null = null
-  try {
-    await new Promise<void>(resolve => {
-      const timer = setTimeout(resolve, MAX_AHEAD_MS)
-      stop = () => {
-        clearTimeout(timer)
-        ahead.setModel(null)
-        resolve()
-      }
-      stopAhead = stop
-      ahead.onDidUpdateDiff(() => {
-        if (ahead.getLineChanges()) {
-          stop?.()
-        }
-      })
-      ahead.setModel(models)
-    })
-  } finally {
-    if (stopAhead === stop) {
-      stopAhead = null
-    }
-    ahead.setModel(null)
-    ahead.dispose()
-  }
-}
-
-/**
  * Shows the file in the model after, then its edits over it when some are kept.
  * @param model The model after.
  */
@@ -534,7 +500,8 @@ onMounted(() => {
   if (!container.value) {
     return
   }
-  editor = monaco.editor.createDiffEditor(container.value, {
+  ahead = monaco.createDiffAhead()
+  editor = monaco.createDiffEditor(container.value, {
     readOnly: !props.editable,
     originalEditable: false,
     automaticLayout: true,
@@ -610,7 +577,8 @@ watch(() => props.blockActions, fillBar, { deep: true })
 onBeforeUnmount(() => {
   tellEdits()
   showing += 1
-  stopAhead?.()
+  ahead?.dispose()
+  ahead = null
   drawnListener?.dispose()
   drawnListener = null
   if (pending) {
