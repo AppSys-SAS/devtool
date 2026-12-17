@@ -82,6 +82,8 @@ const props = defineProps<{
    * folded again from the icon next to the line number of its first line.
    */
   collapsed?: boolean
+  /** Whether changes of the spaces at the start and the end of lines are left out of the diff. */
+  ignoreWhitespace?: boolean
   /** Whether the lines enclosing the top of the view stay shown at the top as it scrolls; true by default. */
   sticky?: boolean
   /** The actions offered on each changed block; none by default. */
@@ -848,7 +850,7 @@ onMounted(() => {
     links: false,
     renderSideBySide: props.sideBySide ?? false,
     useInlineViewWhenSpaceIsLimited: false,
-    ignoreTrimWhitespace: false,
+    ignoreTrimWhitespace: props.ignoreWhitespace ?? false,
     scrollBeyondLastLine: false,
     hideUnchangedRegions: { enabled: props.collapsed ?? false },
     glyphMargin: false,
@@ -927,6 +929,7 @@ watch(() => props.commentable, commentable => {
   }
 })
 watch(() => props.collapsed, collapsed => editor?.updateOptions({ hideUnchangedRegions: { enabled: collapsed ?? false } }))
+watch(() => props.ignoreWhitespace, ignore => editor?.updateOptions({ ignoreTrimWhitespace: ignore ?? false }))
 watch(() => props.sticky, sticky => editor?.updateOptions({ stickyScroll: { enabled: sticky ?? true } }))
 watch(() => props.editable, editable => editor?.updateOptions({ readOnly: !editable || pending !== null }))
 watch(() => props.blockActions, fillBar, { deep: true })

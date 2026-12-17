@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
-import { Check, ChevronDown, ChevronRight, Folder, Sigma } from '@lucide/vue'
+import { Check, ChevronDown, ChevronRight, Folder, Search, Sigma, X } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { GitCommit, GitDiffContent, GitFileChange } from '@appsys-sas/devtool-shared'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
@@ -73,7 +73,14 @@ const tree = useLocalStorage(FILES_TREE_KEY, false)
 const closed = ref(new Set<string>())
 const side = computed(() => !(expanded.value && sideHidden.value))
 
-const rows = computed(() => fileRows(props.files ?? [], change => change.path, tree.value, closed.value))
+/** The words the paths of the files shown hold, empty for every file. */
+const fileFilter = ref('')
+/** The files whose path holds the words of the filter, whatever their case. */
+const filteredFiles = computed(() => {
+  const words = fileFilter.value.trim().toLowerCase()
+  return words ? (props.files ?? []).filter(change => change.path.toLowerCase().includes(words)) : props.files ?? []
+})
+const rows = computed(() => fileRows(filteredFiles.value, change => change.path, tree.value, closed.value))
 const { list: shownRows, containerProps, wrapperProps } = useVirtualRows(rows, { itemHeight: FILE_ROW_HEIGHT })
 const moveWithArrows = useArrowKeys(rows, {
   container: containerProps.ref,
@@ -209,7 +216,7 @@ function toggleFolder (key: string): void {
           class="flex flex-col"
         >
           <div class="flex h-8 shrink-0 items-center gap-2 border-b px-2 text-xs text-muted-foreground">
-            <span class="min-w-0 flex-1 truncate">{{ files ? `${files.length} ${files.length === 1 ? 'file' : 'files'}` : 'Files' }}</span>
+            <span class="min-w-0 flex-1 truncate">{{ !files ? 'Files' : fileFilter.trim() ? `${filteredFiles.length} of ${files.length} files` : `${files.length} ${files.length === 1 ? 'file' : 'files'}` }}</span>
             <slot name="files-actions" />
             <GitFoldButtons
               v-if="tree"
@@ -217,6 +224,28 @@ function toggleFolder (key: string): void {
               @collapse="closed = new Set(fileFolderKeys(files ?? [], change => change.path))"
             />
             <GitFilesViewToggle v-model="tree" />
+          </div>
+          <div
+            v-if="files && files.length > 1"
+            class="flex shrink-0 items-center gap-1.5 border-b px-2 py-1"
+          >
+            <Search class="size-3.5 shrink-0 text-muted-foreground" />
+            <input
+              v-model="fileFilter"
+              class="h-6 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
+              placeholder="Filter the files"
+              aria-label="Filter the files"
+              @keydown.escape.stop="fileFilter = ''"
+            >
+            <button
+              v-if="fileFilter"
+              type="button"
+              class="rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              aria-label="Clear the filter"
+              @click="fileFilter = ''"
+            >
+              <X class="size-3.5" />
+            </button>
           </div>
           <p
             v-if="filesError"
@@ -235,6 +264,12 @@ function toggleFolder (key: string): void {
             class="p-3 text-sm text-muted-foreground"
           >
             No file changed.
+          </p>
+          <p
+            v-else-if="!filteredFiles.length"
+            class="p-3 text-sm text-muted-foreground"
+          >
+            No file matches the filter.
           </p>
           <p
             v-if="truncated"

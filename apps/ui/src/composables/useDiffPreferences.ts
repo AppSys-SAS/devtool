@@ -7,6 +7,8 @@ export interface DiffPreferences {
   collapsed: Ref<boolean>
   /** Whether the lines enclosing the top of the view, its hierarchy, stay shown at the top as it scrolls. */
   sticky: Ref<boolean>
+  /** Whether changes of the spaces at the start and the end of lines are left out of the diff. */
+  ignoreWhitespace: Ref<boolean>
 }
 
 /**
@@ -16,6 +18,7 @@ export interface DiffPreferences {
 export function useDiffPreferences (): DiffPreferences {
   return {
     collapsed: useLocalStorage('devtool-diff-collapsed', false),
-    sticky: useLocalStorage('devtool-diff-sticky', true)
+    sticky: useLocalStorage('devtool-diff-sticky', true),
+    ignoreWhitespace: useLocalStorage('devtool-diff-ignore-whitespace', false)
   }
 }

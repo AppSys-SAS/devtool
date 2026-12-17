@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
-import { Code, Columns2, Eye, FoldVertical, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, UnfoldVertical } from '@lucide/vue'
+import { Code, Columns2, Eye, FoldVertical, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, Space, UnfoldVertical } from '@lucide/vue'
 import { type GitDiffContent, type GitLineChange, type GitLinesAction, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
 import type { DiffAnchor, DiffCommentTarget } from '@/components/DiffEditor.vue'
 import { GIT_EXPANDABLE } from '@/components/git/GitExpandable.vue'
@@ -215,7 +215,7 @@ function base64Of (text: string): string {
   }
   return btoa(binary)
 }
-const { collapsed, sticky } = useDiffPreferences()
+const { collapsed, sticky, ignoreWhitespace } = useDiffPreferences()
 /** The area this diff fills, which can be enlarged to the window, null outside one. */
 const area = inject(GIT_EXPANDABLE, null)
 
@@ -353,6 +353,20 @@ const note = computed(() => {
         size="icon"
         variant="ghost"
         class="size-6"
+        :title="ignoreWhitespace ? 'Show the changes of spaces at the start and the end of lines' : 'Hide the changes of spaces at the start and the end of lines'"
+        :aria-pressed="ignoreWhitespace"
+        @click="ignoreWhitespace = !ignoreWhitespace"
+      >
+        <Space
+          class="size-3.5"
+          :class="ignoreWhitespace && 'text-primary'"
+        />
+      </Button>
+      <Button
+        v-if="!noCode"
+        size="icon"
+        variant="ghost"
+        class="size-6"
         :title="sticky ? 'Stop keeping the enclosing lines at the top' : 'Keep the enclosing lines at the top while scrolling'"
         :aria-pressed="sticky"
         @click="sticky = !sticky"
@@ -454,6 +468,7 @@ const note = computed(() => {
         :after="shownContent.after"
         :side-by-side="sideBySide"
         :collapsed="collapsed"
+        :ignore-whitespace="ignoreWhitespace"
         :sticky="sticky"
         :block-actions="blockActions"
         :editable="canEdit && !saving"
