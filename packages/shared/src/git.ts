@@ -360,6 +360,8 @@ export interface GitDiffPayload {
   content: GitDiffContent | null
   /** For a change of a checkout, the fingerprint of the diff, which a change of some of its lines gives back. */
   seen: string | null
+  /** For a change of the working tree shown as text, the fingerprint of the file on disk, which a save gives back. */
+  written?: string | null
   error: string | null
 }
 
@@ -595,6 +597,14 @@ export interface GitResultPayload {
   repository: string
   checkout: string
   error: string | null
+}
+
+/** The answer to a write of a file of a checkout with its edits: the fingerprint of the file written, null when refused. */
+export interface GitSavedPayload {
+  repository: string
+  checkout: string
+  path: string
+  written: string | null
 }
 
 /** The commits and files of a pull request, or of one of its commits, as its forge gives them. */

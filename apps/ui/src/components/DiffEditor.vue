@@ -44,6 +44,14 @@ const props = defineProps<{
   sticky?: boolean
   /** The actions offered on each changed block; none by default. */
   blockActions?: DiffBlockAction[]
+  /** Whether the version after can be edited; false by default. */
+  editable?: boolean
+  /** The fingerprint of the file the version after shows, given back with the edits that start from it. */
+  written?: string | null
+  /** The edits of the version after not written yet, shown instead of it; none by default. */
+  draft?: string | null
+  /** The name of those edits, given back when they change; the path by default. */
+  draftKey?: string
 }>()
 
 const emit = defineEmits<{
@@ -51,7 +59,81 @@ const emit = defineEmits<{
   choose: [choice: DiffChoice]
   /** Asks for an action on one changed block, or the part of it selected. */
   block: [action: string, choice: DiffChoice]
+  /** Tells the edits of the version after, null once there are none, with the fingerprint of the file they start from. */
+  edit: [key: string, text: string | null, written: string | null]
+  /** Asks to write the edits, once told. */
+  save: []
 }>()
+
+/** How long the edits wait for more typing before they are told. */
+const EDIT_DELAY_MS = 300
+/** The version of the model after that shows the file, its edits counted from it. */
+let cleanVersion = 0
+/** The fingerprint of the file the model after shows. */
+let cleanWritten: string | null = null
+/** The name of the edits of the models shown. */
+let modelKey: string | null = null
+/** The edits told last for the models shown, null for none. */
+let told: string | null = null
+let editTimer: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * Tells whether the version after holds edits: its model changed since it showed the file.
+ * @returns True when it does.
+ */
+function edited (): boolean {
+  const model = editor?.getModel()?.modified
+  return model !== undefined && model.getAlternativeVersionId() !== cleanVersion
+}
+
+/**
+ * Takes the version after as shown now as the file, without edits, with its fingerprint.
+ */
+function markClean (): void {
+  cleanVersion = editor?.getModel()?.modified.getAlternativeVersionId() ?? 0
+  cleanWritten = props.written ?? null
+}
+
+/**
+ * Tells the edits of the models shown now, unless they are those told last.
+ */
+function tellEdits (): void {
+  clearTimeout(editTimer)
+  const model = editor?.getModel()?.modified
+  if (!model || modelKey === null) {
+    return
+  }
+  const text = edited() ? model.getValue(undefined, true) : null
+  if (text !== told) {
+    told = text
+    emit('edit', modelKey, text, cleanWritten)
+  }
+}
+
+/**
+ * Asks to write the edits, once told.
+ */
+function save (): void {
+  tellEdits()
+  if (props.editable && told !== null) {
+    emit('save')
+  }
+}
+
+/**
+ * Throws the edits away, the version after shown as the file is now.
+ */
+function discardEdits (): void {
+  const model = editor?.getModel()?.modified
+  if (model && (edited() || told !== null)) {
+    diffOutdated = true
+    model.setValue(props.after)
+    markClean()
+    tellEdits()
+  }
+}
+
+defineExpose({ save, discardEdits })
 
 const container = useTemplateRef<HTMLDivElement>('container')
 const instance = useId()
@@ -254,36 +336,76 @@ function showRefolds (side: monaco.editor.ICodeEditor, refold: { icons: monaco.e
 }
 
 /**
- * Shows the two versions of the file: in the models shown when they are of the same file, its view kept, else in new
- * models, those shown before disposed first since a model is unique by path.
+ * Shows the two versions of the file: in the models shown when they are of the same file, its view kept and the edits
+ * of the version after the file does not have yet kept as they are, else in new models, those shown before disposed
+ * first since a model is unique by path.
  */
 function showModels (): void {
   if (!editor) {
     return
   }
   hideBar()
-  const before = monaco.Uri.file(`/${instance}/before/${props.path}`)
-  const after = monaco.Uri.file(`/${instance}/after/${props.path}`)
+  const key = props.draftKey ?? props.path
+  const before = monaco.Uri.file(`/${instance}/${encodeURIComponent(key)}/before/${props.path}`)
+  const after = monaco.Uri.file(`/${instance}/${encodeURIComponent(key)}/after/${props.path}`)
   const previous = editor.getModel()
   if (previous && previous.original.uri.toString() === before.toString() && previous.modified.uri.toString() === after.toString()) {
     if (previous.original.getValue() !== props.before) {
       diffOutdated = true
       previous.original.setValue(props.before)
     }
-    if (previous.modified.getValue() !== props.after) {
-      diffOutdated = true
-      previous.modified.setValue(props.after)
+    const shown = previous.modified.getValue(undefined, true)
+    if (!edited()) {
+      if ((props.draft != null && props.draft !== told) || (props.draft == null && shown !== props.after)) {
+        diffOutdated = true
+        showAfter(previous.modified)
+      }
+    } else if (shown === props.after) {
+      markClean()
+      tellEdits()
+    } else if (props.draft == null && told !== null) {
+      if (shown === told) {
+        diffOutdated = true
+        showAfter(previous.modified)
+      } else {
+        tellEdits()
+      }
     }
     return
   }
+  tellEdits()
   diffOutdated = true
   editor.setModel(null)
   previous?.original.dispose()
   previous?.modified.dispose()
-  editor.setModel({
-    original: monaco.editor.createModel(props.before, undefined, before),
-    modified: monaco.editor.createModel(props.after, undefined, after)
-  })
+  const modified = monaco.editor.createModel(props.after, undefined, after)
+  editor.setModel({ original: monaco.editor.createModel(props.before, undefined, before), modified })
+  modelKey = key
+  markClean()
+  told = null
+  applyDraft(modified)
+}
+
+/**
+ * Shows the file in the model after, then its edits over it when some are kept.
+ * @param model The model after.
+ */
+function showAfter (model: monaco.editor.ITextModel): void {
+  model.setValue(props.after)
+  markClean()
+  told = null
+  applyDraft(model)
+}
+
+/**
+ * Puts the edits kept over the file shown as one edit, which an undo takes back to the file.
+ * @param model The model after, showing the file.
+ */
+function applyDraft (model: monaco.editor.ITextModel): void {
+  if (props.draft != null) {
+    model.pushEditOperations([], [{ range: model.getFullModelRange(), text: props.draft }], () => null)
+    told = props.draft
+  }
 }
 
 onMounted(() => {
@@ -291,7 +413,8 @@ onMounted(() => {
     return
   }
   editor = monaco.editor.createDiffEditor(container.value, {
-    readOnly: true,
+    readOnly: !props.editable,
+    originalEditable: false,
     automaticLayout: true,
     minimap: { enabled: false },
     renderSideBySide: props.sideBySide ?? false,
@@ -327,6 +450,16 @@ onMounted(() => {
   modified.onDidLayoutChange(alignFoldIcons)
   editor.getOriginalEditor().onDidLayoutChange(alignFoldIcons)
   modified.onDidChangeCursorSelection(tellChosen)
+  modified.onDidChangeModelContent(() => {
+    clearTimeout(editTimer)
+    editTimer = setTimeout(tellEdits, EDIT_DELAY_MS)
+  })
+  modified.addAction({
+    id: 'devtool.saveFile',
+    label: 'Save the file',
+    keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+    run: save
+  })
   editor.onDidUpdateDiff(() => {
     diffOutdated = false
     hideBar()
@@ -336,16 +469,18 @@ onMounted(() => {
   alignFoldIcons()
 })
 
-watch(() => [props.path, props.before, props.after], showModels)
+watch(() => [props.path, props.before, props.after, props.draft, props.draftKey], showModels)
 watch(() => props.sideBySide, sideBySide => {
   editor?.updateOptions({ renderSideBySide: sideBySide ?? false })
   refolds.forEach(refold => refold())
 })
 watch(() => props.collapsed, collapsed => editor?.updateOptions({ hideUnchangedRegions: { enabled: collapsed ?? false } }))
 watch(() => props.sticky, sticky => editor?.updateOptions({ stickyScroll: { enabled: sticky ?? true } }))
+watch(() => props.editable, editable => editor?.updateOptions({ readOnly: !editable }))
 watch(() => props.blockActions, fillBar, { deep: true })
 
 onBeforeUnmount(() => {
+  tellEdits()
   clearTimeout(hideTimer)
   const model = editor?.getModel()
   editor?.getModifiedEditor().removeOverlayWidget(barWidget)

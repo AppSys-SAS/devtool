@@ -248,6 +248,11 @@ export type ConnectionMessage
     data: { repository: string, checkout: string, path: string, action: GitLinesAction, changes: GitLineChange[], seen: string }
   }
   | {
+    /** `written`: the fingerprint of the text of the file the edit started from, as its diff gave it. */
+    type: 'gitSaveFile'
+    data: { repository: string, checkout: string, path: string, content: string, written: string }
+  }
+  | {
     type: 'gitRun'
     data: GitActionRequest
   }

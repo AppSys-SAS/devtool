@@ -25,7 +25,7 @@ import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange,
 import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
 import { GitMediaShelf } from './git-media.js'
-import { DevtoolGitPage } from './git-page.js'
+import { DevtoolGitPage, fingerprint } from './git-page.js'
 import { SecretPrompts } from './secret-prompts.js'
 import { isInFolder, realPathOf } from './utils.js'
 import { copyWorktreeFiles, listWorktreeFiles, type WorktreeFilesPlace } from './worktree-files.js'
@@ -659,6 +659,7 @@ export class DevtoolServer implements McpServerHost {
       case 'gitStage':
       case 'gitDiscard':
       case 'gitStageLines':
+      case 'gitSaveFile':
       case 'gitRun': {
         const result = message.type === 'gitStage'
           ? await git.stage(message.data.repository, message.data.checkout, message.data.paths, message.data.staged)
@@ -666,8 +667,14 @@ export class DevtoolServer implements McpServerHost {
             ? await git.discard(message.data.repository, message.data.checkout, message.data.paths)
             : message.type === 'gitStageLines'
               ? await git.stageLines(message.data.repository, message.data.checkout, message.data.path, message.data.action, message.data.changes, message.data.seen)
-              : await git.run(message.data)
+              : message.type === 'gitSaveFile'
+                ? await git.saveFile(message.data.repository, message.data.checkout, message.data.path, message.data.content, message.data.written)
+                : await git.run(message.data)
         await send('gitResult', result)
+        if (message.type === 'gitSaveFile') {
+          const { repository, checkout, path: file, content } = message.data
+          await send('gitSaved', { repository, checkout, path: file, written: result.error === null ? fingerprint(content) : null })
+        }
         if (message.type !== 'gitRun') {
           await this.http.sendToWsConnections('gitRepositories', await git.checkoutChanged(message.data.repository, message.data.checkout))
         }

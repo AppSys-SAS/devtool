@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Undo2 } from '@lucide/vue'
@@ -16,6 +16,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { useArrowKeys } from '@/composables/useArrowKeys'
+import { draftKey, useGitDrafts } from '@/composables/useGitDrafts'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { changeLetter, fileFolderKeys, type FileRow, fileRows, FILES_TREE_KEY, statusClass } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -43,6 +44,22 @@ const props = defineProps<{
 
 const router = useRouter()
 const selected = ref<{ path: string, staged: boolean } | null>(null)
+const diffView = useTemplateRef<{ discardEdits: () => void }>('diffView')
+const { drafts, saving, keep, drop, startSaving, isWritten } = useGitDrafts()
+/** The files whose changes are being thrown away, whose edits not written yet go once they are. */
+const discarded = ref(new Set<string>())
+
+/**
+ * Names the edits not written yet of a file of the checkout.
+ * @param file The path of the file.
+ * @returns The key of its draft.
+ */
+function draftOf (file: string): string {
+  return draftKey(props.repository, props.checkout.path, file)
+}
+
+/** The name of the edits of the file shown, null when its version in the index is shown. */
+const shownDraft = computed(() => (selected.value && !selected.value.staged ? draftOf(selected.value.path) : null))
 const message = ref('')
 /** Whether the next commit replaces the last one, its message given again. */
 const amend = ref(false)
@@ -85,7 +102,7 @@ const moveWithArrows = useArrowKeys(rows, {
   choosable: row => row.kind === 'entry' && row.row.item !== null,
   choose: row => {
     if (row.kind === 'entry' && row.row.item) {
-      selected.value = { path: row.row.item.path, staged: row.staged }
+      choose({ path: row.row.item.path, staged: row.staged })
     }
   }
 })
@@ -95,9 +112,26 @@ const boxHeight = computed(() => Math.min(Math.max(rows.value.length * ROW_HEIGH
 const target = computed<GitDiffTarget | null>(() => (selected.value ? { repository: props.repository, checkout: props.checkout.path, path: selected.value.path, staged: selected.value.staged } : null))
 const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.value)] ?? null : null))
 
+watch([() => props.checkout.changes, drafts], ([changes]) => {
+  const listed = new Set(changes.filter(isUnstaged).map(change => change.path))
+  for (const key of Object.keys(drafts.value)) {
+    const [repository, checkout, file] = JSON.parse(key) as string[]
+    if (repository === props.repository && checkout === props.checkout.path && !listed.has(file) && (isWritten(key) || discarded.value.has(file))) {
+      if (shownDraft.value === key) {
+        diffView.value?.discardEdits()
+        selected.value = null
+      }
+      drop(key)
+    }
+  }
+  discarded.value = new Set([...discarded.value].filter(file => listed.has(file)))
+})
 watch(() => props.checkout.changes, changes => {
   const current = selected.value
   if (current && !changes.some(change => change.path === current.path && (current.staged ? isStaged(change) : isUnstaged(change)))) {
+    if (shownDraft.value && drafts.value[shownDraft.value]) {
+      return
+    }
     selected.value = null
   }
   if (target.value) {
@@ -122,6 +156,7 @@ watch(() => props.checkout.action, action => {
 watch(() => gitStore.results.value[checkoutKey(props.repository, props.checkout.path)], refusal => {
   if (refusal) {
     committedAfter.value = null
+    discarded.value = new Set()
   }
 })
 
@@ -205,6 +240,16 @@ function changesUnder (inIndex: boolean, key: string): GitChange[] {
 }
 
 /**
+ * Shows the diff of a file.
+ * @param file The file.
+ * @param file.path Its path.
+ * @param file.staged Whether its change in the index is shown.
+ */
+function choose (file: { path: string, staged: boolean }): void {
+  selected.value = file
+}
+
+/**
  * Puts changes in the index, or takes them out of it.
  * @param changes The changes.
  * @param stage Whether they go in the index.
@@ -225,10 +270,12 @@ function askDiscard (changes: GitChange[]): void {
 }
 
 /**
- * Throws away the changes confirmed.
+ * Throws away the changes confirmed, the edits of those files not written yet thrown away once the files are.
  */
 function discard (): void {
   if (discarding.value.length) {
+    discarded.value = new Set(discarding.value.map(change => change.path))
+    gitStore.forgetResult(props.repository, props.checkout.path)
     wsStore.gitDiscard(props.repository, props.checkout.path, discarding.value.map(change => change.path))
   }
 }
@@ -243,6 +290,49 @@ function discard (): void {
 function isWhole (file: { path: string, staged: boolean }): boolean {
   const change = props.checkout.changes.find(entry => entry.path === file.path)
   return !change || change.status === '??' || change.folder || change.from !== null || isConflict(change)
+}
+
+/**
+ * Tells whether the diff of a file shows the file on disk as its version after, a text that can be edited and saved:
+ * a change of the working tree, not a folder, not in conflict and not deleted.
+ * @param file The file, as chosen.
+ * @param file.path Its path.
+ * @param file.staged Whether its change in the index is shown.
+ * @returns True when it can be edited.
+ */
+function isEditable (file: { path: string, staged: boolean }): boolean {
+  const change = props.checkout.changes.find(entry => entry.path === file.path && isUnstaged(entry))
+  return !file.staged && change !== undefined && !change.folder && !isConflict(change) && change.status[1] !== 'D'
+}
+
+/**
+ * Writes the file shown with its edits, only while the file on disk is still the one they started from, the diff read
+ * again once the checkout is read again; the edits are let go once the diff shows them written.
+ */
+function saveFile (): void {
+  const key = shownDraft.value
+  const draft = key ? drafts.value[key] : undefined
+  if (!selected.value || !key || !draft || key in saving.value) {
+    return
+  }
+  gitStore.forgetResult(props.repository, props.checkout.path)
+  startSaving(key, draft.text)
+  wsStore.gitSaveFile(props.repository, props.checkout.path, selected.value.path, draft.text, draft.written)
+  linesPending.value = true
+}
+
+/**
+ * Keeps the edits of a file not written yet, or lets them go once there are none.
+ * @param key The name of the edits.
+ * @param text The text edited, null for none.
+ * @param written The fingerprint of the file the edits start from.
+ */
+function edit (key: string, text: string | null, written: string | null): void {
+  if (text === null) {
+    drop(key)
+  } else if (written) {
+    keep(key, text, written)
+  }
 }
 
 /**
@@ -454,10 +544,16 @@ const discardTitle = computed(() => {
                         type="button"
                         class="flex min-w-0 flex-1 items-center gap-2 text-left"
                         :title="entry.row.item.from ? `${entry.row.item.from} → ${entry.row.item.path}` : entry.row.item.path"
-                        @click="selected = { path: entry.row.item!.path, staged: entry.staged }"
+                        @click="choose({ path: entry.row.item!.path, staged: entry.staged })"
                       >
                         <span :class="cn('w-3 shrink-0 font-mono', statusClass(changeLetter(entry.row.item, entry.staged)))">{{ changeLetter(entry.row.item, entry.staged) }}</span>
                         <span class="min-w-0 flex-1 truncate font-mono">{{ entry.row.label }}</span>
+                        <span
+                          v-if="!entry.staged && drafts[draftOf(entry.row.item.path)]"
+                          class="size-2 shrink-0 rounded-full bg-foreground/70"
+                          title="Edits not saved"
+                          aria-label="Edits not saved"
+                        />
                       </button>
                       <Button
                         v-if="!entry.staged && !isConflict(entry.row.item)"
@@ -484,12 +580,20 @@ const discardTitle = computed(() => {
           :order="2"
         >
           <GitDiffView
+            ref="diffView"
             :path="selected?.path ?? null"
             :content="diff?.content ?? null"
             :error="diff?.error"
             :lines="selected && !isWhole(selected) ? (selected.staged ? 'staged' : 'unstaged') : null"
             :busy="busy || !diff?.seen"
+            :editable="selected !== null && isEditable(selected)"
+            :written="diff?.written ?? null"
+            :draft="shownDraft ? drafts[shownDraft]?.text ?? null : null"
+            :draft-key="shownDraft ?? undefined"
+            :saving="shownDraft !== null && shownDraft in saving"
             @lines="changeLines"
+            @save="saveFile"
+            @edit="edit"
           />
         </ResizablePanel>
       </ResizablePanelGroup>

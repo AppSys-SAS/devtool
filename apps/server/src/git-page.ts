@@ -346,7 +346,7 @@ function isRefNames (value: unknown, patterns: boolean): value is GitRefNames {
  * @param text The text.
  * @returns Its SHA-256, in hexadecimal.
  */
-function fingerprint (text: string): string {
+export function fingerprint (text: string): string {
   return createHash('sha256').update(text).digest('hex')
 }
 
@@ -764,7 +764,9 @@ export class DevtoolGitPage {
         const [change] = this.changesOf(listed && shown ? shown : await readCheckoutStatus(worktree.path), [target.path], keep)
         this.checkInside(worktree.path, change.path)
         const content = this._host.media.publish(await readChangeDiff(worktree.path, change, target.staged))
-        return { target, content, seen: fingerprint(JSON.stringify(content)), error: null }
+        const onDisk = !target.staged && content.kind === 'text' && (await fs.lstat(path.join(worktree.path, change.path)).catch(() => null))?.isFile() === true
+        const written = onDisk && content.kind === 'text' && !content.after.includes(String.fromCharCode(0xfffd)) ? fingerprint(content.after) : null
+        return { target, content, seen: fingerprint(JSON.stringify(content)), written, error: null }
       }
       const repository = await this.repository(target.repository)
       if ('stash' in target) {
@@ -1017,6 +1019,44 @@ export class DevtoolGitPage {
       } else {
         await unstageChanges(worktree.path, changes.flatMap(change => (change.from ? [change.path, change.from] : [change.path])), status.head === '')
       }
+    })
+  }
+
+  /**
+   * Writes a file of a checkout changed in its working tree with the text edited in its diff, only while the file on
+   * disk still holds the text the edit started from; the file is replaced as a whole, its mode kept.
+   * @param id The identifier of the repository.
+   * @param folder The folder of the checkout.
+   * @param file The path of the file, as the status of the checkout lists it.
+   * @param content The text to write.
+   * @param written The fingerprint of the text of the file the edit started from.
+   * @returns Why it was refused, null once done.
+   */
+  async saveFile (id: string, folder: string, file: string, content: unknown, written: unknown): Promise<GitResultPayload> {
+    return this.result(id, folder, async worktree => {
+      if (typeof content !== 'string' || typeof written !== 'string') {
+        throw new Error('not a text to write')
+      }
+      if (Buffer.byteLength(content) > MAX_CHANGE_BYTES) {
+        throw new Error(`the content is larger than ${MAX_CHANGE_BYTES / 1024 / 1024} MB`)
+      }
+      const [change] = this.changesOf(await readCheckoutStatus(worktree.path), [file], candidate => isUnstaged(candidate) && !isConflict(candidate))
+      this.checkInside(worktree.path, change.path)
+      const target = path.join(worktree.path, change.path)
+      const stats = await fs.lstat(target).catch(() => null)
+      if (!stats?.isFile()) {
+        throw new Error(`${change.path} is not a file on disk`)
+      }
+      let text: string
+      try {
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await fs.readFile(target))
+      } catch {
+        throw new Error(`${change.path} is not UTF-8 text`)
+      }
+      if (fingerprint(text) !== written) {
+        throw new Error(`${change.path} changed on disk since it was read: read it again`)
+      }
+      await replaceFile(target, content, stats.mode & 0o7777)
     })
   }
 

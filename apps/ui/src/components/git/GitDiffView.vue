@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, inject, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, ref, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { Code, Columns2, Eye, FoldVertical, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, UnfoldVertical } from '@lucide/vue'
 import { type GitDiffContent, type GitLineChange, type GitLinesAction, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
@@ -23,12 +23,43 @@ const props = defineProps<{
   lines?: 'unstaged' | 'staged' | null
   /** Whether a change of lines cannot start now. */
   busy?: boolean
+  /** Whether the version after is the file on disk, which can then be edited and saved; false by default. */
+  editable?: boolean
+  /** The fingerprint of the file on disk as the diff read it, null when it cannot be written. */
+  written?: string | null
+  /** The edits of the file not written yet, shown over it; none by default. */
+  draft?: string | null
+  /** The name of those edits, given back when they change. */
+  draftKey?: string
+  /** Whether the edits are being written. */
+  saving?: boolean
 }>()
 
 const emit = defineEmits<{
   /** Asks to stage, unstage or throw away changes of the diff. */
   lines: [action: GitLinesAction, changes: GitLineChange[]]
+  /** Tells the edits of the file, null once there are none, with the fingerprint of the file they start from. */
+  edit: [key: string, text: string | null, written: string | null]
+  /** Asks to write the edits of the file. */
+  save: []
 }>()
+
+const diffEditor = useTemplateRef<{ save: () => void, discardEdits: () => void }>('diffEditor')
+/** Whether the file has edits not written yet. */
+const dirty = computed(() => props.draft != null)
+
+/**
+ * Throws the edits of the file away, the file shown as it is now.
+ */
+function discardEdits (): void {
+  diffEditor.value?.discardEdits()
+}
+
+defineExpose({ discardEdits })
+/** Whether the file has line endings an edit would change elsewhere: mixed, or lone carriage returns. */
+const odd = computed(() => props.content?.kind === 'text' && (/\r(?!\n)/.test(props.content.after) || (/\r\n/.test(props.content.after) && /(?<!\r)\n/.test(props.content.after))))
+/** Whether the version after can be edited now. */
+const canEdit = computed(() => Boolean(props.editable) && props.written != null && props.content?.kind === 'text' && !rendered.value && !odd.value)
 
 /** What the selections and the cursor choose of the changes. */
 const selection = ref<DiffChoice>(NO_CHOICE)
@@ -160,8 +191,35 @@ const note = computed(() => {
         class="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
         :title="path ?? undefined"
       >{{ path ?? 'Choose a file' }}</span>
+      <span
+        v-if="editable && odd && !rendered"
+        class="shrink-0 text-xs text-muted-foreground"
+        title="Saving would change line endings not edited"
+      >Read-only: mixed line endings</span>
+      <template v-if="dirty && content?.kind === 'text'">
+        <Button
+          size="sm"
+          variant="outline"
+          class="h-6 shrink-0 px-2 text-xs"
+          title="Throw the edits away and show the file as it is on disk"
+          :disabled="saving"
+          @click="discardEdits"
+        >
+          Revert
+        </Button>
+        <Button
+          v-if="canEdit"
+          size="sm"
+          class="h-6 shrink-0 px-2 text-xs"
+          :disabled="busy || saving"
+          :title="saving ? 'Writing the file' : 'Write the file with the edits (Cmd+S or Ctrl+S)'"
+          @click="diffEditor?.save()"
+        >
+          {{ saving ? 'Saving' : 'Save' }}
+        </Button>
+      </template>
       <div
-        v-if="lineActions.length && content?.kind === 'text' && !rendered"
+        v-if="lineActions.length && content?.kind === 'text' && !rendered && !dirty"
         class="surface flex shrink-0 overflow-hidden rounded-md border"
       >
         <Button
@@ -182,8 +240,9 @@ const note = computed(() => {
         size="icon"
         variant="ghost"
         class="size-6"
-        :title="preview ? 'Show the code' : 'Show the preview'"
+        :title="preview ? 'Show the code' : dirty ? 'Save or undo the edits first' : 'Show the preview'"
         :aria-pressed="preview"
+        :disabled="dirty"
         @click="preview = !preview"
       >
         <Code
@@ -313,15 +372,22 @@ const note = computed(() => {
       </GitDiffSides>
       <DiffEditor
         v-else-if="content.kind === 'text'"
+        ref="diffEditor"
         :path="path"
         :before="content.before"
         :after="content.after"
         :side-by-side="sideBySide"
         :collapsed="collapsed"
         :sticky="sticky"
-        :block-actions="blockActions"
+        :block-actions="dirty ? [] : blockActions"
+        :editable="canEdit"
+        :written="written"
+        :draft="draft"
+        :draft-key="draftKey"
         @choose="choice => selection = choice"
         @block="changeBlock"
+        @edit="(key, text, from) => emit('edit', key, text, from)"
+        @save="!busy && !saving && emit('save')"
       />
       <GitMediaDiff
         v-else-if="content.kind === 'media'"

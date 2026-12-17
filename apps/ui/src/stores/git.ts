@@ -18,6 +18,7 @@ import type {
   GitRepositoriesPayload,
   GitRepositoryPayload,
   GitResultPayload,
+  GitSavedPayload,
   GitSyncPayload,
   GitTreePayload
 } from '@appsys-sas/devtool-shared'
@@ -109,6 +110,8 @@ class GitStore {
   sync = shallowRef<GitSyncPayload | null>(null)
   /** Why the last change asked in a checkout was refused, by checkout. */
   results = shallowRef<Record<string, string | null>>({})
+  /** The answers to writes of files with their edits, not taken yet. */
+  saved = shallowRef<GitSavedPayload[]>([])
   forgeChanges = shallowRef<Record<string, ForgeChangesPayload>>({})
   forgeDiffs = shallowRef<Record<string, ForgeDiffPayload>>({})
   /** The history being loaded, which takes the pages sent. */
@@ -270,6 +273,26 @@ class GitStore {
    */
   loadResult (payload: GitResultPayload): void {
     this.results.value = { ...this.results.value, [checkoutKey(payload.repository, payload.checkout)]: payload.error }
+  }
+
+  /**
+   * Takes the answer to a write of a file with its edits.
+   * @param payload The answer.
+   */
+  loadSaved (payload: GitSavedPayload): void {
+    this.saved.value = [...this.saved.value, payload]
+  }
+
+  /**
+   * Takes the answers to writes of files not taken yet.
+   * @returns The answers, in the order they came.
+   */
+  takeSaved (): GitSavedPayload[] {
+    const answers = this.saved.value
+    if (answers.length) {
+      this.saved.value = []
+    }
+    return answers
   }
 
   /**

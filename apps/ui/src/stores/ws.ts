@@ -192,6 +192,9 @@ class WsStore {
           case 'gitResult':
             gitStore.loadResult(payload.data as never)
             break
+          case 'gitSaved':
+            gitStore.loadSaved(payload.data as never)
+            break
           case 'forgeChanges':
             gitStore.loadForgeChanges(payload.data as never)
             break
@@ -606,6 +609,19 @@ class WsStore {
    */
   gitStageLines (repository: string, checkout: string, path: string, action: GitLinesAction, changes: GitLineChange[], seen: string): void {
     this.send('gitStageLines', { repository, checkout, path, action, changes, seen })
+  }
+
+  /**
+   * Asks the server to write a file of a checkout with the text edited in its diff, only while the file on disk still
+   * holds the text the edit started from.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @param path The path of the file.
+   * @param content The text to write.
+   * @param written The fingerprint of the text of the file the edit started from, as its diff gave it.
+   */
+  gitSaveFile (repository: string, checkout: string, path: string, content: string, written: string): void {
+    this.send('gitSaveFile', { repository, checkout, path, content, written })
   }
 
   /**
