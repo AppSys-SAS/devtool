@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
-import { Ban, ChevronDown, CircleCheck, CircleDashed, CircleMinus, CircleX, FlaskConical, GitMerge, LoaderCircle, MessagesSquare, RotateCw, ShieldAlert, ShieldCheck, Sparkles, TriangleAlert } from '@lucide/vue'
+import { Ban, ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleMinus, CircleX, FlaskConical, GitMerge, LoaderCircle, MessagesSquare, RotateCw, ShieldAlert, ShieldCheck, Sparkles, TriangleAlert } from '@lucide/vue'
 import type { ForgeAction, ForgeCheck, ForgeCheckState, ForgeItemDetail, ForgeMergeCheck, ForgeMergeCheckState, ForgeMergeMethod, PullRequestPayload } from '@appsys-sas/devtool-shared'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import ForgeAvatars from '@/components/forge/ForgeAvatars.vue'
 import ForgeComposer from '@/components/forge/ForgeComposer.vue'
 import ForgePickDialog from '@/components/forge/ForgePickDialog.vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import { FORGE_CHECK_STATES, forgeItemReference } from '@/lib/forge'
-import { formatRelativeDate } from '@/lib/format'
+import { formatDuration, formatRelativeDate } from '@/lib/format'
 import { shortHash } from '@/lib/git'
 
 const props = defineProps<{
@@ -72,6 +73,29 @@ const editMessage = ref(false)
 const message = ref('')
 const squashMessage = ref('')
 const checksOpen = ref(false)
+const allChecks = ref(false)
+
+/** The words of the state of a check and of how long it ran, by its state. */
+const CHECK_ROW_WORDS: Record<ForgeCheckState, { text: string, timed: 'in' | 'after' | null }> = {
+  success: { text: 'Successful', timed: 'in' },
+  failure: { text: 'Failing', timed: 'after' },
+  canceled: { text: 'Canceled', timed: 'after' },
+  running: { text: 'In progress', timed: null },
+  pending: { text: 'Queued', timed: null },
+  skipped: { text: 'Skipped', timed: null },
+  manual: { text: 'Waiting for a manual action', timed: null },
+  neutral: { text: 'Completed', timed: 'in' }
+}
+
+/**
+ * Tells where a check stands and how long it ran, in words.
+ * @param check The check.
+ * @returns The words, such as `Successful in 2m 5s`.
+ */
+function checkWords (check: ForgeCheck): string {
+  const words = CHECK_ROW_WORDS[check.state]
+  return words.timed && check.duration !== null ? `${words.text} ${words.timed} ${formatDuration(check.duration)}` : words.text
+}
 
 /** Whether the changes are being reverted or picked onto a branch, null while the dialog is closed. */
 const picking = ref<'revert' | 'cherryPick' | null>(null)
@@ -319,6 +343,20 @@ async function requestChanges (body: string): Promise<string | null> {
         </Button>
       </template>
       <Button
+        v-if="checks.checks.length"
+        size="sm"
+        variant="ghost"
+        class="h-7 gap-1"
+        :aria-expanded="allChecks"
+        @click="allChecks = !allChecks"
+      >
+        {{ allChecks ? "Hide all checks" : `Show all checks (${checks.checks.length})` }}
+        <ChevronDown
+          class="size-3.5 transition-transform"
+          :class="allChecks && 'rotate-180'"
+        />
+      </Button>
+      <Button
         size="sm"
         variant="outline"
         class="h-7"
@@ -327,6 +365,50 @@ async function requestChanges (body: string): Promise<string | null> {
         Details
       </Button>
     </div>
+    <ul
+      v-if="checks && allChecks && checks.checks.length"
+      class="max-h-80 divide-y overflow-y-auto"
+    >
+      <li
+        v-for="check in checks.checks"
+        :key="check.id ?? `${check.group}/${check.name}`"
+        class="flex items-center gap-2.5 px-4 py-2 text-sm"
+      >
+        <component
+          :is="check.allowFailure && check.state === 'failure' ? CircleAlert : FORGE_CHECK_STATES[check.state].icon"
+          class="size-4 shrink-0"
+          :class="check.allowFailure && check.state === 'failure' ? 'text-amber-500' : FORGE_CHECK_STATES[check.state].class"
+        />
+        <span class="min-w-0 flex-1 truncate">
+          <span
+            v-if="check.group"
+            class="text-muted-foreground"
+          >{{ check.group }} / </span>{{ check.name }}
+          <span class="text-xs text-muted-foreground"> · {{ checkWords(check) }}</span>
+        </span>
+        <Badge
+          v-if="check.required"
+          variant="outline"
+          class="shrink-0"
+        >
+          Required
+        </Badge>
+        <Badge
+          v-if="check.allowFailure && check.state === 'failure'"
+          variant="outline"
+          class="shrink-0 border-amber-500/40 text-amber-700 dark:text-amber-400"
+        >
+          Allowed to fail
+        </Badge>
+        <a
+          v-if="check.url"
+          :href="check.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="shrink-0 text-xs text-primary hover:underline"
+        >Details</a>
+      </li>
+    </ul>
     <div
       v-if="checks?.reports.tests"
       class="flex items-center gap-3 px-4 py-2.5 text-sm"

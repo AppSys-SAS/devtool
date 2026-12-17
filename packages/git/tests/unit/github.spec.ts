@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ForgeListQuery } from '@appsys-sas/devtool-shared'
 import { github } from '../../src/forge/github/github.js'
-import { githubSearch } from '../../src/forge/github/items.js'
+import { githubDetail, githubSearch } from '../../src/forge/github/items.js'
 import { githubTimelineEvent } from '../../src/forge/github/timeline.js'
 import type { ForgeRepository } from '../../src/repository.js'
 
@@ -232,6 +232,56 @@ describe('a page of a list of a GitHub repository', () => {
     expect(await github.options(REPOSITORY, 'token', 'branches', 'feat', null)).toEqual({ field: 'branches', next: 'Mw', options: ['feature/login'] })
     expect(calls[0].query).toMatch(/refs\(refPrefix: "refs\/heads\/", query: \$search, first: 30, after: \$after, orderBy: \{ field: TAG_COMMIT_DATE, direction: DESC \}\) \{ nodes \{ title: name \}/)
     expect(calls[0].variables).toEqual({ owner: 'example', name: 'api', search: 'feat', after: null })
+  })
+})
+
+describe('the checks of a pull request of GitHub', () => {
+  it('tells how long each check ran and whether the pull request requires it', () => {
+    const detail = githubDetail({
+      viewer: { login: 'ada' },
+      repository: {
+        viewerPermission: 'WRITE',
+        mergeCommitAllowed: true,
+        squashMergeAllowed: false,
+        rebaseMergeAllowed: false,
+        deleteBranchOnMerge: false,
+        item: {
+          id: 'PR_1',
+          bodyHTML: '',
+          reactionGroups: [],
+          viewerSubscription: null,
+          viewerCanSubscribe: true,
+          participants: { nodes: [] },
+          locked: false,
+          viewerCanUpdate: true,
+          viewerCanReact: true,
+          viewerCanClose: true,
+          viewerCanReopen: false,
+          commits: {
+            nodes: [{
+              commit: {
+                statusCheckRollup: {
+                  state: 'FAILURE',
+                  contexts: {
+                    nodes: [
+                      { __typename: 'CheckRun', databaseId: 7, name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/example/api/runs/7', startedAt: '2026-12-01T10:00:00Z', completedAt: '2026-12-01T10:02:05Z', isRequired: true, checkSuite: { workflowRun: { workflow: { name: 'CI' } } } },
+                      { __typename: 'CheckRun', databaseId: 8, name: 'skip', status: 'COMPLETED', conclusion: 'SKIPPED', startedAt: '2026-12-01T10:00:10Z', completedAt: '2026-12-01T10:00:01Z', isRequired: false },
+                      { __typename: 'StatusContext', context: 'ci/legacy', state: 'SUCCESS', targetUrl: null, isRequired: false }
+                    ]
+                  }
+                }
+              }
+            }]
+          }
+        }
+      }
+    }, true)
+
+    expect(detail?.pullRequest?.checks?.checks).toEqual([
+      { id: '7', name: 'lint', group: 'CI', state: 'failure', url: 'https://github.com/example/api/runs/7', duration: 125, required: true, allowFailure: false },
+      { id: '8', name: 'skip', group: null, state: 'skipped', url: null, duration: 0, required: false, allowFailure: false },
+      { id: null, name: 'ci/legacy', group: null, state: 'success', url: null, duration: null, required: false, allowFailure: false }
+    ])
   })
 })
 

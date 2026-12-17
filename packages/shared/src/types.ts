@@ -542,6 +542,12 @@ export interface ForgeCheck {
   state: ForgeCheckState
   /** Its page on the forge, null when unknown. */
   url: string | null
+  /** How long it ran, in seconds, null while it has not run or when unknown. */
+  duration: number | null
+  /** Whether the pull request needs it to pass before merging, null when the forge does not tell. */
+  required: boolean | null
+  /** Whether it may fail without failing the checks. */
+  allowFailure: boolean
 }
 
 /** The checks of the last commit of a pull request. */

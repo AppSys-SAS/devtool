@@ -552,7 +552,7 @@ interface GitlabDetailNode extends GitlabAwarded {
     warnings: boolean
     status: string
     path: string | null
-    stages: { nodes: { name: string, jobs: { nodes: { id: string, name: string, status: string | null, detailedStatus: { detailsPath: string | null } | null }[] } | null }[] } | null
+    stages: { nodes: { name: string, jobs: { nodes: { id: string, name: string, status: string | null, duration: number | null, allowFailure: boolean | null, detailedStatus: { detailsPath: string | null } | null }[] } | null }[] } | null
     testReportSummary?: { total: { count: number | null, failed: number | null, skipped: number | null, error: number | null } } | null
     codeQualityReportSummary?: { count: number | null } | null
     securityReportSummary?: Partial<Record<typeof SECURITY_SCANNERS[number], { vulnerabilitiesCount: number | null } | null>> | null
@@ -591,7 +591,7 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
        resolvableDiscussionsCount resolvedDiscussionsCount defaultMergeCommitMessage defaultSquashCommitMessage commitCount targetBranch shouldBeRebased rebaseInProgress
        mergedAt mergeUser { ${USER_FIELDS} } mergeCommitSha sourceBranchExists
        ${optionalField(refused, 'approvedBy')} ${optionalField(refused, 'approvalState')} ${optionalField(refused, 'mergeabilityChecks')} ${optionalField(refused, 'availableAutoMergeStrategies')}
-       headPipeline { id iid sha createdAt warnings status path stages { nodes { name jobs { nodes { id name status detailedStatus { detailsPath } } } } }
+       headPipeline { id iid sha createdAt warnings status path stages { nodes { name jobs { nodes { id name status duration allowFailure detailedStatus { detailsPath } } } } }
          testReportSummary { total { count failed skipped error } } ${optionalField(refused, 'codeQualityReportSummary')} ${optionalField(refused, 'securityReportSummary')} }
        ${FOLLOW_FIELDS} userPermissions { updateMergeRequest createNote canMerge canApprove }`
     : `id descriptionHtml ${refused.has('workItems') ? AWARD_FIELDS : ''} ${FOLLOW_FIELDS} userPermissions { updateIssue createNote reopenIssue }`)
@@ -637,7 +637,10 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
           name: job.name,
           group: stage.name,
           state: checkState(job.status),
-          url: absoluteUrl(job.detailedStatus?.detailsPath, origin)
+          url: absoluteUrl(job.detailedStatus?.detailsPath, origin),
+          duration: job.duration ?? null,
+          required: null,
+          allowFailure: job.allowFailure === true
         }))),
         reports: {
           tests: tests?.count ? { total: tests.count, failed: tests.failed ?? 0, skipped: tests.skipped ?? 0, errors: tests.error ?? 0 } : null,

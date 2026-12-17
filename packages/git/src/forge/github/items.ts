@@ -239,8 +239,8 @@ const PULL_REQUEST_DETAIL = `id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS
   reviewThreads(first: 100) { totalCount nodes { isResolved } }
   mergedAt mergedBy { ${USER_FIELDS} } mergeCommit { oid } headRef { name } closingIssuesReferences(first: 20) { nodes { number title url } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename
-    ... on CheckRun { databaseId name status conclusion detailsUrl checkSuite { workflowRun { workflow { name } } } }
-    ... on StatusContext { context state targetUrl } } } } } } }`
+    ... on CheckRun { databaseId name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber: $number) checkSuite { workflowRun { workflow { name } } } }
+    ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) } } } } } } }`
 
 /**
  * Writes the query reading what the page of a pull request or an issue of GitHub shows besides its row.
@@ -265,6 +265,9 @@ interface GithubCheckNode {
   status?: string
   conclusion?: string | null
   detailsUrl?: string | null
+  startedAt?: string | null
+  completedAt?: string | null
+  isRequired?: boolean
   checkSuite?: { workflowRun: { workflow: { name: string } } | null } | null
   context?: string
   state?: string
@@ -400,11 +403,22 @@ function messageOf (headline: string | undefined, body: string | undefined): str
  * @returns The check.
  */
 function checkOf (node: GithubCheckNode): ForgeCheck {
+  const required = node.isRequired ?? null
   if (node.__typename === 'StatusContext') {
-    return { id: null, name: node.context ?? '', group: null, state: STATUS_STATES[node.state ?? ''] ?? 'pending', url: node.targetUrl ?? null }
+    return { id: null, name: node.context ?? '', group: null, state: STATUS_STATES[node.state ?? ''] ?? 'pending', url: node.targetUrl ?? null, duration: null, required, allowFailure: false }
   }
   const state = node.status === 'COMPLETED' ? (CONCLUSIONS[node.conclusion ?? ''] ?? 'neutral') : node.status === 'IN_PROGRESS' ? 'running' : 'pending'
-  return { id: node.databaseId === undefined ? null : String(node.databaseId), name: node.name ?? '', group: node.checkSuite?.workflowRun?.workflow.name ?? null, state, url: node.detailsUrl ?? null }
+  const ran = node.startedAt && node.completedAt ? (Date.parse(node.completedAt) - Date.parse(node.startedAt)) / 1000 : Number.NaN
+  return {
+    id: node.databaseId === undefined ? null : String(node.databaseId),
+    name: node.name ?? '',
+    group: node.checkSuite?.workflowRun?.workflow.name ?? null,
+    state,
+    url: node.detailsUrl ?? null,
+    duration: Number.isNaN(ran) ? null : Math.max(0, Math.round(ran)),
+    required,
+    allowFailure: false
+  }
 }
 
 /**

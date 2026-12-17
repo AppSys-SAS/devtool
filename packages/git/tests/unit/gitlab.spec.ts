@@ -515,14 +515,47 @@ describe('the detail of a GitLab merge request', () => {
     const answerFor = (method: string): void => {
       vi.stubGlobal('fetch', vi.fn(async (url: string) => {
         if (url.endsWith('/graphql')) {
-          return Response.json({ data: { currentUser: { username: 'ada' }, project: { item: { id: 'gid://gitlab/MergeRequest/7', descriptionHtml: '', targetBranch: 'main', commitCount: 2, subscribed: false, discussionLocked: false, timeEstimate: 0, totalTimeSpent: 0, userPermissions: { updateMergeRequest: true, createNote: true } } } } })
+          return Response.json({
+            data: {
+              currentUser: { username: 'ada' },
+              project: {
+                item: {
+                  id: 'gid://gitlab/MergeRequest/7',
+                  descriptionHtml: '',
+                  targetBranch: 'main',
+                  commitCount: 2,
+                  subscribed: false,
+                  discussionLocked: false,
+                  timeEstimate: 0,
+                  totalTimeSpent: 0,
+                  userPermissions: { updateMergeRequest: true, createNote: true },
+                  headPipeline: {
+                    id: 'p1',
+                    iid: '4',
+                    status: 'FAILED',
+                    stages: {
+                      nodes: [
+                        { name: 'test', jobs: { nodes: [{ id: 'j1', name: 'lint', status: 'FAILED', duration: 111, allowFailure: true, detailedStatus: { detailsPath: '/team/api/-/jobs/1' } }] } },
+                        { name: 'deploy', jobs: { nodes: [{ id: 'j2', name: 'deploy', status: 'MANUAL', duration: null, allowFailure: false, detailedStatus: null }] } }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          })
         }
         return Response.json(url.includes('/draft_notes') ? [] : { merge_method: method })
       }))
     }
 
     answerFor('ff')
-    expect((await gitlab.detail({ ...REPOSITORY, webUrl: 'https://fast.example.dev/team/api' }, 'token', 'pullRequests', 7))?.pullRequest?.merge).toMatchObject({ fastForward: true, target: 'main', commits: 2 })
+    const fast = await gitlab.detail({ ...REPOSITORY, webUrl: 'https://fast.example.dev/team/api' }, 'token', 'pullRequests', 7)
+    expect(fast?.pullRequest?.merge).toMatchObject({ fastForward: true, target: 'main', commits: 2 })
+    expect(fast?.pullRequest?.checks?.checks).toEqual([
+      { id: 'j1', name: 'lint', group: 'test', state: 'failure', url: 'https://fast.example.dev/team/api/-/jobs/1', duration: 111, required: null, allowFailure: true },
+      { id: 'j2', name: 'deploy', group: 'deploy', state: 'manual', url: null, duration: null, required: null, allowFailure: false }
+    ])
     answerFor('rebase_merge')
     expect((await gitlab.detail({ ...REPOSITORY, webUrl: 'https://semi.example.dev/team/api' }, 'token', 'pullRequests', 7))?.pullRequest?.merge).toMatchObject({ fastForward: false })
   })
