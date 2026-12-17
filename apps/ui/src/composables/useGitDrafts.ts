@@ -34,6 +34,8 @@ export const useGitDrafts = createGlobalState(() => {
   const savedText = new Map<string, string>()
   /** The text of each write whose answer the connection lost, by key, until the file is read again. */
   const uncertain = new Map<string, string>()
+  /** Each write in flight, by key: whether it wrote the file, told once its answer comes or the connection is lost. */
+  const writes = new Map<string, { written: Promise<boolean>, tell: (written: boolean) => void }>()
   useEventListener(globalThis.window, 'beforeunload', event => {
     if (Object.keys(drafts.value).length) {
       event.preventDefault()
@@ -49,12 +51,16 @@ export const useGitDrafts = createGlobalState(() => {
         savedText.set(key, text)
         rebase(key, answer.written)
       }
+      writes.get(key)?.tell(answer.written !== null && text !== undefined)
+      writes.delete(key)
     }
   })
   watch(wsStore.ready, ready => {
     if (!ready) {
       Object.entries(saving.value).forEach(([key, text]) => uncertain.set(key, text))
       saving.value = {}
+      writes.forEach(({ tell }) => tell(false))
+      writes.clear()
     }
   })
 
@@ -78,9 +84,65 @@ export const useGitDrafts = createGlobalState(() => {
    * Notes a write of edits sent, until its answer.
    * @param key The key of the draft.
    * @param text The text written.
+   * @returns Whether the file was written, once its answer comes; false when it was refused or the connection lost it.
    */
-  function startSaving (key: string, text: string): void {
+  async function startSaving (key: string, text: string): Promise<boolean> {
+    writes.get(key)?.tell(false)
     saving.value = { ...saving.value, [key]: text }
+    let tell: (written: boolean) => void = () => undefined
+    const written = new Promise<boolean>(resolve => {
+      tell = resolve
+    })
+    writes.set(key, { written, tell })
+    return written
+  }
+
+  /**
+   * Lists the files of a checkout with edits not written yet.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @returns Their paths.
+   */
+  function draftedFiles (repository: string, checkout: string): string[] {
+    return Object.keys(drafts.value).flatMap(key => {
+      const [ofRepository, ofCheckout, file] = JSON.parse(key) as string[]
+      return ofRepository === repository && ofCheckout === checkout ? [file] : []
+    })
+  }
+
+  /**
+   * Writes the edits of files of a checkout as they are now: the writes already sent are waited for first, whoever sent
+   * them, and the edits are sent again only when none is left and they changed meanwhile, so that a file is never
+   * written twice at once; nothing is sent while the server cannot be reached.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @param files The paths of the files.
+   * @returns Whether every one was written.
+   */
+  async function saveDrafts (repository: string, checkout: string, files: readonly string[]): Promise<boolean> {
+    if (!wsStore.ready.value) {
+      return false
+    }
+    gitStore.forgetResult(repository, checkout)
+    const written = files.map(async file => {
+      const key = draftKey(repository, checkout, file)
+      for (let running = writes.get(key); running; running = writes.get(key)) {
+        if (!await running.written) {
+          return false
+        }
+      }
+      const draft = drafts.value[key]
+      if (!draft || isWritten(key)) {
+        return true
+      }
+      if (!wsStore.ready.value) {
+        return false
+      }
+      const done = startSaving(key, draft.text)
+      wsStore.gitSaveFile(repository, checkout, file, draft.text, draft.written)
+      return done
+    })
+    return (await Promise.all(written)).every(Boolean)
   }
 
   /**
@@ -131,5 +193,5 @@ export const useGitDrafts = createGlobalState(() => {
     }
   }
 
-  return { drafts, saving, keep, rebase, drop, startSaving, isWritten, settle }
+  return { drafts, saving, keep, rebase, drop, startSaving, saveDrafts, draftedFiles, isWritten, settle }
 })

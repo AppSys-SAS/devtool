@@ -328,6 +328,46 @@ test.describe('the Git page', () => {
     }
   })
 
+  test('keeps the edits of a file staged whole in reach, and writes them into the commit once asked', async ({ page }) => {
+    const start = git('rev-parse', 'HEAD')
+    const file = path.join(tools, 'e2e-draft.txt')
+    await writeFile(file, 'draft\n')
+    try {
+      await page.goto('/git/tools/tree')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      await page.getByTestId('git-tree').locator('[data-commit="uncommitted"]').click()
+      const changes = page.getByTestId('git-tree-changes')
+      const edited = changes.locator('.monaco-diff-editor .editor.modified .view-lines:not(.line-delete)')
+      await changes.getByRole('button').filter({ hasText: 'e2e-draft.txt' }).click()
+      await expect(edited).toContainText('draft')
+      await edited.locator('.view-line').first().click()
+      await page.keyboard.press('End')
+      await page.keyboard.type(' kept')
+      await expect(changes.getByLabel('Edits not saved')).toHaveCount(1)
+
+      await changes.getByRole('checkbox', { name: 'Stage e2e-draft.txt', exact: true }).click()
+      await expect(changes.getByRole('checkbox', { name: 'Unstage e2e-draft.txt', exact: true })).toBeVisible()
+      await expect(changes.getByRole('checkbox', { name: 'Stage e2e-draft.txt', exact: true })).toBeDisabled()
+      await expect(changes.getByLabel('Edits not saved')).toHaveCount(1)
+      await changes.locator('.group').filter({ has: page.getByRole('checkbox', { name: 'Unstage e2e-draft.txt', exact: true }) }).getByRole('button').first().click()
+      await changes.locator('.group').filter({ has: page.getByRole('checkbox', { name: 'Stage e2e-draft.txt', exact: true }) }).getByRole('button').first().click()
+      await expect(edited).toContainText('draft kept')
+      await expect(changes.getByText(/not among the changes/)).toHaveCount(0)
+
+      await changes.getByRole('textbox', { name: 'Message of the commit' }).fill('e2e draft')
+      await changes.getByRole('button', { name: /^Commit · / }).click()
+      const dialog = page.getByRole('alertdialog')
+      await expect(dialog).toContainText('e2e-draft.txt')
+      await dialog.getByRole('button', { name: 'Save all and commit' }).click()
+      await expect.poll(() => git('log', '-1', '--format=%s')).toBe('e2e draft')
+      expect(git('show', 'HEAD:e2e-draft.txt')).toBe('draft kept')
+      await expect(changes.getByLabel('Edits not saved')).toHaveCount(0)
+    } finally {
+      git('reset', '-q', '--hard', start)
+      await rm(file, { force: true })
+    }
+  })
+
   test('stages the lines chosen in a file being edited as they are shown, the file on disk left as it is', async ({ page }) => {
     const file = path.join(tools, 'e2e-lines.txt')
     await writeFile(file, 'a\nb\nc\n')

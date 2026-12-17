@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { useArrowKeys } from '@/composables/useArrowKeys'
 import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
+import { useGitDrafts } from '@/composables/useGitDrafts'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { formatRelativeDate } from '@/lib/format'
 import { shortHash } from '@/lib/git'
@@ -46,6 +47,13 @@ const restoreOpen = ref(false)
 const restoring = ref<string[]>([])
 /** The files the stash deletes among those asked, left as they are. */
 const skipped = ref<string[]>([])
+
+const { draftedFiles, saveDrafts } = useGitDrafts()
+/** The files whose edits not written yet a stash asked for would leave out, kept until the confirmation closes. */
+const unsavedForStash = ref<string[]>([])
+const unsavedStashOpen = ref(false)
+/** Whether the edits are being written before the stash asked for. */
+const savingForStash = ref(false)
 
 /** The checkout whose conflicts are shown, by folder, kept until its dialog closes. */
 const resolving = ref<string | null>(null)
@@ -162,6 +170,45 @@ function push (): void {
 }
 
 /**
+ * Stashes, as VS Code does, once asked whether to write first the edits not written yet the stash would leave out:
+ * those of the files in the index of the target checkout, or of every file when its index holds nothing.
+ */
+function askPush (): void {
+  const checkout = targetCheckout.value
+  if (!checkout) {
+    return
+  }
+  const inIndex = new Set(checkout.changes.filter(isStaged).map(change => change.path))
+  const files = draftedFiles(props.repository.id, checkout.path)
+  const left = inIndex.size ? files.filter(file => inIndex.has(file)) : files
+  if (!left.length) {
+    push()
+    return
+  }
+  unsavedForStash.value = left
+  unsavedStashOpen.value = true
+}
+
+/**
+ * Writes the edits the stash would leave out, then stashes while the target checkout is still the one they were
+ * written in; nothing is stashed when one of them is not written.
+ */
+async function saveAndPush (): Promise<void> {
+  const checkout = target.value
+  if (!checkout) {
+    return
+  }
+  savingForStash.value = true
+  try {
+    if (await saveDrafts(props.repository.id, checkout, unsavedForStash.value) && target.value === checkout) {
+      push()
+    }
+  } finally {
+    savingForStash.value = false
+  }
+}
+
+/**
  * Asks to confirm bringing back files of a stash in the target checkout, those it deletes left out.
  * @param entry The stash.
  * @param changes The files.
@@ -226,7 +273,7 @@ function refOf (entry: GitStashEntry): string {
     <form
       v-if="creating"
       class="flex flex-wrap items-center gap-3 rounded-lg border border-dashed p-3"
-      @submit.prevent="push"
+      @submit.prevent="askPush"
     >
       <Input
         v-model="message"
@@ -263,7 +310,7 @@ function refOf (entry: GitStashEntry): string {
       <Button
         type="submit"
         size="sm"
-        :disabled="busy || !takenCount"
+        :disabled="busy || savingForStash || !takenCount"
       >
         Stash {{ takenCount }} {{ takenCount === 1 ? 'change' : 'changes' }}
       </Button>
@@ -464,6 +511,29 @@ function refOf (entry: GitStashEntry): string {
       >
         {{ skipped.length }} {{ skipped.length === 1 ? 'file the stash deletes is' : 'files the stash deletes are' }} left as they are.
       </p>
+    </ConfirmDialog>
+    <ConfirmDialog
+      v-model:open="unsavedStashOpen"
+      title="Edits not saved"
+      confirm-label="Save all and stash"
+      alternate-label="Stash anyway"
+      safe
+      @confirm="saveAndPush"
+      @alternate="push"
+    >
+      <p>
+        {{ unsavedForStash.length === 1 ? 'This file has edits not saved, which the stash leaves out:' : `These ${unsavedForStash.length} files have edits not saved, which the stash leaves out:` }}
+      </p>
+      <ul class="mt-2 max-h-48 overflow-y-auto font-mono text-xs">
+        <li
+          v-for="unsaved in unsavedForStash"
+          :key="unsaved"
+          class="truncate"
+          :title="unsaved"
+        >
+          {{ unsaved }}
+        </li>
+      </ul>
     </ConfirmDialog>
   </div>
 </template>

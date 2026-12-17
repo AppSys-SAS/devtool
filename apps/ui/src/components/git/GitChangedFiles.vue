@@ -46,7 +46,7 @@ const props = defineProps<{
 const router = useRouter()
 const selected = ref<{ path: string, staged: boolean } | null>(null)
 const diffView = useTemplateRef<{ discardEdits: () => void, revertLines: (changes: GitLineChange[], from: string) => boolean, flushEdits: () => void }>('diffView')
-const { drafts, saving, keep, drop, startSaving, isWritten, settle } = useGitDrafts()
+const { drafts, saving, keep, drop, saveDrafts, draftedFiles, isWritten, settle } = useGitDrafts()
 /** The files whose changes are being thrown away, whose edits not written yet go once they are. */
 const discarded = ref(new Set<string>())
 
@@ -79,6 +79,14 @@ const lastPushed = computed(() => props.checkout.upstream !== null && props.chec
 /** The changes asked to be thrown away, kept until the confirmation closes. */
 const discarding = ref<GitChange[]>([])
 const discardOpen = ref(false)
+/** The file whose edits not written yet are asked to be thrown away, kept until the confirmation closes. */
+const droppingDraft = ref<string | null>(null)
+const dropDraftOpen = ref(false)
+/** The files whose edits not written yet a commit asked for would leave out, kept until the confirmation closes. */
+const unsavedForCommit = ref<string[]>([])
+const unsavedCommitOpen = ref(false)
+/** Whether the edits are being written before the commit asked for. */
+const savingForCommit = ref(false)
 
 const expanded = ref(false)
 const sideHidden = ref(false)
@@ -89,8 +97,16 @@ const closed = ref(new Set<string>())
 const staged = computed(() => props.checkout.changes.filter(isStaged))
 const unstaged = computed(() => props.checkout.changes.filter(isUnstaged))
 const discardable = computed(() => unstaged.value.filter(change => !isConflict(change)))
+/**
+ * The files of the checkout with edits not written yet but no change of their working tree, such as a file staged
+ * whole, each as a change of nothing listed with the changes of the working tree, so that the edits stay in reach.
+ */
+const draftedOnly = computed<GitChange[]>(() => {
+  const listed = new Set(unstaged.value.map(change => change.path))
+  return draftedFiles(props.repository, props.checkout.path).filter(file => !listed.has(file)).map(file => ({ status: '  ', path: file, from: null, folder: false }))
+})
 const rows = computed<ChangeRow[]>(() => [true, false].flatMap(inIndex => {
-  const changes = inIndex ? staged.value : unstaged.value
+  const changes = inIndex ? staged.value : [...unstaged.value, ...draftedOnly.value]
   const group = groupOf(inIndex)
   const closedHere = new Set([...closed.value].filter(key => key.startsWith(group)).map(key => key.slice(group.length)))
   return [
@@ -203,6 +219,13 @@ function toggleFolder (inIndex: boolean, key: string): void {
  * @returns The entries.
  */
 function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: boolean): ContextMenuEntry[] {
+  if (!inIndex && !folder && isDraftedOnly(path)) {
+    return [
+      { label: 'Throw away the edits', icon: Undo2, destructive: true, run: () => askDropDraft(path) },
+      'separator',
+      { label: 'Copy the path', icon: Copy, run: () => void navigator.clipboard.writeText(path) }
+    ]
+  }
   const thrown = changes.filter(change => !isConflict(change))
   const untracked = thrown.length > 0 && thrown.every(change => change.status === '??')
   const removed = thrown.length > 0 && thrown.every(isNewFile)
@@ -281,6 +304,40 @@ function askDiscard (changes: GitChange[]): void {
 }
 
 /**
+ * Tells whether a file is listed only for its edits not written yet, its working tree holding no change.
+ * @param file The path of the file.
+ * @returns True when it is.
+ */
+function isDraftedOnly (file: string): boolean {
+  return draftedOnly.value.some(change => change.path === file)
+}
+
+/**
+ * Asks to confirm throwing away the edits not written yet of a file.
+ * @param file The path of the file.
+ */
+function askDropDraft (file: string): void {
+  droppingDraft.value = file
+  dropDraftOpen.value = true
+}
+
+/**
+ * Throws away the edits confirmed, the file shown then let go when they were its own.
+ */
+function dropDraft (): void {
+  const file = droppingDraft.value
+  if (file === null) {
+    return
+  }
+  const key = draftOf(file)
+  if (shownDraft.value === key) {
+    diffView.value?.discardEdits()
+    selected.value = null
+  }
+  drop(key)
+}
+
+/**
  * Throws away the changes confirmed, the edits of those files not written yet thrown away once the files are.
  */
 function discard (): void {
@@ -300,19 +357,19 @@ function discard (): void {
  */
 function isWhole (file: { path: string, staged: boolean }): boolean {
   const change = props.checkout.changes.find(entry => entry.path === file.path)
-  return !change || change.status === '??' || change.folder || change.from !== null || isConflict(change)
+  return !change || change.status === '??' || change.folder || change.from !== null || isConflict(change) || (!file.staged && isDraftedOnly(file.path))
 }
 
 /**
  * Tells whether the diff of a file shows the file on disk as its version after, a text that can be edited and saved:
- * a change of the working tree, not a folder, not in conflict and not deleted.
+ * a change of the working tree, or a file listed for its edits only, not a folder, not in conflict and not deleted.
  * @param file The file, as chosen.
  * @param file.path Its path.
  * @param file.staged Whether its change in the index is shown.
  * @returns True when it can be edited.
  */
 function isEditable (file: { path: string, staged: boolean }): boolean {
-  const change = props.checkout.changes.find(entry => entry.path === file.path && isUnstaged(entry))
+  const change = [...unstaged.value, ...draftedOnly.value].find(entry => entry.path === file.path)
   return !file.staged && change !== undefined && !change.folder && !isConflict(change) && change.status[1] !== 'D'
 }
 
@@ -321,14 +378,10 @@ function isEditable (file: { path: string, staged: boolean }): boolean {
  * again once the checkout is read again; the edits are let go once the diff shows them written.
  */
 function saveFile (): void {
-  const key = shownDraft.value
-  const draft = key ? drafts.value[key] : undefined
-  if (!selected.value || !key || !draft || key in saving.value) {
+  if (!selected.value || !shownDraft.value || !drafts.value[shownDraft.value]) {
     return
   }
-  gitStore.forgetResult(props.repository, props.checkout.path)
-  startSaving(key, draft.text)
-  wsStore.gitSaveFile(props.repository, props.checkout.path, selected.value.path, draft.text, draft.written)
+  void saveDrafts(props.repository, props.checkout.path, [selected.value.path])
   linesPending.value = true
 }
 
@@ -418,11 +471,46 @@ watch(() => props.checkout, () => {
 /**
  * Commits what the index holds, or replaces the last commit with it and the message given, its outcome shown on the
  * checkout; the form is emptied once it succeeds.
+ * @param include The files whose content on disk goes in the index with the commit.
  */
-function commit (): void {
+function commit (include: string[] = []): void {
   committedAfter.value = props.checkout.action?.startedAt ?? 0
   gitStore.forgetResult(props.repository, props.checkout.path)
-  wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'commit', message: message.value, amend: amend.value, head: props.checkout.lastCommit?.hash })
+  wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'commit', message: message.value, amend: amend.value, head: props.checkout.lastCommit?.hash, ...(include.length ? { include } : {}) })
+}
+
+/**
+ * Commits, as VS Code does, once asked whether to write first the edits not written yet the commit would leave out:
+ * those of the files in the index, or of every file when the index holds nothing.
+ */
+function askCommit (): void {
+  diffView.value?.flushEdits()
+  const inIndex = new Set(staged.value.map(change => change.path))
+  const files = draftedFiles(props.repository, props.checkout.path)
+  const left = inIndex.size ? files.filter(file => inIndex.has(file)) : files
+  if (!left.length) {
+    commit()
+    return
+  }
+  unsavedForCommit.value = left
+  unsavedCommitOpen.value = true
+}
+
+/**
+ * Writes the edits a commit would leave out, then commits them with the index, the files of the index put in it again
+ * as written; nothing is committed when one of them is not written.
+ */
+async function saveAndCommit (): Promise<void> {
+  const files = unsavedForCommit.value
+  savingForCommit.value = true
+  try {
+    if (await saveDrafts(props.repository, props.checkout.path, files)) {
+      const inIndex = new Set(staged.value.map(change => change.path))
+      commit(files.filter(file => inIndex.has(file)))
+    }
+  } finally {
+    savingForCommit.value = false
+  }
 }
 
 watch(amend, value => {
@@ -569,6 +657,7 @@ const discardTitle = computed(() => {
                     >
                       <Checkbox
                         :model-value="entry.staged"
+                        :disabled="!entry.staged && isDraftedOnly(entry.row.item.path)"
                         :aria-label="entry.staged ? `Unstage ${entry.row.item.path}` : `Stage ${entry.row.item.path}`"
                         @update:model-value="stage([entry.row.item!], !entry.staged)"
                       />
@@ -588,7 +677,17 @@ const discardTitle = computed(() => {
                         />
                       </button>
                       <Button
-                        v-if="!entry.staged && !isConflict(entry.row.item)"
+                        v-if="!entry.staged && isDraftedOnly(entry.row.item.path)"
+                        size="icon"
+                        variant="ghost"
+                        class="size-5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                        :title="`Throw away the edits of ${entry.row.item.path}`"
+                        @click="askDropDraft(entry.row.item!.path)"
+                      >
+                        <Undo2 class="size-3" />
+                      </Button>
+                      <Button
+                        v-else-if="!entry.staged && !isConflict(entry.row.item)"
                         size="icon"
                         variant="ghost"
                         class="size-5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
@@ -632,7 +731,7 @@ const discardTitle = computed(() => {
     </GitExpandable>
     <form
       class="flex flex-wrap gap-2"
-      @submit.prevent="commit"
+      @submit.prevent="askCommit"
     >
       <Input
         v-model="message"
@@ -654,7 +753,7 @@ const discardTitle = computed(() => {
       <Button
         type="submit"
         size="sm"
-        :disabled="busy || !message.trim() || (amend ? !checkout.lastCommit : !staged.length)"
+        :disabled="busy || savingForCommit || !message.trim() || (amend ? !checkout.lastCommit : !staged.length)"
       >
         {{ amend ? 'Amend the last commit' : `Commit · ${staged.length} ${staged.length === 1 ? 'file' : 'files'}` }}
       </Button>
@@ -698,6 +797,40 @@ const discardTitle = computed(() => {
         The changes of {{ countLines(discardingLines?.changes ?? []) }} lines of
         <span class="font-mono">{{ discardingLines?.path }}</span> are lost for good, the other changes of the file kept.
       </p>
+    </ConfirmDialog>
+    <ConfirmDialog
+      v-model:open="dropDraftOpen"
+      title="Throw away edits not saved"
+      confirm-label="Throw away"
+      @confirm="dropDraft"
+    >
+      <p>
+        The edits of <span class="font-mono">{{ droppingDraft }}</span> not saved yet are lost for good, the file on
+        disk kept as it is.
+      </p>
+    </ConfirmDialog>
+    <ConfirmDialog
+      v-model:open="unsavedCommitOpen"
+      title="Edits not saved"
+      confirm-label="Save all and commit"
+      alternate-label="Commit anyway"
+      safe
+      @confirm="saveAndCommit"
+      @alternate="commit()"
+    >
+      <p>
+        {{ unsavedForCommit.length === 1 ? 'This file has edits not saved, which the commit leaves out:' : `These ${unsavedForCommit.length} files have edits not saved, which the commit leaves out:` }}
+      </p>
+      <ul class="mt-2 max-h-48 overflow-y-auto font-mono text-xs">
+        <li
+          v-for="file in unsavedForCommit"
+          :key="file"
+          class="truncate"
+          :title="file"
+        >
+          {{ file }}
+        </li>
+      </ul>
     </ConfirmDialog>
   </div>
 </template>

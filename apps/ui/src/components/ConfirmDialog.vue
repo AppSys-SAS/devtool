@@ -16,12 +16,17 @@ defineProps<{
   confirmLabel: string
   /** Whether the action cannot be confirmed now. */
   disabled?: boolean
+  /** The label of a second way to go on, none for only one. */
+  alternateLabel?: string
+  /** Whether the action loses nothing, its button then not drawn as destructive. */
+  safe?: boolean
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
 
 const emit = defineEmits<{
   confirm: []
+  alternate: []
 }>()
 </script>
 
@@ -46,7 +51,15 @@ const emit = defineEmits<{
             Cancel
           </AlertDialogCancel>
           <AlertDialogAction
-            :class="buttonVariants({ variant: 'destructive' })"
+            v-if="alternateLabel"
+            :class="buttonVariants({ variant: 'outline' })"
+            :disabled="disabled"
+            @click="emit('alternate')"
+          >
+            {{ alternateLabel }}
+          </AlertDialogAction>
+          <AlertDialogAction
+            :class="buttonVariants({ variant: safe ? 'default' : 'destructive' })"
             :disabled="disabled"
             @click="emit('confirm')"
           >

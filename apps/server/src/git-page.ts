@@ -777,6 +777,30 @@ export class DevtoolGitPage {
   }
 
   /**
+   * Gives the change of the working tree of a file of a checkout to read or write: the change its status lists, or, for
+   * a file the index holds as a file without such a change, such as a file staged whole, the file against the index.
+   * @param folder The folder of the checkout.
+   * @param status The status of the checkout.
+   * @param file The path of the file.
+   * @param keep Tells whether a change the status lists is one to take.
+   * @returns The change.
+   * @throws When the status lists no such change and the index does not hold the file as a file out of conflict.
+   */
+  private async workingChange (folder: string, status: CheckoutStatus, file: string, keep: (change: GitChange) => boolean): Promise<GitChange> {
+    const listed = status.changes.find(candidate => candidate.path === file && keep(candidate))
+    if (listed) {
+      return listed
+    }
+    this.checkInside(folder, file)
+    const conflict = status.changes.some(candidate => candidate.path === file && isConflict(candidate))
+    const mode = conflict ? null : (await readEntryModes(folder, file)).index
+    if (mode === null || mode === '160000') {
+      throw new Error(`${file} is not among the changes shown, read the checkout again`)
+    }
+    return { status: '  ', path: file, from: null, folder: false }
+  }
+
+  /**
    * Finds the changes of a checkout among those its status lists now, each in the group asked for.
    * @param status The status of the checkout, read now.
    * @param paths The paths, as the page shows them.
@@ -811,7 +835,8 @@ export class DevtoolGitPage {
 
   /**
    * Reads the diff of a file: a change of a checkout, found in the group asked for of the status the page shows, or of
-   * its status read now when that one does not list it, a file
+   * its status read now when that one does not list it, the working tree of a file the index holds without a change
+   * there being read against the index, a file
    * a range of commits changes, found among the files it changes, or a file of a stash of the repository; a file of a
    * checkout is read only inside it, whatever links lead elsewhere.
    * @param target The file.
@@ -824,7 +849,8 @@ export class DevtoolGitPage {
         const keep = target.staged ? isStaged : isUnstaged
         const shown = this._statuses.get(worktree.path)
         const listed = shown?.changes.some(candidate => candidate.path === target.path && keep(candidate))
-        const [change] = this.changesOf(listed && shown ? shown : await readCheckoutStatus(worktree.path), [target.path], keep)
+        const status = listed && shown ? shown : await readCheckoutStatus(worktree.path)
+        const change = target.staged ? this.changesOf(status, [target.path], keep)[0] : await this.workingChange(worktree.path, status, target.path, keep)
         this.checkInside(worktree.path, change.path)
         const content = this._host.media.publish(await readChangeDiff(worktree.path, change, target.staged))
         const onDisk = !target.staged && content.kind === 'text' && (await fs.lstat(path.join(worktree.path, change.path)).catch(() => null))?.isFile() === true
@@ -845,6 +871,30 @@ export class DevtoolGitPage {
     } catch (error) {
       return { target, content: null, seen: null, error: messageOf(error) }
     }
+  }
+
+  /**
+   * Gives the command putting files of a checkout in its index again as they are on disk before a commit, as VS Code
+   * does with the files of the index it saved: only files the index holds changes of, inside the checkout.
+   * @param folder The folder of the checkout.
+   * @param files The paths of the files, from the root of the checkout, none for the index as it is.
+   * @returns The command, none for no file.
+   * @throws When the files are not paths, or one lies outside the checkout or is not among the changes of the index.
+   */
+  private async includedIn (folder: string, files: unknown): Promise<string[][]> {
+    if (files === undefined) {
+      return []
+    }
+    if (!Array.isArray(files) || !files.every(file => typeof file === 'string' && file.length > 0)) {
+      throw new Error('not files to commit')
+    }
+    const paths = [...new Set(files as string[])]
+    if (!paths.length) {
+      return []
+    }
+    paths.forEach(file => this.checkInside(folder, file))
+    this.changesOf(await readCheckoutStatus(folder), paths, change => isStaged(change) && !change.folder)
+    return [['--literal-pathspecs', 'add', '--', ...paths]]
   }
 
   /**
@@ -1086,11 +1136,12 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Writes a file of a checkout changed in its working tree with the text edited in its diff, only while the file on
-   * disk still holds the text the edit started from; the file is replaced as a whole, its mode kept.
+   * Writes a file of a checkout changed in its working tree, or held by its index without a change there, with the text
+   * edited in its diff, only while the file on disk still holds the text the edit started from; the file is replaced as
+   * a whole, its mode kept.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout.
-   * @param file The path of the file, as the status of the checkout lists it.
+   * @param file The path of the file, from the root of the checkout.
    * @param content The text to write.
    * @param written The fingerprint of the text of the file the edit started from.
    * @returns Why it was refused, null once done.
@@ -1103,7 +1154,7 @@ export class DevtoolGitPage {
       if (Buffer.byteLength(content) > MAX_CHANGE_BYTES) {
         throw new Error(`the content is larger than ${MAX_CHANGE_BYTES / 1024 / 1024} MB`)
       }
-      const [change] = this.changesOf(await readCheckoutStatus(worktree.path), [file], candidate => isUnstaged(candidate) && !isConflict(candidate))
+      const change = await this.workingChange(worktree.path, await readCheckoutStatus(worktree.path), file, candidate => isUnstaged(candidate) && !isConflict(candidate))
       this.checkInside(worktree.path, change.path)
       const target = path.join(worktree.path, change.path)
       const stats = await fs.lstat(target).catch(() => null)
@@ -1353,7 +1404,14 @@ export class DevtoolGitPage {
     }
     if (request.action !== 'worktreeForget') {
       const { repository, worktree, main } = await this.checkout(request.repository, request.checkout)
-      return { folder: worktree.path, slot: worktree.path, commands: async () => [await this.command(request, worktree, main, repository)] }
+      return {
+        folder: worktree.path,
+        slot: worktree.path,
+        commands: async () => {
+          const command = await this.command(request, worktree, main, repository)
+          return request.action === 'commit' ? [...await this.includedIn(worktree.path, request.include), command] : [command]
+        }
+      }
     }
     const repository = await this.repository(request.repository)
     const [main, ...others] = repository.worktrees

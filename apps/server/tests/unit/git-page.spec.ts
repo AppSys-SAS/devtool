@@ -300,10 +300,53 @@ describe('changes of a checkout', () => {
     expect([await writtenOf('latin.txt'), await writtenOf('link.txt')]).toEqual([null, null])
     git(shop, 'add', 'f.txt')
     expect(await writtenOf('f.txt', true)).toBeNull()
-    expect((await page.saveFile('shop', shop, 'f.txt', 'e\n', 'x')).error).toMatch(/is not among the changes shown/)
+    expect((await page.saveFile('shop', shop, 'f.txt', 'e\n', 'x')).error).toMatch(/changed on disk since it was read/)
     await fs.writeFile(file, Buffer.from([0xff, 0xfe, 0x00]))
     expect((await page.saveFile('shop', shop, 'f.txt', 'e\n', 'x')).error).toMatch(/not UTF-8/)
     expect((await page.saveFile('shop', shop, 'f.txt', 3, 'x')).error).toMatch(/not a text/)
+  })
+
+  it('reads and writes a file the index holds without a change of its working tree, never a file the index does not hold', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    git(shop, 'add', 'a.txt')
+    await fs.writeFile(path.join(shop, '.gitignore'), 'secret.env\n')
+    await fs.writeFile(path.join(shop, 'secret.env'), 'token\n')
+    const { page } = createPage([{ path: shop }])
+
+    const staged = await page.diff({ repository: 'shop', checkout: shop, path: 'a.txt', staged: false })
+    expect(staged.content).toEqual({ kind: 'text', before: 'two\n', after: 'two\n' })
+    expect(await page.saveFile('shop', shop, 'a.txt', 'three\n', staged.written)).toEqual({ repository: 'shop', checkout: shop, error: null })
+    expect(git(shop, 'status', '--porcelain')).toBe('MM a.txt\n?? .gitignore')
+
+    await fs.writeFile(path.join(shop, 'new.txt'), 'new\n')
+    git(shop, 'add', 'new.txt')
+    expect((await page.diff({ repository: 'shop', checkout: shop, path: 'new.txt', staged: false })).content).toEqual({ kind: 'text', before: 'new\n', after: 'new\n' })
+
+    expect((await page.diff({ repository: 'shop', checkout: shop, path: 'secret.env', staged: false })).error).toMatch(/not among the changes/)
+    expect((await page.saveFile('shop', shop, 'secret.env', 'leaked\n', 'x')).error).toMatch(/not among the changes/)
+    expect(await fs.readFile(path.join(shop, 'secret.env'), 'utf8')).toBe('token\n')
+  })
+
+  it('commits the files of the index given as they are on disk, never a file outside the checkout or out of the index', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    git(shop, 'add', 'a.txt')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'three\n')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'b\n')
+    git(shop, 'add', 'b.txt')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'b changed\n')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'with a', include: ['a.txt'] })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'show', 'HEAD:a.txt')).toBe('three')
+    expect(git(shop, 'show', 'HEAD:b.txt')).toBe('b')
+    expect(git(shop, 'status', '--porcelain')).toBe('M b.txt')
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'outside', include: ['../outside.txt'] })).error).toMatch(/lies outside/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'unstaged', include: ['b.txt'] })).error).toMatch(/not among the changes/)
+    expect(git(shop, 'log', '-1', '--format=%s')).toBe('with a')
   })
 
   it('stages, unstages and throws away lines of a diff, only while the diff is the one they were chosen in', async () => {
