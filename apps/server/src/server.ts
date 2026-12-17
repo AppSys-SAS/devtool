@@ -669,7 +669,7 @@ export class DevtoolServer implements McpServerHost {
               : await git.run(message.data)
         await send('gitResult', result)
         if (message.type !== 'gitRun') {
-          await this.http.sendToWsConnections('gitRepositories', await git.repositoryChanged(message.data.repository))
+          await this.http.sendToWsConnections('gitRepositories', await git.checkoutChanged(message.data.repository, message.data.checkout))
         }
         return
       }

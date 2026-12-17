@@ -555,17 +555,63 @@ export class DevtoolGitPage {
    * @returns The repositories.
    */
   async repositoryChanged (id: string): Promise<GitRepositoriesPayload> {
+    return this.inTurn(async () => this.readRepositoryAgain(id))
+  }
+
+  /**
+   * Reads one checkout of a repository again after a change made in it, after the reads asked before, the rest kept as
+   * read last; its whole repository is read when the page did not show that checkout yet.
+   * @param id The identifier of the repository.
+   * @param folder The folder of the checkout.
+   * @returns The repositories.
+   */
+  async checkoutChanged (id: string, folder: string): Promise<GitRepositoriesPayload> {
     return this.inTurn(async () => {
-      const found = await this.find()
-      const repository = found.find(candidate => candidate.id === id)
-      const kept = this._read
-      if (!repository || kept?.length !== found.length || found.some((candidate, index) => kept[index]?.id !== candidate.id)) {
-        return this.readAll()
+      const kept = this._read?.find(candidate => candidate.id === id)
+      const index = kept?.checkouts.findIndex(checkout => checkout.path === folder) ?? -1
+      if (!kept || index === -1) {
+        return this.readRepositoryAgain(id)
       }
-      const read = await this.read(repository)
-      this._read = kept.map(candidate => (candidate.id === id ? read : candidate))
+      const { worktree, main } = await this.checkout(id, folder)
+      const [checkout] = this.settleActions([await this.readCheckout(worktree, main)])
+      const repository = { ...kept, checkouts: kept.checkouts.map((entry, position) => (position === index ? checkout : entry)) }
+      this._read = (this._read ?? []).map(candidate => (candidate.id === id ? repository : candidate))
       return { repositories: this._read }
     })
+  }
+
+  /**
+   * Reads one repository of the page again, the others kept as read last; every repository is read when none was read
+   * yet or the page no longer shows the same ones.
+   * @param id The identifier of the repository.
+   * @returns The repositories.
+   */
+  private async readRepositoryAgain (id: string): Promise<GitRepositoriesPayload> {
+    const found = await this.find()
+    const repository = found.find(candidate => candidate.id === id)
+    const kept = this._read
+    if (!repository || kept?.length !== found.length || found.some((candidate, index) => kept[index]?.id !== candidate.id)) {
+      return this.readAll()
+    }
+    const read = await this.read(repository)
+    this._read = kept.map(candidate => (candidate.id === id ? read : candidate))
+    return { repositories: this._read }
+  }
+
+  /**
+   * Tells a command stopped on conflicts in a checkout resolved once no file of it conflicts any more, and gives each
+   * checkout the state of the command running in it.
+   * @param checkouts The checkouts, as read.
+   * @returns The checkouts, each with its command.
+   */
+  private settleActions (checkouts: GitCheckoutPayload[]): GitCheckoutPayload[] {
+    for (const action of this._actions.values()) {
+      const checkout = checkouts.find(entry => entry.path === action.state.folder)
+      if (action.state.status === 'conflicts' && checkout?.error === null && !checkout.changes.some(isConflict)) {
+        action.state = { ...action.state, status: 'resolved' }
+      }
+    }
+    return checkouts.map(checkout => ({ ...checkout, action: this._actions.get(checkout.path)?.state ?? null }))
   }
 
   /**
@@ -598,16 +644,9 @@ export class DevtoolGitPage {
     } catch (error) {
       payload.error = messageOf(error)
     }
-    payload.checkouts = await Promise.all(repository.worktrees.filter(worktree => !worktree.bare).map(async (worktree, index) => this.readCheckout(worktree, index === 0 && worktree.path === repository.path)))
-    for (const action of this._actions.values()) {
-      const checkout = payload.checkouts.find(entry => entry.path === action.state.folder)
-      if (action.state.status === 'conflicts' && checkout?.error === null && !checkout.changes.some(isConflict)) {
-        action.state = { ...action.state, status: 'resolved' }
-      }
-    }
+    payload.checkouts = this.settleActions(await Promise.all(repository.worktrees.filter(worktree => !worktree.bare).map(async (worktree, index) => this.readCheckout(worktree, index === 0 && worktree.path === repository.path))))
     payload.branchAction = this._actions.get(branchesSlot(repository.id))?.state ?? null
     payload.stashAction = this._actions.get(stashSlot(repository.id))?.state ?? null
-    payload.checkouts = payload.checkouts.map(checkout => ({ ...checkout, action: this._actions.get(checkout.path)?.state ?? null }))
     return payload
   }
 

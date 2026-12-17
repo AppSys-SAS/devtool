@@ -157,6 +157,24 @@ describe('the repositories of the Git page', () => {
     expect(after.repositories.find(repository => repository.id === 'tools')).toBe(before.repositories.find(repository => repository.id === 'tools'))
   })
 
+  it('reads again only the checkout changed, the other checkouts and repositories kept as read last', async () => {
+    const shop = await createRepository('shop')
+    const feat = path.join(shop, '.worktrees', 'feat')
+    git(shop, 'worktree', 'add', '-q', '-b', 'feat', feat)
+    const tools = await createRepository('tools')
+    const { page } = createPage([{ path: shop }, { path: tools }])
+    const before = await page.repositories()
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    await fs.writeFile(path.join(feat, 'a.txt'), 'two\n')
+    const after = await page.checkoutChanged('shop', feat)
+    const checkouts = after.repositories.find(repository => repository.id === 'shop')?.checkouts
+    expect(checkouts?.map(checkout => checkout.changes.some(change => change.path === 'a.txt'))).toEqual([false, true])
+    expect(checkouts?.[0]).toBe(before.repositories.find(repository => repository.id === 'shop')?.checkouts[0])
+    expect(after.repositories.find(repository => repository.id === 'tools')).toBe(before.repositories.find(repository => repository.id === 'tools'))
+    expect((await page.checkoutChanged('shop', shop)).repositories.find(repository => repository.id === 'shop')?.checkouts[0].changes.some(change => change.path === 'a.txt')).toBe(true)
+    expect((await page.checkoutChanged('tools', path.join(folder, 'elsewhere'))).repositories).toHaveLength(2)
+  })
+
   it('shows the error of a repository whose checkout cannot be read, the others read', async () => {
     const shop = await createRepository('shop')
     const tools = await createRepository('tools')
