@@ -405,8 +405,9 @@ watch([() => current.value?.id, active], ([id, shown]) => {
           {{ current.error }}
         </p>
         <KeepAlive
-          v-else-if="tab === 'checkouts' || tab === 'tree' || tab === 'branches' || tab === 'stash'"
+          v-else-if="tab === 'checkouts' || tab === 'tree' || tab === 'branches' || tab === 'stash' || (forgeTab && forgeState)"
           :max="10"
+          :exclude="['ForgeItemDetail', 'ForgeItemList']"
         >
           <GitCheckouts
             v-if="tab === 'checkouts'"
@@ -425,14 +426,12 @@ watch([() => current.value?.id, active], ([id, shown]) => {
             :repository="current"
           />
           <GitStash
-            v-else
+            v-else-if="tab === 'stash'"
             :key="`stash:${current.id}`"
             :repository="current"
           />
-        </KeepAlive>
-        <template v-else-if="forgeTab && forgeState">
           <ForgeItemDetail
-            v-if="number"
+            v-else-if="forgeTab && forgeState && number"
             :integration="forgeTab.integration"
             :place="{ ...forgeTab.place, repository: current.id }"
             :state="forgeState"
@@ -441,13 +440,13 @@ watch([() => current.value?.id, active], ([id, shown]) => {
             :number="Number(number)"
           />
           <ForgeItemList
-            v-else
+            v-else-if="forgeTab && forgeState"
             :integration="forgeTab.integration"
             :place="{ ...forgeTab.place, repository: current.id }"
             :state="forgeState"
             :item-route="item => tabRoute(current!.id, tab, item)"
           />
-        </template>
+        </KeepAlive>
       </main>
     </div>
   </div>
