@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { GitChange } from '@appsys-sas/devtool-shared'
 import { MAX_MEDIA_BYTES, type MediaChange, type MediaRange, type MediaSource, openMedia } from '../../src/media.js'
 import { gitBytes, MAX_OUTPUT_BYTES } from '../../src/run.js'
-import { gitPath, isBranchName, isIgnored, listBranches, MAX_CHANGE_BYTES, parseCheckoutStatus, readChangeDiff, readCheckoutStatus, readLastCommit, repositoryName, restoreWorkingFiles, stageChanges, unstageChanges } from '../../src/status.js'
+import { gitPath, isBranchName, isIgnored, listBranches, MAX_CHANGE_BYTES, parseCheckoutStatus, readChangeDiff, readRevisionSides, readCheckoutStatus, readLastCommit, repositoryName, restoreWorkingFiles, stageChanges, unstageChanges } from '../../src/status.js'
 
 let folder: string
 
@@ -239,6 +239,49 @@ describe('readChangeDiff', GIT_TESTS, () => {
     const change = await changeOf(clone, 'b.txt')
     expect(change).toMatchObject({ status: 'R ', from: 'a.txt' })
     expect(await readChangeDiff(clone, change, true)).toEqual({ kind: 'text', before: lines, after: `${lines}more\n` })
+  })
+
+  it('reads both sides of a diff in two runs of git at most, whatever the names of the files', async () => {
+    const clone = await createClone()
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'devtool-git-calls-'))
+    const log = path.join(folder, 'calls.log')
+    const real = execFileSync('sh', ['-c', 'command -v git']).toString().trim()
+    await fs.writeFile(path.join(folder, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 })
+    const calls = async (read: () => Promise<unknown>): Promise<string[]> => {
+      await fs.writeFile(log, '')
+      const path_ = process.env.PATH
+      process.env.PATH = `${folder}:${path_ ?? ''}`
+      try {
+        await read()
+      } finally {
+        process.env.PATH = path_
+      }
+      return (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean).map(line => line.replace(/^-C \S+ (-c \S+ )*/, '').split(' ').slice(0, 2).join(' '))
+    }
+    await fs.writeFile(path.join(clone, 'a b.txt'), 'one\n')
+    git(clone, 'add', '.')
+    git(clone, 'commit', '-q', '-m', 'spaces')
+    await fs.writeFile(path.join(clone, 'a b.txt'), 'two\n')
+    git(clone, 'add', 'a b.txt')
+    await fs.writeFile(path.join(clone, 'a b.txt'), 'three\n')
+
+    const unstaged = await changeOf(clone, 'a b.txt')
+    expect(await calls(async () => expect(await readChangeDiff(clone, unstaged, false)).toEqual({ kind: 'text', before: 'two\n', after: 'three\n' }))).toEqual(['cat-file --batch-check', 'cat-file --batch'])
+    const staged = (await readCheckoutStatus(clone)).changes.find(change => change.path === 'a b.txt')
+    expect(await calls(async () => readChangeDiff(clone, staged!, true))).toEqual(['cat-file --batch-check', 'cat-file --batch'])
+    expect(await calls(async () => readRevisionSides(clone, [':1:a b.txt', 'HEAD:missing', 'HEAD:a b.txt']))).toEqual(['cat-file --batch-check', 'cat-file --batch'])
+    expect(await readRevisionSides(clone, [':1:a b.txt', 'HEAD:missing', 'HEAD:a b.txt', 'HEAD:'])).toEqual([{ kind: 'absent' }, { kind: 'absent' }, { kind: 'bytes', bytes: Buffer.from('one\n') }, { kind: 'folder' }])
+
+    await fs.writeFile(path.join(clone, 'two\nlines.txt'), 'odd\n')
+    git(clone, 'add', '.')
+    git(clone, 'commit', '-q', '-m', 'odd name')
+    expect(await readRevisionSides(clone, ['HEAD:two\nlines.txt', 'HEAD:a b.txt'])).toEqual([{ kind: 'bytes', bytes: Buffer.from('odd\n') }, { kind: 'bytes', bytes: Buffer.from('three\n') }])
+
+    await fs.writeFile(path.join(clone, 'cr\r'), 'carriage\n')
+    git(clone, 'add', '.')
+    git(clone, 'update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},sub`)
+    expect(await readRevisionSides(clone, [':0:cr\r', ':0:sub', ':0:a b.txt'])).toEqual([{ kind: 'bytes', bytes: Buffer.from('carriage\n') }, { kind: 'folder' }, { kind: 'bytes', bytes: Buffer.from('three\n') }])
+    expect(await readRevisionSides(clone, [':0:sub', ':0:a b.txt'])).toEqual([{ kind: 'folder' }, { kind: 'bytes', bytes: Buffer.from('three\n') }])
   })
 
   it('gives where both versions of an image, a video or a PDF are read, their bytes read later and in ranges, and an SVG as text', async () => {

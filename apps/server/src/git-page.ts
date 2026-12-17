@@ -44,7 +44,7 @@ import {
   readReflog,
   readEntryModes,
   readIndexCheckedOut,
-  readRevisionSide,
+  readRevisionSides,
   readWorkingSide,
   readTreePage,
   removeFromIndex,
@@ -382,6 +382,8 @@ export class DevtoolGitPage {
   private _read: GitRepositoryPayload[] | null = null
   /** The last command changing each checkout started from the page, by folder of the checkout. */
   private readonly _actions = new Map<string, CheckoutAction>()
+  /** The status of each checkout the page read last, by folder, as its page shows it. */
+  private readonly _statuses = new Map<string, CheckoutStatus>()
   /** The checkouts whose files the page is staging or throwing away, by folder. */
   private readonly _changing = new Set<string>()
   /** The search of the repositories running, shared by the calls made meanwhile. */
@@ -620,6 +622,7 @@ export class DevtoolGitPage {
     const sections = Object.values(this._host.config().projects).filter(project => project.worktree && realPathOf(project.worktree.path) === real).map(project => project.slug)
     const action = this._actions.get(worktree.path)?.state ?? null
     const checkout: GitCheckoutPayload = { path: worktree.path, main, head: '', branch: worktree.branch, upstream: null, ahead: null, behind: null, lastCommit: null, changes: [], sections, action, gone: false, operation: null, error: null }
+    this._statuses.delete(worktree.path)
     if (!main && isGone(worktree)) {
       return { ...checkout, gone: true, error: 'Its folder is gone: git still lists this worktree.' }
     }
@@ -628,6 +631,7 @@ export class DevtoolGitPage {
     }
     try {
       const status = await readCheckoutStatus(worktree.path)
+      this._statuses.set(worktree.path, status)
       const { changes, ...state } = status
       const [lastCommit, operation] = await Promise.all([readLastCommit(worktree.path), readOperation(worktree.path)])
       return { ...checkout, ...state, changes, lastCommit, operation }
@@ -704,7 +708,8 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Reads the diff of a file: a change of a checkout, found in its status read now and in the group asked for, a file
+   * Reads the diff of a file: a change of a checkout, found in the group asked for of the status the page shows, or of
+   * its status read now when that one does not list it, a file
    * a range of commits changes, found among the files it changes, or a file of a stash of the repository; a file of a
    * checkout is read only inside it, whatever links lead elsewhere.
    * @param target The file.
@@ -714,7 +719,10 @@ export class DevtoolGitPage {
     try {
       if ('checkout' in target) {
         const { worktree } = await this.checkout(target.repository, target.checkout)
-        const [change] = this.changesOf(await readCheckoutStatus(worktree.path), [target.path], target.staged ? isStaged : isUnstaged)
+        const keep = target.staged ? isStaged : isUnstaged
+        const shown = this._statuses.get(worktree.path)
+        const listed = shown?.changes.some(candidate => candidate.path === target.path && keep(candidate))
+        const [change] = this.changesOf(listed && shown ? shown : await readCheckoutStatus(worktree.path), [target.path], keep)
         this.checkInside(worktree.path, change.path)
         const content = this._host.media.publish(await readChangeDiff(worktree.path, change, target.staged))
         return { target, content, seen: fingerprint(JSON.stringify(content)), error: null }
@@ -1034,7 +1042,7 @@ export class DevtoolGitPage {
         return side.kind === 'bytes' ? side.bytes : Buffer.alloc(0)
       }
       const revisions = staged ? [`HEAD:${change.path}`, `:0:${change.path}`] : [`:0:${change.path}`]
-      const sides = await Promise.all(revisions.map(async revision => readRevisionSide(worktree.path, revision)))
+      const sides = await readRevisionSides(worktree.path, revisions)
       const stored = sides.map(side => (side.kind === 'bytes' ? side.bytes : Buffer.alloc(0)))
       const working = staged ? null : await workingBytes()
       if (![...stored, ...(working ? [working] : [])].every(isUtf8)) {

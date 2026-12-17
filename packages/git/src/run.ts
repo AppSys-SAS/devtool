@@ -8,7 +8,7 @@ export const GIT_TIMEOUT_MS = 5000
 /** How long a git command reading the whole history or the whole working tree of a repository may run. */
 export const GIT_SCAN_TIMEOUT_MS = 30_000
 /** The most bytes a git command may write before it is stopped. */
-export const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
+export const MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 /** How long a git command changing a repository may run, hooks and network included. */
 export const GIT_ACTION_TIMEOUT_MS = 15 * 60 * 1000
 /** The most characters of the output of a git command changing a repository that are kept, its end kept. */

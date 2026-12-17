@@ -3,7 +3,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { GitChange, GitCommit, GitDiffContent } from '@appsys-sas/devtool-shared'
 import { isConflict, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
-import { type ChangeDiff, findRevisionMedia, findWorkingMedia, mediaChange, mediaTypeOf } from './media.js'
+import { type ChangeDiff, findWorkingMedia, mediaChange, mediaTypeOf, revisionMedia } from './media.js'
+import { findRevisions, readBlobs, type RevisionObject } from './objects.js'
 import { repositoryOf } from './repository.js'
 import { git, gitBytes, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
 import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
@@ -11,6 +12,8 @@ import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
 export { MAX_CHANGE_BYTES }
 
 const REMOTE_PREFIX = 'refs/remotes/'
+/** A revision naming nothing. */
+const ABSENT: RevisionObject = { kind: 'absent' }
 /** How long a command writing the index or the working tree may run, a large set of files included, before it is stopped. */
 export const INDEX_WRITE_TIMEOUT_MS = 120_000
 /** How many first bytes of a file tell whether it is binary, as git reads them. */
@@ -284,18 +287,37 @@ export async function gitPath (folder: string, name: string): Promise<string> {
  * @throws When git cannot be run, refuses otherwise or does not answer in time.
  */
 export async function readRevisionSide (folder: string, revision: string): Promise<ChangeSide> {
-  const object = (await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', revision]))).trim()
-  if (!object) {
-    return { kind: 'absent' }
-  }
-  const [, type, size] = (await git(folder, ['cat-file', '--batch-check'], { input: `${object}\n` })).trim().split(' ')
-  if (type !== 'blob') {
-    return { kind: 'folder' }
-  }
-  if (Number(size) > MAX_CHANGE_BYTES) {
-    return { kind: 'tooLarge', size: Number(size) }
-  }
-  return { kind: 'bytes', bytes: await gitBytes(folder, ['cat-file', 'blob', object]) }
+  const [side] = await readRevisionSides(folder, [revision])
+  return side
+}
+
+/**
+ * Reads files as revisions of git name them, as {@link readRevisionSide} does, in two runs of git for all of them.
+ * @param folder A folder of the repository.
+ * @param revisions The revisions naming the files.
+ * @returns The files, in the same order.
+ * @throws When git cannot be run, refuses otherwise or does not answer in time.
+ */
+export async function readRevisionSides (folder: string, revisions: readonly string[]): Promise<ChangeSide[]> {
+  return sidesOf(folder, await findRevisions(folder, revisions))
+}
+
+/**
+ * Reads the files found as revisions, those larger than {@link MAX_CHANGE_BYTES} left unread, in one run of git.
+ * @param folder A folder of the repository.
+ * @param found What the revisions name.
+ * @returns The files, in the same order: absent, a folder for anything but a file, too large, or their bytes.
+ * @throws When git cannot be run, refuses otherwise or does not answer in time.
+ */
+async function sidesOf (folder: string, found: readonly RevisionObject[]): Promise<ChangeSide[]> {
+  const blobs = await readBlobs(folder, found.flatMap(entry => (entry.kind === 'blob' && entry.size <= MAX_CHANGE_BYTES ? [entry.object] : [])))
+  return found.map((entry): ChangeSide => {
+    if (entry.kind !== 'blob') {
+      return { kind: entry.kind === 'absent' ? 'absent' : 'folder' }
+    }
+    const bytes = blobs.get(entry.object)
+    return bytes ? { kind: 'bytes', bytes } : { kind: 'tooLarge', size: entry.size }
+  })
 }
 
 /**
@@ -489,17 +511,13 @@ export async function readChangeDiff (folder: string, change: GitChange, staged:
   }
   const after = staged ? `:0:${change.path}` : null
   const working = path.join(folder, change.path)
+  const found = await findRevisions(folder, [before, after].filter(revision => revision !== null))
+  const [first, second] = [before === null ? ABSENT : found[0], after === null ? null : found[found.length - 1]]
   const mime = mediaTypeOf(change.path)
-  const media = mime && mediaChange(
-    mime,
-    before === null ? 'absent' : await findRevisionMedia(folder, before),
-    after === null ? await findWorkingMedia(working) : await findRevisionMedia(folder, after)
-  )
+  const media = mime && mediaChange(mime, revisionMedia(folder, first), second ? revisionMedia(folder, second) : await findWorkingMedia(working))
   if (media) {
     return media
   }
-  return diffOf(
-    before === null ? { kind: 'absent' } : await readRevisionSide(folder, before),
-    after === null ? await readWorkingSide(working) : await readRevisionSide(folder, after)
-  )
+  const [beforeSide, afterSide] = await sidesOf(folder, second ? [first, second] : [first])
+  return diffOf(beforeSide, afterSide ?? await readWorkingSide(working))
 }

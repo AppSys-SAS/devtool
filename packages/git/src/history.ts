@@ -1,9 +1,10 @@
 import type { GitCommit, GitFileChange, GitRef, GitRefNames, GitReflogEntry, GitTreeCommit, GitTreeFilter } from '@appsys-sas/devtool-shared'
 import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { readDefaultBranch } from './branches.js'
-import { type ChangeDiff, findRevisionMedia, mediaChange, mediaTypeOf } from './media.js'
+import { type ChangeDiff, mediaChange, mediaTypeOf, revisionMedia } from './media.js'
+import { findRevisions } from './objects.js'
 import { git, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
-import { COMMIT_FORMAT, diffOf, LOG_OPTIONS, parseCommits, readCommits, readRevisionSide } from './status.js'
+import { COMMIT_FORMAT, diffOf, LOG_OPTIONS, parseCommits, readCommits, readRevisionSides } from './status.js'
 import { unlessAbsent } from './worktrees.js'
 
 /** How many positions of HEAD a reflog read gives at most. */
@@ -324,10 +325,17 @@ export async function listCommitFiles (folder: string, base: string, tip: string
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function readCommitDiff (folder: string, base: string, tip: string, file: GitFileChange): Promise<ChangeDiff> {
-  const [before, after] = [`${base}:${file.from ?? file.path}`, `${tip}:${file.path}`]
+  const revisions = [`${base}:${file.from ?? file.path}`, `${tip}:${file.path}`]
   const mime = mediaTypeOf(file.path)
-  const media = mime && mediaChange(mime, await findRevisionMedia(folder, before), await findRevisionMedia(folder, after))
-  return media || diffOf(await readRevisionSide(folder, before), await readRevisionSide(folder, after))
+  if (mime) {
+    const [before, after] = await findRevisions(folder, revisions)
+    const media = mediaChange(mime, revisionMedia(folder, before), revisionMedia(folder, after))
+    if (media) {
+      return media
+    }
+  }
+  const [before, after] = await readRevisionSides(folder, revisions)
+  return diffOf(before, after)
 }
 
 /**

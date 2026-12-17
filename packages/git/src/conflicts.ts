@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import type { GitDiffSide, GitOperation } from '@appsys-sas/devtool-shared'
 import { git } from './run.js'
-import { BINARY_PROBE_BYTES, type ChangeSide, readRevisionSide, readWorkingSide } from './status.js'
+import { BINARY_PROBE_BYTES, type ChangeSide, readRevisionSides, readWorkingSide } from './status.js'
 
 /** The file or folder of the folder git keeps a checkout in that tells each operation runs, in the order checked. */
 const OPERATION_MARKS: [GitOperation, string][] = [
@@ -58,10 +58,8 @@ function sideOf (side: ChangeSide): GitDiffSide {
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function readConflict (folder: string, file: string): Promise<ConflictSides> {
-  const [base, ours, theirs, current] = await Promise.all([
-    readRevisionSide(folder, `:1:${file}`),
-    readRevisionSide(folder, `:2:${file}`),
-    readRevisionSide(folder, `:3:${file}`),
+  const [[base, ours, theirs], current] = await Promise.all([
+    readRevisionSides(folder, [`:1:${file}`, `:2:${file}`, `:3:${file}`]),
     readWorkingSide(path.join(folder, file))
   ])
   return { base: sideOf(base), ours: sideOf(ours), theirs: sideOf(theirs), current: sideOf(current) }

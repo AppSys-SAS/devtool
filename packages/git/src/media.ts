@@ -4,8 +4,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import type { GitDiffContent } from '@appsys-sas/devtool-shared'
-import { git, gitEnvironment } from './run.js'
-import { unlessAbsent } from './worktrees.js'
+import type { RevisionObject } from './objects.js'
+import { gitEnvironment } from './run.js'
 
 /** The most bytes of each version of a medium shown. */
 export const MAX_MEDIA_BYTES = 100 * 1024 * 1024
@@ -61,19 +61,16 @@ export function mediaTypeOf (file: string): string | null {
 }
 
 /**
- * Finds a file as a revision of git names it, such as `HEAD:<path>` or `:0:<path>`, without reading it.
+ * Gives the version of a medium a revision names, as {@link findRevisions} found it.
  * @param folder A folder of the repository.
- * @param revision The revision naming the file.
+ * @param found What the revision names.
  * @returns The version, `absent` when the revision names nothing, `other` for a submodule or a tree.
- * @throws When git cannot be run, refuses otherwise or does not answer in time.
  */
-export async function findRevisionMedia (folder: string, revision: string): Promise<MediaSource | 'absent' | 'other'> {
-  const object = (await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', revision]))).trim()
-  if (!object) {
-    return 'absent'
+export function revisionMedia (folder: string, found: RevisionObject): MediaSource | 'absent' | 'other' {
+  if (found.kind !== 'blob') {
+    return found.kind
   }
-  const [, type, size] = (await git(folder, ['cat-file', '--batch-check'], { input: `${object}\n` })).trim().split(' ')
-  return type === 'blob' ? { kind: 'blob', identity: `blob:${folder}:${object}`, folder, object, size: Number(size) } : 'other'
+  return { kind: 'blob', identity: `blob:${folder}:${found.object}`, folder, object: found.object, size: found.size }
 }
 
 /**
