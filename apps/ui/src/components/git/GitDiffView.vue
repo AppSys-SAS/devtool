@@ -357,10 +357,24 @@ const note = computed(() => {
         :aria-pressed="ignoreWhitespace"
         @click="ignoreWhitespace = !ignoreWhitespace"
       >
-        <Space
-          class="size-3.5"
-          :class="ignoreWhitespace && 'text-primary'"
-        />
+        <span class="relative inline-flex">
+          <Space class="size-3.5" />
+          <svg
+            v-if="!ignoreWhitespace"
+            class="absolute inset-0 size-3.5"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            aria-hidden="true"
+          ><line
+            x1="2"
+            y1="2"
+            x2="22"
+            y2="22"
+          /></svg>
+        </span>
       </Button>
       <Button
         v-if="!noCode"

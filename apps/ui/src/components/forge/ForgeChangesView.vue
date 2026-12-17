@@ -14,7 +14,7 @@ import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
-import { shortHash } from '@/lib/git'
+import { fileRows, FILES_TREE_KEY, shortHash } from '@/lib/git'
 import forgeItemsStore from '@/stores/forge-items'
 import forgeListsStore from '@/stores/forge-lists'
 import gitStore, { forgeChangesKey } from '@/stores/git'
@@ -176,6 +176,22 @@ const viewed = computed(() => new Set((whole.value?.files ?? [])
   .map(entry => entry.path)))
 const shownFiles = computed(() => (hideViewed.value && changes.value ? changes.value.files.filter(entry => !viewed.value.has(entry.path) || entry.path === file.value) : changes.value?.files ?? null))
 
+/** Whether the files are listed as a tree, the way the list of files shows them. */
+const filesTree = useLocalStorage(FILES_TREE_KEY, false)
+
+/**
+ * Gives the file to show once a file is marked viewed: the next one the list shows that is not viewed yet, from the
+ * file marked and around to the first, the file marked when every other is viewed.
+ * @param path The path of the file marked viewed.
+ * @returns The path of the file to show.
+ */
+function nextToView (path: string): string {
+  const order = fileRows(changes.value?.files ?? [], entry => entry.path, filesTree.value, new Set()).flatMap(row => (row.item ? [row.item.path] : []))
+  const from = order.indexOf(path)
+  const after = [...order.slice(from + 1), ...order.slice(0, Math.max(from, 0))]
+  return after.find(candidate => !viewed.value.has(candidate)) ?? path
+}
+
 /**
  * Marks a file of the pull request viewed, or not: on the forge when it keeps the mark, else in the devtool, with the
  * fingerprint of its changes so that it shows again once they change.
@@ -188,6 +204,9 @@ async function markViewed (path: string, on: boolean): Promise<void> {
     return
   }
   viewedError.value = null
+  if (on && path === file.value) {
+    file.value = nextToView(path)
+  }
   marking.value = { ...marking.value, [path]: on }
   if (found.viewed === null) {
     forgeListsStore.keepViewed(props.forgeKey, props.number, path, on ? found.fingerprint : null)
