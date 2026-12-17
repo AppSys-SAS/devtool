@@ -2,6 +2,7 @@
 import { computed, inject, ref, watch } from 'vue'
 import { Ban, ChevronDown, CircleCheck, CircleDashed, CircleMinus, CircleX, FlaskConical, GitMerge, LoaderCircle, MessagesSquare, RotateCw, ShieldAlert, ShieldCheck, Sparkles, TriangleAlert } from '@lucide/vue'
 import type { ForgeAction, ForgeCheck, ForgeCheckState, ForgeItemDetail, ForgeMergeCheck, ForgeMergeCheckState, ForgeMergeMethod, PullRequestPayload } from '@appsys-sas/devtool-shared'
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import ForgeAvatars from '@/components/forge/ForgeAvatars.vue'
 import ForgeComposer from '@/components/forge/ForgeComposer.vue'
 import ForgePickDialog from '@/components/forge/ForgePickDialog.vue'
@@ -181,6 +182,29 @@ function mergeNow (auto: boolean): void {
 }
 
 /**
+ * Brings the changes of the target branch into the branch of the pull request.
+ * @param rebase Whether its commits are rebased onto the target branch rather than the target branch merged into it.
+ */
+function updateBranch (rebase: boolean): void {
+  void run('update', { type: 'updateBranch', rebase })
+}
+
+/**
+ * Gives the words of the button meeting a condition of the merge, naming the way the forge updates the branch.
+ * @param fix What meets the condition.
+ * @returns The words of the button.
+ */
+function fixLabel (fix: NonNullable<ForgeMergeCheck['fix']>): string {
+  if (fix !== 'update') {
+    return FIXES[fix]
+  }
+  if (merge.value.update?.inProgress) {
+    return 'Rebasing'
+  }
+  return merge.value.update?.merge ? 'Update branch' : 'Rebase'
+}
+
+/**
  * Meets a condition of the merge from the page.
  * @param fix What meets it.
  */
@@ -190,7 +214,7 @@ function fixCheck (fix: NonNullable<ForgeMergeCheck['fix']>): void {
   } else if (fix === 'reviewers') {
     emit('reviewers')
   } else if (fix === 'update') {
-    void run('update', { type: 'updateBranch', rebase: merge.value.update?.rebase ?? true })
+    updateBranch(!merge.value.update?.merge)
   } else {
     void run('ready', { type: 'draft', draft: false })
   }
@@ -482,16 +506,54 @@ async function requestChanges (body: string): Promise<string | null> {
             :class="MERGE_CHECK_ICONS[check.state].class"
           />
           <span class="min-w-0 flex-1">{{ check.label }}</span>
-          <Button
+          <div
             v-if="context && check.fix && check.state !== 'success' && (check.fix !== 'update' || merge.update)"
-            size="sm"
-            variant="ghost"
-            class="h-7 shrink-0"
-            :disabled="busy !== null || merge.update?.inProgress"
-            @click="fixCheck(check.fix)"
+            class="flex shrink-0 items-center"
           >
-            {{ check.fix === "update" && merge.update?.inProgress ? "Rebasing" : FIXES[check.fix] }}
-          </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              class="h-7"
+              :class="check.fix === 'update' && merge.update?.merge && merge.update.rebase && 'rounded-r-none'"
+              :disabled="busy !== null || merge.update?.inProgress"
+              @click="fixCheck(check.fix)"
+            >
+              {{ fixLabel(check.fix) }}
+            </Button>
+            <DropdownMenuRoot v-if="check.fix === 'update' && merge.update?.merge && merge.update.rebase">
+              <DropdownMenuTrigger as-child>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  class="h-7 w-6 rounded-l-none px-0"
+                  :disabled="busy !== null"
+                  aria-label="Ways of updating the branch"
+                >
+                  <ChevronDown class="size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  align="end"
+                  :side-offset="4"
+                  class="z-50 min-w-48 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+                >
+                  <DropdownMenuItem
+                    class="cursor-default rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
+                    @select="updateBranch(false)"
+                  >
+                    Update with merge commit
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    class="cursor-default rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
+                    @select="updateBranch(true)"
+                  >
+                    Update with rebase
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
+          </div>
         </li>
       </ul>
       <div
