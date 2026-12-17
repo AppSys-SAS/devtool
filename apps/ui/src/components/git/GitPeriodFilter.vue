@@ -15,7 +15,7 @@ const PRESETS = [
   { label: 'Any time', since: null },
   { label: 'Last 24 hours', since: '1.day.ago' },
   { label: 'Last 7 days', since: '1.week.ago' },
-  { label: 'Last 30 days', since: '1.month.ago' },
+  { label: 'Last 30 days', since: '30.days.ago' },
   { label: 'Last year', since: '1.year.ago' }
 ] as const
 

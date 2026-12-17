@@ -69,6 +69,10 @@ describe('the references a history hides or shows alone', () => {
     expect(refs.isHidden('tag', 'v1.0')).toBe(true)
     refs.showAll()
     expect(refs.isHidden('tag', 'v1.0')).toBe(false)
+
+    refs.setHidden('remote', 'team/upstream/*', true)
+    expect(refs.isHiddenByGroup('remote', 'team/upstream/main')).toBe(true)
+    expect(refs.isHidden('remote', 'team/main')).toBe(false)
   })
 
   it('keeps each repository apart, and forgets a repository that hides and shows alone nothing', async () => {
@@ -91,9 +95,10 @@ describe('the references a history hides or shows alone', () => {
   })
 
   it('reads what the browser keeps malformed as nothing, and leaves out every name git could not take', async () => {
-    stored.set(KEY, JSON.stringify({ shop: { hidden: { local: ['--all', 'ok', 7], remote: 'origin/*', tag: ['*', 'a b'] }, solo: { local: ['*', 'feat'], remote: [], tag: [] }, own: 'yes' } }))
+    const spaced = `v${String.fromCharCode(0xa0)}1`
+    stored.set(KEY, JSON.stringify({ shop: { hidden: { local: ['--all', 'ok', 7, `a${String.fromCharCode(1)}b`], remote: 'origin/*', tag: ['*', 'a b', 'a:b', spaced] }, solo: { local: ['*', 'feat'], remote: [], tag: [] }, own: 'yes' } }))
     const refs = await visibilityOf('shop')
-    expect(refs.visibility.value).toEqual({ hidden: { local: ['ok'], remote: [], tag: ['*'] }, solo: { local: ['feat'], remote: [], tag: [] }, own: false })
+    expect(refs.visibility.value).toEqual({ hidden: { local: ['ok'], remote: [], tag: ['*', spaced] }, solo: { local: ['feat'], remote: [], tag: [] }, own: false })
 
     vi.resetModules()
     stored.set(KEY, 'null')

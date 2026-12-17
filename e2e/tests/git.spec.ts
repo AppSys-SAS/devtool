@@ -264,6 +264,33 @@ test.describe('the Git page', () => {
     }
   })
 
+  test('stages the lines chosen in a file being edited as they are shown, the file on disk left as it is', async ({ page }) => {
+    const file = path.join(tools, 'e2e-lines.txt')
+    await writeFile(file, 'a\nb\nc\n')
+    git('add', 'e2e-lines.txt')
+    git('commit', '-q', '-m', 'e2e lines')
+    await writeFile(file, 'a\nB\nc\n')
+    try {
+      await page.goto('/git/tools/tree')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      await page.getByTestId('git-tree').locator('[data-commit="uncommitted"]').click()
+      await page.getByTestId('git-tree-changes').getByText('e2e-lines.txt').click()
+      const edited = page.getByTestId('git-tree-changes').locator('.monaco-diff-editor .editor.modified .view-lines:not(.line-delete)')
+      await expect(edited).toContainText('B')
+      await edited.locator('.view-line').nth(1).click()
+      await page.keyboard.press('End')
+      await page.keyboard.type('Z')
+      await page.getByRole('button', { name: 'Stage selection' }).click()
+      await expect.poll(() => git('show', ':e2e-lines.txt')).toBe('a\nBZ\nc')
+      expect(await readFile(file, 'utf8')).toBe('a\nB\nc\n')
+      await expect(page.getByTestId('git-tree-changes').getByLabel('Edits not saved')).toHaveCount(1)
+      await page.getByRole('button', { name: 'Revert', exact: true }).click()
+      await expect(page.getByTestId('git-tree-changes').getByLabel('Edits not saved')).toHaveCount(0)
+    } finally {
+      git('reset', '-q', '--hard', 'HEAD~1')
+    }
+  })
+
   test('hides a branch from the history from its eye in Branches, shows it again from the references menu, then shows it alone from the menu of its commit', async ({ page }) => {
     const start = git('rev-parse', 'HEAD')
     git('switch', '-q', '-c', 'e2e-hide')
@@ -837,39 +864,49 @@ test.describe('the Git page', () => {
   })
 
   test('filters the history by message, author, a period or an interval to the minute, then shows it all again', async ({ page }) => {
+    const old = '2000-01-01T09:00:00'
     git('commit', '-q', '--allow-empty', '-m', 'e2e filtered commit')
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'e2e filtered old'], { cwd: tools, env: { ...gitEnv, GIT_AUTHOR_DATE: old, GIT_COMMITTER_DATE: old } })
+    git('-c', 'user.name=Other', '-c', 'user.email=other@example.dev', 'commit', '-q', '--allow-empty', '-m', 'e2e filtered other')
     try {
       await page.goto('/git/tools/tree')
       await page.getByRole('button', { name: 'Read the repositories again' }).click()
       const tree = page.getByTestId('git-tree')
-      await expect(tree.locator('[data-commit]').nth(1)).toBeVisible()
+      const subjects = tree.locator('[data-commit]')
+      await expect(subjects.nth(1)).toBeVisible()
       await page.getByRole('textbox', { name: 'Text the message of a commit holds' }).fill('E2E FILTERED')
-      await expect(tree.locator('[data-commit]')).toHaveCount(1)
-      await expect(tree.locator('[data-commit]')).toContainText('e2e filtered commit')
+      await expect(subjects).toHaveCount(3)
       const period = page.getByRole('button', { name: 'Period', exact: true })
       const author = page.getByRole('button', { name: 'Author', exact: true })
       await period.click()
       await page.getByRole('button', { name: 'Last 24 hours' }).click()
       await expect(period).toHaveText('Last 24 hours')
-      await expect(tree.locator('[data-commit]')).toHaveCount(1)
+      await expect(subjects).toHaveCount(2)
+      await expect(subjects).toContainText(['e2e filtered other', 'e2e filtered commit'])
       await author.click()
-      await page.getByRole('group', { name: 'Authors' }).getByRole('checkbox').first().click()
+      await page.getByRole('group', { name: 'Authors' }).getByRole('checkbox', { name: 'Choose Other' }).click()
       await page.keyboard.press('Escape')
-      await expect(author).not.toHaveText('Every author')
-      await expect(tree.locator('[data-commit]')).toHaveCount(1)
+      await expect(author).toHaveText('Other')
+      await expect(subjects).toHaveCount(1)
+      await expect(subjects).toContainText('e2e filtered other')
 
       await period.click()
       await page.getByLabel('From', { exact: true }).fill('2000-01-01T08:00')
       await page.getByLabel('To', { exact: true }).fill('2000-01-01T09:30')
       await page.getByRole('form', { name: 'Interval' }).getByRole('button', { name: 'Apply' }).click()
       await expect(period).not.toHaveText('Last 24 hours')
-      await expect(tree.locator('[data-commit]')).toHaveCount(0)
+      await expect(subjects).toHaveCount(0)
+      await author.click()
+      await page.getByRole('button', { name: 'Show every author' }).click()
+      await page.keyboard.press('Escape')
+      await expect(subjects).toHaveCount(1)
+      await expect(subjects).toContainText('e2e filtered old')
       await page.getByRole('button', { name: 'Clear' }).click()
-      await expect(tree.locator('[data-commit]').nth(1)).toBeVisible()
+      await expect(subjects.nth(3)).toBeVisible()
       await expect(period).toHaveText('Any time')
       await expect(author).toHaveText('Every author')
     } finally {
-      git('reset', '-q', '--hard', 'HEAD~1')
+      git('reset', '-q', '--hard', 'HEAD~3')
     }
   })
 

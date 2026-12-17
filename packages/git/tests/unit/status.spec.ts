@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { GitChange } from '@appsys-sas/devtool-shared'
 import { MAX_MEDIA_BYTES, type MediaChange, type MediaRange, type MediaSource, openMedia } from '../../src/media.js'
@@ -320,6 +321,51 @@ describe('readChangeDiff', GIT_TESTS, () => {
     await fs.writeFile(path.join(clone, 'big.png'), '')
     await fs.truncate(path.join(clone, 'big.png'), MAX_MEDIA_BYTES + 1)
     expect(await readChangeDiff(clone, await changeOf(clone, 'big.png'), false)).toEqual({ kind: 'tooLarge', beforeSize: null, afterSize: MAX_MEDIA_BYTES + 1 })
+  })
+
+  it('reads a medium on disk only while it is the very file found, and stops reading a version when a range of it is dropped unread', async () => {
+    const clone = await createClone()
+    const file = path.join(clone, 'logo.png')
+    await fs.writeFile(file, 'abcd')
+    const found = (await readChangeDiff(clone, await changeOf(clone, 'logo.png'), false) as MediaChange).after!
+    expect(await openMedia(found, null)).not.toBeNull()
+    await fs.writeFile(`${file}.new`, 'wxyz')
+    await fs.rename(`${file}.new`, file)
+    expect(await openMedia(found, null)).toBeNull()
+
+    const replaced = (await readChangeDiff(clone, await changeOf(clone, 'logo.png'), false) as MediaChange).after!
+    await fs.writeFile(file, 'zyxw')
+    const later = new Date(Date.now() + 60_000)
+    await fs.utimes(file, later, later)
+    expect(await openMedia(replaced, null)).toBeNull()
+
+    const inner = Readable.from(['abcd'])
+    const ranged = await openMedia({ kind: 'stream', identity: 'stream', size: 4, open: async () => inner }, { start: 1, end: 2 })
+    ranged!.destroy()
+    await new Promise(resolve => {
+      setImmediate(resolve)
+    })
+    expect(inner.destroyed).toBe(true)
+  })
+
+  it('shows a link named as an image as the path it leads to, added, staged or deleted', async () => {
+    const clone = await createClone()
+    await fs.symlink('a.txt', path.join(clone, 'logo.png'))
+    git(clone, 'add', 'logo.png')
+    expect(await readChangeDiff(clone, await changeOf(clone, 'logo.png'), true)).toEqual({ kind: 'text', before: '', after: 'a.txt' })
+    git(clone, 'commit', '-q', '-m', 'link')
+    await fs.rm(path.join(clone, 'logo.png'))
+    expect(await readChangeDiff(clone, await changeOf(clone, 'logo.png'), false)).toEqual({ kind: 'text', before: 'a.txt', after: '' })
+  })
+
+  it('compares a file listed as not tracked with the index as it is now, once added and changed since', async () => {
+    const clone = await createClone()
+    await fs.writeFile(path.join(clone, 'new.txt'), 'new\n')
+    const listed = await changeOf(clone, 'new.txt')
+    expect(listed.status).toBe('??')
+    git(clone, 'add', 'new.txt')
+    await fs.writeFile(path.join(clone, 'new.txt'), 'newer\n')
+    expect(await readChangeDiff(clone, listed, false)).toEqual({ kind: 'text', before: 'new\n', after: 'newer\n' })
   })
 
   it('gives no content for a binary file, a file too large on either side, or a repository inside, with the sizes', async () => {

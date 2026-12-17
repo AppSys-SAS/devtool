@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
-import { MAX_MEDIA_BYTES } from '@appsys-sas/devtool-git'
+import { findWorkingMedia, MAX_MEDIA_BYTES } from '@appsys-sas/devtool-git'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { GIT_MEDIA_PATH, GitMediaShelf, rangeOf } from '../../src/git-media.js'
 
@@ -39,9 +39,13 @@ describe('the media of the diffs', () => {
   it('serves a version at an address of its own, all of it or the range asked for, and nothing at an unknown address', async () => {
     const file = path.join(folder, 'clip.mp4')
     await fs.writeFile(file, '0123456789')
-    const address = shelf.address({ kind: 'file', identity: 'file:clip', path: file, size: 10 }, 'video/mp4')
+    const source = await findWorkingMedia(file)
+    if (typeof source === 'string') {
+      throw new Error(`${file} is ${source}`)
+    }
+    const address = shelf.address(source, 'video/mp4')
     expect(address).toMatch(new RegExp(`^${GIT_MEDIA_PATH}[0-9a-f-]{36}$`))
-    expect(shelf.address({ kind: 'file', identity: 'file:clip', path: file, size: 10 }, 'video/mp4')).toBe(address)
+    expect(shelf.address({ ...source }, 'video/mp4')).toBe(address)
 
     const whole = await fetch(`${origin}${address}`)
     expect(whole.status).toBe(200)

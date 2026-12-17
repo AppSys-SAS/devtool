@@ -245,7 +245,7 @@ export type ConnectionMessage
   | {
     /** `seen`: the fingerprint of the diff the lines were chosen in. */
     type: 'gitStageLines'
-    data: { repository: string, checkout: string, path: string, action: GitLinesAction, changes: GitLineChange[], seen: string }
+    data: { repository: string, checkout: string, path: string, action: GitLinesAction, changes: GitLineChange[], seen: string, edited?: string | null }
   }
   | {
     /** `written`: the fingerprint of the text of the file the edit started from, as its diff gave it. */

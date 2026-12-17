@@ -666,7 +666,7 @@ export class DevtoolServer implements McpServerHost {
           : message.type === 'gitDiscard'
             ? await git.discard(message.data.repository, message.data.checkout, message.data.paths)
             : message.type === 'gitStageLines'
-              ? await git.stageLines(message.data.repository, message.data.checkout, message.data.path, message.data.action, message.data.changes, message.data.seen)
+              ? await git.stageLines(message.data.repository, message.data.checkout, message.data.path, message.data.action, message.data.changes, message.data.seen, message.data.edited ?? null)
               : message.type === 'gitSaveFile'
                 ? await git.saveFile(message.data.repository, message.data.checkout, message.data.path, message.data.content, message.data.written)
                 : await git.run(message.data)

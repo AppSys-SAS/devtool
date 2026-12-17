@@ -3,8 +3,6 @@ import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import {
-  applyLineChanges,
-  invertLineChange,
   writeIndexContent,
   baseOf,
   type CheckoutStatus,
@@ -92,7 +90,7 @@ import type {
   IntegrationDefinition,
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
-import { AVATARS_PER_REQUEST, gitIntegrationKey, integrationKey, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
+import { applyLineChanges, AVATARS_PER_REQUEST, gitIntegrationKey, integrationKey, invertLineChange, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
 import type { GitMediaShelf } from './git-media.js'
 import { isInFolder, realPathOf } from './utils.js'
 
@@ -250,23 +248,34 @@ function isGone (worktree: GitWorktree): boolean {
 
 /**
  * Replaces the content of a file, or creates it, through a new file written next to it then renamed over it, so a
- * reader never sees half of it and a link in its place is replaced rather than followed.
+ * reader never sees half of it and a link in its place is replaced rather than followed; the file is read again once
+ * the new one is written, just before the rename, and left as it is when it no longer holds what it was read with.
  * @param file The file.
  * @param content Its new content.
- * @param mode The permissions it gets.
- * @throws When the file cannot be written or renamed, the new file then removed.
+ * @param options The permissions it gets, the bytes it must still hold, null when it must not exist, and its name in
+ *   the messages.
+ * @throws When the file changed since it was read, or cannot be written or renamed, the new file then removed.
  */
-async function replaceFile (file: string, content: string, mode: number): Promise<void> {
+async function replaceFile (file: string, content: string, options: { mode: number, expected: Buffer | null, name: string }): Promise<void> {
   const written = `${file}.devtool-${randomUUID()}`
   let created = false
   try {
-    const handle = await fs.open(written, 'wx', mode)
+    const handle = await fs.open(written, 'wx', options.mode)
     created = true
     try {
       await handle.writeFile(content)
-      await handle.chmod(mode)
+      await handle.chmod(options.mode)
     } finally {
       await handle.close()
+    }
+    const current = await fs.readFile(file).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return null
+      }
+      throw error
+    })
+    if (options.expected === null ? current !== null : current?.equals(options.expected) !== true) {
+      throw new Error(`${options.name} changed on disk since it was read: read it again`)
     }
     await fs.rename(written, file)
   } catch (error) {
@@ -559,8 +568,9 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Reads one checkout of a repository again after a change made in it, after the reads asked before, the rest kept as
-   * read last; its whole repository is read when the page did not show that checkout yet.
+   * Reads one checkout of a repository again after a change made in it, after the reads asked before, the other
+   * checkouts kept as read last and the commands of the repository given as they are now; its whole repository is read
+   * when the page did not show that checkout yet.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout.
    * @returns The repositories.
@@ -575,7 +585,12 @@ export class DevtoolGitPage {
       const { worktree, main } = await this.checkout(id, folder)
       const readFrom = Date.now()
       const [checkout] = this.settleActions([await this.readCheckout(worktree, main)], readFrom)
-      const repository = { ...kept, checkouts: kept.checkouts.map((entry, position) => (position === index ? checkout : entry)) }
+      const repository = {
+        ...kept,
+        checkouts: kept.checkouts.map((entry, position) => (position === index ? checkout : entry)),
+        branchAction: this._actions.get(branchesSlot(id))?.state ?? null,
+        stashAction: this._actions.get(stashSlot(id))?.state ?? null
+      }
       this._read = (this._read ?? []).map(candidate => (candidate.id === id ? repository : candidate))
       return { repositories: this._read }
     })
@@ -1051,16 +1066,17 @@ export class DevtoolGitPage {
       if (!stats?.isFile()) {
         throw new Error(`${change.path} is not a file on disk`)
       }
+      const bytes = await fs.readFile(target)
       let text: string
       try {
-        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await fs.readFile(target))
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
       } catch {
         throw new Error(`${change.path} is not UTF-8 text`)
       }
       if (fingerprint(text) !== written) {
         throw new Error(`${change.path} changed on disk since it was read: read it again`)
       }
-      await replaceFile(target, content, stats.mode & 0o7777)
+      await replaceFile(target, content, { mode: stats.mode & 0o7777, expected: bytes, name: change.path })
     })
   }
 
@@ -1070,7 +1086,8 @@ export class DevtoolGitPage {
    * the two versions of the diff, the changes made or undone, then written to the index, or to the file to throw them
    * away, the file read again just before. A file not tracked, renamed, binary, in conflict, not UTF-8, a link, or one
    * git converts between its index and its folder (line endings, filters) changes as a whole only, and a deleted file
-   * is brought back whole.
+   * is brought back whole. Changes are staged from the file as edited in the diff, not written yet, when its text is
+   * given, the changes then chosen against it.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout.
    * @param file The path of the file.
@@ -1078,15 +1095,23 @@ export class DevtoolGitPage {
    * tree.
    * @param changes The changes, as the diff gives them, in the order of the file.
    * @param seen The fingerprint of the diff they were chosen in.
+   * @param edited The text of the file as edited in the diff, to stage from, null for the file on disk.
    * @returns Why it was refused, null once done.
    */
-  async stageLines (id: string, folder: string, file: string, action: GitLinesAction, changes: GitLineChange[], seen: string): Promise<GitResultPayload> {
+  async stageLines (id: string, folder: string, file: string, action: GitLinesAction, changes: GitLineChange[], seen: string, edited: unknown = null): Promise<GitResultPayload> {
     return this.result(id, folder, async worktree => {
       if (!['stage', 'unstage', 'discard'].includes(action)) {
         throw new Error(`${String(action)} is not a change of lines`)
       }
       if (!Array.isArray(changes) || !changes.length) {
         throw new Error('no change is chosen')
+      }
+      if (edited !== null && (typeof edited !== 'string' || action !== 'stage')) {
+        throw new Error('only changes to stage are chosen in an edited file')
+      }
+      const text = typeof edited === 'string' ? edited : null
+      if (text !== null && Buffer.byteLength(text) > MAX_CHANGE_BYTES) {
+        throw new Error(`the content is larger than ${MAX_CHANGE_BYTES / 1024 / 1024} MB`)
       }
       const staged = action === 'unstage'
       const [change] = this.changesOf(await readCheckoutStatus(worktree.path), [file], candidate => (staged ? isStaged(candidate) : isUnstaged(candidate)) && !isConflict(candidate))
@@ -1138,7 +1163,7 @@ export class DevtoolGitPage {
         throw new Error(`git converts ${change.path} between its index and its folder (line endings or filters): it changes as a whole only`)
       }
       if (action === 'stage') {
-        await writeIndexContent(worktree.path, change.path, applyLineChanges(content.before, content.after, changes))
+        await writeIndexContent(worktree.path, change.path, applyLineChanges(content.before, text ?? content.after, changes))
         return
       }
       const undone = applyLineChanges(content.after, content.before, changes.map(invertLineChange))
@@ -1146,10 +1171,7 @@ export class DevtoolGitPage {
         await writeIndexContent(worktree.path, change.path, undone, false)
         return
       }
-      if (!(await workingBytes()).equals(working!)) {
-        throw new Error(`${change.path} changed since its diff was read: choose the lines again`)
-      }
-      await replaceFile(target, undone, stats!.mode & 0o7777)
+      await replaceFile(target, undone, { mode: stats!.mode & 0o7777, expected: working, name: change.path })
     })
   }
 
@@ -1741,16 +1763,17 @@ export class DevtoolGitPage {
       if (!stats.isFile()) {
         throw new Error(`${change.path} is not a file: take one side`)
       }
+      const bytes = await fs.readFile(file)
       let text: string
       try {
-        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await fs.readFile(file))
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
       } catch {
         throw new Error(`${change.path} is not UTF-8 text: take one side`)
       }
       if (request.seen === null || fingerprint(text) !== request.seen) {
         throw new Error(`${change.path} changed since it was read: read it again`)
       }
-      await replaceFile(file, request.content, stats.mode & 0o7777)
+      await replaceFile(file, request.content, { mode: stats.mode & 0o7777, expected: bytes, name: change.path })
       return [add]
     }
     const side = (await readConflict(folder, change.path))[request.take]
@@ -1794,9 +1817,10 @@ export class DevtoolGitPage {
     if (stats && !stats.isFile()) {
       throw new Error('.gitignore is not a file')
     }
-    const text = stats ? await fs.readFile(ignore, 'utf8') : ''
+    const bytes = stats ? await fs.readFile(ignore) : null
+    const text = bytes?.toString('utf8') ?? ''
     if (!text.split(/\r?\n/).includes(line)) {
-      await replaceFile(ignore, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`, stats ? stats.mode & 0o7777 : 0o644)
+      await replaceFile(ignore, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`, { mode: stats ? stats.mode & 0o7777 : 0o644, expected: bytes, name: '.gitignore' })
     }
     return ['check-ignore', '-q', '--', file]
   }

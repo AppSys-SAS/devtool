@@ -36,15 +36,21 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** Asks to stage, unstage or throw away changes of the diff. */
-  lines: [action: GitLinesAction, changes: GitLineChange[]]
+  /** Asks to stage, unstage or throw away changes of the diff, chosen against the file as edited when it is. */
+  lines: [action: GitLinesAction, changes: GitLineChange[], edited: string | null]
   /** Tells the edits of the file, null once there are none, with the fingerprint of the file they start from. */
   edit: [key: string, text: string | null, written: string | null]
   /** Asks to write the edits of the file. */
   save: []
 }>()
 
-const diffEditor = useTemplateRef<{ save: () => void, discardEdits: () => void }>('diffEditor')
+const diffEditor = useTemplateRef<{
+  save: () => void
+  discardEdits: () => void
+  editedText: () => string | null
+  revertLines: (changes: GitLineChange[], from: string) => boolean
+  flushEdits: () => void
+}>('diffEditor')
 /** Whether the file has edits not written yet. */
 const dirty = computed(() => props.draft != null)
 
@@ -55,7 +61,24 @@ function discardEdits (): void {
   diffEditor.value?.discardEdits()
 }
 
-defineExpose({ discardEdits })
+/**
+ * Takes changes back in the file as edited, then asks to write it.
+ * @param changes The changes.
+ * @param from The file as edited when they were chosen.
+ * @returns Whether they were taken back: false when the file was edited since.
+ */
+function revertLines (changes: GitLineChange[], from: string): boolean {
+  return diffEditor.value?.revertLines(changes, from) ?? false
+}
+
+/**
+ * Tells the edits typed last at once, without waiting for more typing.
+ */
+function flushEdits (): void {
+  diffEditor.value?.flushEdits()
+}
+
+defineExpose({ discardEdits, revertLines, flushEdits })
 /** Whether the file has line endings an edit would change elsewhere: mixed, or lone carriage returns. */
 const odd = computed(() => props.content?.kind === 'text' && (/\r(?!\n)/.test(props.content.after) || (/\r\n/.test(props.content.after) && /(?<!\r)\n/.test(props.content.after))))
 /** Whether the version after can be edited now. */
@@ -88,8 +111,19 @@ function changesFor (action: GitLinesAction, choice: DiffChoice): GitLineChange[
  */
 function changeBlock (action: string, choice: DiffChoice): void {
   const entry = lineActions.value.find(candidate => candidate.action === action)
-  if (entry && !props.busy) {
-    emit('lines', entry.action, changesFor(entry.action, choice))
+  if (entry) {
+    changeLines(entry.action, choice)
+  }
+}
+
+/**
+ * Asks for an action on the changes of a choice, with the file as edited, unless a change of lines or a write runs.
+ * @param action The action.
+ * @param choice The choice.
+ */
+function changeLines (action: GitLinesAction, choice: DiffChoice): void {
+  if (!props.busy && !props.saving) {
+    emit('lines', action, changesFor(action, choice), diffEditor.value?.editedText() ?? null)
   }
 }
 
@@ -104,6 +138,8 @@ const PREVIEWS: Record<string, 'markdown' | 'svg'> = { '.md': 'markdown', '.mark
 const sideBySide = useLocalStorage('devtool-git-diff-side-by-side', false)
 /** Whether the changes of files that can be rendered are shown rendered. */
 const preview = useLocalStorage('devtool-git-diff-preview', false)
+/** Whether this change is shown rendered: never while the file has edits, which only the code shows. */
+const previewing = computed(() => preview.value && !dirty.value)
 /** How the change of the file can be rendered, null when it is shown as code only. */
 const previewKind = computed(() => {
   const extension = /\.[^./]+$/.exec(props.path ?? '')?.[0].toLowerCase() ?? ''
@@ -115,7 +151,7 @@ const previewKind = computed(() => {
  */
 const rendered = computed(() => {
   const content = props.content
-  if (!preview.value || content?.kind !== 'text' || !previewKind.value || (!content.before && !content.after)) {
+  if (!previewing.value || content?.kind !== 'text' || !previewKind.value || (!content.before && !content.after)) {
     return null
   }
   if (previewKind.value === 'markdown') {
@@ -219,7 +255,7 @@ const note = computed(() => {
         </Button>
       </template>
       <div
-        v-if="lineActions.length && content?.kind === 'text' && !rendered && !dirty"
+        v-if="lineActions.length && content?.kind === 'text' && !rendered"
         class="surface flex shrink-0 overflow-hidden rounded-md border"
       >
         <Button
@@ -228,9 +264,9 @@ const note = computed(() => {
           size="sm"
           variant="ghost"
           :class="['h-6 rounded-none border-r px-2 text-xs last:border-r-0', entry.destructive && 'text-destructive']"
-          :disabled="busy || !changesFor(entry.action, selection).length"
+          :disabled="busy || saving || !changesFor(entry.action, selection).length"
           :title="changesFor(entry.action, selection).length ? `${entry.label} the changes the selection or the cursor touches` : 'Select changed lines, or put the cursor on a change'"
-          @click="emit('lines', entry.action, changesFor(entry.action, selection))"
+          @click="changeLines(entry.action, selection)"
         >
           {{ entry.label }} selection
         </Button>
@@ -240,13 +276,13 @@ const note = computed(() => {
         size="icon"
         variant="ghost"
         class="size-6"
-        :title="preview ? 'Show the code' : dirty ? 'Save or undo the edits first' : 'Show the preview'"
-        :aria-pressed="preview"
+        :title="dirty ? 'Save or undo the edits first' : preview ? 'Show the code' : 'Show the preview'"
+        :aria-pressed="previewing"
         :disabled="dirty"
         @click="preview = !preview"
       >
         <Code
-          v-if="preview"
+          v-if="previewing"
           class="size-3.5"
         />
         <Eye
@@ -379,8 +415,8 @@ const note = computed(() => {
         :side-by-side="sideBySide"
         :collapsed="collapsed"
         :sticky="sticky"
-        :block-actions="dirty ? [] : blockActions"
-        :editable="canEdit"
+        :block-actions="blockActions"
+        :editable="canEdit && !saving"
         :written="written"
         :draft="draft"
         :draft-key="draftKey"

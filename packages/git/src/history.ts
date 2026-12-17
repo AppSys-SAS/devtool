@@ -1,11 +1,11 @@
 import type { GitCommit, GitFileChange, GitRef, GitRefNames, GitReflogEntry, GitTreeCommit, GitTreeFilter } from '@appsys-sas/devtool-shared'
 import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
-import { readDefaultBranch } from './branches.js'
+import { readDefaultBranchRef } from './branches.js'
 import { type ChangeDiff, mediaChange, mediaTypeOf, revisionMedia } from './media.js'
 import { findRevisions } from './objects.js'
-import { git, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
+import { git, gitAtLeast, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
 import { COMMIT_FORMAT, diffOf, LOG_OPTIONS, parseCommits, readCommits, readRevisionSides } from './status.js'
-import { unlessAbsent } from './worktrees.js'
+import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
 
 /** How many positions of HEAD a reflog read gives at most. */
 export const REFLOG_LIMIT = 200
@@ -101,8 +101,11 @@ async function isHeadHidden (folder: string, hidden: string[]): Promise<boolean>
   if (!hidden.length) {
     return false
   }
-  const branch = (await unlessAbsent(git(folder, ['symbolic-ref', '-q', '--short', 'HEAD']))).trim()
-  return branch !== '' && (hidden.includes('*') || hidden.includes(branch))
+  const ref = (await unlessAbsent(git(folder, ['symbolic-ref', '-q', 'HEAD']))).trim()
+  if (!ref.startsWith(BRANCH_PREFIX)) {
+    return false
+  }
+  return hidden.includes('*') || hidden.includes(ref.slice(BRANCH_PREFIX.length))
 }
 
 /**
@@ -129,7 +132,7 @@ async function treeFilterArgs (folder: string, filter: GitTreeFilter): Promise<s
   if (filter.branches === 'head') {
     refs = ['HEAD']
   } else if (solo.length) {
-    const base = filter.soloOwn ? await readDefaultBranch(folder) : null
+    const base = filter.soloOwn ? await readDefaultBranchRef(folder) : null
     refs = base ? [...solo, '--not', base] : solo
   } else {
     refs = [
@@ -149,7 +152,7 @@ async function treeFilterArgs (folder: string, filter: GitTreeFilter): Promise<s
     '--fixed-strings',
     ...(text ? [`--grep=${text}`] : []),
     ...filter.authors.map(email => `--author=<${email}>`),
-    ...(filter.since ? [`--since=${gitDate(filter.since, false)}`] : []),
+    ...(filter.since ? [`${await gitAtLeast(2, 37) ? '--since-as-filter' : '--since'}=${gitDate(filter.since, false)}`] : []),
     ...(filter.until ? [`--until=${gitDate(filter.until, true)}`] : []),
     ...(filter.noMerges ? ['--no-merges'] : []),
     ...(filter.firstParent ? ['--first-parent'] : []),
@@ -328,8 +331,8 @@ export async function readCommitDiff (folder: string, base: string, tip: string,
   const revisions = [`${base}:${file.from ?? file.path}`, `${tip}:${file.path}`]
   const mime = mediaTypeOf(file.path)
   if (mime) {
-    const [before, after] = await findRevisions(folder, revisions)
-    const media = mediaChange(mime, revisionMedia(folder, before), revisionMedia(folder, after))
+    const [before, after] = await revisionMedia(folder, revisions, await findRevisions(folder, revisions))
+    const media = mediaChange(mime, before, after)
     if (media) {
       return media
     }

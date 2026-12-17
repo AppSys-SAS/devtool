@@ -502,7 +502,7 @@ export const NO_REF_NAMES: GitRefNames = { local: [], remote: [], tag: [] }
  * @returns Whether it does.
  */
 export function isGitRefName (kind: keyof GitRefNames, name: unknown, patterns: boolean): name is string {
-  const plain = (text: string): boolean => text !== '' && !text.startsWith('-') && !/[*?[\\\s\0]/.test(text)
+  const plain = (text: string): boolean => text !== '' && !text.startsWith('-') && !/[ *?[\\~^:]/.test(text) && ![...text].some(character => character.charCodeAt(0) < 0x20 || character.charCodeAt(0) === 0x7f)
   if (typeof name !== 'string') {
     return false
   }

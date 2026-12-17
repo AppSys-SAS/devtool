@@ -32,6 +32,26 @@ export interface GitRunOptions {
 }
 
 let foreignVariables: Promise<Set<string>> | null = null
+let installedVersion: Promise<number[]> | null = null
+
+/**
+ * Tells whether the git installed is at least a version, the version read once.
+ * @param major The major number of the version.
+ * @param minor The minor number of the version.
+ * @returns Whether it is.
+ * @throws When git cannot be run or does not answer in time.
+ */
+export async function gitAtLeast (major: number, minor: number): Promise<boolean> {
+  installedVersion ??= execFileAsync('git', ['--version'], { timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL' }).then(
+    ({ stdout }) => (/(\d+)\.(\d+)/.exec(stdout) ?? []).slice(1).map(Number),
+    (error: unknown) => {
+      installedVersion = null
+      throw error
+    }
+  )
+  const [installedMajor = 0, installedMinor = 0] = await installedVersion
+  return installedMajor > major || (installedMajor === major && installedMinor >= minor)
+}
 
 /**
  * Gives the environment git runs in: the one of the process in the C locale, without the variables pointing

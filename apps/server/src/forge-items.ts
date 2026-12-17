@@ -284,8 +284,6 @@ export class DevtoolForgeItems {
         throw new Error(`${file} is not among the files read last, read them again`)
       }
       const { repository, forge } = this.forgeOf(source)
-      used = this.token(key, source)
-      const token = await used
       const beforeCommit = change.status === 'A' || !changes.base ? null : changes.base
       const afterCommit = change.status === 'D' ? null : changes.head
       const mime = mediaTypeOf(change.path)
@@ -296,14 +294,13 @@ export class DevtoolForgeItems {
               kind: 'stream',
               identity: `forge:${key}:${commit}:${path}`,
               size: null,
-              open: async () => {
-                const body = (await forge.fileStream(repository, token, commit, path))?.body
-                return body ? Readable.fromWeb(body as WebReadableStream<Uint8Array>) : null
-              }
+              open: async () => this.openFile(key, source, commit, path)
             })
         const content = this._host.media.publish({ kind: 'mediaSources', mime, before: version(beforeCommit, change.from ?? change.path), after: version(afterCommit, change.path) })
         return { ...payload, content, error: null }
       }
+      used = this.token(key, source)
+      const token = await used
       const absent = { kind: 'absent' } as const
       const [before, after] = await Promise.all([
         beforeCommit === null ? absent : forge.fileSide(repository, token, beforeCommit, change.from ?? change.path),
@@ -385,6 +382,31 @@ export class DevtoolForgeItems {
       throw new Error(`no forge for ${source.integration.url}`)
     }
     return { repository, forge }
+  }
+
+  /**
+   * Opens a file of a commit of the repository of an integration, while the integration still reads it as it did.
+   * @param key The integration.
+   * @param source What reading its items needed when the file was offered.
+   * @param commit The whole hash of the commit.
+   * @param file The path of the file.
+   * @returns The bytes, null when the integration changed or was removed since, or when the forge has no such file.
+   * @throws When the forge refuses or cannot be reached.
+   */
+  private async openFile (key: string, source: ForgeSource, commit: string, file: string): Promise<Readable | null> {
+    const current = this._sources.get(key)
+    if (!current || !readsAlike(source, current)) {
+      return null
+    }
+    const { repository, forge } = this.forgeOf(current)
+    const used = this.token(key, current)
+    try {
+      const body = (await forge.fileStream(repository, await used, commit, file))?.body
+      return body ? Readable.fromWeb(body as WebReadableStream<Uint8Array>) : null
+    } catch (error) {
+      this.failure(key, error, used)
+      throw error
+    }
   }
 
   /**

@@ -606,9 +606,10 @@ class WsStore {
    * @param action What is done with the changes.
    * @param changes The changes, as the diff gives them, in the order of the file.
    * @param seen The fingerprint of the diff they were chosen in.
+   * @param edited The text of the file as edited in the diff, the changes to stage chosen against it, null for none.
    */
-  gitStageLines (repository: string, checkout: string, path: string, action: GitLinesAction, changes: GitLineChange[], seen: string): void {
-    this.send('gitStageLines', { repository, checkout, path, action, changes, seen })
+  gitStageLines (repository: string, checkout: string, path: string, action: GitLinesAction, changes: GitLineChange[], seen: string, edited: string | null): void {
+    this.send('gitStageLines', { repository, checkout, path, action, changes, seen, edited })
   }
 
   /**

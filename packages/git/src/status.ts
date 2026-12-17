@@ -12,8 +12,6 @@ import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
 export { MAX_CHANGE_BYTES }
 
 const REMOTE_PREFIX = 'refs/remotes/'
-/** A revision naming nothing. */
-const ABSENT: RevisionObject = { kind: 'absent' }
 /** How long a command writing the index or the working tree may run, a large set of files included, before it is stopped. */
 export const INDEX_WRITE_TIMEOUT_MS = 120_000
 /** How many first bytes of a file tell whether it is binary, as git reads them. */
@@ -488,9 +486,9 @@ export async function removeFromIndex (folder: string, paths: readonly string[])
 
 /**
  * Reads the diff of a change of a checkout: in the index, the file in the last commit, under its former path when it
- * was renamed or copied, against the index; in the working tree, the index, or the last commit for a conflict and
- * nothing for a file not tracked, against the file on disk. A folder has no diff; an image, a video or a PDF gives
- * where both versions are read rather than their bytes.
+ * was renamed or copied, against the index; in the working tree, the index as it is now, nothing when it does not hold
+ * the file, or the last commit for a conflict, against the file on disk. A folder has no diff; an image, a video or a
+ * PDF that is not a link gives where both versions are read rather than their bytes.
  * @param folder The folder of the checkout.
  * @param change The change, as the status of the checkout lists it.
  * @param staged Whether the change in the index is read, else the one in the working tree.
@@ -501,22 +499,24 @@ export async function readChangeDiff (folder: string, change: GitChange, staged:
   if (change.folder) {
     return { kind: 'folder' }
   }
-  let before: string | null = `:0:${change.path}`
+  let before = `:0:${change.path}`
   if (staged) {
     before = `HEAD:${change.from ?? change.path}`
   } else if (isConflict(change)) {
     before = `HEAD:${change.path}`
-  } else if (change.status === '??') {
-    before = null
   }
   const after = staged ? `:0:${change.path}` : null
   const working = path.join(folder, change.path)
-  const found = await findRevisions(folder, [before, after].filter(revision => revision !== null))
-  const [first, second] = [before === null ? ABSENT : found[0], after === null ? null : found[found.length - 1]]
+  const revisions = after === null ? [before] : [before, after]
+  const found = await findRevisions(folder, revisions)
+  const [first, second] = [found[0], after === null ? null : found[found.length - 1]]
   const mime = mediaTypeOf(change.path)
-  const media = mime && mediaChange(mime, revisionMedia(folder, first), second ? revisionMedia(folder, second) : await findWorkingMedia(working))
-  if (media) {
-    return media
+  if (mime) {
+    const [beforeMedia, afterMedia = await findWorkingMedia(working)] = await revisionMedia(folder, revisions, found)
+    const media = mediaChange(mime, beforeMedia, afterMedia)
+    if (media) {
+      return media
+    }
   }
   const [beforeSide, afterSide] = await sidesOf(folder, second ? [first, second] : [first])
   return diffOf(beforeSide, afterSide ?? await readWorkingSide(working))

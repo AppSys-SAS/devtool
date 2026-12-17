@@ -44,8 +44,8 @@ const props = defineProps<{
 
 const router = useRouter()
 const selected = ref<{ path: string, staged: boolean } | null>(null)
-const diffView = useTemplateRef<{ discardEdits: () => void }>('diffView')
-const { drafts, saving, keep, drop, startSaving, isWritten } = useGitDrafts()
+const diffView = useTemplateRef<{ discardEdits: () => void, revertLines: (changes: GitLineChange[], from: string) => boolean, flushEdits: () => void }>('diffView')
+const { drafts, saving, keep, drop, startSaving, isWritten, settle } = useGitDrafts()
 /** The files whose changes are being thrown away, whose edits not written yet go once they are. */
 const discarded = ref(new Set<string>())
 
@@ -67,8 +67,11 @@ const amend = ref(false)
 const committedAfter = ref<number | null>(null)
 /** Whether a change of lines was sent, the diff then read again once the checkout is. */
 const linesPending = ref(false)
-/** The lines asked to be thrown away, with their file and the fingerprint of its diff, kept until their confirmation closes. */
-const discardingLines = ref<{ path: string, changes: GitLineChange[], seen: string } | null>(null)
+/**
+ * The lines asked to be thrown away, with their file, the fingerprint of its diff and the file as edited when they were
+ * chosen in its edits, kept until their confirmation closes.
+ */
+const discardingLines = ref<{ path: string, changes: GitLineChange[], seen: string, edited: string | null } | null>(null)
 const discardLinesOpen = ref(false)
 /** Whether the last commit is on the branch the checkout follows already, amending it then needing a forced push. */
 const lastPushed = computed(() => props.checkout.upstream !== null && props.checkout.ahead === 0)
@@ -113,6 +116,7 @@ const target = computed<GitDiffTarget | null>(() => (selected.value ? { reposito
 const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.value)] ?? null : null))
 
 watch([() => props.checkout.changes, drafts], ([changes]) => {
+  diffView.value?.flushEdits()
   const listed = new Set(changes.filter(isUnstaged).map(change => change.path))
   for (const key of Object.keys(drafts.value)) {
     const [repository, checkout, file] = JSON.parse(key) as string[]
@@ -141,6 +145,11 @@ watch(() => props.checkout.changes, changes => {
 watch(target, value => {
   if (value) {
     wsStore.gitDiffRead(value)
+  }
+})
+watch(diff, value => {
+  if (shownDraft.value && value?.content?.kind === 'text' && value.written) {
+    settle(shownDraft.value, value.content.after, value.written)
   }
 })
 watch(() => props.checkout.action, action => {
@@ -337,33 +346,52 @@ function edit (key: string, text: string | null, written: string | null): void {
 
 /**
  * Stages, unstages or throws away changes of the diff shown, once confirmed for throwing away, the diff read again
- * once the checkout is read again.
+ * once the checkout is read again; in a file with edits, as VS Code does, the changes are staged from the file as
+ * edited, and thrown away from its edits, which are then written.
  * @param action What is done with the changes.
  * @param changes The changes.
+ * @param edited The file as edited when they were chosen, null when it has no edits.
  */
-function changeLines (action: GitLinesAction, changes: GitLineChange[]): void {
+function changeLines (action: GitLinesAction, changes: GitLineChange[], edited: string | null): void {
   const seen = diff.value?.seen
   if (!selected.value || !seen || !changes.length) {
     return
   }
   if (action === 'discard') {
-    discardingLines.value = { path: selected.value.path, changes, seen }
+    discardingLines.value = { path: selected.value.path, changes, seen, edited }
     discardLinesOpen.value = true
     return
   }
-  sendLines(action, { path: selected.value.path, changes, seen })
+  sendLines(action, { path: selected.value.path, changes, seen, edited })
+}
+
+/**
+ * Throws away the lines confirmed: in the edits of the file when they were chosen in them, else on disk.
+ * @param chosen The file, its changes, the fingerprint of its diff and the file as edited.
+ * @param chosen.path The path of the file.
+ * @param chosen.changes The changes.
+ * @param chosen.seen The fingerprint of the diff.
+ * @param chosen.edited The file as edited when they were chosen, null when it had no edits.
+ */
+function discardLines (chosen: { path: string, changes: GitLineChange[], seen: string, edited: string | null }): void {
+  if (chosen.edited === null) {
+    sendLines('discard', { ...chosen, edited: null })
+  } else if (selected.value?.path !== chosen.path || !diffView.value?.revertLines(chosen.changes, chosen.edited)) {
+    gitStore.loadResult({ repository: props.repository, checkout: props.checkout.path, error: `${chosen.path} was edited since the lines were chosen: choose them again` })
+  }
 }
 
 /**
  * Sends changes of a diff to make or undo, with the fingerprint of the diff they were chosen in.
  * @param action What is done with the changes.
- * @param chosen The file, its changes, and the fingerprint of its diff.
+ * @param chosen The file, its changes, the fingerprint of its diff, and the file as edited to stage from.
  * @param chosen.path The path of the file.
  * @param chosen.changes The changes.
  * @param chosen.seen The fingerprint of the diff.
+ * @param chosen.edited The file as edited the changes to stage were chosen against, null for the file on disk.
  */
-function sendLines (action: GitLinesAction, chosen: { path: string, changes: GitLineChange[], seen: string }): void {
-  wsStore.gitStageLines(props.repository, props.checkout.path, chosen.path, action, chosen.changes, chosen.seen)
+function sendLines (action: GitLinesAction, chosen: { path: string, changes: GitLineChange[], seen: string, edited: string | null }): void {
+  wsStore.gitStageLines(props.repository, props.checkout.path, chosen.path, action, chosen.changes, chosen.seen, chosen.edited)
   linesPending.value = true
 }
 
@@ -660,7 +688,7 @@ const discardTitle = computed(() => {
       v-model:open="discardLinesOpen"
       title="Throw away lines"
       confirm-label="Throw away"
-      @confirm="discardingLines && sendLines('discard', discardingLines)"
+      @confirm="discardingLines && discardLines(discardingLines)"
     >
       <p>
         The changes of {{ countLines(discardingLines?.changes ?? []) }} lines of

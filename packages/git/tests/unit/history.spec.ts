@@ -161,6 +161,33 @@ describe('filters of the history', () => {
     expect(await between('2020-01-03T12:01:00.000Z', '2020-01-04T11:59:00Z')).toEqual([])
   })
 
+  it('keeps every commit of a period, those behind an older commit included', async () => {
+    const { clone } = await createClone()
+    const dated = (date: string, subject: string): void => {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', subject], { cwd: clone, env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } })
+    }
+    git(clone, 'switch', '-q', '--orphan', 'dates')
+    dated('2020-12-02T12:00:00Z', 'root')
+    dated('2019-01-01T12:00:00Z', 'middle')
+    dated('2020-12-10T12:00:00Z', 'tip')
+    const page = await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, solo: { ...NO_REF_NAMES, local: ['dates'] }, since: '2020-12-01', until: '2020-12-31' })
+    expect(page.commits.map(entry => entry.subject)).toEqual(['tip', 'root'])
+  })
+
+  it('leaves the commits of the default branch out of a branch shown alone, a tag of the same name aside, and keeps a hidden branch hidden when a tag shares its name', async () => {
+    const { clone, first } = await createClone()
+    const subjects = async (filter: Partial<GitTreeFilter>): Promise<string[]> => (await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, ...filter })).commits.map(entry => entry.subject)
+    await commit(clone, 'm.txt', 'm\n', 'on main')
+    git(clone, 'switch', '-q', '-c', 'topic')
+    await commit(clone, 't.txt', 't\n', 'on topic')
+    git(clone, 'tag', 'main', first)
+    expect(await subjects({ solo: { ...NO_REF_NAMES, local: ['topic'] }, soloOwn: true })).toEqual(['on topic'])
+
+    git(clone, 'tag', 'topic', first)
+    expect(await subjects({ hidden: { ...NO_REF_NAMES, local: ['topic'], tag: ['topic'] } })).not.toContain('on topic')
+  })
+
   it('keeps the commits of a message, an author, a path along its rewritten parents, a branch, a period, merges left out', async () => {
     const { clone, first } = await createClone()
     const subjects = async (filter: Partial<GitTreeFilter>): Promise<string[]> => (await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, ...filter })).commits.map(entry => entry.subject)
@@ -244,6 +271,17 @@ describe('commits and their files', () => {
     git(clone, 'merge', '-q', '--no-ff', '--no-edit', 'side')
     expect(await countParents(clone, git(clone, 'rev-parse', 'HEAD').trim())).toBe(2)
     expect(await countParents(clone, git(clone, 'rev-parse', 'HEAD~1').trim())).toBe(1)
+  })
+
+  it('reads a link named as an image in a commit as the path it leads to', async () => {
+    const { clone } = await createClone()
+    await fs.symlink('a.txt', path.join(clone, 'logo.png'))
+    git(clone, 'add', 'logo.png')
+    git(clone, 'commit', '-q', '-m', 'link')
+    const tip = git(clone, 'rev-parse', 'HEAD')
+    const base = git(clone, 'rev-parse', 'HEAD~1')
+    const [file] = await listCommitFiles(clone, base, tip)
+    expect(await readCommitDiff(clone, base, tip, file)).toEqual({ kind: 'text', before: '', after: 'a.txt' })
   })
 
   it('lists the files of a commit and of a range, and reads their diff, a rename from its former path', async () => {

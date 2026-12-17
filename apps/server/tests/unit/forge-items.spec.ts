@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { ForgeError } from '@appsys-sas/devtool-git'
+import { ForgeError, type MediaChange } from '@appsys-sas/devtool-git'
 import type { ForgeItemsPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -360,5 +360,45 @@ describe('the files of a pull request', () => {
     expect((await items.diff(key, 7, null, 'new.ts')).content).toEqual({ kind: 'text', before: 'b0', after: 'h1' })
     expect(sides).toEqual(['b0:old.ts', 'h1:new.ts'])
     expect((await items.changes('main/issues', 7, null)).error).toMatch(/no integration of pull requests/)
+  })
+
+  it('opens a medium of a pull request with the token of the integration as it reads now, forgetting a token refused, and never once the integration changed or left', async () => {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    const config = { adt: { git: { repositories: [{ path: folder, integrations: [pulls], restore: null }], ignore: [] } }, projects: {} } as unknown as RuntimeConfig
+    const shelf = new GitMediaShelf()
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: shelf })
+    const key = `git:${folder}:pulls`
+    items.configure(config, {}, { [key]: 'first' })
+    const fileStream = vi.fn()
+      .mockRejectedValueOnce(new ForgeError(401, 'bad credentials'))
+      .mockImplementation(async () => new Response('png'))
+    const forge = {
+      pullRequestChanges: async () => ({ commits: [], base: 'b0', head: 'h1', files: [{ status: 'A', path: 'logo.png', from: null, additions: 0, deletions: 0 }], truncated: false }),
+      fileStream
+    }
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({ repository: { host: 'github.com', path: 'example/api' }, forge })
+    let offered: MediaChange | null = null
+    vi.spyOn(shelf, 'publish').mockImplementation(change => {
+      offered = change as MediaChange
+      return { kind: 'binary', beforeSize: null, afterSize: null }
+    })
+    await items.changes(key, 7, null)
+    await items.diff(key, 7, null, 'logo.png')
+    const after = (offered as MediaChange | null)?.after
+    if (after?.kind !== 'stream') {
+      throw new Error('no medium offered')
+    }
+    const tokens = (items as unknown as { _tokens: Map<string, unknown> })._tokens
+
+    await expect(after.open()).rejects.toThrow('bad credentials')
+    expect(tokens.has(key)).toBe(false)
+    expect(Buffer.concat(await (await after.open())!.toArray() as Buffer[]).toString()).toBe('png')
+    expect(fileStream).toHaveBeenLastCalledWith({ host: 'github.com', path: 'example/api' }, 'first', 'h1', 'logo.png')
+
+    items.configure(config, {}, { [key]: 'second' })
+    expect(await after.open()).toBeNull()
+    items.configure({ ...config, adt: { git: { repositories: [], ignore: [] } } } as unknown as RuntimeConfig, {}, {})
+    expect(await after.open()).toBeNull()
+    expect(fileStream).toHaveBeenCalledTimes(2)
   })
 })

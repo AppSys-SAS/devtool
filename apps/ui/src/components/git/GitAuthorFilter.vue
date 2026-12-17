@@ -6,6 +6,7 @@ import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import gitStore from '@/stores/git'
+import wsStore from '@/stores/ws'
 
 const props = defineProps<{
   /** The identifier of the repository. */
@@ -111,6 +112,20 @@ function toggle (email: string): void {
           label="Reading the authors"
           icon
         />
+        <div
+          v-else-if="list.error"
+          class="flex items-center gap-2 px-2 py-1.5 text-sm"
+        >
+          <span class="min-w-0 flex-1 text-destructive">{{ list.error }}</span>
+          <Button
+            size="sm"
+            variant="outline"
+            class="h-6 shrink-0 px-2 text-xs"
+            @click="wsStore.gitAuthorsRead(repository)"
+          >
+            Retry
+          </Button>
+        </div>
         <p
           v-else-if="!entries.length"
           class="px-2 py-1.5 text-sm text-muted-foreground"

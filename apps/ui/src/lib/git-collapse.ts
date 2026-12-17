@@ -126,13 +126,15 @@ export function collapseLinearBranches (commits: readonly LaneCommit[], pinned: 
  * Gives the commits a graph shows once parts of it are folded: the commits hidden left out, the commit at the top of
  * a part reaching the commit at its bottom through a dotted line in place of its parents hidden. A part is kept only
  * while every commit it hides is listed and reached from no commit outside it, so that commits read or made since
- * never hang from a hidden one.
+ * never hang from a hidden one, and while the commit at its top is not also a child of the commit at its bottom, whose
+ * line the dotted one would hide.
  * @param commits The commits, in topological order, the newest first.
  * @param fragments The parts folded.
  * @returns The commits shown, and the parts kept.
  */
 export function foldCommits (commits: readonly LaneCommit[], fragments: readonly LinearFragment[]): { commits: FoldedCommit[], fragments: LinearFragment[] } {
   const listed = new Set(commits.map(commit => commit.hash))
+  const parentsOf = new Map(commits.map(commit => [commit.hash, commit.parents]))
   const childrenOf = new Map<string, string[]>()
   for (const commit of commits) {
     for (const parent of commit.parents) {
@@ -146,7 +148,7 @@ export function foldCommits (commits: readonly LaneCommit[], fragments: readonly
   }
   const kept = fragments.filter(fragment => {
     const inside = new Set([fragment.up, ...fragment.middle])
-    return listed.has(fragment.up) && listed.has(fragment.down)
+    return listed.has(fragment.up) && listed.has(fragment.down) && !(parentsOf.get(fragment.up) ?? []).includes(fragment.down)
       && fragment.middle.every(hash => listed.has(hash) && (childrenOf.get(hash) ?? []).every(child => inside.has(child)))
   })
   const hiddenBy = new Map<string, LinearFragment>()

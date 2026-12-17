@@ -95,4 +95,11 @@ describe('foldCommits', () => {
     expect(folded.fragments).toEqual([])
     expect(folded.commits.map(entry => entry.hash)).toEqual(['new', 'tip', 'a', 'b', 'root'])
   })
+
+  it('leaves a merge unfolded when the commit below the part is also one of its parents, both lines kept', () => {
+    const commits = [commit('merge', 'side', 'base'), commit('side', 'base'), commit('base')]
+    const folded = foldCommits(commits, [{ up: 'merge', down: 'base', middle: ['side'] }])
+    expect(folded.fragments).toEqual([])
+    expect(folded.commits.map(entry => [entry.hash, entry.parents])).toEqual([['merge', ['side', 'base']], ['side', ['base']], ['base', []]])
+  })
 })

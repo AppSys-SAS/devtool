@@ -75,15 +75,18 @@ function withName (names: GitRefNames, kind: GitRefKind, name: string, present: 
 }
 
 /**
- * Gives the patterns hiding a whole group a reference belongs to: every reference of its kind, and for a branch of a
- * remote every branch of that remote.
+ * Gives the patterns hiding a whole group a reference belongs to, as git matches them: every reference of its kind,
+ * and for a branch of a remote every branch under each of its folders, a remote named with slashes included.
  * @param kind The kind of the reference.
  * @param name Its name.
  * @returns The patterns.
  */
 function groupPatterns (kind: GitRefKind, name: string): string[] {
-  const slash = name.indexOf('/')
-  return kind === 'remote' && slash > 0 ? ['*', `${name.slice(0, slash)}/*`] : ['*']
+  if (kind !== 'remote') {
+    return ['*']
+  }
+  const parts = name.split('/')
+  return ['*', ...parts.slice(1).map((_, index) => `${parts.slice(0, index + 1).join('/')}/*`)]
 }
 
 /**

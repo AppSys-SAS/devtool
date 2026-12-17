@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import type { GitDiffContent } from '@appsys-sas/devtool-shared'
-import type { RevisionObject } from './objects.js'
+import { findLinks, type RevisionObject } from './objects.js'
 import { gitEnvironment } from './run.js'
 
 /** The most bytes of each version of a medium shown. */
@@ -31,7 +31,7 @@ const MEDIA_TYPES: Record<string, string> = {
 /** A version of a medium, read only when the browser asks for it, the same `identity` standing for the same bytes. */
 export type MediaSource
   = | { kind: 'blob', identity: string, folder: string, object: string, size: number }
-    | { kind: 'file', identity: string, path: string, size: number }
+    | { kind: 'file', identity: string, path: string, size: number, version: { inode: number, modified: number } }
     | { kind: 'stream', identity: string, size: number | null, open: () => Promise<Readable | null> }
 
 /** The change of a medium: where both versions are read, null for a version absent. */
@@ -61,16 +61,23 @@ export function mediaTypeOf (file: string): string | null {
 }
 
 /**
- * Gives the version of a medium a revision names, as {@link findRevisions} found it.
- * @param folder A folder of the repository.
- * @param found What the revision names.
- * @returns The version, `absent` when the revision names nothing, `other` for a submodule or a tree.
+ * Gives the versions of a medium revisions name, as {@link findRevisions} found them.
+ * @param folder The root of the checkout, where the paths of the index start.
+ * @param revisions The revisions, such as `HEAD:<path>` or `:0:<path>`.
+ * @param found What each revision names, in the same order.
+ * @returns Each version, `absent` when the revision names nothing, `other` for a link, a submodule or a tree.
+ * @throws When git cannot be run, refuses or does not answer in time.
  */
-export function revisionMedia (folder: string, found: RevisionObject): MediaSource | 'absent' | 'other' {
-  if (found.kind !== 'blob') {
-    return found.kind
-  }
-  return { kind: 'blob', identity: `blob:${folder}:${found.object}`, folder, object: found.object, size: found.size }
+export async function revisionMedia (folder: string, revisions: readonly string[], found: readonly RevisionObject[]): Promise<(MediaSource | 'absent' | 'other')[]> {
+  const files = revisions.filter((_, index) => found[index]?.kind === 'blob')
+  const linked = await findLinks(folder, files)
+  const links = new Set(files.filter((_, index) => linked[index]))
+  return found.map((object, index) => {
+    if (object.kind !== 'blob' || links.has(revisions[index])) {
+      return object.kind === 'absent' ? 'absent' : 'other'
+    }
+    return { kind: 'blob', identity: `blob:${folder}:${object.object}`, folder, object: object.object, size: object.size }
+  })
 }
 
 /**
@@ -89,7 +96,11 @@ export async function findWorkingMedia (file: string): Promise<MediaSource | 'ab
   if (!stat) {
     return 'absent'
   }
-  return stat.isFile() ? { kind: 'file', identity: `file:${file}:${stat.size}:${stat.mtimeMs}`, path: file, size: stat.size } : 'other'
+  if (!stat.isFile()) {
+    return 'other'
+  }
+  const version = { inode: stat.ino, modified: stat.mtimeMs }
+  return { kind: 'file', identity: `file:${file}:${stat.size}:${version.inode}:${version.modified}`, path: file, size: stat.size, version }
 }
 
 /**
@@ -133,11 +144,11 @@ async function* keepRange (stream: Readable, range: MediaRange): AsyncGenerator<
 }
 
 /**
- * Reads a version of a medium, or a range of its bytes; a file on disk is read only while it keeps the size it had
- * when found, never beyond it.
+ * Reads a version of a medium, or a range of its bytes; a file on disk is read only while it is the very file found,
+ * of the same size and last change, never beyond its size.
  * @param source The version.
  * @param range The bytes asked for, null for all of them.
- * @returns The bytes, null when the version can no longer be read or a file changed size since.
+ * @returns The bytes, null when the version can no longer be read or a file is no longer the one found.
  * @throws When it cannot be read otherwise.
  */
 export async function openMedia (source: MediaSource, range: MediaRange | null): Promise<Readable | null> {
@@ -153,7 +164,7 @@ export async function openMedia (source: MediaSource, range: MediaRange | null):
     }
     try {
       const opened = await handle.stat()
-      if (!opened.isFile() || opened.size !== source.size) {
+      if (!opened.isFile() || opened.size !== source.size || opened.ino !== source.version.inode || opened.mtimeMs !== source.version.modified) {
         await handle.close()
         return null
       }
@@ -179,5 +190,6 @@ export async function openMedia (source: MediaSource, range: MediaRange | null):
   if (!stream || !range) {
     return stream
   }
-  return Readable.from(keepRange(stream, range))
+  const inner = stream
+  return Readable.from(keepRange(inner, range)).once('close', () => inner.destroy())
 }

@@ -73,5 +73,36 @@ describe('the edits of files not written yet', () => {
     expect(saving.value).toEqual({})
     drop(key)
     expect(drafts.value[key]).toBeUndefined()
+    ready.value = true
+    await nextTick()
+  })
+
+  it('takes the file read again as the one the edits start from when it holds a write whose answer was lost', async () => {
+    const { drafts, keep, startSaving, isWritten, settle } = useGitDrafts()
+    const key = draftKey('shop', '/work/shop', 'c.txt')
+    keep(key, 'sent', 'first')
+    startSaving(key, 'sent')
+    ready.value = false
+    await nextTick()
+    keep(key, 'typed after', 'ignored')
+
+    settle(key, 'sent', 'second')
+    expect(drafts.value[key]).toEqual({ text: 'typed after', written: 'second' })
+    settle(key, 'other', 'third')
+    expect(drafts.value[key]?.written).toBe('second')
+    keep(key, 'sent', 'ignored')
+    expect(isWritten(key)).toBe(true)
+
+    const lost = draftKey('shop', '/work/shop', 'd.txt')
+    keep(lost, 'sent', 'first')
+    startSaving(lost, 'sent')
+    ready.value = true
+    await nextTick()
+    ready.value = false
+    await nextTick()
+    settle(lost, 'not written', 'second')
+    expect(drafts.value[lost]).toEqual({ text: 'sent', written: 'first' })
+    ready.value = true
+    await nextTick()
   })
 })

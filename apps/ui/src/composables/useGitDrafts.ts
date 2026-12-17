@@ -32,6 +32,8 @@ export const useGitDrafts = createGlobalState(() => {
   const saving = shallowRef<Record<string, string>>({})
   /** The text of the last write of each file that succeeded, by key. */
   const savedText = new Map<string, string>()
+  /** The text of each write whose answer the connection lost, by key, until the file is read again. */
+  const uncertain = new Map<string, string>()
   useEventListener(globalThis.window, 'beforeunload', event => {
     if (Object.keys(drafts.value).length) {
       event.preventDefault()
@@ -51,9 +53,26 @@ export const useGitDrafts = createGlobalState(() => {
   })
   watch(wsStore.ready, ready => {
     if (!ready) {
+      Object.entries(saving.value).forEach(([key, text]) => uncertain.set(key, text))
       saving.value = {}
     }
   })
+
+  /**
+   * Settles a write whose answer was lost once the file is read again: the edits then start from the file read when it
+   * holds the text written.
+   * @param key The key of the draft.
+   * @param text The text of the file read.
+   * @param written The fingerprint of the file read.
+   */
+  function settle (key: string, text: string, written: string): void {
+    const sent = uncertain.get(key)
+    uncertain.delete(key)
+    if (sent !== undefined && sent === text) {
+      savedText.set(key, sent)
+      rebase(key, written)
+    }
+  }
 
   /**
    * Notes a write of edits sent, until its answer.
@@ -105,11 +124,12 @@ export const useGitDrafts = createGlobalState(() => {
    */
   function drop (key: string): void {
     savedText.delete(key)
+    uncertain.delete(key)
     if (key in drafts.value) {
       const { [key]: _dropped, ...kept } = drafts.value
       drafts.value = kept
     }
   }
 
-  return { drafts, saving, keep, rebase, drop, startSaving, isWritten }
+  return { drafts, saving, keep, rebase, drop, startSaving, isWritten, settle }
 })

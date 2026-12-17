@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue'
-import { useElementSize, useLocalStorage, watchDebounced } from '@vueuse/core'
+import { useElementSize, useLocalStorage } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { Copy, EyeOff, Focus, FolderGit2, GitBranchPlus, GitCommitHorizontal, GitCompare, History, LoaderCircle, Search, Tag, Undo2, X } from '@lucide/vue'
 import type { GitRef, GitReflogEntry, GitRepositoryPayload, GitResetMode, GitTreeCommit, GitTreeFilter } from '@appsys-sas/devtool-shared'
@@ -39,6 +39,8 @@ import wsStore from '@/stores/ws'
 /** The key held while clicking a commit to compare it with the one selected; Ctrl-click is a right click on macOS. */
 const COMPARE_KEY = navigator.userAgent.includes('Mac') ? 'Cmd' : 'Ctrl'
 const ROW_HEIGHT = 30
+/** How long a search typed waits for more typing before the history is read again, in milliseconds. */
+const TYPING_DELAY_MS = 300
 /** The width of a lane of the graph and the margin around it, in pixels: classic, or wide enough for pictures of authors. */
 const LANE_SIZES = { classic: { width: 14, margin: 8 }, avatars: { width: 24, margin: 12 } }
 const LANE_MARGIN = LANE_SIZES.classic.margin
@@ -239,6 +241,11 @@ watch(loader.filtered, () => {
   jumping.value = null
   folded.value = []
 })
+watch(() => placeCheckout.value?.head, head => {
+  if (head && folded.value.some(fragment => fragment.middle.includes(head))) {
+    folded.value = folded.value.filter(fragment => !fragment.middle.includes(head))
+  }
+})
 
 const selected = ref<string | null>(null)
 /** The commit the selected one is compared with, null to see what the selected commit alone changes. */
@@ -293,7 +300,20 @@ watch(() => route.query.path, value => {
   }
 }, { immediate: true })
 loader.filter(filter.value)
-watchDebounced(filter, value => loader.filter(value), { debounce: 300, deep: true })
+let typing: ReturnType<typeof setTimeout> | undefined
+watch(filter, value => {
+  clearTimeout(typing)
+  const current = loader.filtered.value
+  if (JSON.stringify(value) === JSON.stringify(current)) {
+    return
+  }
+  if (JSON.stringify({ ...value, text: current.text, path: current.path }) === JSON.stringify(current)) {
+    typing = setTimeout(() => loader.filter(value), TYPING_DELAY_MS)
+  } else {
+    loader.filter(value)
+  }
+})
+onBeforeUnmount(() => clearTimeout(typing))
 
 /**
  * Shows the whole history again, every filter emptied.
@@ -331,8 +351,8 @@ const branchName = ref('')
 const worktreeAsked = ref(false)
 const mainCheckout = computed(() => props.repository.checkouts.find(checkout => checkout.main && !checkout.gone && !checkout.error) ?? null)
 const conflictsOpen = ref(false)
-/** The names the user commits under: those of the authors with the email git commits as. */
-const myNames = computed(() => new Set((authors.value?.authors ?? []).filter(entry => entry.email === authors.value?.me).map(entry => entry.name)))
+/** The email git commits as in the repository, in lower case, null when none is set. */
+const myEmail = computed(() => authors.value?.me?.toLowerCase() ?? null)
 /** The commits loaded the checkout chosen has checked out: its commit and every commit before it. */
 const onCurrentBranch = computed(() => {
   const byHash = new Map(loader.commits.value.map(entry => [entry.hash, entry]))
@@ -629,7 +649,7 @@ function reveal (): void {
   if (hash === null) {
     return
   }
-  if (loader.commits.value.some(entry => entry.hash === hash)) {
+  if (rows.value.some(row => row.kind === 'commit' && row.commit.hash === hash) || loader.commits.value.some(entry => entry.hash === hash)) {
     jumping.value = null
     selected.value = hash
     compareBase.value = null
@@ -691,6 +711,9 @@ function foldedLabel (up: string | undefined): string {
  */
 function fold (on: boolean): void {
   const pinned = new Set(loader.commits.value.filter(commit => commit.refs.some(ref => ref.kind !== 'tag')).map(commit => commit.hash))
+  if (placeCheckout.value?.head) {
+    pinned.add(placeCheckout.value.head)
+  }
   keepInView(() => {
     folded.value = on && foldable.value ? collapseLinearBranches(joined.value, pinned) : []
   })
@@ -1259,7 +1282,7 @@ function refClass (label: GitRef): string {
               </span>
               <span class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                 <span
-                  :class="cn('min-w-16 truncate text-sm', view.myCommits && myNames.has(row.commit.author) && 'font-semibold', view.mergeCommits && row.commit.parents.length > 1 && 'text-muted-foreground', row.commit.hash === WIP && 'text-muted-foreground italic')"
+                  :class="cn('min-w-16 truncate text-sm', view.myCommits && myEmail !== null && row.commit.email.toLowerCase() === myEmail && 'font-semibold', view.mergeCommits && row.commit.parents.length > 1 && 'text-muted-foreground', row.commit.hash === WIP && 'text-muted-foreground italic')"
                   :style="{ order: view.referencesLeft ? 1 : 0 }"
                   :title="row.commit.subject"
                 >{{ row.commit.subject }}</span>
@@ -1408,6 +1431,7 @@ function refClass (label: GitRef): string {
       data-testid="git-tree-changes"
     >
       <GitChangedFiles
+        :key="JSON.stringify([repository.id, placeCheckout.path])"
         :repository="repository.id"
         :checkout="placeCheckout"
         :busy="busy"

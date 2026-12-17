@@ -39,19 +39,37 @@ let timer: ReturnType<typeof setTimeout> | null = null
 const useKept = createGlobalState(() => {
   const kept = useLocalStorage<Record<string, Record<string, KeptAvatar>>>('devtool-git-avatars', {})
   watch(() => gitStore.avatars.value, read => {
-    const at = Date.now()
+    const now = Date.now()
     const next = Object.fromEntries(Object.entries(readKept(kept.value)).map(([repository, avatars]) => [
       repository,
-      Object.fromEntries(Object.entries(avatars).filter(([, avatar]) => at - avatar.at < KEEP_MS))
+      Object.fromEntries(Object.entries(avatars).filter(([, avatar]) => now - avatar.at < KEEP_MS))
     ]))
     for (const [repository, avatars] of Object.entries(read)) {
-      const changed = Object.entries(avatars).filter((entry): entry is [string, string] => entry[1] !== null && next[repository]?.[entry[0]]?.url !== entry[1])
-      next[repository] = { ...next[repository], ...Object.fromEntries(changed.map(([email, url]) => [email, { url, at }])) }
+      const newer = Object.entries(avatars).filter((entry): entry is [string, KeptAvatar] => entry[1].url !== null && now - entry[1].at < KEEP_MS && (next[repository]?.[entry[0]]?.at ?? -Infinity) < entry[1].at)
+      next[repository] = { ...next[repository], ...Object.fromEntries(newer.map(([email, avatar]) => [email, { url: avatar.url, at: avatar.at }])) }
     }
     kept.value = Object.fromEntries(Object.entries(next).filter(([, avatars]) => Object.keys(avatars).length))
   })
   return kept
 })
+
+/**
+ * Gives the answers of a repository read within {@link KEEP_MS}: those kept in the browser, then those of the server
+ * read since, the newest answer of an author kept.
+ * @param kept What the browser keeps.
+ * @param repository The identifier of the repository.
+ * @param now The time now.
+ * @returns The address of the picture of each author, null for none, by email in lower case.
+ */
+function freshAnswers (kept: unknown, repository: string, now: number): Record<string, string | null> {
+  const answers = new Map<string, { url: string | null, at: number }>()
+  for (const [email, answer] of [...Object.entries(readKept(kept)[repository] ?? {}), ...Object.entries(gitStore.avatars.value[repository] ?? {})]) {
+    if (now - answer.at < KEEP_MS && (answers.get(email)?.at ?? -Infinity) <= answer.at) {
+      answers.set(email, answer)
+    }
+  }
+  return Object.fromEntries([...answers].map(([email, answer]) => [email, answer.url]))
+}
 
 /**
  * Gives the pictures kept in the browser, any malformed part read as none.
@@ -94,11 +112,7 @@ function flush (): void {
  */
 export function useGitAvatars (repository: MaybeRefOrGetter<string>): GitAvatars {
   const kept = useKept()
-  const avatars = computed(() => {
-    const now = Date.now()
-    const fresh = Object.entries(readKept(kept.value)[toValue(repository)] ?? {}).filter(([, avatar]) => now - avatar.at < KEEP_MS)
-    return { ...Object.fromEntries(fresh.map(([email, avatar]) => [email, avatar.url])), ...gitStore.avatars.value[toValue(repository)] }
-  })
+  const avatars = computed(() => freshAnswers(kept.value, toValue(repository), Date.now()))
   return {
     avatars,
     want: authors => {
@@ -106,9 +120,10 @@ export function useGitAvatars (repository: MaybeRefOrGetter<string>): GitAvatars
       const times = asked.get(id) ?? new Map<string, number>()
       asked.set(id, times)
       const now = Date.now()
+      const answered = freshAnswers(kept.value, id, now)
       for (const author of authors) {
         const email = author.email.toLowerCase()
-        if (email === '' || Object.hasOwn(avatars.value, email) || now - (times.get(email) ?? -Infinity) < ASK_AGAIN_MS) {
+        if (email === '' || Object.hasOwn(answered, email) || now - (times.get(email) ?? -Infinity) < ASK_AGAIN_MS) {
           continue
         }
         times.set(email, now)

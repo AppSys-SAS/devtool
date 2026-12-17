@@ -124,6 +124,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllEnvs()
+  vi.restoreAllMocks()
   await fs.rm(folder, { recursive: true, force: true })
 })
 
@@ -311,6 +312,44 @@ describe('changes of a checkout', () => {
 
     expect((await page.stageLines('shop', shop, 'f.txt', 'discard', [lineChange(5, 5, 5, 6)], await seenOf(false))).error).toBeNull()
     expect(await fs.readFile(path.join(shop, 'f.txt'), 'utf8')).toBe('a\nB\nc\nd\ne\n')
+  })
+
+  it('stages lines of a file as edited in its diff and not written yet, the file on disk left as it is', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'f.txt'), 'a\nb\nc\n')
+    git(shop, 'add', 'f.txt')
+    git(shop, 'commit', '-q', '-m', 'lines')
+    await fs.writeFile(path.join(shop, 'f.txt'), 'a\nB\nc\n')
+    const { page } = createPage([{ path: shop }])
+    const seen = (await page.diff({ repository: 'shop', checkout: shop, path: 'f.txt', staged: false })).seen ?? ''
+
+    expect((await page.stageLines('shop', shop, 'f.txt', 'discard', [lineChange(2, 2, 2, 2)], seen, 'a\nZ\nc\n')).error).toMatch(/only changes to stage/)
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', [lineChange(2, 2, 2, 2)], seen, 7)).error).toMatch(/only changes to stage/)
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', [lineChange(2, 2, 2, 2)], seen, 'a\nZ\nc\n')).error).toBeNull()
+    expect(git(shop, 'show', ':f.txt')).toBe('a\nZ\nc')
+    expect(await fs.readFile(path.join(shop, 'f.txt'), 'utf8')).toBe('a\nB\nc\n')
+  })
+
+  it('leaves a file changed on disk while its new content is written, the write refused', async () => {
+    const shop = await createRepository('shop')
+    const file = path.join(shop, 'f.txt')
+    await fs.writeFile(file, 'a\n')
+    git(shop, 'add', 'f.txt')
+    git(shop, 'commit', '-q', '-m', 'file')
+    await fs.writeFile(file, 'b\n')
+    const { page } = createPage([{ path: shop }])
+    const written = (await page.diff({ repository: 'shop', checkout: shop, path: 'f.txt', staged: false })).written
+    const open = fs.open.bind(fs)
+    vi.spyOn(fs, 'open').mockImplementation(async (target, ...rest) => {
+      if (String(target).includes('.devtool-')) {
+        await fs.writeFile(file, 'external\n')
+      }
+      return open(target, ...rest)
+    })
+
+    expect((await page.saveFile('shop', shop, 'f.txt', 'c\n', written)).error).toMatch(/changed on disk since it was read/)
+    expect(await fs.readFile(file, 'utf8')).toBe('external\n')
+    expect((await fs.readdir(shop)).filter(name => name.includes('.devtool-'))).toEqual([])
   })
 
   it('stages the end of a file with no final line break as it is, and changes a file that is not UTF-8 whole only', async () => {
@@ -972,7 +1011,9 @@ describe('stashes', () => {
     await page.run({ repository: 'shop', checkout: shop, action: 'stashApply', stash: stash.hash, index: 0, pop: true })
     expect(await ended(page, 'shop', 'stash')).toMatchObject({ status: 'conflicts', folder: shop })
     expect((await page.stashList('shop')).stashes.map(entry => entry.hash)).toEqual([stash.hash])
+    expect((await page.repositoryChanged('shop')).repositories[0].stashAction).toMatchObject({ status: 'conflicts' })
     git(shop, 'add', 'a.txt')
+    expect((await page.checkoutChanged('shop', shop)).repositories[0].stashAction).toMatchObject({ status: 'resolved' })
     expect((await page.repositoryChanged('shop')).repositories[0].stashAction).toMatchObject({ status: 'resolved' })
   })
 

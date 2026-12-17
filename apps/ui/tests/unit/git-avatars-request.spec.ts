@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { requests, avatars } = await vi.hoisted(async () => {
   const { shallowRef } = await import('vue')
-  return { requests: [] as { repository: string, authors: GitAvatarAuthor[] }[], avatars: shallowRef<Record<string, Record<string, string | null>>>({}) }
+  return { requests: [] as { repository: string, authors: GitAvatarAuthor[] }[], avatars: shallowRef<Record<string, Record<string, { url: string | null, at: number }>>>({}) }
 })
 
 vi.mock('@/stores/ws', () => ({ default: { gitAvatarsRead: (repository: string, authors: GitAvatarAuthor[]) => requests.push({ repository, authors }) } }))
@@ -95,7 +95,7 @@ describe('asking for the pictures of authors', () => {
     const shop = await avatarsOf('shop')
     shop.want(authors('ada@example.dev', 'bob@example.dev'))
     vi.advanceTimersByTime(60)
-    avatars.value = { shop: { 'ada@example.dev': null } }
+    avatars.value = { shop: { 'ada@example.dev': { url: null, at: Date.now() } } }
 
     vi.advanceTimersByTime(61_000)
     shop.want(authors('ada@example.dev', 'bob@example.dev'))
@@ -118,12 +118,31 @@ describe('asking for the pictures of authors', () => {
     vi.advanceTimersByTime(60)
     expect(requests.map(request => request.authors.map(author => author.email))).toEqual([['old@example.dev', 'bad@example.dev']])
 
-    avatars.value = { shop: { 'bob@example.dev': 'https://avatars.example.dev/bob', 'old@example.dev': 'https://avatars.example.dev/old', 'none@example.dev': null } }
+    const read = Date.now()
+    avatars.value = { shop: { 'bob@example.dev': { url: 'https://avatars.example.dev/bob', at: read }, 'old@example.dev': { url: 'https://avatars.example.dev/old', at: read }, 'none@example.dev': { url: null, at: read } } }
     await nextTick()
     await nextTick()
     const kept = JSON.parse(stored.get('devtool-git-avatars') ?? '{}') as Record<string, Record<string, { url: string | null, at: number }>>
     expect(Object.keys(kept.shop).sort()).toEqual(['ada@example.dev', 'bob@example.dev', 'old@example.dev'])
     expect(kept.shop['bob@example.dev']).toMatchObject({ url: 'https://avatars.example.dev/bob' })
     expect(kept.shop['old@example.dev'].at).toBeGreaterThanOrEqual(now)
+  })
+
+  it('asks again for an author whose answer read in this page is older than a day, an answer read since never dated again', async () => {
+    const blog = await avatarsOf('blog')
+    const day = 24 * 60 * 60 * 1000
+    const old = Date.now() - 2 * day
+    avatars.value = { blog: { 'ada@example.dev': { url: 'https://avatars.example.dev/ada', at: old } } }
+    await nextTick()
+    expect(blog.avatars.value).toEqual({})
+    blog.want(authors('ada@example.dev'))
+    vi.advanceTimersByTime(60)
+    expect(requests.map(request => request.authors.map(author => author.email))).toEqual([['ada@example.dev']])
+
+    avatars.value = { blog: { ...avatars.value.blog, 'bob@example.dev': { url: 'https://avatars.example.dev/bob', at: Date.now() } } }
+    await nextTick()
+    await nextTick()
+    const kept = JSON.parse(stored.get('devtool-git-avatars') ?? '{}') as Record<string, Record<string, { url: string | null, at: number }>>
+    expect(Object.keys(kept.blog)).toEqual(['bob@example.dev'])
   })
 })

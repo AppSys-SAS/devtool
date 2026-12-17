@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, useId, useTemplateRef, watch } from 'vue'
-import type { GitLineChange } from '@appsys-sas/devtool-shared'
+import { applyLineChanges, type GitLineChange, invertLineChange } from '@appsys-sas/devtool-shared'
 import * as monaco from '@/lib/monaco'
 import { chooseChanges, type DiffChoice, type LineRange, NO_CHOICE } from '@/lib/staging'
 
@@ -133,7 +133,38 @@ function discardEdits (): void {
   }
 }
 
-defineExpose({ save, discardEdits })
+/**
+ * Gives the version after as edited.
+ * @returns The text, null when it holds no edits.
+ */
+function editedText (): string | null {
+  const model = editor?.getModel()?.modified
+  return model && edited() ? model.getValue(undefined, true) : null
+}
+
+/**
+ * Takes changes of the diff back in the version after, as one edit an undo takes back, then asks to write the edits.
+ * @param changes The changes, as the diff gives them, in the order of the file.
+ * @param from The version after the changes were chosen in.
+ * @returns Whether they were taken back: false when the version after changed since or they do not fit it.
+ */
+function revertLines (changes: GitLineChange[], from: string): boolean {
+  const model = editor?.getModel()
+  if (!model || model.modified.getValue(undefined, true) !== from) {
+    return false
+  }
+  let undone: string
+  try {
+    undone = applyLineChanges(model.modified.getValue(), model.original.getValue(), changes.map(invertLineChange))
+  } catch {
+    return false
+  }
+  model.modified.pushEditOperations([], [{ range: model.modified.getFullModelRange(), text: undone }], () => null)
+  save()
+  return true
+}
+
+defineExpose({ save, discardEdits, editedText, revertLines, flushEdits: tellEdits })
 
 const container = useTemplateRef<HTMLDivElement>('container')
 const instance = useId()
@@ -451,6 +482,8 @@ onMounted(() => {
   editor.getOriginalEditor().onDidLayoutChange(alignFoldIcons)
   modified.onDidChangeCursorSelection(tellChosen)
   modified.onDidChangeModelContent(() => {
+    diffOutdated = true
+    tellChosen()
     clearTimeout(editTimer)
     editTimer = setTimeout(tellEdits, EDIT_DELAY_MS)
   })

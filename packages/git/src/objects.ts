@@ -51,6 +51,26 @@ export async function findRevisions (folder: string, revisions: readonly string[
 }
 
 /**
+ * Tells which revisions, each a file such as `HEAD:<path>` or `:0:<path>`, name a symbolic link rather than a file.
+ * @param folder The root of the checkout, where the paths of the index start.
+ * @param revisions The revisions, each naming a file.
+ * @returns Whether each is a link, in the same order.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+export async function findLinks (folder: string, revisions: readonly string[]): Promise<boolean[]> {
+  return Promise.all(revisions.map(async revision => {
+    const stage = /^:([0-3]):/.exec(revision)
+    if (stage) {
+      const entries = await git(folder, [...NO_MONITOR, '--literal-pathspecs', 'ls-files', '--stage', '-z', '--', revision.slice(stage[0].length)])
+      return entries.split('\0').some(entry => entry.startsWith('120000 ') && entry.includes(` ${stage[1]}\t`))
+    }
+    const split = revision.indexOf(':')
+    const entry = await git(folder, [...NO_MONITOR, '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', revision.slice(0, split), '--', revision.slice(split + 1)])
+    return entry.startsWith('120000 ')
+  }))
+}
+
+/**
  * Reads files of the repository by their object, in one run of git for all of them.
  * @param folder A folder of the repository.
  * @param objects The objects, each a file.
