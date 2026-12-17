@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, ref, shallowRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
-import { Eye, EyeOff, LoaderCircle, X } from '@lucide/vue'
+import { Check, Copy, ExternalLink, Eye, EyeOff, LoaderCircle, X } from '@lucide/vue'
 import type { ForgeChangesTarget, ForgeDiscussion, GitFileChange } from '@appsys-sas/devtool-shared'
 import { forgeChangesTargetName } from '@appsys-sas/devtool-shared'
 import type { ContextMenuEntry } from '@/components/ContextMenu.vue'
@@ -176,6 +176,34 @@ const viewed = computed(() => new Set((whole.value?.files ?? [])
   .map(entry => entry.path)))
 const shownFiles = computed(() => (hideViewed.value && changes.value ? changes.value.files.filter(entry => !viewed.value.has(entry.path) || entry.path === file.value) : changes.value?.files ?? null))
 
+/** The change of the file shown. */
+const shownChange = computed(() => changes.value?.files.find(entry => entry.path === file.value) ?? null)
+/** Whether the path of the file shown was just copied. */
+const pathCopied = ref(false)
+
+/** The page of the file shown on the forge, at the commit holding it: the last one, or the one compared with for a file deleted. */
+const fileUrl = computed(() => {
+  const change = shownChange.value
+  const commit = change?.status === 'D' ? changes.value?.base : changes.value?.head
+  if (!change || !commit || !context?.baseUrl) {
+    return null
+  }
+  const route = `${context.provider === 'gitlab' ? '-/blob' : 'blob'}/${commit}/${change.path.split('/').map(encodeURIComponent).join('/')}`
+  return `${context.baseUrl.replace(/\/$/, '')}/${route}`
+})
+
+/**
+ * Copies the path of a file, telling it was copied for a moment.
+ * @param path The path.
+ */
+async function copyPath (path: string): Promise<void> {
+  await navigator.clipboard.writeText(path)
+  pathCopied.value = true
+  setTimeout(() => {
+    pathCopied.value = false
+  }, 1500)
+}
+
 /** Whether the files are listed as a tree, the way the list of files shows them. */
 const filesTree = useLocalStorage(FILES_TREE_KEY, false)
 
@@ -341,6 +369,48 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
         </Hint>
       </template>
       <template #diff-actions>
+        <template v-if="shownChange">
+          <span
+            v-if="shownChange.from"
+            class="max-w-48 shrink truncate text-xs text-muted-foreground"
+            :title="`Renamed from ${shownChange.from}`"
+          >← {{ shownChange.from }}</span>
+          <span
+            v-if="shownChange.additions !== null && shownChange.deletions !== null"
+            class="shrink-0 text-xs tabular-nums"
+          ><span class="text-emerald-600">+{{ shownChange.additions }}</span> <span class="text-destructive">−{{ shownChange.deletions }}</span></span>
+          <Hint :label="pathCopied ? 'Copied' : 'Copy the path of the file'">
+            <Button
+              size="icon"
+              variant="ghost"
+              class="size-6 shrink-0"
+              aria-label="Copy the path of the file"
+              @click="copyPath(shownChange.path)"
+            >
+              <component
+                :is="pathCopied ? Check : Copy"
+                class="size-3.5"
+              />
+            </Button>
+          </Hint>
+          <Hint
+            v-if="fileUrl"
+            label="Open the file on the forge"
+          >
+            <Button
+              as="a"
+              size="icon"
+              variant="ghost"
+              class="size-6 shrink-0"
+              :href="fileUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Open the file on the forge"
+            >
+              <ExternalLink class="size-3.5" />
+            </Button>
+          </Hint>
+        </template>
         <span
           v-if="viewedError"
           class="max-w-64 shrink truncate text-xs text-destructive"
