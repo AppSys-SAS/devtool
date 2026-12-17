@@ -33,6 +33,8 @@ export class GitTreeLoader {
   private _top: 'replace' | 'check' | null = null
   /** Names the references every commit loaded was read with, null when the pages were read with different ones. */
   private _version: string | null = null
+  /** Whether a next page asked for was cut short by a first page, then asked for again once that one is read. */
+  private _resume = false
 
   /**
    * @param repository The identifier of the repository.
@@ -120,11 +122,15 @@ export class GitTreeLoader {
   }
 
   /**
-   * Asks for the first page of the history, the commits shown staying meanwhile.
+   * Asks for the first page of the history, the commits shown staying meanwhile; a first page asked for to take their
+   * place still takes it, and a next page it cuts short is asked for again once the first page is read.
    * @param mode Whether the page takes the place of the commits shown, or only when the references changed.
    */
   private readTop (mode: 'replace' | 'check'): void {
-    this._top = mode
+    if (this.loading.value && this._top === null) {
+      this._resume = true
+    }
+    this._top = this.loading.value && this._top === 'replace' ? 'replace' : mode
     this.loading.value = true
     this._asked += 1
     this.request(this._asked, 0, null, this.filtered.value)
@@ -174,6 +180,10 @@ export class GitTreeLoader {
         this._version = page.version
         this.keep()
       }
+      if (this._resume) {
+        this._resume = false
+        this.next()
+      }
       return
     }
     if (page.restart) {
@@ -194,5 +204,6 @@ export class GitTreeLoader {
    */
   close (): void {
     this._closed = true
+    this._resume = false
   }
 }

@@ -154,13 +154,15 @@ const lastRepository = useLocalStorage('devtool-git-last-repository', '')
 const lastTabs = useLocalStorage<Record<string, string>>('devtool-git-last-tabs', {})
 
 /**
- * Gives the page of a repository, on the tab shown last in it.
+ * Gives the page of a repository, on the tab shown last in it while the repository still has it, else on its first.
  * @param repository The identifier of the repository.
  * @returns The route.
  */
 function repositoryRoute (repository: string): { name: 'git', params: Record<string, string> } {
   const tab = lastTabs.value[repository]
-  return tab ? tabRoute(repository, tab) : { name: 'git', params: { repository } }
+  const kind = tab ? FORGE_TABS[tab] as ForgeKind | undefined : undefined
+  const row = repositories.value.find(entry => entry.id === repository)
+  return tab && (!kind || (row && integrationOf(row, kind))) ? tabRoute(repository, tab) : { name: 'git', params: { repository } }
 }
 
 const repositoryList = useTemplateRef<HTMLElement>('repositoryList')

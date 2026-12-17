@@ -141,6 +141,38 @@ describe('readTreePage', () => {
     expect((await readTreePage(clone, 4, next.commits[1].hash, NO_TREE_FILTER, 2))).toMatchObject({ commits: [], restart: false, end: true })
   })
 
+  it('orders commits of the same date as git does from every branch, remote branch, tag and HEAD', async () => {
+    const { clone, first } = await createClone()
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+    const commitAtOnce = (message: string): void => {
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', message], {
+        cwd: clone,
+        env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_DATE: '2030-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2030-01-01T00:00:00Z' }
+      })
+    }
+    for (const branch of ['zeta', 'alpha']) {
+      git(clone, 'switch', '-q', '-c', branch, first)
+      commitAtOnce(branch)
+    }
+    git(clone, 'switch', '-q', 'main')
+    commitAtOnce('main')
+    git(clone, 'tag', 'v1', 'zeta')
+
+    const expected = git(clone, 'log', '--topo-order', '--format=%H', '--branches', '--remotes', '--tags', 'HEAD').split('\n')
+    expect((await readTreePage(clone, 0, null)).commits.map(entry => entry.hash)).toEqual(expected)
+  })
+
+  it('reads the history of a remote branch whose name ends in HEAD', async () => {
+    const { clone, first } = await createClone()
+    git(clone, 'switch', '-q', '-c', 'feature/HEAD')
+    const only = await commit(clone, 'f.txt', 'f\n', 'only on the remote branch')
+    git(clone, 'push', '-q', 'origin', 'feature/HEAD')
+    git(clone, 'switch', '-q', 'main')
+    git(clone, 'branch', '-q', '-D', 'feature/HEAD')
+
+    expect((await readTreePage(clone, 0, null)).commits.map(entry => entry.hash)).toEqual([only, first])
+  })
+
   it('names the references a page was read with, never those of a page whose dates are read against now', async () => {
     const { clone } = await createClone()
 
@@ -339,6 +371,23 @@ describe('commits and their files', () => {
     expect(await readCommitDiff(clone, second, third, files[1])).toEqual({ kind: 'text', before: lines, after: `${lines}more\n` })
     expect(await readCommitDiff(clone, second, third, files[0])).toEqual({ kind: 'binary', beforeSize: null, afterSize: 2 })
     expect((await listCommitFiles(clone, first, third)).map(file => file.path)).toEqual(['bin', 'c.txt'])
+  })
+
+  it('reads the files and the diffs of a range again once a commit of it is replaced', async () => {
+    const { clone, first } = await createClone()
+    const second = await commit(clone, 'a.txt', 'two\n', 'second')
+    const file = { status: 'M', path: 'a.txt', from: null, additions: null, deletions: null } as const
+    expect((await listCommitFiles(clone, first, second)).map(entry => entry.path)).toEqual(['a.txt'])
+    expect(await readCommitDiff(clone, first, second, file)).toMatchObject({ after: 'two\n' })
+
+    git(clone, 'switch', '-q', '-c', 'replacement', first)
+    await commit(clone, 'r.txt', 'r\n', 'replacement')
+    const replacement = await commit(clone, 'a.txt', 'replaced\n', 'replacement')
+    git(clone, 'switch', '-q', 'main')
+    git(clone, 'replace', second, replacement)
+
+    expect((await listCommitFiles(clone, first, second)).map(entry => entry.path)).toEqual(['a.txt', 'r.txt'])
+    expect(await readCommitDiff(clone, first, second, file)).toMatchObject({ after: 'replaced\n' })
   })
 
   it('lists the files not tracked under a folder, never its ignored files, a nested repository as its folder', async () => {

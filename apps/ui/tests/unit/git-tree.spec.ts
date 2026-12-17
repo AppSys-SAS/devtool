@@ -119,6 +119,26 @@ describe('GitTreeLoader', () => {
     expect(loader.next()).toBe(false)
   })
 
+  it('takes the first page of a filter in place of the commits shown though shown again meanwhile, and asks again for a next page a check cut short', () => {
+    const { loader, asked } = createLoader()
+    loader.start()
+    loader.receive(page(0, 200))
+    const mine = { ...NO_TREE_FILTER, text: 'fix' }
+    loader.filter(mine)
+    loader.show(mine)
+    loader.receive(page(0, 2, { filter: mine, end: true }))
+    expect(loader.commits.value.map(commit => commit.hash)).toEqual(['c0', 'c1'])
+
+    loader.start()
+    loader.receive(page(0, 200, { filter: mine }))
+    loader.next()
+    expect(asked.at(-1)).toEqual([200, 'c199'])
+    loader.show(mine)
+    expect(asked.at(-1)).toEqual([0, null])
+    loader.receive(page(0, 200, { filter: mine }))
+    expect(asked.at(-1)).toEqual([200, 'c199'])
+  })
+
   it('shows the commits loaded at once once shown again, reading the top again and taking it only when the references changed', () => {
     const { loader, asked } = createLoader()
     loader.show(NO_TREE_FILTER)

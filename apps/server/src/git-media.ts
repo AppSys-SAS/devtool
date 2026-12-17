@@ -95,7 +95,8 @@ export class GitMediaShelf {
   }
 
   /**
-   * Answers a request for a version: all its bytes or the range asked for, read as they are sent.
+   * Answers a request for a version: all its bytes or the range asked for, read as they are sent; a version opened
+   * for a request whose connection closed, or that cannot be sent, is closed.
    * @param req The request.
    * @param res The answer.
    * @throws When the version cannot be opened.
@@ -126,6 +127,10 @@ export class GitMediaShelf {
       res.end('Not found')
       return
     }
+    if (res.destroyed) {
+      stream.destroy()
+      return
+    }
     const length = range ? range.end - range.start + 1 : source.size
     res.writeHead(range ? 206 : 200, {
       'content-type': mime,
@@ -140,6 +145,11 @@ export class GitMediaShelf {
       res.end()
       return
     }
-    pipeline(stream, limitTo(MAX_MEDIA_BYTES), res, () => undefined)
+    try {
+      pipeline(stream, limitTo(MAX_MEDIA_BYTES), res, () => undefined)
+    } catch (error) {
+      stream.destroy()
+      throw error
+    }
   }
 }

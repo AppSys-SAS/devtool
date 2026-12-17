@@ -71,6 +71,8 @@ const emit = defineEmits<{
 const EDIT_DELAY_MS = 300
 /** The longest the file shown stays while the diff of the next one is computed, that one then shown as it is. */
 const MAX_AHEAD_MS = 10_000
+/** The byte order mark of a UTF-8 file, which the models keep apart from their text. */
+const BYTE_ORDER_MARK = '﻿'
 /** The version of the model after that shows the file, its edits counted from it. */
 let cleanVersion = 0
 /** The fingerprint of the file the model after shows. */
@@ -486,12 +488,14 @@ function showAfter (model: monaco.editor.ITextModel): void {
 }
 
 /**
- * Puts the edits kept over the file shown as one edit, which an undo takes back to the file.
+ * Puts the edits kept over the file shown as one edit, which an undo takes back to the file; the byte order mark the
+ * model keeps apart from its text, when the file starts with one, is left out of the edit.
  * @param model The model after, showing the file.
  */
 function applyDraft (model: monaco.editor.ITextModel): void {
   if (props.draft != null) {
-    model.pushEditOperations([], [{ range: model.getFullModelRange(), text: props.draft }], () => null)
+    const text = props.after.startsWith(BYTE_ORDER_MARK) && props.draft.startsWith(BYTE_ORDER_MARK) ? props.draft.slice(BYTE_ORDER_MARK.length) : props.draft
+    model.pushEditOperations([], [{ range: model.getFullModelRange(), text }], () => null)
     told = props.draft
   }
 }

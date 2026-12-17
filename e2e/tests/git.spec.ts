@@ -145,6 +145,20 @@ test.describe('the Git page', () => {
     await expect(tree.locator(`[data-commit="${side}"]`)).toHaveClass(/(^|\s)bg-accent(\s|$)/)
   })
 
+  test('puts a diff filling the window back in its page once the page is left', async ({ page }) => {
+    await page.goto('/git/tools/checkouts')
+    await page.getByRole('link', { name: 'Tree', exact: true }).click()
+    await page.getByTestId('git-tree').getByRole('button', { name: /feat: side work/ }).click()
+    await expect(page.locator('.monaco-diff-editor')).toContainText('side')
+    await page.getByRole('button', { name: 'Fill the window' }).click()
+    await expect(page.getByRole('dialog')).toBeVisible()
+
+    await page.goBack()
+    await expect(page).toHaveURL(/\/git\/tools\/checkouts$/)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'New worktree' })).toBeVisible()
+  })
+
   test('cuts a branch line far from its fork point short with arrows leading to its other end, drawn whole from the view options', async ({ page }) => {
     const start = git('rev-parse', 'HEAD')
     git('branch', 'e2e-long')
@@ -236,6 +250,8 @@ test.describe('the Git page', () => {
     await writeFile(wipImage, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64'))
     const wipMarkdown = path.join(tools, 'e2e-wip.md')
     await writeFile(wipMarkdown, '# E2E rendered title\n')
+    const wipBom = path.join(tools, 'e2e-wip-bom.txt')
+    await writeFile(wipBom, '﻿bom\n')
     const pageErrors: string[] = []
     page.on('pageerror', error => pageErrors.push(error.message))
     try {
@@ -291,8 +307,21 @@ test.describe('the Git page', () => {
       await expect(edited).not.toContainText('not saved')
       await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
       expect(await readFile(wipFile, 'utf8')).toBe('wip\nedited\n')
+
+      await page.getByTestId('git-tree-changes').getByRole('button').filter({ hasText: 'e2e-wip-bom.txt' }).click()
+      await expect(edited).toContainText('bom')
+      await edited.locator('.view-line').first().click()
+      await page.keyboard.press('End')
+      await page.keyboard.type(' edited')
+      await page.getByTestId('git-tree-changes').getByRole('button').filter({ hasText: 'e2e-wip.md' }).click()
+      await expect(edited).not.toContainText('bom edited')
+      await page.getByTestId('git-tree-changes').getByRole('button').filter({ hasText: 'e2e-wip-bom.txt' }).click()
+      await expect(edited).toContainText('bom edited')
+      await page.getByRole('button', { name: 'Save', exact: true }).dblclick()
+      await expect.poll(async () => readFile(wipBom, 'utf8')).toBe('﻿bom edited\n')
       expect(pageErrors).toEqual([])
     } finally {
+      await rm(wipBom, { force: true })
       await rm(wipFile, { force: true })
       await rm(wipImage, { force: true })
       await rm(wipMarkdown, { force: true })

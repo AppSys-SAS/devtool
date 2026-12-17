@@ -14,7 +14,7 @@ export const GIT_EXPANDABLE: InjectionKey<GitExpandableContext> = Symbol('git-ex
 </script>
 
 <script setup lang="ts">
-import { provide } from 'vue'
+import { onDeactivated, provide } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { FocusScope } from 'reka-ui'
 
@@ -42,6 +42,9 @@ useEventListener(document, 'keydown', event => {
   if (expanded.value && event.key === 'Escape') {
     expanded.value = false
   }
+})
+onDeactivated(() => {
+  expanded.value = false
 })
 </script>
 

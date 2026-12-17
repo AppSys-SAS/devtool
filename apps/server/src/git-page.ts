@@ -250,7 +250,9 @@ function isGone (worktree: GitWorktree): boolean {
 /**
  * Replaces the content of a file, or creates it, through a new file written next to it then renamed over it, so a
  * reader never sees half of it and a link in its place is replaced rather than followed; the file is read again once
- * the new one is written, just before the rename, and left as it is when it no longer holds what it was read with.
+ * the new one is written, just before the rename, and left as it is when it no longer holds what it was read with. A
+ * write by another process between that read and the rename is not seen, the rename then replacing it, the file system
+ * offering no rename on a condition.
  * @param file The file.
  * @param content Its new content.
  * @param options The permissions it gets, the bytes it must still hold, null when it must not exist, and its name in

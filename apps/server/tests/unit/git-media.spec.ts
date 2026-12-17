@@ -98,4 +98,32 @@ describe('the media of the diffs', () => {
     expect(rangeOf('bytes=-0', 10)).toBe('unsatisfiable')
     expect(rangeOf('bytes=0-', 0)).toBeNull()
   })
+
+  it('closes a version opened for a request whose connection closed meanwhile', async () => {
+    const version = Readable.from(['bytes'])
+    let opening = (): void => undefined
+    const asked = new Promise<void>(resolve => {
+      opening = resolve
+    })
+    let open = (): void => undefined
+    const gate = new Promise<void>(resolve => {
+      open = resolve
+    })
+    const address = shelf.address({ kind: 'stream', identity: 'slow', size: null, open: async () => {
+      opening()
+      await gate
+      return version
+    } }, 'video/mp4')
+    const request = new AbortController()
+    const answer = fetch(`${origin}${address}`, { signal: request.signal }).catch(() => null)
+    await asked
+    request.abort()
+    await answer
+    await new Promise(resolve => {
+      setTimeout(resolve, 50)
+    })
+    open()
+
+    await expect.poll(() => version.destroyed).toBe(true)
+  })
 })

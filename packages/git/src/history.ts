@@ -3,7 +3,7 @@ import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { readDefaultBranchRef } from './branches.js'
 import { type ChangeDiff, mediaChange, mediaTypeOf, revisionMedia } from './media.js'
 import { findRevisions } from './objects.js'
-import { keptObjectRead, keptRead, keptRefsByCommit, keptRefsVersion, keptRevisions } from './ref-cache.js'
+import { keptObjectRead, keptRead, keptRefsByCommit, keptRefsVersion, keptRevisions, replacementsVersion } from './ref-cache.js'
 import { git, gitAtLeast, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
 import { COMMIT_FORMAT, diffOf, LOG_OPTIONS, parseCommits, readCommits, readRevisionSides } from './status.js'
 import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
@@ -197,10 +197,11 @@ async function readTreePageNow (folder: string, skip: number, after: string | nu
     throw error
   })
   const commits = parseCommits(output, 1).map(({ commit, fields }) => ({ ...commit, email: fields[0] ?? '', refs: refs.get(commit.hash) ?? [] }))
+  const stable = version !== null && await keptRefsVersion(folder).catch(() => null) === version ? version : null
   if (follows && commits.shift()?.hash !== after) {
-    return { commits: [], restart: true, end: false, version }
+    return { commits: [], restart: true, end: false, version: stable }
   }
-  return { commits, restart: false, end: commits.length < size, version }
+  return { commits, restart: false, end: commits.length < size, version: stable }
 }
 
 /**
@@ -337,7 +338,7 @@ export function parseFileChanges (output: string): GitFileChange[] {
  * @throws When git cannot be run, refuses, does not answer in time or writes too much.
  */
 export async function listCommitFiles (folder: string, base: string, tip: string): Promise<GitFileChange[]> {
-  return keptObjectRead(JSON.stringify(['files', folder, base, tip]), async () => parseFileChanges(await git(folder, ['diff', ...DIFF_OPTIONS, base, tip, '--'])))
+  return keptObjectRead(JSON.stringify(['files', folder, base, tip, await replacementsVersion(folder)]), async () => parseFileChanges(await git(folder, ['diff', ...DIFF_OPTIONS, base, tip, '--'])))
 }
 
 /**
@@ -351,7 +352,7 @@ export async function listCommitFiles (folder: string, base: string, tip: string
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function readCommitDiff (folder: string, base: string, tip: string, file: GitFileChange): Promise<ChangeDiff> {
-  return keptObjectRead(JSON.stringify(['diff', folder, base, tip, file.from, file.path]), async () => readCommitDiffNow(folder, base, tip, file), diff => (diff.kind === 'text' ? diff.before.length + diff.after.length : 0))
+  return keptObjectRead(JSON.stringify(['diff', folder, base, tip, file.from, file.path, await replacementsVersion(folder)]), async () => readCommitDiffNow(folder, base, tip, file), diff => (diff.kind === 'text' ? diff.before.length + diff.after.length : 0))
 }
 
 /**

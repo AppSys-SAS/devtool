@@ -87,6 +87,13 @@ describe('listBranchDetails', () => {
     expect(local.find(branch => branch.name === 'feat/merged')).toMatchObject({ checkout: path.join(folder, 'wt'), upstream: 'origin/main' })
     expect(local.find(branch => branch.name === 'feat/in-worktree')?.checkout).toBeNull()
   })
+
+  it('reads the branches again once a worktree moves', async () => {
+    const clone = await createClone()
+    expect((await listBranchDetails(clone)).local.find(branch => branch.name === 'feat/in-worktree')?.checkout).toBe(path.join(folder, 'wt'))
+    git(clone, 'worktree', 'move', path.join(folder, 'wt'), path.join(folder, 'moved'))
+    expect((await listBranchDetails(clone)).local.find(branch => branch.name === 'feat/in-worktree')?.checkout).toBe(path.join(folder, 'moved'))
+  })
 })
 
 describe('isProtectedBranch', () => {
