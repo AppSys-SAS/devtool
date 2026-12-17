@@ -45,8 +45,19 @@ const path = computed(() => {
   return tree.value && !tree.value.editable ? (filePaths.value[0] ?? null) : null
 })
 const { file, draft, dirty, saving, save, revert } = useEditedFile(() => props.space, path)
-const skillFolder = computed(() => (tree.value?.agentSkills && path.value ? agentSkillFolderOf(path.value) : null))
-const markdown = computed(() => MARKDOWN_EXTENSION.test(path.value ?? ''))
+/** The file shown, in one editor kept alive: the one chosen once read, the one shown before while it is read. */
+const shown = shallowRef<{ path: string, file: NonNullable<typeof file.value> } | null>(null)
+watch([path, file], ([current, read]) => {
+  if (current === null) {
+    shown.value = null
+  } else if (read) {
+    shown.value = { path: current, file: read }
+  }
+}, { immediate: true })
+/** Whether the file shown is the one shown before, the file chosen being read. */
+const stale = computed(() => shown.value !== null && (shown.value.path !== path.value || file.value === null))
+const skillFolder = computed(() => (tree.value?.agentSkills && shown.value ? agentSkillFolderOf(shown.value.path) : null))
+const markdown = computed(() => MARKDOWN_EXTENSION.test(shown.value?.path ?? ''))
 const preview = shallowRef(false)
 
 const leaveOpen = shallowRef(false)
@@ -205,36 +216,38 @@ useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
       @remove="askRemove"
     />
     <div
-      v-if="path && file"
-      class="flex min-w-0 flex-1 flex-col"
+      v-if="shown"
+      class="relative flex min-w-0 flex-1 flex-col"
     >
       <FileHeader
         v-model:preview="preview"
         :root="tree?.root ?? ''"
-        :file="file"
+        :file="shown.file"
         :dirty="dirty"
         :saving="saving"
-        :previewable="markdown && !file.binary"
+        :previewable="markdown && !shown.file.binary"
         @save="save"
         @revert="revert"
       />
       <AgentSkillEditor
-        v-if="!file.binary && skillFolder"
+        v-if="!shown.file.binary && skillFolder"
         v-model="draft"
         class="min-h-0 flex-1"
-        :path="path"
+        :path="shown.path"
         :folder="skillFolder"
         :preview="preview"
+        :read-only="stale"
         @save="save"
       />
       <div
-        v-else-if="!file.binary"
+        v-else-if="!shown.file.binary"
         class="flex min-h-0 flex-1"
       >
         <div class="min-w-0 flex-1">
           <CodeEditor
             v-model="draft"
-            :path="path"
+            :path="shown.path"
+            :read-only="stale"
             @save="save"
           />
         </div>
@@ -243,6 +256,14 @@ useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
           :source="draft"
           class="min-w-0 flex-1 border-l"
         />
+      </div>
+      <div
+        v-if="stale"
+        class="appear-late absolute inset-0 flex items-start justify-center bg-background/60 pt-12"
+        role="status"
+        aria-label="Reading the file"
+      >
+        <span class="rounded-md border bg-card px-2 py-1 text-xs text-muted-foreground">Reading the file</span>
       </div>
     </div>
     <div

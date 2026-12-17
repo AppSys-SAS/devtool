@@ -1,4 +1,4 @@
-import { shallowRef } from 'vue'
+import { type ShallowRef, shallowRef, watch } from 'vue'
 import type {
   ForgeChangesPayload,
   ForgeDiffPayload,
@@ -79,26 +79,66 @@ export function branchesKey (repository: string, branches: readonly string[]): s
 }
 
 /**
+ * Gives a value kept for the session of the browser tab, so that a reload shows it at once until the server answers;
+ * a value the tab cannot keep or read back is left as it starts.
+ * @param key The name it is kept under.
+ * @param initial The value before any is kept.
+ * @param valid Tells whether a value read back has the expected form.
+ * @returns The value.
+ */
+export function keptForSession<T> (key: string, initial: T, valid: (value: unknown) => value is T): ShallowRef<T> {
+  let start = initial
+  try {
+    const read: unknown = JSON.parse(globalThis.sessionStorage?.getItem(key) ?? 'null')
+    if (read !== null && valid(read)) {
+      start = read
+    }
+  } catch {
+    start = initial
+  }
+  const value = shallowRef<T>(start)
+  watch(value, next => {
+    try {
+      globalThis.sessionStorage?.setItem(key, JSON.stringify(next))
+    } catch {
+      globalThis.sessionStorage?.removeItem(key)
+    }
+  })
+  return value
+}
+
+/**
+ * Tells whether a value is an object of values by key, as kept by {@link keptForSession}.
+ * @param value The value.
+ * @returns Whether it is.
+ */
+function isRecord (value: unknown): value is Record<string, never> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
  * The repositories of the Git page as the server read them last, and the answers to what the page asked about them:
  * branches, diffs, files of commits, pushes and pulls, pages of history, refusals, and the changes of pull requests.
  */
 class GitStore {
-  repositories = shallowRef<GitRepositoryPayload[] | null>(null)
+  /** The repositories, kept for the session so that a reload shows them at once. */
+  repositories = keptForSession<GitRepositoryPayload[] | null>('devtool-git-repositories', null, (value): value is GitRepositoryPayload[] => Array.isArray(value))
   /** Whether the repositories are being read. */
   reading = shallowRef(false)
-  branches = shallowRef<Record<string, GitBranchesPayload>>({})
-  /** The branches of each repository as its Branches tab shows them. */
-  branchLists = shallowRef<Record<string, GitBranchListPayload>>({})
+  /** The branches each checkout may switch to, kept for the session so that a reload shows them at once. */
+  branches = keptForSession<Record<string, GitBranchesPayload>>('devtool-git-branches', {}, isRecord)
+  /** The branches of each repository as its Branches tab shows them, kept for the session so that a reload shows them at once. */
+  branchLists = keptForSession<Record<string, GitBranchListPayload>>('devtool-git-branch-lists', {}, isRecord)
   /** The commits only a local branch holds, by repository and branch, as `checkoutKey` joins them. */
   branchLost = shallowRef<Record<string, GitBranchLostPayload>>({})
-  /** The stashes of each repository. */
-  stashLists = shallowRef<Record<string, GitStashListPayload>>({})
+  /** The stashes of each repository, kept for the session so that a reload shows them at once. */
+  stashLists = keptForSession<Record<string, GitStashListPayload>>('devtool-git-stashes', {}, isRecord)
   /** The files of each stash, by repository and hash, as `checkoutKey` joins them. */
   stashFiles = shallowRef<Record<string, GitStashFilesPayload>>({})
   /** The versions of each conflicted file read, by checkout and path, as `checkoutKey` joins them. */
   conflicts = shallowRef<Record<string, GitConflictPayload>>({})
-  /** The authors of the commits of each repository read, by identifier of the repository. */
-  authors = shallowRef<Record<string, GitAuthorsPayload>>({})
+  /** The authors of the commits of each repository read, by identifier of the repository, kept for the session. */
+  authors = keptForSession<Record<string, GitAuthorsPayload>>('devtool-git-authors', {}, isRecord)
   /**
    * The pictures of the authors of each repository read, by identifier of the repository then email in lower case,
    * each with when it was read; null for an author without one.
@@ -117,8 +157,8 @@ class GitStore {
   saved = shallowRef<GitSavedPayload[]>([])
   forgeChanges = shallowRef<Record<string, ForgeChangesPayload>>({})
   forgeDiffs = shallowRef<Record<string, ForgeDiffPayload>>({})
-  /** The history being loaded, which takes the pages sent. */
-  treeLoader: GitTreeLoader | null = null
+  /** The history of each repository, by identifier, kept while the page is left so that it shows again at once. */
+  readonly treeLoaders = new Map<string, GitTreeLoader>()
 
   /**
    * Takes the repositories sent by the server.
@@ -127,6 +167,12 @@ class GitStore {
   loadRepositories (payload: GitRepositoriesPayload): void {
     this.repositories.value = payload.repositories
     this.reading.value = false
+    const shown = new Set(payload.repositories.map(repository => repository.id))
+    for (const id of this.treeLoaders.keys()) {
+      if (!shown.has(id)) {
+        this.treeLoaders.delete(id)
+      }
+    }
   }
 
   /**
@@ -269,7 +315,7 @@ class GitStore {
    * @param payload The page.
    */
   loadTree (payload: GitTreePayload): void {
-    this.treeLoader?.receive(payload)
+    this.treeLoaders.get(payload.repository)?.receive(payload)
   }
 
   /**

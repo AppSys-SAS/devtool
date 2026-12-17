@@ -4,6 +4,8 @@ import * as monaco from '@/lib/monaco'
 
 const props = defineProps<{
   path: string
+  /** Whether the file cannot be edited now; false by default. */
+  readOnly?: boolean
 }>()
 
 const content = defineModel<string>({ required: true })
@@ -47,13 +49,26 @@ onMounted(() => {
     hideCursorInOverviewRuler: true,
     minimap: { enabled: false },
     scrollBeyondLastLine: false,
-    tabSize: 2
+    tabSize: 2,
+    readOnly: props.readOnly ?? false,
+    lineNumbersMinChars: monaco.lineNumberDigits(model)
   })
   editor.onDidChangeModelContent(() => {
-    content.value = editor?.getValue() ?? ''
+    if (!pending) {
+      content.value = editor?.getValue() ?? ''
+    }
   })
-  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => emit('save'))
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+    if (!pending && !props.readOnly) {
+      emit('save')
+    }
+  })
 })
+
+/** The number of the last file asked to be shown, an older one given up. */
+let showing = 0
+/** The model of the file asked to be shown, shown once its language is loaded. */
+let pending: monaco.editor.ITextModel | null = null
 
 watch(
   () => props.path,
@@ -61,21 +76,44 @@ watch(
     if (!editor) {
       return
     }
+    showing += 1
+    pending?.dispose()
+    pending = null
     const previous = editor.getModel()
+    if (previous?.uri.toString() === monaco.Uri.file(path).toString()) {
+      editor.updateOptions({ readOnly: props.readOnly ?? false })
+      return
+    }
+    const asked = showing
     const model = createModel(path, content.value)
-    editor.setModel(model)
-    editor.updateOptions({ wordWrap: wordWrapOf(model) })
-    previous?.dispose()
+    pending = model
+    editor.updateOptions({ readOnly: true })
+    void monaco.colorAhead(model).then(() => {
+      if (asked !== showing || !editor) {
+        return
+      }
+      pending = null
+      editor.setModel(model)
+      editor.updateOptions({ wordWrap: wordWrapOf(model), readOnly: props.readOnly ?? false, lineNumbersMinChars: monaco.lineNumberDigits(model) })
+      editor.render(true)
+      previous?.dispose()
+    })
   }
 )
 
+watch(() => props.readOnly, readOnly => editor?.updateOptions({ readOnly: (readOnly ?? false) || pending !== null }))
+
 watch(content, value => {
-  if (editor && editor.getValue() !== value) {
-    editor.setValue(value)
+  const model = pending ?? editor?.getModel()
+  if (model && model.getValue() !== value) {
+    model.setValue(value)
   }
 })
 
 onBeforeUnmount(() => {
+  showing += 1
+  pending?.dispose()
+  pending = null
   editor?.getModel()?.dispose()
   editor?.dispose()
   editor = null

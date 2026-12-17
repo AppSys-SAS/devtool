@@ -480,10 +480,11 @@ class WsStore {
 
   /**
    * Asks the server to read the repositories of the Git page again.
+   * @param kept Whether those it read last are given at once, read again behind and sent again when they changed.
    */
-  gitRead (): void {
+  gitRead (kept = false): void {
     gitStore.reading.value = true
-    this.send('gitRead', {})
+    this.send('gitRead', { kept })
   }
 
   /**

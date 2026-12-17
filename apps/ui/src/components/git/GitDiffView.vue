@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, inject, ref, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { Code, Columns2, Eye, FoldVertical, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, UnfoldVertical } from '@lucide/vue'
 import { type GitDiffContent, type GitLineChange, type GitLinesAction, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
@@ -51,24 +51,54 @@ const diffEditor = useTemplateRef<{
   revertLines: (changes: GitLineChange[], from: string) => boolean
   flushEdits: () => void
 }>('diffEditor')
-/** Whether the file has edits not written yet. */
-const dirty = computed(() => props.draft != null)
+/** What the diff shows of a file: its diff and its edits, as given with it. */
+interface ShownFile {
+  path: string
+  content: GitDiffContent
+  draft: string | null
+  draftKey: string | undefined
+  written: string | null
+  editable: boolean
+}
+/** The file chosen, once its diff is read. */
+const live = computed<ShownFile | null>(() => (props.path !== null && props.content
+  ? { path: props.path, content: props.content, draft: props.draft ?? null, draftKey: props.draftKey, written: props.written ?? null, editable: Boolean(props.editable) }
+  : null))
+/** The file shown last, kept shown while the diff of the file chosen next is read. */
+const kept = shallowRef<ShownFile | null>(null)
+watch(live, value => {
+  if (value !== null || props.path === null || props.error) {
+    kept.value = value
+  }
+}, { immediate: true })
+/** The file shown: the one chosen once its diff is read, the one shown before meanwhile. */
+const shown = computed(() => live.value ?? kept.value)
+/** The diff shown. */
+const shownContent = computed(() => shown.value?.content ?? null)
+/** Whether the editor still shows the file shown before while it makes the file chosen ready. */
+const swapping = ref(false)
+/** Whether the file shown is the one shown before, the diff of the file chosen being read or made ready. */
+const stale = computed(() => (live.value === null && shown.value !== null) || swapping.value)
+/** Whether the file shown has edits not written yet. */
+const dirty = computed(() => shown.value?.draft != null)
 
 /**
- * Throws the edits of the file away, the file shown as it is now.
+ * Throws the edits of the file chosen away, the file shown as it is now; nothing while the file shown is another one.
  */
 function discardEdits (): void {
-  diffEditor.value?.discardEdits()
+  if (!stale.value) {
+    diffEditor.value?.discardEdits()
+  }
 }
 
 /**
- * Takes changes back in the file as edited, then asks to write it.
+ * Takes changes back in the file chosen as edited, then asks to write it.
  * @param changes The changes.
  * @param from The file as edited when they were chosen.
- * @returns Whether they were taken back: false when the file was edited since.
+ * @returns Whether they were taken back: false when the file was edited since, or the file shown is another one.
  */
 function revertLines (changes: GitLineChange[], from: string): boolean {
-  return diffEditor.value?.revertLines(changes, from) ?? false
+  return !stale.value && (diffEditor.value?.revertLines(changes, from) ?? false)
 }
 
 /**
@@ -80,9 +110,9 @@ function flushEdits (): void {
 
 defineExpose({ discardEdits, revertLines, flushEdits })
 /** Whether the file has line endings an edit would change elsewhere: mixed, or lone carriage returns. */
-const odd = computed(() => props.content?.kind === 'text' && (/\r(?!\n)/.test(props.content.after) || (/\r\n/.test(props.content.after) && /(?<!\r)\n/.test(props.content.after))))
-/** Whether the version after can be edited now. */
-const canEdit = computed(() => Boolean(props.editable) && props.written != null && props.content?.kind === 'text' && !rendered.value && !odd.value)
+const odd = computed(() => shownContent.value?.kind === 'text' && (/\r(?!\n)/.test(shownContent.value.after) || (/\r\n/.test(shownContent.value.after) && /(?<!\r)\n/.test(shownContent.value.after))))
+/** Whether the version after can be edited now: the file chosen, read. */
+const canEdit = computed(() => !stale.value && Boolean(shown.value?.editable) && shown.value?.written != null && shownContent.value?.kind === 'text' && !rendered.value && !odd.value)
 
 /** What the selections and the cursor choose of the changes. */
 const selection = ref<DiffChoice>(NO_CHOICE)
@@ -122,7 +152,7 @@ function changeBlock (action: string, choice: DiffChoice): void {
  * @param choice The choice.
  */
 function changeLines (action: GitLinesAction, choice: DiffChoice): void {
-  if (!props.busy && !props.saving) {
+  if (!props.busy && !props.saving && !stale.value) {
     emit('lines', action, changesFor(action, choice), diffEditor.value?.editedText() ?? null)
   }
 }
@@ -142,15 +172,15 @@ const preview = useLocalStorage('devtool-git-diff-preview', false)
 const previewing = computed(() => preview.value && !dirty.value)
 /** How the change of the file can be rendered, null when it is shown as code only. */
 const previewKind = computed(() => {
-  const extension = /\.[^./]+$/.exec(props.path ?? '')?.[0].toLowerCase() ?? ''
-  return props.content?.kind === 'text' ? PREVIEWS[extension] ?? null : null
+  const extension = /\.[^./]+$/.exec(shown.value?.path ?? '')?.[0].toLowerCase() ?? ''
+  return shownContent.value?.kind === 'text' ? PREVIEWS[extension] ?? null : null
 })
 /**
  * The change shown rendered: both Markdown texts, or the addresses of both pictures of an SVG with their sizes; null
  * when shown as code, or when both texts are empty and nothing would be drawn.
  */
 const rendered = computed(() => {
-  const content = props.content
+  const content = shownContent.value
   if (!previewing.value || content?.kind !== 'text' || !previewKind.value || (!content.before && !content.after)) {
     return null
   }
@@ -161,7 +191,7 @@ const rendered = computed(() => {
   return { kind: 'svg' as const, before: picture(content.before), after: picture(content.after) }
 })
 /** Whether the change is shown as media or rendered, where the options of the code diff do nothing. */
-const noCode = computed(() => props.content?.kind === 'media' || rendered.value !== null)
+const noCode = computed(() => shownContent.value?.kind === 'media' || rendered.value !== null)
 
 /**
  * Encodes a text in base64, from its UTF-8 bytes.
@@ -181,7 +211,7 @@ const { collapsed, sticky } = useDiffPreferences()
 const area = inject(GIT_EXPANDABLE, null)
 
 const note = computed(() => {
-  const content = props.content
+  const content = shownContent.value
   if (!content) {
     return null
   }
@@ -232,13 +262,13 @@ const note = computed(() => {
         class="shrink-0 text-xs text-muted-foreground"
         title="Saving would change line endings not edited"
       >Read-only: mixed line endings</span>
-      <template v-if="dirty && content?.kind === 'text'">
+      <template v-if="dirty && shownContent?.kind === 'text'">
         <Button
           size="sm"
           variant="outline"
           class="h-6 shrink-0 px-2 text-xs"
           title="Throw the edits away and show the file as it is on disk"
-          :disabled="saving"
+          :disabled="saving || stale"
           @click="discardEdits"
         >
           Revert
@@ -255,7 +285,7 @@ const note = computed(() => {
         </Button>
       </template>
       <div
-        v-if="lineActions.length && content?.kind === 'text' && !rendered"
+        v-if="lineActions.length && shownContent?.kind === 'text' && !rendered"
         class="surface flex shrink-0 overflow-hidden rounded-md border"
       >
         <Button
@@ -264,7 +294,7 @@ const note = computed(() => {
           size="sm"
           variant="ghost"
           :class="['h-6 rounded-none border-r px-2 text-xs last:border-r-0', entry.destructive && 'text-destructive']"
-          :disabled="busy || saving || !changesFor(entry.action, selection).length"
+          :disabled="busy || saving || stale || !changesFor(entry.action, selection).length"
           :title="changesFor(entry.action, selection).length ? `${entry.label} the changes the selection or the cursor touches` : 'Select changed lines, or put the cursor on a change'"
           @click="changeLines(entry.action, selection)"
         >
@@ -362,7 +392,7 @@ const note = computed(() => {
         />
       </Button>
     </div>
-    <div class="min-h-0 flex-1">
+    <div class="relative min-h-0 flex-1">
       <p
         v-if="error"
         class="p-3 text-sm text-destructive"
@@ -376,7 +406,7 @@ const note = computed(() => {
         Choose a file to see its diff.
       </p>
       <LoadingRows
-        v-else-if="!content"
+        v-else-if="!shownContent"
         label="Reading the diff"
         :rows="14"
         dense
@@ -407,32 +437,41 @@ const note = computed(() => {
         </div>
       </GitDiffSides>
       <DiffEditor
-        v-else-if="content.kind === 'text'"
+        v-else-if="shownContent.kind === 'text' && shown"
         ref="diffEditor"
-        :path="path"
-        :before="content.before"
-        :after="content.after"
+        :path="shown.path"
+        :before="shownContent.before"
+        :after="shownContent.after"
         :side-by-side="sideBySide"
         :collapsed="collapsed"
         :sticky="sticky"
         :block-actions="blockActions"
         :editable="canEdit && !saving"
-        :written="written"
-        :draft="draft"
-        :draft-key="draftKey"
+        :written="shown.written"
+        :draft="shown.draft"
+        :draft-key="shown.draftKey"
         @choose="choice => selection = choice"
         @block="changeBlock"
         @edit="(key, text, from) => emit('edit', key, text, from)"
-        @save="!busy && !saving && emit('save')"
+        @save="!busy && !saving && !stale && emit('save')"
+        @swapping="value => swapping = value"
       />
       <GitMediaDiff
-        v-else-if="content.kind === 'media'"
-        :mime="content.mime"
-        :before="content.before"
-        :after="content.after"
-        :before-size="content.beforeSize"
-        :after-size="content.afterSize"
+        v-else-if="shownContent.kind === 'media'"
+        :mime="shownContent.mime"
+        :before="shownContent.before"
+        :after="shownContent.after"
+        :before-size="shownContent.beforeSize"
+        :after-size="shownContent.afterSize"
       />
+      <div
+        v-if="stale && !error"
+        class="appear-late absolute inset-0 flex items-start justify-center bg-background/60 pt-6"
+        role="status"
+        aria-label="Reading the diff"
+      >
+        <span class="rounded-md border bg-card px-2 py-1 text-xs text-muted-foreground">Reading the diff</span>
+      </div>
     </div>
   </div>
 </template>

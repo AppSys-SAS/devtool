@@ -43,18 +43,17 @@ const listed = computed(() => {
 /** The branches the branch list marks: those shown alone. */
 const marked = computed(() => [...refs.visibility.value.solo.local, ...refs.visibility.value.solo.remote])
 
-/** The references shown alone the repository still holds, as the history shows them, all of them until its list is read. */
+/**
+ * The references shown alone the repository still holds, as the history shows them: the branches once its branches are
+ * read, all of them until then, and every tag.
+ */
 const presentSolo = computed(() => {
-  const list = gitStore.branchLists.value[props.repository]
+  const list = gitStore.branches.value[props.repository]
   if (!list) {
     return listed.value.solo
   }
-  const present: Record<GitRefKind, Set<string>> = {
-    local: new Set(list.local.map(branch => branch.name)),
-    remote: new Set(list.remote.map(branch => branch.name)),
-    tag: new Set(list.tags.map(tag => tag.name))
-  }
-  return listed.value.solo.filter(entry => present[entry.kind].has(entry.name))
+  const present: Record<Exclude<GitRefKind, 'tag'>, Set<string>> = { local: new Set(list.local), remote: new Set(list.remote) }
+  return listed.value.solo.filter(entry => entry.kind === 'tag' || present[entry.kind].has(entry.name))
 })
 
 /** What the history shows, in a few words. */
@@ -165,7 +164,7 @@ const ITEM_CLASS = 'relative flex w-full shrink-0 items-center gap-2 rounded-sm 
             v-if="refs.visibility.value.own"
             class="absolute left-2 size-3.5"
           />
-          Only commits not on {{ gitStore.branchLists.value[repository]?.base ?? 'the default branch' }}
+          Only commits not on {{ gitStore.branches.value[repository]?.base ?? 'the default branch' }}
         </button>
         <button
           type="button"

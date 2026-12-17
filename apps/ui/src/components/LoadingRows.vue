@@ -22,7 +22,7 @@ const WIDTHS = [62, 48, 71, 39, 56, 66, 44, 58]
   <div
     role="status"
     :aria-label="label"
-    :class="cn('flex flex-col p-1', dense ? 'gap-0.5' : 'gap-1')"
+    :class="cn('appear-late flex flex-col p-1', dense ? 'gap-0.5' : 'gap-1')"
   >
     <div
       v-for="row in rows"

@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { formatRelativeDate } from '@/lib/format'
 import { shortHash } from '@/lib/git'
@@ -59,6 +60,7 @@ const stash = computed(() => list.value?.stashes.find(entry => entry.hash === se
 const files = computed(() => (selected.value ? gitStore.stashFiles.value[checkoutKey(props.repository.id, selected.value)] ?? null : null))
 const diffTarget = computed(() => (selected.value && file.value ? { repository: props.repository.id, stash: selected.value, path: file.value } : null))
 const diff = computed(() => (diffTarget.value ? gitStore.diffs.value[diffKey(diffTarget.value)] ?? null : null))
+useDiffPrefetch(() => (selected.value ? (files.value?.files ?? []).map(entry => ({ repository: props.repository.id, stash: selected.value!, path: entry.path })) : []), () => diffTarget.value)
 const busy = computed(() => props.repository.stashAction?.status === 'running')
 /** The files asked to be brought back that have changes in the target checkout, which bringing them back loses. */
 const overwritten = computed(() => restoring.value.filter(path => targetCheckout.value?.changes.some(change => change.path === path)))

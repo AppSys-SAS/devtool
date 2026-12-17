@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue'
 import { useElementSize, useLocalStorage } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { Copy, EyeOff, Focus, FolderGit2, GitBranchPlus, GitCommitHorizontal, GitCompare, History, LoaderCircle, Search, Tag, Undo2, X } from '@lucide/vue'
@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { useGitAvatars } from '@/composables/useGitAvatars'
 import { useGitRefVisibility } from '@/composables/useGitRefVisibility'
 import { useGitTreeView } from '@/composables/useGitTreeView'
@@ -93,21 +94,11 @@ const props = defineProps<{
 }>()
 
 const route = useRoute()
-const loader = new GitTreeLoader(props.repository.id, (request, skip, after, filter) => wsStore.gitTreeRead(props.repository.id, request, skip, after, filter))
-gitStore.treeLoader = loader
-onActivated(() => {
-  if (gitStore.treeLoader !== loader) {
-    gitStore.treeLoader = loader
-    if (loader.loading.value) {
-      loader.start()
-    }
-  }
-})
+const repositoryId = props.repository.id
+const loader = gitStore.treeLoaders.get(repositoryId) ?? new GitTreeLoader(repositoryId, (request, skip, after, filter) => wsStore.gitTreeRead(repositoryId, request, skip, after, filter), `devtool-git-tree:${repositoryId}`)
+gitStore.treeLoaders.set(repositoryId, loader)
 onBeforeUnmount(() => {
   loader.close()
-  if (gitStore.treeLoader === loader) {
-    gitStore.treeLoader = null
-  }
   stopFollowingPointer()
 })
 onDeactivated(() => stopFollowingPointer())
@@ -257,6 +248,7 @@ const commit = computed(() => loader.commits.value.find(entry => entry.hash === 
 const files = computed(() => (selected.value ? gitStore.commitFiles.value[commitFilesKey(props.repository.id, compareBase.value, selected.value)] ?? null : null))
 const target = computed(() => (selected.value && file.value ? { repository: props.repository.id, base: compareBase.value, tip: selected.value, path: file.value } : null))
 const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.value)] ?? null : null))
+useDiffPrefetch(() => (selected.value ? (files.value?.files ?? []).map(entry => ({ repository: props.repository.id, base: compareBase.value, tip: selected.value!, path: entry.path })) : []), () => target.value)
 
 /** The filters of the history, as chosen. */
 const searchText = ref('')
@@ -271,8 +263,8 @@ const hideMerges = ref(false)
 const jumping = ref<string | null>(null)
 /** The references the history hides or shows alone. */
 const refVisibility = useGitRefVisibility(() => props.repository.id)
-/** The remotes of the repository, from its branches. */
-const remotes = computed(() => [...new Set((gitStore.branchLists.value[props.repository.id]?.remote ?? []).flatMap(branch => (branch.remote ? [branch.remote] : [])))].sort())
+/** The remotes of the repository, once its branches are read. */
+const remotes = computed(() => gitStore.branches.value[props.repository.id]?.remotes ?? [])
 const filter = computed<GitTreeFilter>(() => ({
   text: searchText.value,
   authors: searchAuthors.value,
@@ -290,16 +282,13 @@ const filter = computed<GitTreeFilter>(() => ({
 }))
 /** Whether a search limits the history, the order, the parents followed and the references shown being kept apart. */
 const filtered = computed(() => JSON.stringify({ ...filter.value, firstParent: false, order: 'topo', hidden: NO_TREE_FILTER.hidden, solo: NO_TREE_FILTER.solo, soloOwn: false }) !== JSON.stringify(NO_TREE_FILTER))
-const authors = computed(() => gitStore.authors.value[props.repository.id] ?? null)
-
-wsStore.gitAuthorsRead(props.repository.id)
-wsStore.gitBranchListRead(props.repository.id)
 watch(() => route.query.path, value => {
   if (typeof value === 'string' && value && route.params.repository === props.repository.id) {
     searchPath.value = value
   }
 }, { immediate: true })
-loader.filter(filter.value)
+loader.show(filter.value)
+wsStore.gitBranchesRead(props.repository.id)
 let typing: ReturnType<typeof setTimeout> | undefined
 watch(filter, value => {
   clearTimeout(typing)
@@ -352,7 +341,7 @@ const worktreeAsked = ref(false)
 const mainCheckout = computed(() => props.repository.checkouts.find(checkout => checkout.main && !checkout.gone && !checkout.error) ?? null)
 const conflictsOpen = ref(false)
 /** The email git commits as in the repository, in lower case, null when none is set. */
-const myEmail = computed(() => authors.value?.me?.toLowerCase() ?? null)
+const myEmail = computed(() => props.repository.me?.toLowerCase() ?? null)
 /** The commits loaded the checkout chosen has checked out: its commit and every commit before it. */
 const onCurrentBranch = computed(() => {
   const byHash = new Map(loader.commits.value.map(entry => [entry.hash, entry]))
@@ -386,7 +375,7 @@ watch(() => refVisibility.soloCount.value, (count, before) => {
     headOnly.value = false
   }
 })
-watch(heads, () => loader.start())
+watch(heads, () => loader.show(loader.filtered.value))
 
 watch([selected, compareBase], ([hash, base]) => {
   file.value = null

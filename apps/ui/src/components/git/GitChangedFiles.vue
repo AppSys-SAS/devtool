@@ -16,6 +16,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { useArrowKeys } from '@/composables/useArrowKeys'
+import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { draftKey, useGitDrafts } from '@/composables/useGitDrafts'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { changeLetter, fileFolderKeys, type FileRow, fileRows, FILES_TREE_KEY, statusClass } from '@/lib/git'
@@ -114,6 +115,7 @@ const boxHeight = computed(() => Math.min(Math.max(rows.value.length * ROW_HEIGH
 
 const target = computed<GitDiffTarget | null>(() => (selected.value ? { repository: props.repository, checkout: props.checkout.path, path: selected.value.path, staged: selected.value.staged } : null))
 const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.value)] ?? null : null))
+useDiffPrefetch(() => rows.value.flatMap(row => (row.kind === 'entry' && row.row.item ? [{ repository: props.repository, checkout: props.checkout.path, path: row.row.item.path, staged: row.staged }] : [])), () => target.value)
 
 watch([() => props.checkout.changes, drafts], ([changes]) => {
   diffView.value?.flushEdits()

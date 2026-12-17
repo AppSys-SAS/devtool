@@ -19,6 +19,7 @@ import {
   listBranchDetails,
   listStashes,
   listStashFiles,
+  readCommitterEmail,
   readDefaultBranch,
   readStashDiff,
   stashSourceOf,
@@ -389,6 +390,8 @@ function integrationOf (integrations: IntegrationDefinition[], kind: string, key
 export class DevtoolGitPage {
   /** The repositories as read last, null before the first read. */
   private _read: GitRepositoryPayload[] | null = null
+  /** The read of the repositories started after giving those read last, null when none runs. */
+  private _readingBehind: Promise<void> | null = null
   /** The last command changing each checkout started from the page, by folder of the checkout. */
   private readonly _actions = new Map<string, CheckoutAction>()
   /** The status of each checkout the page read last, by folder, as its page shows it. */
@@ -542,6 +545,44 @@ export class DevtoolGitPage {
   }
 
   /**
+   * Reads every repository, the top of the history of each, then the branches of each, ahead of the first opening of
+   * the page, so that it shows at once; a failure is left to the reads asked later, which tell it.
+   */
+  async preload (): Promise<void> {
+    await this.repositories()
+    const found = (await this.find()).filter(repository => repository.error === null && repository.commonDir !== '')
+    for (const repository of found) {
+      await readTreePage(repository.path, 0, null).catch(() => undefined)
+    }
+    for (const repository of found) {
+      await this.branchList(repository.id)
+    }
+  }
+
+  /**
+   * Gives the repositories as read last at once, as a client keeping their state does, read again right after and
+   * published when they changed; read now when none were read yet.
+   * @returns The repositories.
+   */
+  async keptRepositories (): Promise<GitRepositoriesPayload> {
+    if (this._read === null) {
+      return this.repositories()
+    }
+    this._readingBehind ??= this.inTurn(async () => {
+      const before = JSON.stringify(this._read)
+      const read = await this.readAll()
+      if (JSON.stringify(read.repositories) !== before) {
+        await this._host.publish(read)
+      }
+    }).catch((error: unknown) => {
+      logger.warn('Git', 'repositories', messageOf(error))
+    }).finally(() => {
+      this._readingBehind = null
+    })
+    return { repositories: this._read }
+  }
+
+  /**
    * Reads every repository of the page and each of its checkouts, forgetting the commands of the checkouts gone.
    * @returns The repositories.
    */
@@ -652,13 +693,14 @@ export class DevtoolGitPage {
       restore: repository.declared?.restore ?? null,
       branchAction: this._actions.get(branchesSlot(repository.id))?.state ?? null,
       stashAction: this._actions.get(stashSlot(repository.id))?.state ?? null,
+      me: null,
       error: repository.error
     }
     if (missing || repository.error !== null) {
       return payload
     }
     try {
-      payload.name = await repositoryName(repository.path)
+      [payload.name, payload.me] = await Promise.all([repositoryName(repository.path), readCommitterEmail(repository.path)])
     } catch (error) {
       payload.error = messageOf(error)
     }
@@ -751,17 +793,17 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Lists the branches of a repository a checkout may switch to.
+   * Lists the branches of a repository a checkout may switch to, with its remotes and its default branch.
    * @param id The identifier of the repository.
    * @returns The branches, or why they cannot be read.
    */
   async branches (id: string): Promise<GitBranchesPayload> {
     try {
       const repository = await this.repository(id)
-      const { local, remote } = await listBranches(repository.path)
-      return { repository: id, local, remote, error: null }
+      const [{ local, remote, remotes }, base] = await Promise.all([listBranches(repository.path), readDefaultBranch(repository.path)])
+      return { repository: id, local, remote, remotes, base, error: null }
     } catch (error) {
-      return { repository: id, local: [], remote: [], error: messageOf(error) }
+      return { repository: id, local: [], remote: [], remotes: [], base: null, error: messageOf(error) }
     }
   }
 
@@ -903,7 +945,7 @@ export class DevtoolGitPage {
    * @returns The page, or why it cannot be read.
    */
   async tree (id: string, request: number, skip: number, after: string | null, filter: GitTreeFilter = NO_TREE_FILTER): Promise<GitTreePayload> {
-    const empty: GitTreePayload = { repository: id, request, filter, skip, commits: [], restart: false, end: true, error: null }
+    const empty: GitTreePayload = { repository: id, request, filter, skip, commits: [], restart: false, end: true, version: null, error: null }
     try {
       if (!Number.isInteger(skip) || skip < 0 || (after !== null && !/^[0-9a-f]{4,64}$/.test(after))) {
         throw new Error('not a page of the history')

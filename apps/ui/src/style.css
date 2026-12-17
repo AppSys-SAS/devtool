@@ -132,6 +132,18 @@
     }
 }
 
+/* Shows only after a moment, so that what a read answered at once replaces never flashes. */
+@utility appear-late {
+    opacity: 0;
+    animation: appear-late 0s linear 200ms forwards;
+}
+
+@keyframes appear-late {
+    to {
+        opacity: 1;
+    }
+}
+
 /* A block of content standing out from the page: the color of the cards in light mode, the page itself in dark mode. */
 @utility surface {
     background-color: var(--card);

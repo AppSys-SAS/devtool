@@ -3,6 +3,7 @@ import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { readDefaultBranchRef } from './branches.js'
 import { type ChangeDiff, mediaChange, mediaTypeOf, revisionMedia } from './media.js'
 import { findRevisions } from './objects.js'
+import { keptObjectRead, keptRead, keptRefsByCommit, keptRefsVersion, keptRevisions } from './ref-cache.js'
 import { git, gitAtLeast, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
 import { COMMIT_FORMAT, diffOf, LOG_OPTIONS, parseCommits, readCommits, readRevisionSides } from './status.js'
 import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
@@ -12,6 +13,8 @@ export const REFLOG_LIMIT = 200
 
 /** How many commits a page of the history holds. */
 export const TREE_PAGE_SIZE = 200
+/** The most characters of both versions of a diff between commits kept once read. */
+const KEPT_DIFF_CHARS = 1024 * 1024
 /** The most commits a push or a pull lists. */
 export const MAX_SYNC_COMMITS = 1000
 /** What a commit is named by when the client gives it: its hash, whole or shortened. */
@@ -26,6 +29,8 @@ export interface TreePage {
   restart: boolean
   /** Whether the page ends the history. */
   end: boolean
+  /** Names the references the page was read with: pages of the same name show the same history and references. */
+  version: string
 }
 
 /** The commits a push or a pull of a checkout would send or bring, and the range they make. */
@@ -38,30 +43,6 @@ export interface SyncRange {
   base: string | null
   /** The last commit of the range, null without commit. */
   tip: string | null
-}
-
-/**
- * Reads the references `%D` writes with `--decorate=full`: `HEAD -> refs/heads/<branch>` for the branch checked out,
- * `HEAD` alone when it is detached, `refs/heads/`, `refs/remotes/` and `tag: refs/tags/` for the others.
- * @param decoration What git wrote.
- * @returns The references, the stash and other references left out.
- */
-export function parseRefs (decoration: string): GitRef[] {
-  const refs: GitRef[] = []
-  for (const part of decoration.split(', ').filter(Boolean)) {
-    const current = part.startsWith('HEAD -> ')
-    const name = current ? part.slice('HEAD -> '.length) : part
-    if (name === 'HEAD') {
-      refs.push({ name: 'HEAD', kind: 'head', current: false })
-    } else if (name.startsWith('refs/heads/')) {
-      refs.push({ name: name.slice('refs/heads/'.length), kind: 'local', current })
-    } else if (name.startsWith('refs/remotes/') && !name.endsWith('/HEAD')) {
-      refs.push({ name: name.slice('refs/remotes/'.length), kind: 'remote', current: false })
-    } else if (name.startsWith('tag: refs/tags/')) {
-      refs.push({ name: name.slice('tag: refs/tags/'.length), kind: 'tag', current: false })
-    }
-  }
-  return refs
 }
 
 /**
@@ -118,36 +99,41 @@ function excluding (names: string[]): string[] {
 }
 
 /**
- * Gives the arguments of git limiting and ordering a history as a filter asks: the references walked, the message
- * held and the emails of the authors, whatever their case and taken as plain text, the period, merges or the parents
- * after the first left out, the order, and parents rewritten along a path so that the graph stays joined.
+ * Gives the arguments of git naming the references a history walks, as a filter asks.
  * @param folder A folder of the repository.
  * @param filter The filter.
  * @returns The arguments.
  * @throws When git cannot be run, refuses or does not answer in time.
  */
-async function treeFilterArgs (folder: string, filter: GitTreeFilter): Promise<string[]> {
-  const solo = filter.branches === 'head' ? [] : await presentRefs(folder, filter.solo)
-  let refs: string[]
+async function treeRefArgs (folder: string, filter: GitTreeFilter): Promise<string[]> {
   if (filter.branches === 'head') {
-    refs = ['HEAD']
-  } else if (solo.length) {
-    const base = filter.soloOwn ? await readDefaultBranchRef(folder) : null
-    refs = base ? [...solo, '--not', base] : solo
-  } else {
-    refs = [
-      ...excluding(filter.hidden.local),
-      '--branches',
-      ...excluding(filter.hidden.remote),
-      '--remotes',
-      ...excluding(filter.hidden.tag),
-      '--tags',
-      ...(await isHeadHidden(folder, filter.hidden.local) ? [] : ['HEAD'])
-    ]
+    return ['HEAD']
   }
+  const solo = await presentRefs(folder, filter.solo)
+  if (solo.length) {
+    const base = filter.soloOwn ? await readDefaultBranchRef(folder) : null
+    return base ? [...solo, '--not', base] : solo
+  }
+  return [
+    ...excluding(filter.hidden.local),
+    '--branches',
+    ...excluding(filter.hidden.remote),
+    '--remotes',
+    ...excluding(filter.hidden.tag),
+    '--tags',
+    ...(await isHeadHidden(folder, filter.hidden.local) ? [] : ['HEAD'])
+  ]
+}
+
+/**
+ * Gives the arguments of git limiting and ordering a history as a filter asks, the references walked left out.
+ * @param filter The filter.
+ * @returns The arguments.
+ * @throws When git cannot be run or does not answer in time.
+ */
+async function treeLimitArgs (filter: GitTreeFilter): Promise<string[]> {
   const text = filter.text.trim()
   return [
-    ...refs,
     '--regexp-ignore-case',
     '--fixed-strings',
     ...(text ? [`--grep=${text}`] : []),
@@ -164,7 +150,8 @@ async function treeFilterArgs (folder: string, filter: GitTreeFilter): Promise<s
 /**
  * Reads a page of the history of a repository, every local and remote branch and tag unless a filter limits it, the
  * newest first, each commit after all its children, in topological or date order. A page following others names the last commit read before it, so that a
- * history changed meanwhile is told rather than joined to pages it no longer follows.
+ * history changed meanwhile is told rather than joined to pages it no longer follows. A page is kept until a reference
+ * of the repository changes, but one limited to a period, which can be relative to now.
  * @param folder A folder of the repository.
  * @param skip How many commits come before the page.
  * @param after The last commit read before the page, null for the first page.
@@ -174,19 +161,44 @@ async function treeFilterArgs (folder: string, filter: GitTreeFilter): Promise<s
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function readTreePage (folder: string, skip: number, after: string | null, filter: GitTreeFilter = NO_TREE_FILTER, size = TREE_PAGE_SIZE): Promise<TreePage> {
-  const follows = skip > 0 && after !== null
-  const output = await git(folder, ['--literal-pathspecs', 'log', ...(await treeFilterArgs(folder, filter)), '--decorate=full', ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}%x00%ae%x00%D`, `--skip=${follows ? skip - 1 : skip}`, `-n${size + (follows ? 1 : 0)}`, '--', ...(filter.path.trim() ? [filter.path.trim()] : [])], { timeout: GIT_SCAN_TIMEOUT_MS })
-    .catch(async (error: unknown) => {
-      if (isGitRefusal(error) && !(await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD']))).trim()) {
-        return ''
-      }
-      throw error
-    })
-  const commits = parseCommits(output, 2).map(({ commit, fields }) => ({ ...commit, email: fields[0] ?? '', refs: parseRefs(fields[1] ?? '') }))
-  if (follows && commits.shift()?.hash !== after) {
-    return { commits: [], restart: true, end: false }
+  if (filter.since !== null || filter.until !== null) {
+    return readTreePageNow(folder, skip, after, filter, size)
   }
-  return { commits, restart: false, end: commits.length < size }
+  return keptRead(folder, JSON.stringify(['tree', filter, skip, after, size]), async () => readTreePageNow(folder, skip, after, filter, size))
+}
+
+/**
+ * Reads a page of the history of a repository from git, as {@link readTreePage} gives it.
+ * @param folder A folder of the repository.
+ * @param skip How many commits come before the page.
+ * @param after The last commit read before the page, null for the first page.
+ * @param filter Which commits are read.
+ * @param size How many commits the page holds at most.
+ * @returns The page.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+async function readTreePageNow (folder: string, skip: number, after: string | null, filter: GitTreeFilter, size: number): Promise<TreePage> {
+  const follows = skip > 0 && after !== null
+  const version = await keptRefsVersion(folder).catch(() => '')
+  const read = async (): Promise<{ output: string, refs: Map<string, GitRef[]> }> => {
+    const [revisions, refs] = await Promise.all([keptRevisions(folder, await treeRefArgs(folder, filter)), keptRefsByCommit(folder)])
+    if (!revisions.length) {
+      return { output: '', refs }
+    }
+    const args = ['--literal-pathspecs', 'log', '--stdin', ...await treeLimitArgs(filter), ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}%x00%ae`, `--skip=${follows ? skip - 1 : skip}`, `-n${size + (follows ? 1 : 0)}`, '--', ...(filter.path.trim() ? [filter.path.trim()] : [])]
+    return { output: await git(folder, args, { timeout: GIT_SCAN_TIMEOUT_MS, input: `${revisions.join('\n')}\n` }), refs }
+  }
+  const { output, refs } = await read().catch(async (error: unknown) => {
+    if (isGitRefusal(error) && !(await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD']))).trim()) {
+      return { output: '', refs: new Map<string, GitRef[]>() }
+    }
+    throw error
+  })
+  const commits = parseCommits(output, 1).map(({ commit, fields }) => ({ ...commit, email: fields[0] ?? '', refs: refs.get(commit.hash) ?? [] }))
+  if (follows && commits.shift()?.hash !== after) {
+    return { commits: [], restart: true, end: false, version }
+  }
+  return { commits, restart: false, end: commits.length < size, version }
 }
 
 /**
@@ -216,8 +228,17 @@ export async function listAuthors (folder: string): Promise<{ authors: { name: s
     const found = /^\s*(\d+)\t(.*) <([^>]*)>$/.exec(line)
     return found ? [{ name: found[2], email: found[3], commits: Number(found[1]) }] : []
   })
-  const me = (await unlessAbsent(git(folder, ['config', '--get', 'user.email']))).trim() || null
-  return { authors, me }
+  return { authors, me: await readCommitterEmail(folder) }
+}
+
+/**
+ * Reads the email a repository commits as.
+ * @param folder A folder of the repository.
+ * @returns The email, `user.email`, null when none is set.
+ * @throws When git cannot be run or does not answer in time.
+ */
+export async function readCommitterEmail (folder: string): Promise<string | null> {
+  return (await unlessAbsent(git(folder, ['config', '--get', 'user.email']))).trim() || null
 }
 
 /**
@@ -314,7 +335,7 @@ export function parseFileChanges (output: string): GitFileChange[] {
  * @throws When git cannot be run, refuses, does not answer in time or writes too much.
  */
 export async function listCommitFiles (folder: string, base: string, tip: string): Promise<GitFileChange[]> {
-  return parseFileChanges(await git(folder, ['diff', ...DIFF_OPTIONS, base, tip, '--']))
+  return keptObjectRead(JSON.stringify(['files', folder, base, tip]), async () => parseFileChanges(await git(folder, ['diff', ...DIFF_OPTIONS, base, tip, '--'])))
 }
 
 /**
@@ -328,6 +349,19 @@ export async function listCommitFiles (folder: string, base: string, tip: string
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function readCommitDiff (folder: string, base: string, tip: string, file: GitFileChange): Promise<ChangeDiff> {
+  return keptObjectRead(JSON.stringify(['diff', folder, base, tip, file.from, file.path]), async () => readCommitDiffNow(folder, base, tip, file), diff => diff.kind !== 'text' || diff.before.length + diff.after.length <= KEPT_DIFF_CHARS)
+}
+
+/**
+ * Reads the diff of a file between two commits of a repository from git, as {@link readCommitDiff} gives it.
+ * @param folder A folder of the repository.
+ * @param base The whole hash of the commit, or tree, the range starts after.
+ * @param tip The whole hash of the last commit of the range.
+ * @param file The file, as {@link listCommitFiles} lists it.
+ * @returns The diff.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+async function readCommitDiffNow (folder: string, base: string, tip: string, file: GitFileChange): Promise<ChangeDiff> {
   const revisions = [`${base}:${file.from ?? file.path}`, `${tip}:${file.path}`]
   const mime = mediaTypeOf(file.path)
   if (mime) {

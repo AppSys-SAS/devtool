@@ -180,7 +180,8 @@ export type ConnectionMessage
   }
   | {
     type: 'gitRead'
-    data: Record<string, never>
+    /** Whether the repositories as read last are enough at once, read again behind. */
+    data: { kept?: boolean }
   }
   | {
     type: 'gitBranchesRead' | 'gitBranchListRead' | 'gitStashListRead'

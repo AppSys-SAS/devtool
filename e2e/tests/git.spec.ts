@@ -67,6 +67,14 @@ test.describe('the Git page', () => {
     }
   })
 
+  test('opens again on the repository and the tab chosen last when the page is opened without naming one', async ({ page }) => {
+    await page.goto('/git/tools/tree')
+    await expect(page.getByTestId('git-tree').locator('[data-commit]').first()).toBeVisible()
+    await page.goto('/git')
+    await expect(page).toHaveURL(/\/git\/tools\/tree$/)
+    await expect(page.getByTestId('git-tree').locator('[data-commit]').first()).toBeVisible()
+  })
+
   test('lists the repositories, a missing one greyed with its restore button, never an ignored one, and keeps the one chosen on reload', async ({ page }) => {
     await page.goto('/git')
     await expect(page.locator('[data-repository="repo"]')).toBeVisible()

@@ -17,6 +17,8 @@ const props = defineProps<{
   folder: string
   /** Whether the instructions are shown rendered next to the editor. */
   preview: boolean
+  /** Whether the skill cannot be edited now; false by default. */
+  readOnly?: boolean
 }>()
 
 const content = defineModel<string>({ required: true })
@@ -68,7 +70,7 @@ function setField (field: keyof AgentSkillFields, value: string | number): void 
         <span class="text-xs font-medium text-muted-foreground">Name</span>
         <Input
           :model-value="skill.name ?? ''"
-          :disabled="skill.error !== null"
+          :disabled="skill.error !== null || readOnly"
           class="font-mono"
           @update:model-value="setField('name', $event)"
         />
@@ -82,7 +84,7 @@ function setField (field: keyof AgentSkillFields, value: string | number): void 
         </span>
         <textarea
           :value="skill.description ?? ''"
-          :disabled="skill.error !== null"
+          :disabled="skill.error !== null || readOnly"
           rows="3"
           class="w-full resize-y rounded-md border border-input bg-card px-3 py-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
           @input="setField('description', ($event.target as HTMLTextAreaElement).value)"
@@ -109,6 +111,7 @@ function setField (field: keyof AgentSkillFields, value: string | number): void 
           key="body"
           v-model="body"
           :path="`${folder}/.body/${path.split('/').pop()}`"
+          :read-only="readOnly"
           @save="emit('save')"
         />
         <CodeEditor
@@ -116,6 +119,7 @@ function setField (field: keyof AgentSkillFields, value: string | number): void 
           key="source"
           v-model="content"
           :path="path"
+          :read-only="readOnly"
           @save="emit('save')"
         />
       </div>

@@ -1,0 +1,278 @@
+import { createHash } from 'node:crypto'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import type { GitRef } from '@appsys-sas/devtool-shared'
+import { git, GIT_SCAN_TIMEOUT_MS } from './run.js'
+import { unlessAbsent } from './worktrees.js'
+
+/** How many sets of revisions each folder keeps, the ones resolved longest ago forgotten first. */
+const KEPT_REVISIONS = 20
+/** How many reads each folder keeps, the ones read longest ago forgotten first. */
+const KEPT_VALUES = 50
+/** The arguments naming every local and remote branch, every tag and HEAD, whose commits the references read give. */
+export const EVERY_REF_ARGS: readonly string[] = ['--branches', '--remotes', '--tags', 'HEAD']
+
+/** The references of a repository as read for a folder, kept until they change. */
+interface RefState {
+  /** What changes whenever a reference of the repository or the HEAD of the folder changes. */
+  fingerprint: string
+  /** The references of each commit, as `git log --decorate` shows them. */
+  byCommit: Map<string, GitRef[]>
+  /** The commit each annotated tag names, by the object of the tag. */
+  peeled: Map<string, string>
+  /** The revisions sets of references stand for, by their arguments joined. */
+  revisions: Map<string, string[]>
+  /** What reads depending only on the references gave, by the key of each read. */
+  values: Map<string, Promise<unknown>>
+}
+
+/** Where git keeps the references of the repository of each folder and the HEAD of the folder, by folder. */
+const places = new Map<string, Promise<{ common: string, head: string }>>()
+/** The references read last, by folder. */
+const states = new Map<string, RefState>()
+/** The read of the references running for each folder, with the fingerprint it started at. */
+const reading = new Map<string, { fingerprint: string, state: Promise<RefState> }>()
+
+/**
+ * Finds where git keeps the references of the repository of a folder and the HEAD of the folder, found once.
+ * @param folder A folder of the repository.
+ * @returns The folder shared by the worktrees and the file HEAD of the folder.
+ * @throws When git cannot be run or refuses.
+ */
+async function placesOf (folder: string): Promise<{ common: string, head: string }> {
+  let found = places.get(folder)
+  if (!found) {
+    found = git(folder, ['rev-parse', '--absolute-git-dir', '--git-common-dir']).then(output => {
+      const [gitDir, common] = output.split('\n')
+      return { common: path.resolve(folder, common), head: path.join(gitDir, 'HEAD') }
+    })
+    found.catch(() => places.delete(folder))
+    places.set(folder, found)
+  }
+  return found
+}
+
+/**
+ * Tells what changes whenever a reference of a repository changes, without reading them: the last change of each
+ * folder of loose references, git replacing a reference through a new file in its folder, of the packed references,
+ * of a reference table, of the HEAD of the folder and of each worktree, of the configuration, which names the branches
+ * followed, and of the shallow boundary.
+ * @param folder A folder of the repository.
+ * @returns The fingerprint.
+ * @throws When git cannot be run or refuses.
+ */
+async function fingerprintOf (folder: string): Promise<string> {
+  const { common, head } = await placesOf(folder)
+  const parts: string[] = []
+  const visit = async (directory: string): Promise<void> => {
+    const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => null)
+    const stat = await fs.stat(directory).catch(() => null)
+    parts.push(`${directory}:${stat?.mtimeMs ?? '-'}`)
+    await Promise.all((entries ?? []).filter(entry => entry.isDirectory()).map(async entry => visit(path.join(directory, entry.name))))
+  }
+  await Promise.all([visit(path.join(common, 'refs')), visit(path.join(common, 'reftable'))])
+  const worktrees = await fs.readdir(path.join(common, 'worktrees'), { withFileTypes: true }).catch(() => [])
+  const worktreeHeads = worktrees.filter(entry => entry.isDirectory()).map(entry => path.join(common, 'worktrees', entry.name, 'HEAD'))
+  for (const file of [path.join(common, 'packed-refs'), path.join(common, 'shallow'), path.join(common, 'config'), head, path.join(folder, '.git'), ...worktreeHeads]) {
+    const stat = await fs.stat(file).catch(() => null)
+    parts.push(`${file}:${stat ? `${stat.ino}:${stat.size}:${stat.mtimeMs}` : '-'}`)
+    if (!stat && file === head) {
+      places.delete(folder)
+    }
+  }
+  return parts.sort().join('\n')
+}
+
+/**
+ * Reads the references of a repository by the commit each points at, as `git log --decorate` shows them: the branch
+ * checked out first and marked, HEAD alone when it is detached, local branches, remote branches but their HEAD, and
+ * tags, an annotated one at the commit it names; the stash and other references left out.
+ * @param folder A folder of the repository, whose HEAD is read.
+ * @returns The references of each commit, by its hash, and the commit each annotated tag names.
+ * @throws When git cannot be run, refuses otherwise or does not answer in time.
+ */
+async function readRefs (folder: string): Promise<{ byCommit: Map<string, GitRef[]>, peeled: Map<string, string> }> {
+  const [listed, head, branch] = await Promise.all([
+    git(folder, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(*objectname)', 'refs/heads', 'refs/remotes', 'refs/tags'], { timeout: GIT_SCAN_TIMEOUT_MS }),
+    unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD^{commit}'])),
+    unlessAbsent(git(folder, ['symbolic-ref', '-q', 'HEAD']))
+  ])
+  const byCommit = new Map<string, GitRef[]>()
+  const peeled = new Map<string, string>()
+  const add = (commit: string, ref: GitRef): void => {
+    const refs = byCommit.get(commit) ?? []
+    byCommit.set(commit, ref.current || ref.kind === 'head' ? [ref, ...refs] : [...refs, ref])
+  }
+  const current = branch.trim()
+  if (!current.startsWith('refs/heads/') && head.trim()) {
+    add(head.trim(), { name: 'HEAD', kind: 'head', current: false })
+  }
+  for (const line of listed.split('\n')) {
+    const [name, object, peeledObject] = line.split('\0')
+    const commit = peeledObject || object
+    if (!name || !commit) {
+      continue
+    }
+    if (peeledObject) {
+      peeled.set(object, peeledObject)
+    }
+    if (name.startsWith('refs/heads/')) {
+      add(commit, { name: name.slice('refs/heads/'.length), kind: 'local', current: name === current })
+    } else if (name.startsWith('refs/remotes/') && !name.endsWith('/HEAD')) {
+      add(commit, { name: name.slice('refs/remotes/'.length), kind: 'remote', current: false })
+    } else if (name.startsWith('refs/tags/')) {
+      add(commit, { name: name.slice('refs/tags/'.length), kind: 'tag', current: false })
+    }
+  }
+  return { byCommit, peeled }
+}
+
+/**
+ * Gives the references of a repository as read for a folder, read again only once one of them changed.
+ * @param folder A folder of the repository.
+ * @returns The references.
+ * @throws When git cannot be run, refuses otherwise or does not answer in time.
+ */
+async function refStateOf (folder: string): Promise<RefState> {
+  const fingerprint = await fingerprintOf(folder)
+  const kept = states.get(folder)
+  if (kept?.fingerprint === fingerprint) {
+    return kept
+  }
+  const running = reading.get(folder)
+  if (running?.fingerprint === fingerprint) {
+    return running.state
+  }
+  const state = (async (): Promise<RefState> => {
+    const read: RefState = { fingerprint, ...await readRefs(folder), revisions: new Map<string, string[]>(), values: new Map<string, Promise<unknown>>() }
+    if (await fingerprintOf(folder) === fingerprint) {
+      states.set(folder, read)
+    }
+    return read
+  })()
+  reading.set(folder, { fingerprint, state })
+  try {
+    return await state
+  } finally {
+    if (reading.get(folder)?.state === state) {
+      reading.delete(folder)
+    }
+  }
+}
+
+/**
+ * Gives the references of each commit of a repository, as `git log --decorate` shows them for a folder, kept until one
+ * of them changes.
+ * @param folder A folder of the repository, whose HEAD is read.
+ * @returns The references of each commit, by its hash.
+ * @throws When git cannot be run, refuses otherwise or does not answer in time.
+ */
+export async function keptRefsByCommit (folder: string): Promise<Map<string, GitRef[]>> {
+  return (await refStateOf(folder)).byCommit
+}
+
+/**
+ * Names the state of the references of a repository as read for a folder, the same name standing for the same
+ * references, commits and HEAD.
+ * @param folder A folder of the repository, whose HEAD is read.
+ * @returns The name.
+ * @throws When git cannot be run, refuses otherwise or does not answer in time.
+ */
+export async function keptRefsVersion (folder: string): Promise<string> {
+  return createHash('sha1').update((await refStateOf(folder)).fingerprint).digest('hex')
+}
+
+/**
+ * Gives what a read depending only on the references of a repository and on its objects gives, read once until a
+ * reference changes; a failed read is forgotten.
+ * @param folder A folder of the repository, whose HEAD is read.
+ * @param key What names the read among those of the folder.
+ * @param read The read.
+ * @returns What it gives.
+ * @throws When git cannot be run, refuses otherwise, does not answer in time, or the read fails.
+ */
+export async function keptRead<T> (folder: string, key: string, read: () => Promise<T>): Promise<T> {
+  const state = await refStateOf(folder)
+  let kept = state.values.get(key) as Promise<T> | undefined
+  if (!kept) {
+    kept = read()
+    kept.catch(() => {
+      if (state.values.get(key) === kept) {
+        state.values.delete(key)
+      }
+    })
+    state.values.set(key, kept)
+    if (state.values.size > KEPT_VALUES) {
+      state.values.delete(state.values.keys().next().value!)
+    }
+  }
+  return kept
+}
+
+/** What reads depending only on objects gave, which never change, by the key of each read, the oldest first. */
+const objectReads = new Map<string, Promise<unknown>>()
+/** How many reads depending only on objects are kept, the ones used longest ago forgotten first. */
+const KEPT_OBJECT_READS = 500
+
+/**
+ * Gives what a read depending only on objects of a repository gives, such as the files a commit changes, read once
+ * since objects never change; a failed read is forgotten.
+ * @param key What names the read, the objects it reads included.
+ * @param read The read.
+ * @param keep Tells whether what the read gave is kept, all of it by default.
+ * @returns What it gives.
+ * @throws When the read fails.
+ */
+export async function keptObjectRead<T> (key: string, read: () => Promise<T>, keep: (value: T) => boolean = () => true): Promise<T> {
+  let kept = objectReads.get(key) as Promise<T> | undefined
+  if (kept) {
+    objectReads.delete(key)
+  } else {
+    const reading = read()
+    kept = reading
+    reading.then(value => keep(value), () => false).then(kept => {
+      if (!kept && objectReads.get(key) === reading) {
+        objectReads.delete(key)
+      }
+    }, () => undefined)
+  }
+  objectReads.set(key, kept)
+  if (objectReads.size > KEPT_OBJECT_READS) {
+    objectReads.delete(objectReads.keys().next().value!)
+  }
+  return kept
+}
+
+/**
+ * Gives the revisions arguments of `git rev-list` naming references stand for, such as `--branches` or `--not`, as
+ * `git rev-parse` resolves them, kept until a reference of the repository changes.
+ * @param folder A folder of the repository, whose HEAD is read.
+ * @param args The arguments.
+ * @returns The revisions, a commit or `^` and a commit left out, one per line as `git rev-list --stdin` reads them.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+export async function keptRevisions (folder: string, args: readonly string[]): Promise<string[]> {
+  const state = await refStateOf(folder)
+  const key = JSON.stringify(args)
+  if (key === JSON.stringify(EVERY_REF_ARGS)) {
+    return [...state.byCommit.keys()]
+  }
+  const kept = state.revisions.get(key)
+  if (kept) {
+    return kept
+  }
+  const lines = (await git(folder, ['rev-parse', ...args], { timeout: GIT_SCAN_TIMEOUT_MS })).split('\n').filter(Boolean)
+  const revisions = [...new Set(lines.map(line => {
+    const excluded = line.startsWith('^')
+    const object = excluded ? line.slice(1) : line
+    return `${excluded ? '^' : ''}${state.peeled.get(object) ?? object}`
+  }))]
+  if (states.get(folder) === state) {
+    state.revisions.delete(key)
+    state.revisions.set(key, revisions)
+    if (state.revisions.size > KEPT_REVISIONS) {
+      state.revisions.delete(state.revisions.keys().next().value!)
+    }
+  }
+  return revisions
+}

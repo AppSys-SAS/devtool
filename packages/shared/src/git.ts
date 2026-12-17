@@ -170,6 +170,8 @@ export interface GitRepositoryPayload {
   branchAction: GitActionState | null
   /** The last command started from its Stash tab, null when none or dismissed. */
   stashAction: GitActionState | null
+  /** The email it commits as, `user.email`, null when none is set. */
+  me: string | null
   /** Why it could not be read, null when it was. */
   error: string | null
 }
@@ -186,6 +188,10 @@ export interface GitBranchesPayload {
   local: string[]
   /** The branches of its remotes, such as `origin/feat/login`. */
   remote: string[]
+  /** Its remotes, by name. */
+  remotes: string[]
+  /** Its default branch, such as `origin/main`, null when none is found. */
+  base: string | null
   error: string | null
 }
 
@@ -429,6 +435,8 @@ export interface GitTreePayload {
   restart: boolean
   /** Whether the page ends the history. */
   end: boolean
+  /** Names the references the page was read with: pages of the same name show the same history and references. */
+  version: string | null
   error: string | null
 }
 

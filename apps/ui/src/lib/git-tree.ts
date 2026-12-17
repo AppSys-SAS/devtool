@@ -4,6 +4,8 @@ import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 
 /** How close to the end of the commits loaded the list may come before the next page is asked for. */
 export const TREE_PREFETCH_ROWS = 50
+/** How many commits of the top of a history are kept for the session of the browser tab. */
+const KEPT_COMMITS = 200
 
 /**
  * Loads the history of a repository page by page as its list comes near the end of what is loaded: one page asked at a
@@ -24,6 +26,13 @@ export class GitTreeLoader {
   private _closed = false
   /** The number of the last page asked for. */
   private _asked = 0
+  /**
+   * How the first page asked for is taken, the commits shown staying meanwhile: in their place, or only when the
+   * references changed; null when the page asked for follows the commits loaded.
+   */
+  private _top: 'replace' | 'check' | null = null
+  /** Names the references every commit loaded was read with, null when the pages were read with different ones. */
+  private _version: string | null = null
 
   /**
    * @param repository The identifier of the repository.
@@ -32,30 +41,93 @@ export class GitTreeLoader {
    * @param request.skip How many commits are loaded.
    * @param request.after The last commit loaded, null before the first page.
    * @param request.filter Which commits are read.
+   * @param keptAs The name the top of the history is kept under for the session of the browser tab, so that a reload
+   *   shows it at once; none by default.
    */
   constructor (
     readonly repository: string,
-    private readonly request: (request: number, skip: number, after: string | null, filter: GitTreeFilter) => void
-  ) {}
+    private readonly request: (request: number, skip: number, after: string | null, filter: GitTreeFilter) => void,
+    private readonly keptAs: string | null = null
+  ) {
+    this.restore()
+  }
 
   /**
-   * Reads the history again from the top, only the commits a filter keeps.
+   * Shows the top of the history kept for the session, when one was kept under the name of the loader.
+   */
+  private restore (): void {
+    if (this.keptAs === null) {
+      return
+    }
+    try {
+      const kept = JSON.parse(globalThis.sessionStorage?.getItem(this.keptAs) ?? 'null') as { filter?: GitTreeFilter, commits?: unknown, end?: unknown, version?: unknown } | null
+      if (kept?.filter && Array.isArray(kept.commits) && typeof kept.end === 'boolean') {
+        this._version = typeof kept.version === 'string' ? kept.version : null
+        this.filtered.value = kept.filter
+        this.commits.value = kept.commits as GitTreeCommit[]
+        this.end.value = kept.end
+      }
+    } catch {
+      this.commits.value = []
+    }
+  }
+
+  /**
+   * Keeps the top of the history for the session, when the loader has a name to keep it under.
+   */
+  private keep (): void {
+    if (this.keptAs === null) {
+      return
+    }
+    const commits = this.commits.value.slice(0, KEPT_COMMITS)
+    try {
+      globalThis.sessionStorage?.setItem(this.keptAs, JSON.stringify({ filter: this.filtered.value, commits, end: this.end.value && commits.length === this.commits.value.length, version: this._version }))
+    } catch {
+      globalThis.sessionStorage?.removeItem(this.keptAs)
+    }
+  }
+
+  /**
+   * Reads the history again from the top, only the commits a filter keeps, the commits shown staying until the first
+   * page takes their place.
    * @param filter The filter.
    */
   filter (filter: GitTreeFilter): void {
     this.filtered.value = filter
-    this.start()
+    this.readTop('replace')
   }
 
   /**
-   * Forgets the commits loaded and asks for the first page.
+   * Shows the history again once its list is shown again: the commits loaded for the same filter stay shown while the
+   * top of the history is read again, and stay whole when the references they were read with did not change; the
+   * history is read from the top for another filter.
+   * @param filter The filter.
+   */
+  show (filter: GitTreeFilter): void {
+    this._closed = false
+    if (JSON.stringify(filter) !== JSON.stringify(this.filtered.value)) {
+      this.filter(filter)
+      return
+    }
+    this.readTop(this.commits.value.length ? 'check' : 'replace')
+  }
+
+  /**
+   * Reads the history again from the top, the commits shown staying until the first page takes their place.
    */
   start (): void {
-    this.commits.value = []
-    this.end.value = false
-    this.error.value = null
-    this.loading.value = false
-    this.next()
+    this.readTop('replace')
+  }
+
+  /**
+   * Asks for the first page of the history, the commits shown staying meanwhile.
+   * @param mode Whether the page takes the place of the commits shown, or only when the references changed.
+   */
+  private readTop (mode: 'replace' | 'check'): void {
+    this._top = mode
+    this.loading.value = true
+    this._asked += 1
+    this.request(this._asked, 0, null, this.filtered.value)
   }
 
   /**
@@ -83,7 +155,8 @@ export class GitTreeLoader {
 
   /**
    * Takes a page sent by the server, when it answers the last page asked for: it follows the commits loaded, or tells
-   * the history changed, which is then read again from the top.
+   * the history changed, which is then read again from the top; the top read again keeps the commits shown when they
+   * start as it does, else takes their place.
    * @param page The page.
    */
   receive (page: GitTreePayload): void {
@@ -91,13 +164,29 @@ export class GitTreeLoader {
       return
     }
     this.loading.value = false
+    const top = this._top
+    if (top !== null) {
+      this._top = null
+      if (top === 'replace' || page.error !== null || page.version === null || page.version !== this._version) {
+        this.error.value = page.error
+        this.commits.value = page.commits
+        this.end.value = page.end
+        this._version = page.version
+        this.keep()
+      }
+      return
+    }
     if (page.restart) {
-      this.start()
+      this.readTop('replace')
       return
     }
     this.error.value = page.error
+    this._version = page.skip === 0 || page.version === this._version ? page.version : null
     this.commits.value = [...this.commits.value, ...page.commits]
     this.end.value = page.end
+    if (page.skip < KEPT_COMMITS) {
+      this.keep()
+    }
   }
 
   /**

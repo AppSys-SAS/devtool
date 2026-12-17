@@ -137,4 +137,70 @@ export function applyEditorTheme (theme: EditorTheme): void {
 monaco.editor.setTheme('vs-dark')
 watch(() => appearanceStore.editorTheme.value, applyEditorTheme, { immediate: true })
 
+/** How many lines from the top of a file are colored before it is shown, enough to fill a view. */
+const COLORED_AHEAD_LINES = 300
+
+/**
+ * Colors the top of a model before it is shown, its language loaded, so that its first lines are drawn with their
+ * colors rather than colored a moment later; done through the tokenization of the model, which Monaco does not
+ * publish, nothing done when it lacks it.
+ * @param model The model.
+ * @returns Once its language is loaded and its top colored.
+ */
+export async function colorAhead (model: monaco.editor.ITextModel): Promise<void> {
+  await monaco.editor.colorize('', model.getLanguageId(), {}).catch(() => '')
+  if (model.isDisposed()) {
+    return
+  }
+  const tokenization = (model as unknown as { tokenization?: { forceTokenization?: (lineNumber: number) => void } }).tokenization
+  tokenization?.forceTokenization?.(Math.min(model.getLineCount(), COLORED_AHEAD_LINES))
+}
+
+/**
+ * Gives how many characters the line numbers of models take: the digits of the last one and one more, which keeps the
+ * numbers apart from what comes next, so that their margin is as wide as they need from the first time they are drawn.
+ * @param models The models shown together.
+ * @returns The number of characters.
+ */
+export function lineNumberDigits (...models: monaco.editor.ITextModel[]): number {
+  return String(Math.max(1, ...models.map(model => model.getLineCount()))).length + 1
+}
+
+/**
+ * Gives how many characters the line numbers of texts take once shown, as {@link lineNumberDigits} does for their
+ * models.
+ * @param texts The texts shown together.
+ * @returns The number of characters.
+ */
+export function textLineNumberDigits (...texts: string[]): number {
+  return String(Math.max(1, ...texts.map(text => (text.match(/\r\n|\r|\n/g)?.length ?? 0) + 1))).length + 1
+}
+
+let warmed = false
+
+/**
+ * Starts the worker computing diffs ahead of the first diff shown, through a diff of two lines no one sees, so that the
+ * first file opened shows at once; done once.
+ */
+export function warmDiffWorker (): void {
+  if (warmed) {
+    return
+  }
+  warmed = true
+  const host = document.createElement('div')
+  const original = monaco.editor.createModel('a\n')
+  const modified = monaco.editor.createModel('b\n')
+  const editor = monaco.editor.createDiffEditor(host, { automaticLayout: false })
+  editor.setModel({ original, modified })
+  const done = (): void => {
+    clearTimeout(timer)
+    listener.dispose()
+    editor.dispose()
+    original.dispose()
+    modified.dispose()
+  }
+  const listener = editor.onDidUpdateDiff(done)
+  const timer = setTimeout(done, 10_000)
+}
+
 export * from 'monaco-editor/editor'

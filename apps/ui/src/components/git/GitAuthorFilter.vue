@@ -19,6 +19,17 @@ const chosen = defineModel<string[]>({ required: true })
 const search = ref('')
 const list = computed(() => gitStore.authors.value[props.repository] ?? null)
 
+/**
+ * Reads the authors again each time the list opens, those read before shown meanwhile, the search emptied.
+ * @param open Whether the list opens.
+ */
+function opened (open: boolean): void {
+  if (open) {
+    search.value = ''
+    wsStore.gitAuthorsRead(props.repository)
+  }
+}
+
 /** The authors by email, the names an email committed under joined, the most frequent first. */
 const byEmail = computed(() => {
   const found = new Map<string, { email: string, names: string[], commits: number }>()
@@ -69,7 +80,7 @@ function toggle (email: string): void {
 </script>
 
 <template>
-  <PopoverRoot @update:open="open => open && (search = '')">
+  <PopoverRoot @update:open="opened">
     <PopoverTrigger as-child>
       <button
         type="button"

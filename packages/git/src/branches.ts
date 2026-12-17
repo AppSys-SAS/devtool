@@ -1,4 +1,5 @@
 import type { GitBranchInfo, GitTagInfo } from '@appsys-sas/devtool-shared'
+import { keptRead } from './ref-cache.js'
 import { git, GIT_SCAN_TIMEOUT_MS } from './run.js'
 import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
 
@@ -102,10 +103,22 @@ function shortBranchName (ref: string | null): string | null {
  * branch holds it, whether it is protected and the checkout it is checked out in; and its tags.
  * @param folder A folder of the repository.
  * @param forge The branches the forge protects: names, or patterns where `*` stands for any characters.
- * @returns The branches, sorted by name, and the default branch.
+ * @returns The branches, sorted by name, and the default branch, kept until a reference, a HEAD or the configuration
+ *   of the repository changes.
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function listBranchDetails (folder: string, forge: readonly string[] = []): Promise<BranchDetails> {
+  return keptRead(folder, JSON.stringify(['branches', forge]), async () => listBranchDetailsNow(folder, forge))
+}
+
+/**
+ * Lists the branches of a repository from git, as {@link listBranchDetails} gives them.
+ * @param folder A folder of the repository.
+ * @param forge The branches the forge protects: names, or patterns where `*` stands for any characters.
+ * @returns The branches, sorted by name, and the default branch.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+async function listBranchDetailsNow (folder: string, forge: readonly string[]): Promise<BranchDetails> {
   const remotes = (await git(folder, ['remote'])).split('\n').filter(Boolean).sort((a, b) => b.length - a.length)
   const lines = (await git(folder, ['for-each-ref', `--format=${BRANCH_FORMAT}`, BRANCH_PREFIX, REMOTE_PREFIX])).split('\n').filter(Boolean)
   const local: GitBranchInfo[] = []

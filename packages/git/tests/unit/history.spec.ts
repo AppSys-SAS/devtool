@@ -3,9 +3,9 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { GitRefNames, GitTreeFilter } from '@appsys-sas/devtool-shared'
+import type { GitRef, GitRefNames, GitTreeFilter } from '@appsys-sas/devtool-shared'
 import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
-import { baseOf, countParents, emptyTree, listAuthors, listCommitFiles, listUntracked, parseFileChanges, parseRefs, readCommitDiff, readPullRange, readPushRange, readTreePage, resolveBase, resolveCommit } from '../../src/history.js'
+import { baseOf, countParents, emptyTree, listAuthors, listCommitFiles, listUntracked, parseFileChanges, readCommitDiff, readPullRange, readPushRange, readTreePage, resolveBase, resolveCommit } from '../../src/history.js'
 import { readCommits } from '../../src/status.js'
 
 let folder: string
@@ -65,20 +65,47 @@ afterEach(async () => {
   await fs.rm(folder, { recursive: true, force: true })
 })
 
-describe('parsing', () => {
-  it('reads the references of a commit, the branch checked out marked, a detached HEAD, remotes and tags', () => {
-    expect(parseRefs('HEAD -> refs/heads/main, refs/remotes/origin/main, refs/remotes/origin/HEAD, tag: refs/tags/v1, refs/stash')).toEqual([
-      { name: 'main', kind: 'local', current: true },
+describe('references', () => {
+  it('names the references of each commit, the branch checked out first and marked, a detached HEAD, remotes and tags, and reads them again once one changes', async () => {
+    const { clone, first } = await createClone()
+    git(clone, 'remote', 'set-head', 'origin', 'main')
+    git(clone, 'tag', 'light')
+    git(clone, 'tag', '-a', 'v1', '-m', 'release')
+    const second = await commit(clone, 'b.txt', 'two\n', 'second')
+    git(clone, 'branch', 'feat/x')
+    await fs.writeFile(path.join(clone, 'b.txt'), 'stashed\n')
+    git(clone, 'stash', '-q')
+    const refsOf = async (): Promise<Map<string, GitRef[]>> => new Map((await readTreePage(clone, 0, null)).commits.map(entry => [entry.hash, entry.refs]))
+
+    const refs = await refsOf()
+    expect(refs.get(first)).toEqual([
       { name: 'origin/main', kind: 'remote', current: false },
+      { name: 'light', kind: 'tag', current: false },
       { name: 'v1', kind: 'tag', current: false }
     ])
-    expect(parseRefs('HEAD, refs/heads/feat/x')).toEqual([
-      { name: 'HEAD', kind: 'head', current: false },
+    expect(refs.get(second)).toEqual([
+      { name: 'main', kind: 'local', current: true },
       { name: 'feat/x', kind: 'local', current: false }
     ])
-    expect(parseRefs('')).toEqual([])
-  })
 
+    git(clone, 'branch', 'late', first)
+    git(clone, 'update-ref', 'refs/heads/feat/x', first)
+    expect((await refsOf()).get(first)).toEqual(expect.arrayContaining([{ name: 'feat/x', kind: 'local', current: false }, { name: 'late', kind: 'local', current: false }]))
+    git(clone, 'pack-refs', '--all')
+    git(clone, 'tag', '-d', 'light')
+    expect((await refsOf()).get(first)?.map(ref => ref.name)).not.toContain('light')
+    const third = await commit(clone, 'c.txt', 'three\n', 'third')
+    expect((await readTreePage(clone, 0, null)).commits[0].hash).toBe(third)
+
+    git(clone, 'checkout', '-q', '--detach', 'HEAD')
+    expect((await refsOf()).get(third)).toEqual([
+      { name: 'HEAD', kind: 'head', current: false },
+      { name: 'main', kind: 'local', current: false }
+    ])
+  })
+})
+
+describe('parsing', () => {
   it('reads the files of git diff --name-status -z, a rename giving its former path first', () => {
     expect(parseFileChanges('M\0a b.txt\0R087\0old.txt\0new.txt\0A\0added\0D\0gone\0')).toEqual([
       { status: 'M', path: 'a b.txt', from: null, additions: null, deletions: null },
@@ -111,7 +138,7 @@ describe('readTreePage', () => {
     const next = await readTreePage(clone, 2, page.commits[1].hash, NO_TREE_FILTER, 2)
     expect(next.restart).toBe(false)
     expect([...page.commits, ...next.commits].map(entry => entry.hash)).toEqual(all.commits.map(entry => entry.hash))
-    expect((await readTreePage(clone, 4, next.commits[1].hash, NO_TREE_FILTER, 2))).toEqual({ commits: [], restart: false, end: true })
+    expect((await readTreePage(clone, 4, next.commits[1].hash, NO_TREE_FILTER, 2))).toMatchObject({ commits: [], restart: false, end: true })
   })
 
   it('tells the history changed when the commit before a page is no longer the one read', async () => {
@@ -119,14 +146,14 @@ describe('readTreePage', () => {
     await commit(clone, 'a.txt', 'two\n', 'second')
     const page = await readTreePage(clone, 0, null, NO_TREE_FILTER, 1)
     await commit(clone, 'a.txt', 'three\n', 'third')
-    expect(await readTreePage(clone, 1, page.commits[0].hash, NO_TREE_FILTER, 1)).toEqual({ commits: [], restart: true, end: false })
+    expect(await readTreePage(clone, 1, page.commits[0].hash, NO_TREE_FILTER, 1)).toMatchObject({ commits: [], restart: true, end: false })
   })
 
   it('reads an empty history for a repository without commit', async () => {
     const empty = path.join(folder, 'empty')
     await fs.mkdir(empty)
     git(empty, 'init', '-q', '-b', 'main')
-    expect(await readTreePage(empty, 0, null)).toEqual({ commits: [], restart: false, end: true })
+    expect(await readTreePage(empty, 0, null)).toMatchObject({ commits: [], restart: false, end: true })
   })
 })
 

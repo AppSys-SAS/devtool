@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { useEventListener } from '@vueuse/core'
+import { useEventListener, useLocalStorage } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
 import { ArrowDown, ArrowUp, ExternalLink, FolderX, GitBranch, RefreshCw, RotateCw } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
@@ -145,17 +145,51 @@ function restore (repository: GitRepositoryPayload): void {
   })
 }
 
-watch([() => wsStore.ready.value, () => configStore.loadedAt.value], ([ready]) => {
-  if (ready) {
-    wsStore.gitRead()
-  }
-}, { immediate: true })
-useEventListener(window, 'focus', () => wsStore.ready.value && wsStore.gitRead())
-watch([repositories, () => props.repository], ([list, id]) => {
-  if (list.length && !list.some(repository => repository.id === id)) {
-    void router.replace({ name: 'git', params: { repository: list[0].id } })
+/** Whether the page is shown, rather than kept aside while another page is. */
+const active = ref(true)
+/** The repository and the tab shown last, given back when the page opens without naming one. */
+const last = useLocalStorage('devtool-git-last', { repository: '', tab: '' })
+onActivated(() => {
+  if (!active.value) {
+    active.value = true
+    if (wsStore.ready.value) {
+      wsStore.gitRead(true)
+    }
   }
 })
+onDeactivated(() => {
+  active.value = false
+})
+watch([() => wsStore.ready.value, () => configStore.loadedAt.value], ([ready]) => {
+  if (ready) {
+    wsStore.gitRead(true)
+  }
+}, { immediate: true })
+useEventListener(window, 'focus', () => active.value && wsStore.ready.value && wsStore.gitRead(true))
+watch([repositories, () => props.repository, active], ([list, id, shown]) => {
+  if (!shown || !list.length || list.some(repository => repository.id === id)) {
+    return
+  }
+  const kept = list.find(repository => repository.id === last.value.repository)
+  void router.replace({ name: 'git', params: kept ? { repository: kept.id, ...(last.value.tab ? { tab: last.value.tab } : {}) } : { repository: list[0].id } })
+}, { immediate: true })
+watch([() => props.repository, () => props.tab, active], ([repository, shownTab, shown]) => {
+  if (shown && repository) {
+    last.value = { repository, tab: shownTab ?? '' }
+  }
+}, { immediate: true })
+onMounted(() => {
+  void import('@/components/DiffEditor.vue')
+  void import('@/lib/monaco').then(monaco => monaco.warmDiffWorker())
+})
+watch([() => current.value?.id, active], ([id, shown]) => {
+  if (shown && id && !current.value?.missing && current.value?.error === null) {
+    void nextTick(() => {
+      wsStore.gitBranchListRead(id)
+      wsStore.gitStashListRead(id)
+    })
+  }
+}, { immediate: true })
 </script>
 
 <template>

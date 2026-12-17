@@ -176,6 +176,24 @@ describe('the repositories of the Git page', () => {
     expect((await page.checkoutChanged('tools', path.join(folder, 'elsewhere'))).repositories).toHaveLength(2)
   })
 
+  it('gives the repositories as read last at once, then publishes them once read again only when they changed, with the email each commits as', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'config', 'user.email', 'me@example.dev')
+    const { page, published } = createPage([{ path: shop }])
+    const first = await page.keptRepositories()
+    expect(first.repositories[0]).toMatchObject({ id: 'shop', me: 'me@example.dev' })
+
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    const kept = await page.keptRepositories()
+    expect(kept.repositories[0].checkouts[0].changes).toEqual([])
+    await vi.waitFor(() => expect(published).toHaveLength(1), { timeout: 10_000 })
+    expect(published[0].repositories[0].checkouts[0].changes).toEqual([{ status: ' M', path: 'a.txt', from: null, folder: false }])
+
+    await page.keptRepositories()
+    await page.repositories()
+    expect(published).toHaveLength(1)
+  })
+
   it('shows the error of a repository whose checkout cannot be read, the others read', async () => {
     const shop = await createRepository('shop')
     const tools = await createRepository('tools')

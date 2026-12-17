@@ -627,7 +627,7 @@ export class DevtoolServer implements McpServerHost {
     const send = async (type: string, payload: unknown): Promise<void> => this.http.sendToWsConnections(type, payload, ws)
     switch (message.type) {
       case 'gitRead':
-        return send('gitRepositories', await git.repositories())
+        return send('gitRepositories', message.data?.kept === true ? await git.keptRepositories() : await git.repositories())
       case 'gitBranchesRead':
         return send('gitBranches', await git.branches(message.data.repository))
       case 'gitBranchListRead':
@@ -1693,10 +1693,14 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Starts listening on the server port, and on the load balancer port when it runs in this process.
+   * Starts listening on the server port, and on the load balancer port when it runs in this process, then reads the
+   * repositories of the Git page ahead of its first opening.
    */
   private async listen (): Promise<void> {
     await this.http.listen()
     await this.lb?.listen()
+    this.gitPage.preload().catch((error: unknown) => {
+      logger.warn('Git', 'repositories', error instanceof Error ? error.message : String(error))
+    })
   }
 }
