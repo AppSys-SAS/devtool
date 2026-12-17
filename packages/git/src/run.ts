@@ -8,7 +8,7 @@ export const GIT_TIMEOUT_MS = 5000
 /** How long a git command reading the whole history or the whole working tree of a repository may run. */
 export const GIT_SCAN_TIMEOUT_MS = 30_000
 /** The most bytes a git command may write before it is stopped. */
-export const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
+export const MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 /** How long a git command changing a repository may run, hooks and network included. */
 export const GIT_ACTION_TIMEOUT_MS = 15 * 60 * 1000
 /** The most characters of the output of a git command changing a repository that are kept, its end kept. */
@@ -32,13 +32,33 @@ export interface GitRunOptions {
 }
 
 let foreignVariables: Promise<Set<string>> | null = null
+let installedVersion: Promise<number[]> | null = null
+
+/**
+ * Tells whether the git installed is at least a version, the version read once.
+ * @param major The major number of the version.
+ * @param minor The minor number of the version.
+ * @returns Whether it is.
+ * @throws When git cannot be run or does not answer in time.
+ */
+export async function gitAtLeast (major: number, minor: number): Promise<boolean> {
+  installedVersion ??= execFileAsync('git', ['--version'], { timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL' }).then(
+    ({ stdout }) => (/(\d+)\.(\d+)/.exec(stdout) ?? []).slice(1).map(Number),
+    (error: unknown) => {
+      installedVersion = null
+      throw error
+    }
+  )
+  const [installedMajor = 0, installedMinor = 0] = await installedVersion
+  return installedMajor > major || (installedMajor === major && installedMinor >= minor)
+}
 
 /**
  * Gives the environment git runs in: the one of the process in the C locale, without the variables pointing
  * git at another repository, as git itself names them.
  * @returns The variables.
  */
-async function gitEnvironment (): Promise<NodeJS.ProcessEnv> {
+export async function gitEnvironment (): Promise<NodeJS.ProcessEnv> {
   foreignVariables ??= execFileAsync('git', ['rev-parse', '--local-env-vars'], { timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL' }).then(
     ({ stdout }) => new Set(stdout.split('\n').filter(name => name !== '' && !CONFIG_VARIABLES.has(name))),
     (error: unknown) => {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, useTemplateRef, watch } from 'vue'
 import { type RouteLocationRaw, RouterLink, useRoute, useRouter } from 'vue-router'
+import { LoaderCircle } from '@lucide/vue'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import type { ForgeItemsPayload, IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { forgeCriteriaKeep, forgeEntries } from '@appsys-sas/devtool-shared'
@@ -70,7 +71,11 @@ watch([tab, () => tabs.value.length], revealSelectedTab, { flush: 'post' })
         </TabsTrigger>
       </TabsList>
       <span class="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-        <template v-if="state.loading">Reading…</template>
+        <span
+          v-if="state.loading"
+          class="flex items-center gap-1.5"
+          role="status"
+        ><LoaderCircle class="size-3.5 animate-spin" />Reading</span>
         <template v-else-if="state.updatedAt">Read {{ formatRelativeDate(state.updatedAt) }}</template>
       </span>
     </TabsRoot>

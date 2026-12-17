@@ -14,6 +14,8 @@ const props = defineProps<{
 const commit = ref<string | null>(null)
 const file = ref<string | null>(null)
 const whole = computed(() => gitStore.forgeChanges.value[forgeChangesKey(props.forgeKey, props.number, null)] ?? null)
+/** The commits of the pull request, the newest first. */
+const commits = computed(() => [...(whole.value?.commits ?? [])].reverse())
 const changes = computed(() => gitStore.forgeChanges.value[forgeChangesKey(props.forgeKey, props.number, commit.value)] ?? null)
 const diff = computed(() => (file.value === null ? null : gitStore.forgeDiffs.value[`${forgeChangesKey(props.forgeKey, props.number, commit.value)}\0${file.value}`] ?? null))
 
@@ -45,7 +47,7 @@ watch([file, commit, diff], ([path, selected, read]) => {
     v-model:file="file"
     class="flex-1"
     auto-save-id="devtool-git-pr-files"
-    :commits="whole?.commits ?? []"
+    :commits="commits"
     :files="changes?.files ?? null"
     :files-error="changes?.error"
     :truncated="changes?.truncated"

@@ -381,3 +381,28 @@ export function branchFolders (branch: string): string[] {
 export function commitDate (commit: GitCommit): string {
   return formatRelativeDate(new Date(commit.date).toISOString())
 }
+
+/**
+ * Gives the initials of an author, from the first letters of the first two words of the name, else of the email.
+ * @param name The name of the author.
+ * @param email The email of the author.
+ * @returns One or two capital letters, `?` when neither gives any.
+ */
+export function authorInitials (name: string, email: string): string {
+  const words = name.trim().split(/[\s._-]+/).filter(Boolean)
+  const letters = words.length > 1 ? `${words[0][0]}${words[1][0]}` : (words[0] ?? email).slice(0, 1)
+  return letters.toUpperCase() || '?'
+}
+
+/**
+ * Gives the hue the picture of an author is drawn in when it has none, the same for an email every time.
+ * @param email The email of the author.
+ * @returns The hue, in degrees.
+ */
+export function authorHue (email: string): number {
+  let hash = 0
+  for (const char of email.toLowerCase()) {
+    hash = (hash * 31 + char.charCodeAt(0)) % 360
+  }
+  return hash
+}

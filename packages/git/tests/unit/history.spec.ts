@@ -3,9 +3,9 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { GitTreeFilter } from '@appsys-sas/devtool-shared'
-import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
-import { baseOf, countParents, emptyTree, listAuthors, listCommitFiles, listUntracked, parseFileChanges, parseRefs, readCommitDiff, readPullRange, readPushRange, readTreePage, resolveBase, resolveCommit } from '../../src/history.js'
+import type { GitRef, GitRefNames, GitTreeFilter } from '@appsys-sas/devtool-shared'
+import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
+import { baseOf, countParents, emptyTree, listAuthors, listCommitFiles, listUntracked, parseFileChanges, readCommitDiff, readPullRange, readPushRange, readTreePage, resolveBase, resolveCommit } from '../../src/history.js'
 import { readCommits } from '../../src/status.js'
 
 let folder: string
@@ -65,20 +65,47 @@ afterEach(async () => {
   await fs.rm(folder, { recursive: true, force: true })
 })
 
-describe('parsing', () => {
-  it('reads the references of a commit, the branch checked out marked, a detached HEAD, remotes and tags', () => {
-    expect(parseRefs('HEAD -> refs/heads/main, refs/remotes/origin/main, refs/remotes/origin/HEAD, tag: refs/tags/v1, refs/stash')).toEqual([
-      { name: 'main', kind: 'local', current: true },
+describe('references', () => {
+  it('names the references of each commit, the branch checked out first and marked, a detached HEAD, remotes and tags, and reads them again once one changes', async () => {
+    const { clone, first } = await createClone()
+    git(clone, 'remote', 'set-head', 'origin', 'main')
+    git(clone, 'tag', 'light')
+    git(clone, 'tag', '-a', 'v1', '-m', 'release')
+    const second = await commit(clone, 'b.txt', 'two\n', 'second')
+    git(clone, 'branch', 'feat/x')
+    await fs.writeFile(path.join(clone, 'b.txt'), 'stashed\n')
+    git(clone, 'stash', '-q')
+    const refsOf = async (): Promise<Map<string, GitRef[]>> => new Map((await readTreePage(clone, 0, null)).commits.map(entry => [entry.hash, entry.refs]))
+
+    const refs = await refsOf()
+    expect(refs.get(first)).toEqual([
       { name: 'origin/main', kind: 'remote', current: false },
+      { name: 'light', kind: 'tag', current: false },
       { name: 'v1', kind: 'tag', current: false }
     ])
-    expect(parseRefs('HEAD, refs/heads/feat/x')).toEqual([
-      { name: 'HEAD', kind: 'head', current: false },
+    expect(refs.get(second)).toEqual([
+      { name: 'main', kind: 'local', current: true },
       { name: 'feat/x', kind: 'local', current: false }
     ])
-    expect(parseRefs('')).toEqual([])
-  })
 
+    git(clone, 'branch', 'late', first)
+    git(clone, 'update-ref', 'refs/heads/feat/x', first)
+    expect((await refsOf()).get(first)).toEqual(expect.arrayContaining([{ name: 'feat/x', kind: 'local', current: false }, { name: 'late', kind: 'local', current: false }]))
+    git(clone, 'pack-refs', '--all')
+    git(clone, 'tag', '-d', 'light')
+    expect((await refsOf()).get(first)?.map(ref => ref.name)).not.toContain('light')
+    const third = await commit(clone, 'c.txt', 'three\n', 'third')
+    expect((await readTreePage(clone, 0, null)).commits[0].hash).toBe(third)
+
+    git(clone, 'checkout', '-q', '--detach', 'HEAD')
+    expect((await refsOf()).get(third)).toEqual([
+      { name: 'HEAD', kind: 'head', current: false },
+      { name: 'main', kind: 'local', current: false }
+    ])
+  })
+})
+
+describe('parsing', () => {
   it('reads the files of git diff --name-status -z, a rename giving its former path first', () => {
     expect(parseFileChanges('M\0a b.txt\0R087\0old.txt\0new.txt\0A\0added\0D\0gone\0')).toEqual([
       { status: 'M', path: 'a b.txt', from: null, additions: null, deletions: null },
@@ -103,7 +130,7 @@ describe('readTreePage', () => {
     const all = await readTreePage(clone, 0, null)
     expect(all.end).toBe(true)
     expect(new Set(all.commits.map(entry => entry.hash))).toEqual(new Set([merge, side, second, first]))
-    expect(all.commits[0]).toMatchObject({ hash: merge, parents: [second, side], subject: 'Merge branch \'side\'', refs: [{ name: 'main', kind: 'local', current: true }] })
+    expect(all.commits[0]).toMatchObject({ hash: merge, parents: [second, side], subject: 'Merge branch \'side\'', email: 'test@example.dev', refs: [{ name: 'main', kind: 'local', current: true }] })
     expect(all.commits.at(-1)).toMatchObject({ hash: first, parents: [], refs: expect.arrayContaining([{ name: 'origin/main', kind: 'remote', current: false }, { name: 'v1', kind: 'tag', current: false }]) as unknown })
 
     const page = await readTreePage(clone, 0, null, NO_TREE_FILTER, 2)
@@ -111,7 +138,47 @@ describe('readTreePage', () => {
     const next = await readTreePage(clone, 2, page.commits[1].hash, NO_TREE_FILTER, 2)
     expect(next.restart).toBe(false)
     expect([...page.commits, ...next.commits].map(entry => entry.hash)).toEqual(all.commits.map(entry => entry.hash))
-    expect((await readTreePage(clone, 4, next.commits[1].hash, NO_TREE_FILTER, 2))).toEqual({ commits: [], restart: false, end: true })
+    expect((await readTreePage(clone, 4, next.commits[1].hash, NO_TREE_FILTER, 2))).toMatchObject({ commits: [], restart: false, end: true })
+  })
+
+  it('orders commits of the same date as git does from every branch, remote branch, tag and HEAD', async () => {
+    const { clone, first } = await createClone()
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+    const commitAtOnce = (message: string): void => {
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', message], {
+        cwd: clone,
+        env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_DATE: '2030-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2030-01-01T00:00:00Z' }
+      })
+    }
+    for (const branch of ['zeta', 'alpha']) {
+      git(clone, 'switch', '-q', '-c', branch, first)
+      commitAtOnce(branch)
+    }
+    git(clone, 'switch', '-q', 'main')
+    commitAtOnce('main')
+    git(clone, 'tag', 'v1', 'zeta')
+
+    const expected = git(clone, 'log', '--topo-order', '--format=%H', '--branches', '--remotes', '--tags', 'HEAD').split('\n')
+    expect((await readTreePage(clone, 0, null)).commits.map(entry => entry.hash)).toEqual(expected)
+  })
+
+  it('reads the history of a remote branch whose name ends in HEAD', async () => {
+    const { clone, first } = await createClone()
+    git(clone, 'switch', '-q', '-c', 'feature/HEAD')
+    const only = await commit(clone, 'f.txt', 'f\n', 'only on the remote branch')
+    git(clone, 'push', '-q', 'origin', 'feature/HEAD')
+    git(clone, 'switch', '-q', 'main')
+    git(clone, 'branch', '-q', '-D', 'feature/HEAD')
+
+    expect((await readTreePage(clone, 0, null)).commits.map(entry => entry.hash)).toEqual([only, first])
+  })
+
+  it('names the references a page was read with, never those of a page whose dates are read against now', async () => {
+    const { clone } = await createClone()
+
+    expect((await readTreePage(clone, 0, null)).version).toEqual(expect.any(String))
+    expect((await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, since: '3.weeks.ago' })).version).toBeNull()
+    expect((await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, until: '2020-12-31' })).version).toBeNull()
   })
 
   it('tells the history changed when the commit before a page is no longer the one read', async () => {
@@ -119,18 +186,75 @@ describe('readTreePage', () => {
     await commit(clone, 'a.txt', 'two\n', 'second')
     const page = await readTreePage(clone, 0, null, NO_TREE_FILTER, 1)
     await commit(clone, 'a.txt', 'three\n', 'third')
-    expect(await readTreePage(clone, 1, page.commits[0].hash, NO_TREE_FILTER, 1)).toEqual({ commits: [], restart: true, end: false })
+    expect(await readTreePage(clone, 1, page.commits[0].hash, NO_TREE_FILTER, 1)).toMatchObject({ commits: [], restart: true, end: false })
   })
 
   it('reads an empty history for a repository without commit', async () => {
     const empty = path.join(folder, 'empty')
     await fs.mkdir(empty)
     git(empty, 'init', '-q', '-b', 'main')
-    expect(await readTreePage(empty, 0, null)).toEqual({ commits: [], restart: false, end: true })
+    expect(await readTreePage(empty, 0, null)).toMatchObject({ commits: [], restart: false, end: true })
   })
 })
 
 describe('filters of the history', () => {
+  it('orders the history by branch or by commit date, each commit after its children either way', async () => {
+    const repository = path.join(folder, 'dated')
+    await fs.mkdir(repository)
+    git(repository, 'init', '-q', '-b', 'main')
+    const dated = (day: number, ...args: string[]): void => {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+      const date = `2020-01-0${day}T12:00:00Z`
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', ...args], { cwd: repository, env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } })
+    }
+    dated(1, 'commit', '-q', '--allow-empty', '-m', 'root')
+    git(repository, 'switch', '-q', '-c', 'side')
+    dated(2, 'commit', '-q', '--allow-empty', '-m', 'side one')
+    git(repository, 'switch', '-q', 'main')
+    dated(3, 'commit', '-q', '--allow-empty', '-m', 'main one')
+    git(repository, 'switch', '-q', 'side')
+    dated(4, 'commit', '-q', '--allow-empty', '-m', 'side two')
+    git(repository, 'switch', '-q', 'main')
+    dated(5, 'merge', '-q', '--no-ff', '-m', 'merge side', 'side')
+    const subjects = async (order: 'topo' | 'date'): Promise<string[]> => (await readTreePage(repository, 0, null, { ...NO_TREE_FILTER, order })).commits.map(entry => entry.subject)
+
+    expect(await subjects('topo')).toEqual(['merge side', 'side two', 'side one', 'main one', 'root'])
+    expect(await subjects('date')).toEqual(['merge side', 'side two', 'main one', 'side one', 'root'])
+    const between = async (since: string | null, until: string | null): Promise<string[]> => (await readTreePage(repository, 0, null, { ...NO_TREE_FILTER, since, until })).commits.map(entry => entry.subject)
+    expect(await between('2020-01-03', '2020-01-04')).toEqual(['side two', 'main one'])
+    expect(await between(null, '2020-01-02')).toEqual(['side one', 'root'])
+    expect(await between('2020-01-05', null)).toEqual(['merge side'])
+    expect(await between('2020-01-03T11:59:00.000Z', '2020-01-04T12:01:00.000Z')).toEqual(['side two', 'main one'])
+    expect(await between('2020-01-03T12:01:00.000Z', '2020-01-04T11:59:00Z')).toEqual([])
+  })
+
+  it('keeps every commit of a period, those behind an older commit included', async () => {
+    const { clone } = await createClone()
+    const dated = (date: string, subject: string): void => {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.dev', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', subject], { cwd: clone, env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } })
+    }
+    git(clone, 'switch', '-q', '--orphan', 'dates')
+    dated('2020-12-02T12:00:00Z', 'root')
+    dated('2019-01-01T12:00:00Z', 'middle')
+    dated('2020-12-10T12:00:00Z', 'tip')
+    const page = await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, solo: { ...NO_REF_NAMES, local: ['dates'] }, since: '2020-12-01', until: '2020-12-31' })
+    expect(page.commits.map(entry => entry.subject)).toEqual(['tip', 'root'])
+  })
+
+  it('leaves the commits of the default branch out of a branch shown alone, a tag of the same name aside, and keeps a hidden branch hidden when a tag shares its name', async () => {
+    const { clone, first } = await createClone()
+    const subjects = async (filter: Partial<GitTreeFilter>): Promise<string[]> => (await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, ...filter })).commits.map(entry => entry.subject)
+    await commit(clone, 'm.txt', 'm\n', 'on main')
+    git(clone, 'switch', '-q', '-c', 'topic')
+    await commit(clone, 't.txt', 't\n', 'on topic')
+    git(clone, 'tag', 'main', first)
+    expect(await subjects({ solo: { ...NO_REF_NAMES, local: ['topic'] }, soloOwn: true })).toEqual(['on topic'])
+
+    git(clone, 'tag', 'topic', first)
+    expect(await subjects({ hidden: { ...NO_REF_NAMES, local: ['topic'], tag: ['topic'] } })).not.toContain('on topic')
+  })
+
   it('keeps the commits of a message, an author, a path along its rewritten parents, a branch, a period, merges left out', async () => {
     const { clone, first } = await createClone()
     const subjects = async (filter: Partial<GitTreeFilter>): Promise<string[]> => (await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, ...filter })).commits.map(entry => entry.subject)
@@ -143,14 +267,46 @@ describe('filters of the history', () => {
     git(clone, 'merge', '-q', '--no-ff', '--no-edit', 'side')
 
     expect(await subjects({ text: 'docs (B.MD)' })).toEqual(['Docs (b.md)'])
-    expect(await subjects({ author: 'BOB@example' })).toEqual(['change a'])
+    expect(await subjects({ authors: ['BOB@example.dev'] })).toEqual(['change a'])
+    expect(await subjects({ authors: ['bob@example'] })).toEqual([])
+    expect(await subjects({ authors: ['bob@example.dev', 'test@example.dev'], noMerges: true })).toEqual(['Docs (b.md)', 'change a', 'first'])
     expect(await subjects({ noMerges: true })).toEqual(['Docs (b.md)', 'change a', 'first'])
-    expect(await subjects({ branches: { branch: 'side' } })).toEqual(['Docs (b.md)', 'first'])
-    expect(await subjects({ branches: 'local', since: 'day' })).toHaveLength(4)
+    expect(await subjects({ firstParent: true, branches: 'head' })).toEqual([expect.stringMatching(/^Merge/), 'change a', 'first'])
+    expect(await subjects({ firstParent: true })).toEqual([expect.stringMatching(/^Merge/), 'Docs (b.md)', 'change a', 'first'])
+    expect(await subjects({ solo: { ...NO_REF_NAMES, local: ['side'] } })).toEqual(['Docs (b.md)', 'first'])
+    expect(await subjects({ since: '1.day.ago' })).toHaveLength(4)
     const page = await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, path: 'a.txt' })
     expect(page.commits.map(entry => entry.subject)).toEqual(['change a', 'first'])
     expect(page.commits[0].parents).toEqual([first])
-    await expect(readTreePage(clone, 0, null, { ...NO_TREE_FILTER, branches: { branch: '--all' } })).rejects.toThrow(/not a branch/)
+  })
+
+  it('leaves out the commits only hidden references lead to, HEAD with its hidden branch, and shows only the references in solo', async () => {
+    const { clone } = await createClone()
+    const subjects = async (filter: Partial<GitTreeFilter>): Promise<string[]> => (await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, ...filter })).commits.map(entry => entry.subject).sort()
+    const names = (names: Partial<GitRefNames>): GitRefNames => ({ ...NO_REF_NAMES, ...names })
+    git(clone, 'switch', '-q', '-c', 'side')
+    await commit(clone, 'docs/b.md', 'b\n', 'Docs')
+    git(clone, 'tag', 'v1')
+    git(clone, 'switch', '-q', '-c', 'other', 'main')
+    await commit(clone, 'c.txt', 'c\n', 'Other')
+
+    expect(await subjects({})).toEqual(['Docs', 'Other', 'first'])
+    expect(await subjects({ hidden: names({ local: ['side'] }) })).toEqual(['Docs', 'Other', 'first'])
+    expect(await subjects({ hidden: names({ local: ['side'], tag: ['*'] }) })).toEqual(['Other', 'first'])
+    expect(await subjects({ hidden: names({ local: ['other'] }) })).toEqual(['Docs', 'first'])
+    expect(await subjects({ hidden: names({ local: ['*'], tag: ['v1'] }) })).toEqual(['first'])
+    expect(await subjects({ solo: names({ local: ['side', 'gone'] }) })).toEqual(['Docs', 'first'])
+    expect(await subjects({ branches: 'head', solo: names({ tag: ['v1'] }) })).toEqual(['Other', 'first'])
+    expect(await subjects({ solo: names({ local: ['gone'] }) })).toEqual(['Docs', 'Other', 'first'])
+    expect(await subjects({ solo: names({ local: ['side', 'other'] }), soloOwn: true })).toEqual(['Docs', 'Other'])
+    expect(await subjects({ solo: names({ local: ['main'] }), soloOwn: true })).toEqual([])
+    expect(await subjects({ branches: 'head', hidden: names({ local: ['other'] }) })).toEqual(['Other', 'first'])
+
+    git(clone, 'push', '-q', 'origin', 'other')
+    expect(await subjects({ hidden: names({ local: ['other'] }) })).toEqual(['Docs', 'Other', 'first'])
+    expect(await subjects({ hidden: names({ local: ['other'], remote: ['origin/*'] }) })).toEqual(['Docs', 'first'])
+    git(clone, 'switch', '-q', '--detach', 'other')
+    expect(await subjects({ hidden: names({ local: ['*'], remote: ['*'], tag: ['*'] }) })).toEqual(['Other', 'first'])
   })
 
   it('lists the authors, the most frequent first, and the email the repository commits as', async () => {
@@ -184,6 +340,17 @@ describe('commits and their files', () => {
     expect(await countParents(clone, git(clone, 'rev-parse', 'HEAD~1').trim())).toBe(1)
   })
 
+  it('reads a link named as an image in a commit as the path it leads to', async () => {
+    const { clone } = await createClone()
+    await fs.symlink('a.txt', path.join(clone, 'logo.png'))
+    git(clone, 'add', 'logo.png')
+    git(clone, 'commit', '-q', '-m', 'link')
+    const tip = git(clone, 'rev-parse', 'HEAD')
+    const base = git(clone, 'rev-parse', 'HEAD~1')
+    const [file] = await listCommitFiles(clone, base, tip)
+    expect(await readCommitDiff(clone, base, tip, file)).toEqual({ kind: 'text', before: '', after: 'a.txt' })
+  })
+
   it('lists the files of a commit and of a range, and reads their diff, a rename from its former path', async () => {
     const { clone, first } = await createClone()
     const lines = Array.from({ length: 10 }, (_, index) => `line ${index}\n`).join('')
@@ -204,6 +371,23 @@ describe('commits and their files', () => {
     expect(await readCommitDiff(clone, second, third, files[1])).toEqual({ kind: 'text', before: lines, after: `${lines}more\n` })
     expect(await readCommitDiff(clone, second, third, files[0])).toEqual({ kind: 'binary', beforeSize: null, afterSize: 2 })
     expect((await listCommitFiles(clone, first, third)).map(file => file.path)).toEqual(['bin', 'c.txt'])
+  })
+
+  it('reads the files and the diffs of a range again once a commit of it is replaced', async () => {
+    const { clone, first } = await createClone()
+    const second = await commit(clone, 'a.txt', 'two\n', 'second')
+    const file = { status: 'M', path: 'a.txt', from: null, additions: null, deletions: null } as const
+    expect((await listCommitFiles(clone, first, second)).map(entry => entry.path)).toEqual(['a.txt'])
+    expect(await readCommitDiff(clone, first, second, file)).toMatchObject({ after: 'two\n' })
+
+    git(clone, 'switch', '-q', '-c', 'replacement', first)
+    await commit(clone, 'r.txt', 'r\n', 'replacement')
+    const replacement = await commit(clone, 'a.txt', 'replaced\n', 'replacement')
+    git(clone, 'switch', '-q', 'main')
+    git(clone, 'replace', second, replacement)
+
+    expect((await listCommitFiles(clone, first, second)).map(entry => entry.path)).toEqual(['a.txt', 'r.txt'])
+    expect(await readCommitDiff(clone, first, second, file)).toMatchObject({ after: 'replaced\n' })
   })
 
   it('lists the files not tracked under a folder, never its ignored files, a nested repository as its folder', async () => {

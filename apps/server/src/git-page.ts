@@ -3,8 +3,6 @@ import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import {
-  applyLineChanges,
-  invertLineChange,
   writeIndexContent,
   baseOf,
   type CheckoutStatus,
@@ -21,6 +19,7 @@ import {
   listBranchDetails,
   listStashes,
   listStashFiles,
+  readCommitterEmail,
   readDefaultBranch,
   readStashDiff,
   stashSourceOf,
@@ -44,7 +43,7 @@ import {
   readReflog,
   readEntryModes,
   readIndexCheckedOut,
-  readRevisionSide,
+  readRevisionSides,
   readWorkingSide,
   readTreePage,
   removeFromIndex,
@@ -82,14 +81,18 @@ import type {
   GitRepositoryPayload,
   GitRepositorySetting,
   GitResultPayload,
+  GitRefNames,
   GitSyncPayload,
   GitTreeFilter,
   GitTreePayload,
   GitAuthorsPayload,
+  GitAvatarAuthor,
+  GitAvatarsPayload,
   IntegrationDefinition,
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
-import { gitIntegrationKey, integrationKey, isConflict, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
+import { applyLineChanges, AVATARS_PER_REQUEST, gitIntegrationKey, integrationKey, invertLineChange, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
+import type { GitMediaShelf } from './git-media.js'
 import { isInFolder, realPathOf } from './utils.js'
 
 /** What a worktree may be named: one folder of `.worktrees`, never a path. */
@@ -115,10 +118,46 @@ export interface GitPageHost {
    * @returns The branch names, or patterns where `*` stands for any characters.
    */
   forgeProtected: (key: string) => Promise<string[]>
+  /**
+   * Reads the pictures the forge of an integration shows for authors of commits.
+   * @param key The integration.
+   * @param authors The authors, by email and name.
+   * @returns The address of each picture, by email in lower case, null when the forge shows none.
+   */
+  forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, string | null>>
+  /** Where the versions of the media of the diffs are served. */
+  media: Pick<GitMediaShelf, 'publish'>
 }
 
 /** How long the branches a forge protects are kept before they are read again. */
 const FORGE_PROTECTED_TTL_MS = 5 * 60 * 1000
+/** How long the pictures of authors a forge shows are kept before they are read again. */
+const FORGE_AVATARS_TTL_MS = 60 * 60 * 1000
+/** How many pictures of authors are kept for each integration before those read too long ago are forgotten, and beyond which those a forge gave without being asked are not kept. */
+const FORGE_AVATARS_KEPT = 5000
+/** How many characters of the name of an author are given to the forge to find its picture. */
+const AVATAR_NAME_LENGTH = 200
+
+/** The picture of an author asked of a forge: when, and its address once read, undefined when the read failed. */
+interface ForgeAvatar {
+  at: number
+  url: Promise<string | null | undefined>
+}
+
+/**
+ * Keeps the address of a picture of an author only when the page may load it: over HTTPS, from the forge rather
+ * than from Gravatar, which would learn the email of the author.
+ * @param url The address the forge gave, null for none.
+ * @returns The address, null when it is not kept.
+ */
+function safeAvatar (url: string | null): string | null {
+  try {
+    const parsed = url ? new URL(url) : null
+    return parsed?.protocol === 'https:' && !/(^|\.)gravatar\.com$/i.test(parsed.hostname) ? parsed.href : null
+  } catch {
+    return null
+  }
+}
 
 /** The commands changing the branches, tags and their remotes, run from the main working tree one at a time. */
 type BranchAction = Extract<GitActionRequest, { action: 'branchCreate' | 'branchRename' | 'branchDelete' | 'branchDeleteRemote' | 'tagCreate' | 'tagDelete' | 'tagPush' | 'tagDeleteRemote' | 'upstreamSet' }>
@@ -210,23 +249,36 @@ function isGone (worktree: GitWorktree): boolean {
 
 /**
  * Replaces the content of a file, or creates it, through a new file written next to it then renamed over it, so a
- * reader never sees half of it and a link in its place is replaced rather than followed.
+ * reader never sees half of it and a link in its place is replaced rather than followed; the file is read again once
+ * the new one is written, just before the rename, and left as it is when it no longer holds what it was read with. A
+ * write by another process between that read and the rename is not seen, the rename then replacing it, the file system
+ * offering no rename on a condition.
  * @param file The file.
  * @param content Its new content.
- * @param mode The permissions it gets.
- * @throws When the file cannot be written or renamed, the new file then removed.
+ * @param options The permissions it gets, the bytes it must still hold, null when it must not exist, and its name in
+ *   the messages.
+ * @throws When the file changed since it was read, or cannot be written or renamed, the new file then removed.
  */
-async function replaceFile (file: string, content: string, mode: number): Promise<void> {
+async function replaceFile (file: string, content: string, options: { mode: number, expected: Buffer | null, name: string }): Promise<void> {
   const written = `${file}.devtool-${randomUUID()}`
   let created = false
   try {
-    const handle = await fs.open(written, 'wx', mode)
+    const handle = await fs.open(written, 'wx', options.mode)
     created = true
     try {
       await handle.writeFile(content)
-      await handle.chmod(mode)
+      await handle.chmod(options.mode)
     } finally {
       await handle.close()
+    }
+    const current = await fs.readFile(file).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return null
+      }
+      throw error
+    })
+    if (options.expected === null ? current !== null : current?.equals(options.expected) !== true) {
+      throw new Error(`${options.name} changed on disk since it was read: read it again`)
     }
     await fs.rename(written, file)
   } catch (error) {
@@ -279,10 +331,26 @@ function isTreeFilter (value: unknown): value is GitTreeFilter {
   const filter = value as Partial<GitTreeFilter> | null
   const branches = filter?.branches
   return typeof filter === 'object' && filter !== null
-    && typeof filter.text === 'string' && typeof filter.author === 'string' && typeof filter.path === 'string'
-    && typeof filter.noMerges === 'boolean'
-    && (filter.since === null || ['day', 'week', 'month', 'year'].includes(filter.since as string))
-    && (branches === 'all' || branches === 'head' || branches === 'local' || (typeof branches === 'object' && branches !== null && typeof branches.branch === 'string'))
+    && typeof filter.text === 'string' && typeof filter.path === 'string'
+    && Array.isArray(filter.authors) && filter.authors.every(email => typeof email === 'string' && email !== '' && !/[<>\n\0]/.test(email))
+    && typeof filter.noMerges === 'boolean' && typeof filter.firstParent === 'boolean'
+    && (filter.order === 'topo' || filter.order === 'date')
+    && (filter.since === null || isGitTreeDate(filter.since)) && (filter.until === null || isGitTreeDate(filter.until))
+    && (branches === 'all' || branches === 'head') && (filter.checkout === null || typeof filter.checkout === 'string')
+    && isRefNames(filter.hidden, true) && isRefNames(filter.solo, false) && typeof filter.soloOwn === 'boolean'
+}
+
+/**
+ * Tells whether a value names references by kind, each a name git may give a reference and never taken for an option:
+ * with patterns, also `*` for a whole kind and `<remote>/*` for the branches of a remote.
+ * @param value The value.
+ * @param patterns Whether patterns are allowed.
+ * @returns Whether it does.
+ */
+function isRefNames (value: unknown, patterns: boolean): value is GitRefNames {
+  const names = value as Partial<GitRefNames> | null
+  return typeof names === 'object' && names !== null
+    && (['local', 'remote', 'tag'] as const).every(kind => Array.isArray(names[kind]) && names[kind].every(name => isGitRefName(kind, name, patterns)))
 }
 
 /**
@@ -290,7 +358,7 @@ function isTreeFilter (value: unknown): value is GitTreeFilter {
  * @param text The text.
  * @returns Its SHA-256, in hexadecimal.
  */
-function fingerprint (text: string): string {
+export function fingerprint (text: string): string {
   return createHash('sha256').update(text).digest('hex')
 }
 
@@ -324,8 +392,12 @@ function integrationOf (integrations: IntegrationDefinition[], kind: string, key
 export class DevtoolGitPage {
   /** The repositories as read last, null before the first read. */
   private _read: GitRepositoryPayload[] | null = null
+  /** The read of the repositories started after giving those read last, null when none runs. */
+  private _readingBehind: Promise<void> | null = null
   /** The last command changing each checkout started from the page, by folder of the checkout. */
   private readonly _actions = new Map<string, CheckoutAction>()
+  /** The status of each checkout the page read last, by folder, as its page shows it. */
+  private readonly _statuses = new Map<string, CheckoutStatus>()
   /** The checkouts whose files the page is staging or throwing away, by folder. */
   private readonly _changing = new Set<string>()
   /** The search of the repositories running, shared by the calls made meanwhile. */
@@ -334,6 +406,8 @@ export class DevtoolGitPage {
   private _reads: Promise<unknown> = Promise.resolve()
   /** The branches the forge of each integration protects, with when they were read, by integration. */
   private readonly _forgeProtected = new Map<string, { at: number, names: Promise<string[]> }>()
+  /** The pictures of authors read from each forge integration, by email in lower case. */
+  private readonly _forgeAvatars = new Map<string, Map<string, ForgeAvatar>>()
 
   /**
    * @param _host What the Git page needs from the server.
@@ -473,6 +547,44 @@ export class DevtoolGitPage {
   }
 
   /**
+   * Reads every repository, the top of the history of each, then the branches of each, ahead of the first opening of
+   * the page, so that it shows at once; a failure is left to the reads asked later, which tell it.
+   */
+  async preload (): Promise<void> {
+    await this.repositories()
+    const found = (await this.find()).filter(repository => repository.error === null && repository.commonDir !== '')
+    for (const repository of found) {
+      await readTreePage(repository.path, 0, null).catch(() => undefined)
+    }
+    for (const repository of found) {
+      await this.branchList(repository.id)
+    }
+  }
+
+  /**
+   * Gives the repositories as read last at once, as a client keeping their state does, read again right after and
+   * published when they changed; read now when none were read yet.
+   * @returns The repositories.
+   */
+  async keptRepositories (): Promise<GitRepositoriesPayload> {
+    if (this._read === null) {
+      return this.repositories()
+    }
+    this._readingBehind ??= this.inTurn(async () => {
+      const before = JSON.stringify(this._read)
+      const read = await this.readAll()
+      if (JSON.stringify(read.repositories) !== before) {
+        await this._host.publish(read)
+      }
+    }).catch((error: unknown) => {
+      logger.warn('Git', 'repositories', messageOf(error))
+    }).finally(() => {
+      this._readingBehind = null
+    })
+    return { repositories: this._read }
+  }
+
+  /**
    * Reads every repository of the page and each of its checkouts, forgetting the commands of the checkouts gone.
    * @returns The repositories.
    */
@@ -495,17 +607,72 @@ export class DevtoolGitPage {
    * @returns The repositories.
    */
   async repositoryChanged (id: string): Promise<GitRepositoriesPayload> {
+    return this.inTurn(async () => this.readRepositoryAgain(id))
+  }
+
+  /**
+   * Reads one checkout of a repository again after a change made in it, after the reads asked before, the other
+   * checkouts kept as read last and the commands of the repository given as they are now; its whole repository is read
+   * when the page did not show that checkout yet.
+   * @param id The identifier of the repository.
+   * @param folder The folder of the checkout.
+   * @returns The repositories.
+   */
+  async checkoutChanged (id: string, folder: string): Promise<GitRepositoriesPayload> {
     return this.inTurn(async () => {
-      const found = await this.find()
-      const repository = found.find(candidate => candidate.id === id)
-      const kept = this._read
-      if (!repository || kept?.length !== found.length || found.some((candidate, index) => kept[index]?.id !== candidate.id)) {
-        return this.readAll()
+      const kept = this._read?.find(candidate => candidate.id === id)
+      const index = kept?.checkouts.findIndex(checkout => checkout.path === folder) ?? -1
+      if (!kept || index === -1) {
+        return this.readRepositoryAgain(id)
       }
-      const read = await this.read(repository)
-      this._read = kept.map(candidate => (candidate.id === id ? read : candidate))
+      const { worktree, main } = await this.checkout(id, folder)
+      const readFrom = Date.now()
+      const [checkout] = this.settleActions([await this.readCheckout(worktree, main)], readFrom)
+      const repository = {
+        ...kept,
+        checkouts: kept.checkouts.map((entry, position) => (position === index ? checkout : entry)),
+        branchAction: this._actions.get(branchesSlot(id))?.state ?? null,
+        stashAction: this._actions.get(stashSlot(id))?.state ?? null
+      }
+      this._read = (this._read ?? []).map(candidate => (candidate.id === id ? repository : candidate))
       return { repositories: this._read }
     })
+  }
+
+  /**
+   * Reads one repository of the page again, the others kept as read last; every repository is read when none was read
+   * yet or the page no longer shows the same ones.
+   * @param id The identifier of the repository.
+   * @returns The repositories.
+   */
+  private async readRepositoryAgain (id: string): Promise<GitRepositoriesPayload> {
+    const found = await this.find()
+    const repository = found.find(candidate => candidate.id === id)
+    const kept = this._read
+    if (!repository || kept?.length !== found.length || found.some((candidate, index) => kept[index]?.id !== candidate.id)) {
+      return this.readAll()
+    }
+    const read = await this.read(repository)
+    this._read = kept.map(candidate => (candidate.id === id ? read : candidate))
+    return { repositories: this._read }
+  }
+
+  /**
+   * Tells a command stopped on conflicts in a checkout resolved once a status read after it ended shows no file of it
+   * in conflict, and gives each checkout the state of the command running in it.
+   * @param checkouts The checkouts, as read.
+   * @param readFrom When their reading started.
+   * @returns The checkouts, each with its command.
+   */
+  private settleActions (checkouts: GitCheckoutPayload[], readFrom: number): GitCheckoutPayload[] {
+    for (const action of this._actions.values()) {
+      const checkout = checkouts.find(entry => entry.path === action.state.folder)
+      const readAfter = action.state.endedAt !== null && action.state.endedAt < readFrom
+      if (action.state.status === 'conflicts' && readAfter && checkout?.error === null && !checkout.changes.some(isConflict)) {
+        action.state = { ...action.state, status: 'resolved' }
+      }
+    }
+    return checkouts.map(checkout => ({ ...checkout, action: this._actions.get(checkout.path)?.state ?? null }))
   }
 
   /**
@@ -528,26 +695,21 @@ export class DevtoolGitPage {
       restore: repository.declared?.restore ?? null,
       branchAction: this._actions.get(branchesSlot(repository.id))?.state ?? null,
       stashAction: this._actions.get(stashSlot(repository.id))?.state ?? null,
+      me: null,
       error: repository.error
     }
     if (missing || repository.error !== null) {
       return payload
     }
     try {
-      payload.name = await repositoryName(repository.path)
+      [payload.name, payload.me] = await Promise.all([repositoryName(repository.path), readCommitterEmail(repository.path)])
     } catch (error) {
       payload.error = messageOf(error)
     }
-    payload.checkouts = await Promise.all(repository.worktrees.filter(worktree => !worktree.bare).map(async (worktree, index) => this.readCheckout(worktree, index === 0 && worktree.path === repository.path)))
-    for (const action of this._actions.values()) {
-      const checkout = payload.checkouts.find(entry => entry.path === action.state.folder)
-      if (action.state.status === 'conflicts' && checkout?.error === null && !checkout.changes.some(isConflict)) {
-        action.state = { ...action.state, status: 'resolved' }
-      }
-    }
+    const readFrom = Date.now()
+    payload.checkouts = this.settleActions(await Promise.all(repository.worktrees.filter(worktree => !worktree.bare).map(async (worktree, index) => this.readCheckout(worktree, index === 0 && worktree.path === repository.path))), readFrom)
     payload.branchAction = this._actions.get(branchesSlot(repository.id))?.state ?? null
     payload.stashAction = this._actions.get(stashSlot(repository.id))?.state ?? null
-    payload.checkouts = payload.checkouts.map(checkout => ({ ...checkout, action: this._actions.get(checkout.path)?.state ?? null }))
     return payload
   }
 
@@ -562,6 +724,7 @@ export class DevtoolGitPage {
     const sections = Object.values(this._host.config().projects).filter(project => project.worktree && realPathOf(project.worktree.path) === real).map(project => project.slug)
     const action = this._actions.get(worktree.path)?.state ?? null
     const checkout: GitCheckoutPayload = { path: worktree.path, main, head: '', branch: worktree.branch, upstream: null, ahead: null, behind: null, lastCommit: null, changes: [], sections, action, gone: false, operation: null, error: null }
+    this._statuses.delete(worktree.path)
     if (!main && isGone(worktree)) {
       return { ...checkout, gone: true, error: 'Its folder is gone: git still lists this worktree.' }
     }
@@ -570,6 +733,7 @@ export class DevtoolGitPage {
     }
     try {
       const status = await readCheckoutStatus(worktree.path)
+      this._statuses.set(worktree.path, status)
       const { changes, ...state } = status
       const [lastCommit, operation] = await Promise.all([readLastCommit(worktree.path), readOperation(worktree.path)])
       return { ...checkout, ...state, changes, lastCommit, operation }
@@ -613,6 +777,30 @@ export class DevtoolGitPage {
   }
 
   /**
+   * Gives the change of the working tree of a file of a checkout to read or write: the change its status lists, or, for
+   * a file the index holds as a file without such a change, such as a file staged whole, the file against the index.
+   * @param folder The folder of the checkout.
+   * @param status The status of the checkout.
+   * @param file The path of the file.
+   * @param keep Tells whether a change the status lists is one to take.
+   * @returns The change.
+   * @throws When the status lists no such change and the index does not hold the file as a file out of conflict.
+   */
+  private async workingChange (folder: string, status: CheckoutStatus, file: string, keep: (change: GitChange) => boolean): Promise<GitChange> {
+    const listed = status.changes.find(candidate => candidate.path === file && keep(candidate))
+    if (listed) {
+      return listed
+    }
+    this.checkInside(folder, file)
+    const conflict = status.changes.some(candidate => candidate.path === file && isConflict(candidate))
+    const mode = conflict ? null : (await readEntryModes(folder, file)).index
+    if (mode === null || mode === '160000') {
+      throw new Error(`${file} is not among the changes shown, read the checkout again`)
+    }
+    return { status: '  ', path: file, from: null, folder: false }
+  }
+
+  /**
    * Finds the changes of a checkout among those its status lists now, each in the group asked for.
    * @param status The status of the checkout, read now.
    * @param paths The paths, as the page shows them.
@@ -631,22 +819,24 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Lists the branches of a repository a checkout may switch to.
+   * Lists the branches of a repository a checkout may switch to, with its remotes and its default branch.
    * @param id The identifier of the repository.
    * @returns The branches, or why they cannot be read.
    */
   async branches (id: string): Promise<GitBranchesPayload> {
     try {
       const repository = await this.repository(id)
-      const { local, remote } = await listBranches(repository.path)
-      return { repository: id, local, remote, error: null }
+      const [{ local, remote, remotes }, base] = await Promise.all([listBranches(repository.path), readDefaultBranch(repository.path)])
+      return { repository: id, local, remote, remotes, base, error: null }
     } catch (error) {
-      return { repository: id, local: [], remote: [], error: messageOf(error) }
+      return { repository: id, local: [], remote: [], remotes: [], base: null, error: messageOf(error) }
     }
   }
 
   /**
-   * Reads the diff of a file: a change of a checkout, found in its status read now and in the group asked for, a file
+   * Reads the diff of a file: a change of a checkout, found in the group asked for of the status the page shows, or of
+   * its status read now when that one does not list it, the working tree of a file the index holds without a change
+   * there being read against the index, a file
    * a range of commits changes, found among the files it changes, or a file of a stash of the repository; a file of a
    * checkout is read only inside it, whatever links lead elsewhere.
    * @param target The file.
@@ -656,25 +846,55 @@ export class DevtoolGitPage {
     try {
       if ('checkout' in target) {
         const { worktree } = await this.checkout(target.repository, target.checkout)
-        const [change] = this.changesOf(await readCheckoutStatus(worktree.path), [target.path], target.staged ? isStaged : isUnstaged)
+        const keep = target.staged ? isStaged : isUnstaged
+        const shown = this._statuses.get(worktree.path)
+        const listed = shown?.changes.some(candidate => candidate.path === target.path && keep(candidate))
+        const status = listed && shown ? shown : await readCheckoutStatus(worktree.path)
+        const change = target.staged ? this.changesOf(status, [target.path], keep)[0] : await this.workingChange(worktree.path, status, target.path, keep)
         this.checkInside(worktree.path, change.path)
-        const content = await readChangeDiff(worktree.path, change, target.staged)
-        return { target, content, seen: fingerprint(JSON.stringify(content)), error: null }
+        const content = this._host.media.publish(await readChangeDiff(worktree.path, change, target.staged))
+        const onDisk = !target.staged && content.kind === 'text' && (await fs.lstat(path.join(worktree.path, change.path)).catch(() => null))?.isFile() === true
+        const written = onDisk && content.kind === 'text' && !content.after.includes(String.fromCharCode(0xfffd)) ? fingerprint(content.after) : null
+        return { target, content, seen: fingerprint(JSON.stringify(content)), written, error: null }
       }
       const repository = await this.repository(target.repository)
       if ('stash' in target) {
         await this.stashOf(repository.path, target.stash)
-        return { target, content: await readStashDiff(repository.path, target.stash, target.path), seen: null, error: null }
+        return { target, content: this._host.media.publish(await readStashDiff(repository.path, target.stash, target.path)), seen: null, error: null }
       }
       const { base, tip } = await this.range(repository.path, target.base, target.tip)
       const file = (await listCommitFiles(repository.path, base, tip)).find(candidate => candidate.path === target.path)
       if (!file) {
         throw new Error(`${target.path} is not changed by ${target.tip}`)
       }
-      return { target, content: await readCommitDiff(repository.path, base, tip, file), seen: null, error: null }
+      return { target, content: this._host.media.publish(await readCommitDiff(repository.path, base, tip, file)), seen: null, error: null }
     } catch (error) {
       return { target, content: null, seen: null, error: messageOf(error) }
     }
+  }
+
+  /**
+   * Gives the command putting files of a checkout in its index again as they are on disk before a commit or a stash, as
+   * VS Code does with the files of the index it saved: only files the index holds changes of, inside the checkout.
+   * @param folder The folder of the checkout.
+   * @param files The paths of the files, from the root of the checkout, none for the index as it is.
+   * @returns The command, none for no file.
+   * @throws When the files are not paths, or one lies outside the checkout or is not among the changes of the index.
+   */
+  private async includedIn (folder: string, files: unknown): Promise<string[][]> {
+    if (files === undefined) {
+      return []
+    }
+    if (!Array.isArray(files) || !files.every(file => typeof file === 'string' && file.length > 0)) {
+      throw new Error('not files to commit')
+    }
+    const paths = [...new Set(files as string[])]
+    if (!paths.length) {
+      return []
+    }
+    paths.forEach(file => this.checkInside(folder, file))
+    this.changesOf(await readCheckoutStatus(folder), paths, change => isStaged(change) && !change.folder)
+    return [['--literal-pathspecs', 'add', '--', ...paths]]
   }
 
   /**
@@ -767,7 +987,8 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Reads a page of the history of a repository, the commits a filter keeps.
+   * Reads a page of the history of a repository, the commits a filter keeps, the branch of one of its checkouts read
+   * from that checkout.
    * @param id The identifier of the repository.
    * @param request The number of the request, given back with the page.
    * @param skip How many commits come before the page.
@@ -776,7 +997,7 @@ export class DevtoolGitPage {
    * @returns The page, or why it cannot be read.
    */
   async tree (id: string, request: number, skip: number, after: string | null, filter: GitTreeFilter = NO_TREE_FILTER): Promise<GitTreePayload> {
-    const empty: GitTreePayload = { repository: id, request, filter, skip, commits: [], restart: false, end: true, error: null }
+    const empty: GitTreePayload = { repository: id, request, filter, skip, commits: [], restart: false, end: true, version: null, error: null }
     try {
       if (!Number.isInteger(skip) || skip < 0 || (after !== null && !/^[0-9a-f]{4,64}$/.test(after))) {
         throw new Error('not a page of the history')
@@ -785,10 +1006,83 @@ export class DevtoolGitPage {
         throw new Error('not a filter of the history')
       }
       const repository = await this.repository(id)
-      return { ...empty, ...(await readTreePage(repository.path, skip, after, filter)) }
+      let folder = repository.path
+      if (filter.branches === 'head' && filter.checkout !== null) {
+        const checkout = repository.worktrees.find(worktree => !worktree.bare && worktree.path === filter.checkout)
+        if (!checkout) {
+          throw new Error(`${filter.checkout} is not a checkout of the repository`)
+        }
+        folder = checkout.path
+      }
+      return { ...empty, ...(await readTreePage(folder, skip, after, filter)) }
     } catch (error) {
       return { ...empty, error: messageOf(error) }
     }
+  }
+
+  /**
+   * Gives the pictures the forge of a repository shows for authors of its commits, each read once an hour at most:
+   * none for a repository without a forge or a picture the page could not load, those a failing forge could not read
+   * left out to be asked again.
+   * @param id The identifier of the repository.
+   * @param authors The authors, by email and name, {@link AVATARS_PER_REQUEST} at most.
+   * @returns The address of each picture, by email in lower case, null for none.
+   */
+  async avatars (id: string, authors: unknown): Promise<GitAvatarsPayload> {
+    const listed = Array.isArray(authors) && authors.length <= AVATARS_PER_REQUEST
+      ? authors.filter((author): author is GitAvatarAuthor => typeof (author as Partial<GitAvatarAuthor> | null)?.email === 'string' && typeof (author as Partial<GitAvatarAuthor>).name === 'string')
+      : []
+    const names = new Map(listed.map(author => [author.email.toLowerCase(), author.name.slice(0, AVATAR_NAME_LENGTH)]))
+    const invalid = new Set([...names.keys()].filter(email => !/^[^\s<>\0]+$/.test(email)))
+    const wanted = [...names.keys()].filter(email => !invalid.has(email))
+    const none = (asked: Iterable<string>): GitAvatarsPayload => ({ repository: id, avatars: Object.fromEntries([...asked].map(email => [email, null])) })
+    let key: string | undefined
+    try {
+      key = (await this.repository(id)).integrations[0]?.key
+    } catch {
+      return none(invalid)
+    }
+    if (!key || !wanted.length) {
+      return none([...invalid, ...wanted])
+    }
+    const kept = this._forgeAvatars.get(key) ?? new Map<string, ForgeAvatar>()
+    this._forgeAvatars.set(key, kept)
+    const now = Date.now()
+    if (kept.size >= FORGE_AVATARS_KEPT) {
+      for (const [email, entry] of kept) {
+        if (now - entry.at >= FORGE_AVATARS_TTL_MS) {
+          kept.delete(email)
+        }
+      }
+    }
+    const missing = wanted.filter(email => now - (kept.get(email)?.at ?? -Infinity) >= FORGE_AVATARS_TTL_MS)
+    if (missing.length) {
+      const read = this._host.forgeAvatars(key, missing.map(email => ({ email, name: names.get(email) ?? '' }))).then(
+        found => new Map(Object.entries(found)),
+        (error: unknown) => {
+          logger.warn('Server', 'Git', `Pictures of authors of ${key} not read: ${messageOf(error)}`)
+          return null
+        }
+      )
+      const asked = new Map(missing.map(email => [email, { at: now, url: read.then(found => (found ? safeAvatar(found.get(email) ?? null) : undefined)) }]))
+      for (const [email, entry] of asked) {
+        kept.set(email, entry)
+      }
+      void read.then(found => {
+        for (const [email, entry] of asked) {
+          if (!found && kept.get(email) === entry) {
+            kept.delete(email)
+          }
+        }
+        for (const [email, url] of found ?? []) {
+          if (!kept.has(email) && kept.size < FORGE_AVATARS_KEPT) {
+            kept.set(email, { at: now, url: Promise.resolve(safeAvatar(url)) })
+          }
+        }
+      })
+    }
+    const answered = await Promise.all(wanted.map(async email => [email, await kept.get(email)?.url] as const))
+    return { repository: id, avatars: { ...none(invalid).avatars, ...Object.fromEntries(answered.filter((entry): entry is readonly [string, string | null] => entry[1] !== undefined)) } }
   }
 
   /**
@@ -842,12 +1136,53 @@ export class DevtoolGitPage {
   }
 
   /**
+   * Writes a file of a checkout changed in its working tree, or held by its index without a change there, with the text
+   * edited in its diff, only while the file on disk still holds the text the edit started from; the file is replaced as
+   * a whole, its mode kept.
+   * @param id The identifier of the repository.
+   * @param folder The folder of the checkout.
+   * @param file The path of the file, from the root of the checkout.
+   * @param content The text to write.
+   * @param written The fingerprint of the text of the file the edit started from.
+   * @returns Why it was refused, null once done.
+   */
+  async saveFile (id: string, folder: string, file: string, content: unknown, written: unknown): Promise<GitResultPayload> {
+    return this.result(id, folder, async worktree => {
+      if (typeof content !== 'string' || typeof written !== 'string') {
+        throw new Error('not a text to write')
+      }
+      if (Buffer.byteLength(content) > MAX_CHANGE_BYTES) {
+        throw new Error(`the content is larger than ${MAX_CHANGE_BYTES / 1024 / 1024} MB`)
+      }
+      const change = await this.workingChange(worktree.path, await readCheckoutStatus(worktree.path), file, candidate => isUnstaged(candidate) && !isConflict(candidate))
+      this.checkInside(worktree.path, change.path)
+      const target = path.join(worktree.path, change.path)
+      const stats = await fs.lstat(target).catch(() => null)
+      if (!stats?.isFile()) {
+        throw new Error(`${change.path} is not a file on disk`)
+      }
+      const bytes = await fs.readFile(target)
+      let text: string
+      try {
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+      } catch {
+        throw new Error(`${change.path} is not UTF-8 text`)
+      }
+      if (fingerprint(text) !== written) {
+        throw new Error(`${change.path} changed on disk since it was read: read it again`)
+      }
+      await replaceFile(target, content, { mode: stats.mode & 0o7777, expected: bytes, name: change.path })
+    })
+  }
+
+  /**
    * Stages, unstages or throws away changes of the diff of a tracked text file of a checkout, as VS Code does with
    * selected ranges, only while the diff is still the one they were chosen in: the whole content is built again from
    * the two versions of the diff, the changes made or undone, then written to the index, or to the file to throw them
    * away, the file read again just before. A file not tracked, renamed, binary, in conflict, not UTF-8, a link, or one
    * git converts between its index and its folder (line endings, filters) changes as a whole only, and a deleted file
-   * is brought back whole.
+   * is brought back whole. Changes are staged from the file as edited in the diff, not written yet, when its text is
+   * given, the changes then chosen against it.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout.
    * @param file The path of the file.
@@ -855,15 +1190,23 @@ export class DevtoolGitPage {
    * tree.
    * @param changes The changes, as the diff gives them, in the order of the file.
    * @param seen The fingerprint of the diff they were chosen in.
+   * @param edited The text of the file as edited in the diff, to stage from, null for the file on disk.
    * @returns Why it was refused, null once done.
    */
-  async stageLines (id: string, folder: string, file: string, action: GitLinesAction, changes: GitLineChange[], seen: string): Promise<GitResultPayload> {
+  async stageLines (id: string, folder: string, file: string, action: GitLinesAction, changes: GitLineChange[], seen: string, edited: unknown = null): Promise<GitResultPayload> {
     return this.result(id, folder, async worktree => {
       if (!['stage', 'unstage', 'discard'].includes(action)) {
         throw new Error(`${String(action)} is not a change of lines`)
       }
       if (!Array.isArray(changes) || !changes.length) {
         throw new Error('no change is chosen')
+      }
+      if (edited !== null && (typeof edited !== 'string' || action !== 'stage')) {
+        throw new Error('only changes to stage are chosen in an edited file')
+      }
+      const text = typeof edited === 'string' ? edited : null
+      if (text !== null && Buffer.byteLength(text) > MAX_CHANGE_BYTES) {
+        throw new Error(`the content is larger than ${MAX_CHANGE_BYTES / 1024 / 1024} MB`)
       }
       const staged = action === 'unstage'
       const [change] = this.changesOf(await readCheckoutStatus(worktree.path), [file], candidate => (staged ? isStaged(candidate) : isUnstaged(candidate)) && !isConflict(candidate))
@@ -902,7 +1245,7 @@ export class DevtoolGitPage {
         return side.kind === 'bytes' ? side.bytes : Buffer.alloc(0)
       }
       const revisions = staged ? [`HEAD:${change.path}`, `:0:${change.path}`] : [`:0:${change.path}`]
-      const sides = await Promise.all(revisions.map(async revision => readRevisionSide(worktree.path, revision)))
+      const sides = await readRevisionSides(worktree.path, revisions)
       const stored = sides.map(side => (side.kind === 'bytes' ? side.bytes : Buffer.alloc(0)))
       const working = staged ? null : await workingBytes()
       if (![...stored, ...(working ? [working] : [])].every(isUtf8)) {
@@ -915,7 +1258,7 @@ export class DevtoolGitPage {
         throw new Error(`git converts ${change.path} between its index and its folder (line endings or filters): it changes as a whole only`)
       }
       if (action === 'stage') {
-        await writeIndexContent(worktree.path, change.path, applyLineChanges(content.before, content.after, changes))
+        await writeIndexContent(worktree.path, change.path, applyLineChanges(content.before, text ?? content.after, changes))
         return
       }
       const undone = applyLineChanges(content.after, content.before, changes.map(invertLineChange))
@@ -923,10 +1266,7 @@ export class DevtoolGitPage {
         await writeIndexContent(worktree.path, change.path, undone, false)
         return
       }
-      if (!(await workingBytes()).equals(working!)) {
-        throw new Error(`${change.path} changed since its diff was read: choose the lines again`)
-      }
-      await replaceFile(target, undone, stats!.mode & 0o7777)
+      await replaceFile(target, undone, { mode: stats!.mode & 0o7777, expected: working, name: change.path })
     })
   }
 
@@ -1064,7 +1404,14 @@ export class DevtoolGitPage {
     }
     if (request.action !== 'worktreeForget') {
       const { repository, worktree, main } = await this.checkout(request.repository, request.checkout)
-      return { folder: worktree.path, slot: worktree.path, commands: async () => [await this.command(request, worktree, main, repository)] }
+      return {
+        folder: worktree.path,
+        slot: worktree.path,
+        commands: async () => {
+          const command = await this.command(request, worktree, main, repository)
+          return request.action === 'commit' ? [...await this.includedIn(worktree.path, request.include), command] : [command]
+        }
+      }
     }
     const repository = await this.repository(request.repository)
     const [main, ...others] = repository.worktrees
@@ -1518,16 +1865,17 @@ export class DevtoolGitPage {
       if (!stats.isFile()) {
         throw new Error(`${change.path} is not a file: take one side`)
       }
+      const bytes = await fs.readFile(file)
       let text: string
       try {
-        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await fs.readFile(file))
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
       } catch {
         throw new Error(`${change.path} is not UTF-8 text: take one side`)
       }
       if (request.seen === null || fingerprint(text) !== request.seen) {
         throw new Error(`${change.path} changed since it was read: read it again`)
       }
-      await replaceFile(file, request.content, stats.mode & 0o7777)
+      await replaceFile(file, request.content, { mode: stats.mode & 0o7777, expected: bytes, name: change.path })
       return [add]
     }
     const side = (await readConflict(folder, change.path))[request.take]
@@ -1571,9 +1919,10 @@ export class DevtoolGitPage {
     if (stats && !stats.isFile()) {
       throw new Error('.gitignore is not a file')
     }
-    const text = stats ? await fs.readFile(ignore, 'utf8') : ''
+    const bytes = stats ? await fs.readFile(ignore) : null
+    const text = bytes?.toString('utf8') ?? ''
     if (!text.split(/\r?\n/).includes(line)) {
-      await replaceFile(ignore, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`, stats ? stats.mode & 0o7777 : 0o644)
+      await replaceFile(ignore, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`, { mode: stats ? stats.mode & 0o7777 : 0o644, expected: bytes, name: '.gitignore' })
     }
     return ['check-ignore', '-q', '--', file]
   }
@@ -1639,7 +1988,10 @@ export class DevtoolGitPage {
    */
   private async stashCommands (request: Extract<GitActionRequest, { action: 'stashPush' | 'stashApply' | 'stashDrop' | 'stashRestoreFiles' }>, folder: string): Promise<string[][]> {
     if (request.action === 'stashPush') {
-      return [['stash', 'push', ...(request.untracked ? ['--include-untracked'] : []), ...(request.staged === true ? ['--staged'] : []), ...(request.keepIndex === true ? ['--keep-index'] : []), ...(request.message.trim() ? ['-m', request.message.trim()] : [])]]
+      if (request.include !== undefined && request.staged !== true) {
+        throw new Error('files are put in the index again only for a stash of the index')
+      }
+      return [...await this.includedIn(folder, request.include), ['stash', 'push', ...(request.untracked ? ['--include-untracked'] : []), ...(request.staged === true ? ['--staged'] : []), ...(request.keepIndex === true ? ['--keep-index'] : []), ...(request.message.trim() ? ['-m', request.message.trim()] : [])]]
     }
     if (!(await isStash(folder, request.index, request.stash))) {
       throw new Error('the stashes changed since they were read, read them again')

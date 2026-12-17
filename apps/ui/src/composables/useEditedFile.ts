@@ -4,7 +4,8 @@ import wsStore from '@/stores/ws'
 
 /**
  * Edits a file of a file space through a draft kept apart from the copy the server last sent. A new
- * copy replaces the draft unless the draft was changed from the previous one.
+ * copy replaces the draft unless the draft was changed from the previous one; while another file is read, the draft
+ * of the file shown before stays, nothing being saved until the file chosen is read.
  * @param space The identifier of the file space.
  * @param path The path of the file, null while none is chosen.
  * @returns The file as the server sent it, the draft, whether the draft differs from the file, whether
@@ -33,8 +34,14 @@ export function useEditedFile (space: MaybeRefOrGetter<string>, path: MaybeRefOr
     file,
     (next, previous) => {
       saving.value = false
-      if (!next || next.saved || previous?.space !== next.space || previous.path !== next.path || draft.value === (previous.content ?? '')) {
-        draft.value = next?.content ?? ''
+      if (!next) {
+        if (!toValue(path)) {
+          draft.value = ''
+        }
+        return
+      }
+      if (next.saved || previous?.space !== next.space || previous.path !== next.path || draft.value === (previous.content ?? '')) {
+        draft.value = next.content ?? ''
       }
     },
     { immediate: true }

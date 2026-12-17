@@ -42,7 +42,8 @@ beforeEach(async () => {
     onNewConnection: vi.fn(async () => undefined),
     onConnectionMessage: async () => undefined,
     onConnectionClose: () => undefined,
-    onMcpRequest: async () => undefined
+    onMcpRequest: async () => undefined,
+    onGitMediaRequest: async () => undefined
   }
   http = DevtoolHttp.create(context)
   await http.listen()

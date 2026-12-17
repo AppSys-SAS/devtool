@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, useId, useTemplateRef, watch } from 'vue'
-import type { GitLineChange } from '@appsys-sas/devtool-shared'
+import { applyLineChanges, type GitLineChange, invertLineChange } from '@appsys-sas/devtool-shared'
 import * as monaco from '@/lib/monaco'
 import { chooseChanges, type DiffChoice, type LineRange, NO_CHOICE } from '@/lib/staging'
 
@@ -44,6 +44,14 @@ const props = defineProps<{
   sticky?: boolean
   /** The actions offered on each changed block; none by default. */
   blockActions?: DiffBlockAction[]
+  /** Whether the version after can be edited; false by default. */
+  editable?: boolean
+  /** The fingerprint of the file the version after shows, given back with the edits that start from it. */
+  written?: string | null
+  /** The edits of the version after not written yet, shown instead of it; none by default. */
+  draft?: string | null
+  /** The name of those edits, given back when they change; the path by default. */
+  draftKey?: string
 }>()
 
 const emit = defineEmits<{
@@ -51,7 +59,135 @@ const emit = defineEmits<{
   choose: [choice: DiffChoice]
   /** Asks for an action on one changed block, or the part of it selected. */
   block: [action: string, choice: DiffChoice]
+  /** Tells the edits of the version after, null once there are none, with the fingerprint of the file they start from. */
+  edit: [key: string, text: string | null, written: string | null]
+  /** Asks to write the edits, once told. */
+  save: []
+  /** Tells whether the file shown is being replaced by the next one, the file shown then read-only. */
+  swapping: [swapping: boolean]
 }>()
+
+/** How long the edits wait for more typing before they are told. */
+const EDIT_DELAY_MS = 300
+/** The longest the file shown stays while the diff of the next one is computed, that one then shown as it is. */
+const MAX_AHEAD_MS = 10_000
+/** The byte order mark of a UTF-8 file, which the models keep apart from their text. */
+const BYTE_ORDER_MARK = '﻿'
+/** Marks, on the side before then the side after, the lines a change covers whole. */
+const plainLines: monaco.editor.IEditorDecorationsCollection[] = []
+/** Marks the lines removed the inline view draws apart once they are drawn, null before the editor is made. */
+let deletedLinesWatcher: MutationObserver | null = null
+/** The version of the model after that shows the file, its edits counted from it. */
+let cleanVersion = 0
+/** The fingerprint of the file the model after shows. */
+let cleanWritten: string | null = null
+/** The name of the edits of the models shown. */
+let modelKey: string | null = null
+/** The edits told last for the models shown, null for none. */
+let told: string | null = null
+let editTimer: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * Tells whether the version after holds edits: its model changed since it showed the file.
+ * @returns True when it does.
+ */
+function edited (): boolean {
+  const model = editor?.getModel()?.modified
+  return model !== undefined && model.getAlternativeVersionId() !== cleanVersion
+}
+
+/**
+ * Takes the version after as shown now as the file, without edits, with its fingerprint.
+ */
+function markClean (): void {
+  cleanVersion = editor?.getModel()?.modified.getAlternativeVersionId() ?? 0
+  cleanWritten = props.written ?? null
+}
+
+/**
+ * Tells the edits of the models shown now, unless they are those told last.
+ */
+function tellEdits (): void {
+  clearTimeout(editTimer)
+  const model = editor?.getModel()?.modified
+  if (!model || modelKey === null) {
+    return
+  }
+  const text = edited() ? model.getValue(undefined, true) : null
+  if (text !== told) {
+    told = text
+    emit('edit', modelKey, text, cleanWritten)
+  }
+}
+
+/**
+ * Asks to write the edits, once told; nothing while the file shown is being replaced.
+ */
+function save (): void {
+  if (pending) {
+    return
+  }
+  tellEdits()
+  if (props.editable && told !== null) {
+    emit('save')
+  }
+}
+
+/**
+ * Makes the file shown read-only while the next one replaces it, and tells it.
+ * @param on Whether the next file is being made ready.
+ */
+function setSwapping (on: boolean): void {
+  editor?.updateOptions({ readOnly: on || !props.editable })
+  emit('swapping', on)
+}
+
+/**
+ * Throws the edits away, the version after shown as the file is now; nothing while the file shown is being replaced.
+ */
+function discardEdits (): void {
+  const model = editor?.getModel()?.modified
+  if (model && !pending && (edited() || told !== null)) {
+    diffOutdated = true
+    model.setValue(props.after)
+    markClean()
+    tellEdits()
+  }
+}
+
+/**
+ * Gives the version after as edited.
+ * @returns The text, null when it holds no edits or while the file shown is being replaced.
+ */
+function editedText (): string | null {
+  const model = editor?.getModel()?.modified
+  return model && !pending && edited() ? model.getValue(undefined, true) : null
+}
+
+/**
+ * Takes changes of the diff back in the version after, as one edit an undo takes back, then asks to write the edits.
+ * @param changes The changes, as the diff gives them, in the order of the file.
+ * @param from The version after the changes were chosen in.
+ * @returns Whether they were taken back: false when the version after changed since, they do not fit it, or the file
+ *   shown is being replaced.
+ */
+function revertLines (changes: GitLineChange[], from: string): boolean {
+  const model = editor?.getModel()
+  if (!model || pending || model.modified.getValue(undefined, true) !== from) {
+    return false
+  }
+  let undone: string
+  try {
+    undone = applyLineChanges(model.modified.getValue(), model.original.getValue(), changes.map(invertLineChange))
+  } catch {
+    return false
+  }
+  model.modified.pushEditOperations([], [{ range: model.modified.getFullModelRange(), text: undone }], () => null)
+  save()
+  return true
+}
+
+defineExpose({ save, discardEdits, editedText, revertLines, flushEdits: tellEdits })
 
 const container = useTemplateRef<HTMLDivElement>('container')
 const instance = useId()
@@ -69,6 +205,14 @@ let shownBlock: DiffBlock | null = null
 let hideTimer: ReturnType<typeof setTimeout> | undefined
 /** Whether the content changed since the diff was last computed, its changes then out of date. */
 let diffOutdated = false
+/** The number of the last showing of models asked for, a showing of an older one given up. */
+let showing = 0
+/** The models of another file being made ready, shown once their language is loaded and their diff computed. */
+let pending: { original: monaco.editor.ITextModel, modified: monaco.editor.ITextModel } | null = null
+/** Computes ahead the diff of the file being made ready, null until the editor is made. */
+let ahead: monaco.DiffAhead | null = null
+/** Draws the file just shown at once once its diff is set, null when none waits. */
+let drawnListener: monaco.IDisposable | null = null
 /** Shows the fold icons of each version again. */
 const refolds: (() => void)[] = []
 
@@ -254,35 +398,160 @@ function showRefolds (side: monaco.editor.ICodeEditor, refold: { icons: monaco.e
 }
 
 /**
- * Shows the two versions of the file: in the models shown when they are of the same file, its view kept, else in new
- * models, those shown before disposed first since a model is unique by path.
+ * Shows the two versions of the file: in the models shown when they are of the same file, its view kept and the edits
+ * of the version after the file does not have yet kept as they are, else in new models, shown once their language is
+ * loaded and their diff computed, the file shown before staying meanwhile, so that a file never shows half drawn.
  */
 function showModels (): void {
   if (!editor) {
     return
   }
+  showing += 1
+  ahead?.stop()
+  drawnListener?.dispose()
+  drawnListener = null
+  const swapped = pending !== null
+  pending?.original.dispose()
+  pending?.modified.dispose()
+  pending = null
   hideBar()
-  const before = monaco.Uri.file(`/${instance}/before/${props.path}`)
-  const after = monaco.Uri.file(`/${instance}/after/${props.path}`)
+  const key = props.draftKey ?? props.path
+  const before = monaco.Uri.file(`/${instance}/${encodeURIComponent(key)}/before/${props.path}`)
+  const after = monaco.Uri.file(`/${instance}/${encodeURIComponent(key)}/after/${props.path}`)
   const previous = editor.getModel()
   if (previous && previous.original.uri.toString() === before.toString() && previous.modified.uri.toString() === after.toString()) {
+    if (swapped) {
+      setSwapping(false)
+    }
     if (previous.original.getValue() !== props.before) {
       diffOutdated = true
       previous.original.setValue(props.before)
     }
-    if (previous.modified.getValue() !== props.after) {
-      diffOutdated = true
-      previous.modified.setValue(props.after)
+    const shown = previous.modified.getValue(undefined, true)
+    if (!edited()) {
+      if ((props.draft != null && props.draft !== told) || (props.draft == null && shown !== props.after)) {
+        diffOutdated = true
+        showAfter(previous.modified)
+      }
+    } else if (shown === props.after) {
+      markClean()
+      tellEdits()
+    } else if (props.draft == null && told !== null) {
+      if (shown === told) {
+        diffOutdated = true
+        showAfter(previous.modified)
+      } else {
+        tellEdits()
+      }
     }
     return
   }
-  diffOutdated = true
-  editor.setModel(null)
-  previous?.original.dispose()
-  previous?.modified.dispose()
-  editor.setModel({
-    original: monaco.editor.createModel(props.before, undefined, before),
-    modified: monaco.editor.createModel(props.after, undefined, after)
+  tellEdits()
+  const asked = showing
+  const models = { original: monaco.editor.createModel(props.before, undefined, before), modified: monaco.editor.createModel(props.after, undefined, after) }
+  pending = models
+  setSwapping(true)
+  void Promise.all([monaco.colorAhead(models.original), monaco.colorAhead(models.modified)])
+    .then(async () => (asked === showing ? ahead?.compute(models, MAX_AHEAD_MS) : undefined))
+    .catch(() => undefined)
+    .then(() => {
+      if (asked !== showing || !editor) {
+        return
+      }
+      pending = null
+      setSwapping(false)
+      diffOutdated = true
+      const shown = editor.getModel()
+      editor.setModel(null)
+      shown?.original.dispose()
+      shown?.modified.dispose()
+      drawnListener = editor.onDidUpdateDiff(() => {
+        drawnListener?.dispose()
+        drawnListener = null
+        editor?.getOriginalEditor().render(true)
+        editor?.getModifiedEditor().render(true)
+      })
+      editor.updateOptions({ lineNumbersMinChars: monaco.lineNumberDigits(models.original, models.modified) })
+      editor.setModel(models)
+      modelKey = key
+      markClean()
+      told = null
+      applyDraft(models.modified)
+    })
+}
+
+/**
+ * Shows the file in the model after, then its edits over it when some are kept.
+ * @param model The model after.
+ */
+function showAfter (model: monaco.editor.ITextModel): void {
+  model.setValue(props.after)
+  markClean()
+  told = null
+  applyDraft(model)
+}
+
+/**
+ * Puts the edits kept over the file shown as one edit, which an undo takes back to the file; the byte order mark the
+ * model keeps apart from its text, when the file starts with one, is left out of the edit.
+ * @param model The model after, showing the file.
+ */
+function applyDraft (model: monaco.editor.ITextModel): void {
+  if (props.draft != null) {
+    const text = props.after.startsWith(BYTE_ORDER_MARK) && props.draft.startsWith(BYTE_ORDER_MARK) ? props.draft.slice(BYTE_ORDER_MARK.length) : props.draft
+    model.pushEditOperations([], [{ range: model.getFullModelRange(), text }], () => null)
+    told = props.draft
+  }
+}
+
+/**
+ * Lists the lines of one side of a diff shown as lines changed alone, as GitLab and GitHub show them: the words of a
+ * line are highlighted only when its change removes as many lines as it adds, each line removed then facing the line
+ * added at the same rank.
+ * @param changes The changes of the diff.
+ * @param side The side the lines are of.
+ * @returns Their numbers.
+ */
+function plainLinesOf (changes: readonly monaco.editor.ILineChange[], side: 'original' | 'modified'): number[] {
+  const count = (start: number, end: number): number => (end === 0 ? 0 : end - start + 1)
+  return changes.flatMap(change => {
+    if (count(change.originalStartLineNumber, change.originalEndLineNumber) === count(change.modifiedStartLineNumber, change.modifiedEndLineNumber)) {
+      return []
+    }
+    const [start, end] = side === 'original' ? [change.originalStartLineNumber, change.originalEndLineNumber] : [change.modifiedStartLineNumber, change.modifiedEndLineNumber]
+    return Array.from({ length: count(start, end) }, (_, index) => start + index)
+  })
+}
+
+/** The lines removed of the changes shown as lines changed alone, as {@link plainLinesOf} gives them. */
+let plainRemovedLines = new Set<number>()
+
+/**
+ * Marks on both sides the lines shown as lines changed alone, their words then left without a highlight of their own.
+ */
+function markPlainLines (): void {
+  const changes = editor?.getLineChanges() ?? []
+  const marks = (lines: number[]): monaco.editor.IModelDeltaDecoration[] => lines.map(line => ({ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className: 'diff-plain-line' } }))
+  const removed = plainLinesOf(changes, 'original')
+  plainRemovedLines = new Set(removed)
+  plainLines[0]?.set(marks(removed))
+  plainLines[1]?.set(marks(plainLinesOf(changes, 'modified')))
+  markPlainDeletedLines()
+}
+
+/**
+ * Marks the lines removed that the inline view draws apart from the editor, each zone holding the lines of one change
+ * removing lines, in order, as {@link markPlainLines} marks those of the editors; nothing is marked when the zones do
+ * not match those changes one for one.
+ */
+function markPlainDeletedLines (): void {
+  const zones = [...container.value?.querySelectorAll('.editor.modified .view-lines.line-delete') ?? []]
+  const removed = (editor?.getLineChanges() ?? []).filter(change => change.originalEndLineNumber !== 0)
+  const matched = zones.length === removed.length
+  zones.forEach((zone, index) => {
+    ;[...zone.querySelectorAll(':scope > .view-line')].forEach((line, rank) => {
+      line.classList.toggle('diff-plain-line', matched && plainRemovedLines.has(removed[index].originalStartLineNumber + rank))
+    })
   })
 }
 
@@ -290,10 +559,17 @@ onMounted(() => {
   if (!container.value) {
     return
   }
-  editor = monaco.editor.createDiffEditor(container.value, {
-    readOnly: true,
+  ahead = monaco.createDiffAhead()
+  editor = monaco.createDiffEditor(container.value, {
+    readOnly: !props.editable,
+    originalEditable: false,
     automaticLayout: true,
+    lineNumbersMinChars: monaco.textLineNumberDigits(props.before, props.after),
+    renderMarginRevertIcon: false,
+    renderGutterMenu: false,
+    experimental: { showEmptyDecorations: false },
     minimap: { enabled: false },
+    links: false,
     renderSideBySide: props.sideBySide ?? false,
     useInlineViewWhenSpaceIsLimited: false,
     ignoreTrimWhitespace: false,
@@ -310,7 +586,14 @@ onMounted(() => {
       refold.lines = ''
     })
     refolds.push(() => showRefolds(side, refold))
+    plainLines.push(side.createDecorationsCollection())
   }
+  deletedLinesWatcher = new MutationObserver(records => {
+    if (!props.sideBySide && records.some(record => [...record.addedNodes].some(node => node instanceof HTMLElement && (node.matches('.view-lines.line-delete') || node.querySelector('.view-lines.line-delete') !== null)))) {
+      markPlainDeletedLines()
+    }
+  })
+  deletedLinesWatcher.observe(container.value, { childList: true, subtree: true })
   const modified = editor.getModifiedEditor()
   hideBar()
   modified.addOverlayWidget(barWidget)
@@ -327,26 +610,54 @@ onMounted(() => {
   modified.onDidLayoutChange(alignFoldIcons)
   editor.getOriginalEditor().onDidLayoutChange(alignFoldIcons)
   modified.onDidChangeCursorSelection(tellChosen)
+  modified.onDidChangeModelContent(() => {
+    diffOutdated = true
+    tellChosen()
+    clearTimeout(editTimer)
+    editTimer = setTimeout(tellEdits, EDIT_DELAY_MS)
+  })
+  modified.addAction({
+    id: 'devtool.saveFile',
+    label: 'Save the file',
+    keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+    run: save
+  })
   editor.onDidUpdateDiff(() => {
     diffOutdated = false
     hideBar()
     tellChosen()
+    markPlainLines()
   })
   showModels()
   alignFoldIcons()
 })
 
-watch(() => [props.path, props.before, props.after], showModels)
+watch(() => [props.path, props.before, props.after, props.draft, props.draftKey], showModels)
 watch(() => props.sideBySide, sideBySide => {
   editor?.updateOptions({ renderSideBySide: sideBySide ?? false })
   refolds.forEach(refold => refold())
 })
 watch(() => props.collapsed, collapsed => editor?.updateOptions({ hideUnchangedRegions: { enabled: collapsed ?? false } }))
 watch(() => props.sticky, sticky => editor?.updateOptions({ stickyScroll: { enabled: sticky ?? true } }))
+watch(() => props.editable, editable => editor?.updateOptions({ readOnly: !editable || pending !== null }))
 watch(() => props.blockActions, fillBar, { deep: true })
 
 onBeforeUnmount(() => {
+  tellEdits()
+  showing += 1
+  ahead?.dispose()
+  ahead = null
+  drawnListener?.dispose()
+  drawnListener = null
+  if (pending) {
+    emit('swapping', false)
+  }
+  pending?.original.dispose()
+  pending?.modified.dispose()
+  pending = null
   clearTimeout(hideTimer)
+  deletedLinesWatcher?.disconnect()
+  deletedLinesWatcher = null
   const model = editor?.getModel()
   editor?.getModifiedEditor().removeOverlayWidget(barWidget)
   editor?.dispose()
@@ -383,6 +694,16 @@ onBeforeUnmount(() => {
 .diff-editor .monaco-editor .insert-sign,
 .diff-editor .monaco-editor .delete-sign {
   justify-content: center;
+}
+
+/* Monaco draws a whole-line decoration with this exact style, a range of words with its own offsets. */
+.diff-editor .monaco-editor .cdr.char-insert[style="left:0;width:100%;"],
+.diff-editor .monaco-editor .cdr.char-delete[style="left:0;width:100%;"],
+.diff-editor .monaco-editor .line-delete > .view-line.char-delete,
+.diff-editor .monaco-editor .view-overlays > div:has(> .diff-plain-line) > .char-insert,
+.diff-editor .monaco-editor .view-overlays > div:has(> .diff-plain-line) > .char-delete,
+.diff-editor .monaco-editor .line-delete > .view-line.diff-plain-line .char-delete {
+  background-color: transparent;
 }
 
 .diff-editor .monaco-editor .diff-refold.codicon {

@@ -1,4 +1,4 @@
-import type { GitLineChange } from '@appsys-sas/devtool-shared'
+import type { GitLineChange } from './git.js'
 
 /** A text cut in lines where the diff editor cuts it, at `\r\n`, `\r` or `\n`: where each line starts and its length, its line break left out. */
 interface TextLines {

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
+import LoadingRows from '@/components/LoadingRows.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { DialogPortal } from '@/components/ui/dialog'
 import worktreesStore from '@/stores/worktrees'
@@ -79,9 +80,15 @@ function remove (): void {
           as="div"
           class="min-h-0 space-y-3 overflow-y-auto text-sm text-muted-foreground"
         >
-          <p v-if="!removal">
-            {{ removing ? 'Removing…' : 'Reading the worktree…' }}
+          <p v-if="!removal && removing">
+            Removing…
           </p>
+          <LoadingRows
+            v-else-if="!removal"
+            label="Reading the worktree"
+            :rows="3"
+            icon
+          />
           <template v-else>
             <p
               v-if="removal.error"

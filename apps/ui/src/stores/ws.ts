@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, GitActionRequest, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
 import type { WsConfigPayload } from '@/types'
 import configStore from './config'
@@ -183,11 +183,17 @@ class WsStore {
           case 'gitAuthors':
             gitStore.loadAuthors(payload.data as never)
             break
+          case 'gitAvatars':
+            gitStore.loadAvatars(payload.data as never)
+            break
           case 'gitReflog':
             gitStore.loadReflog(payload.data as never)
             break
           case 'gitResult':
             gitStore.loadResult(payload.data as never)
+            break
+          case 'gitSaved':
+            gitStore.loadSaved(payload.data as never)
             break
           case 'forgeChanges':
             gitStore.loadForgeChanges(payload.data as never)
@@ -474,10 +480,11 @@ class WsStore {
 
   /**
    * Asks the server to read the repositories of the Git page again.
+   * @param kept Whether those it read last are given at once, read again behind and sent again when they changed.
    */
-  gitRead (): void {
+  gitRead (kept = false): void {
     gitStore.reading.value = true
-    this.send('gitRead', {})
+    this.send('gitRead', { kept })
   }
 
   /**
@@ -554,6 +561,15 @@ class WsStore {
   }
 
   /**
+   * Asks the server for the pictures the forge of a repository shows for authors.
+   * @param repository The identifier of the repository.
+   * @param authors The authors, by email and name.
+   */
+  gitAvatarsRead (repository: string, authors: GitAvatarAuthor[]): void {
+    this.send('gitAvatarsRead', { repository, authors })
+  }
+
+  /**
    * Asks the server for the positions HEAD of a checkout held.
    * @param repository The identifier of the repository.
    * @param checkout The folder of the checkout.
@@ -591,9 +607,23 @@ class WsStore {
    * @param action What is done with the changes.
    * @param changes The changes, as the diff gives them, in the order of the file.
    * @param seen The fingerprint of the diff they were chosen in.
+   * @param edited The text of the file as edited in the diff, the changes to stage chosen against it, null for none.
    */
-  gitStageLines (repository: string, checkout: string, path: string, action: GitLinesAction, changes: GitLineChange[], seen: string): void {
-    this.send('gitStageLines', { repository, checkout, path, action, changes, seen })
+  gitStageLines (repository: string, checkout: string, path: string, action: GitLinesAction, changes: GitLineChange[], seen: string, edited: string | null): void {
+    this.send('gitStageLines', { repository, checkout, path, action, changes, seen, edited })
+  }
+
+  /**
+   * Asks the server to write a file of a checkout with the text edited in its diff, only while the file on disk still
+   * holds the text the edit started from.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @param path The path of the file.
+   * @param content The text to write.
+   * @param written The fingerprint of the text of the file the edit started from, as its diff gave it.
+   */
+  gitSaveFile (repository: string, checkout: string, path: string, content: string, written: string): void {
+    this.send('gitSaveFile', { repository, checkout, path, content, written })
   }
 
   /**

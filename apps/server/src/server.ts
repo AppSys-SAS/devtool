@@ -24,7 +24,8 @@ import { DevtoolLB } from './lb.js'
 import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange, type McpServerHost, type McpUiMessage } from '@appsys-sas/devtool-mcp'
 import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
-import { DevtoolGitPage } from './git-page.js'
+import { GitMediaShelf } from './git-media.js'
+import { DevtoolGitPage, fingerprint } from './git-page.js'
 import { SecretPrompts } from './secret-prompts.js'
 import { isInFolder, realPathOf } from './utils.js'
 import { copyWorktreeFiles, listWorktreeFiles, type WorktreeFilesPlace } from './worktree-files.js'
@@ -95,6 +96,8 @@ export class DevtoolServer implements McpServerHost {
   readonly certificates: DevtoolCertificates
 
   readonly forgeItems: DevtoolForgeItems
+  /** The versions of the media of the diffs, served at addresses of their own. */
+  private readonly gitMedia = new GitMediaShelf()
 
   readonly fileSpaces = new DevtoolFileSpaces()
 
@@ -173,14 +176,17 @@ export class DevtoolServer implements McpServerHost {
       publish: async payload => {
         await this.http?.sendToWsConnections('forgeItems', payload)
       },
-      readAuth: async value => this.authSession.value(value)
+      readAuth: async value => this.authSession.value(value),
+      media: this.gitMedia
     })
     this.gitPage = new DevtoolGitPage({
       config: () => this.config,
       publish: async payload => {
         await this.http.sendToWsConnections('gitRepositories', payload)
       },
-      forgeProtected: async key => this.forgeItems.protectedBranches(key)
+      forgeProtected: async key => this.forgeItems.protectedBranches(key),
+      forgeAvatars: async (key, authors) => this.forgeItems.avatars(key, authors),
+      media: this.gitMedia
     })
     this.mcp = new DevtoolMcp(this)
   }
@@ -296,6 +302,15 @@ export class DevtoolServer implements McpServerHost {
    */
   async onMcpRequest (req: IncomingMessage, res: ServerResponse): Promise<void> {
     await this.mcp.handle(req, res)
+  }
+
+  /**
+   * Answers a request for a version of a medium of a diff.
+   * @param req The request.
+   * @param res Its response.
+   */
+  async onGitMediaRequest (req: IncomingMessage, res: ServerResponse): Promise<void> {
+    await this.gitMedia.serve(req, res)
   }
 
   /**
@@ -612,7 +627,7 @@ export class DevtoolServer implements McpServerHost {
     const send = async (type: string, payload: unknown): Promise<void> => this.http.sendToWsConnections(type, payload, ws)
     switch (message.type) {
       case 'gitRead':
-        return send('gitRepositories', await git.repositories())
+        return send('gitRepositories', message.data?.kept === true ? await git.keptRepositories() : await git.repositories())
       case 'gitBranchesRead':
         return send('gitBranches', await git.branches(message.data.repository))
       case 'gitBranchListRead':
@@ -637,22 +652,31 @@ export class DevtoolServer implements McpServerHost {
         return send('gitTree', await git.tree(message.data.repository, message.data.request, message.data.skip, message.data.after, message.data.filter))
       case 'gitAuthorsRead':
         return send('gitAuthors', await git.authors(message.data.repository))
+      case 'gitAvatarsRead':
+        return send('gitAvatars', await git.avatars(message.data.repository, message.data.authors))
       case 'gitReflogRead':
         return send('gitReflog', await git.reflog(message.data.repository, message.data.checkout))
       case 'gitStage':
       case 'gitDiscard':
       case 'gitStageLines':
+      case 'gitSaveFile':
       case 'gitRun': {
         const result = message.type === 'gitStage'
           ? await git.stage(message.data.repository, message.data.checkout, message.data.paths, message.data.staged)
           : message.type === 'gitDiscard'
             ? await git.discard(message.data.repository, message.data.checkout, message.data.paths)
             : message.type === 'gitStageLines'
-              ? await git.stageLines(message.data.repository, message.data.checkout, message.data.path, message.data.action, message.data.changes, message.data.seen)
-              : await git.run(message.data)
+              ? await git.stageLines(message.data.repository, message.data.checkout, message.data.path, message.data.action, message.data.changes, message.data.seen, message.data.edited ?? null)
+              : message.type === 'gitSaveFile'
+                ? await git.saveFile(message.data.repository, message.data.checkout, message.data.path, message.data.content, message.data.written)
+                : await git.run(message.data)
         await send('gitResult', result)
+        if (message.type === 'gitSaveFile') {
+          const { repository, checkout, path: file, content } = message.data
+          await send('gitSaved', { repository, checkout, path: file, written: result.error === null ? fingerprint(content) : null })
+        }
         if (message.type !== 'gitRun') {
-          await this.http.sendToWsConnections('gitRepositories', await git.repositoryChanged(message.data.repository))
+          await this.http.sendToWsConnections('gitRepositories', await git.checkoutChanged(message.data.repository, message.data.checkout))
         }
         return
       }
@@ -1669,10 +1693,14 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Starts listening on the server port, and on the load balancer port when it runs in this process.
+   * Starts listening on the server port, and on the load balancer port when it runs in this process, then reads the
+   * repositories of the Git page ahead of its first opening.
    */
   private async listen (): Promise<void> {
     await this.http.listen()
     await this.lb?.listen()
+    this.gitPage.preload().catch((error: unknown) => {
+      logger.warn('Git', 'repositories', error instanceof Error ? error.message : String(error))
+    })
   }
 }

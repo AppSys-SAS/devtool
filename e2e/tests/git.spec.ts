@@ -67,6 +67,29 @@ test.describe('the Git page', () => {
     }
   })
 
+  test('opens again on the repository and the tab chosen last when the page is opened without naming one, each repository on its own tab', async ({ page }) => {
+    await page.goto('/git/tools/tree')
+    await expect(page.getByTestId('git-tree').locator('[data-commit]').first()).toBeVisible()
+    await page.goto('/git')
+    await expect(page).toHaveURL(/\/git\/tools\/tree$/)
+    await expect(page.getByTestId('git-tree').locator('[data-commit]').first()).toBeVisible()
+
+    await page.locator('[data-repository="repo"]').click()
+    await page.getByRole('link', { name: 'Stash', exact: true }).click()
+    await expect(page).toHaveURL(/\/git\/repo\/stash$/)
+    await page.locator('[data-repository="tools"]').click()
+    await expect(page).toHaveURL(/\/git\/tools\/tree$/)
+    await page.locator('[data-repository="repo"]').click()
+    await expect(page).toHaveURL(/\/git\/repo\/stash$/)
+
+    const order = await page.locator('[data-repository]').evaluateAll(rows => rows.map(row => row.getAttribute('data-repository')))
+    const below = order[order.indexOf('repo') + 1]
+    await page.keyboard.press('ArrowDown')
+    await expect(page).toHaveURL(new RegExp(`/git/${below}(/|$)`))
+    await page.keyboard.press('ArrowUp')
+    await expect(page).toHaveURL(/\/git\/repo\/stash$/)
+  })
+
   test('lists the repositories, a missing one greyed with its restore button, never an ignored one, and keeps the one chosen on reload', async ({ page }) => {
     await page.goto('/git')
     await expect(page.locator('[data-repository="repo"]')).toBeVisible()
@@ -111,6 +134,405 @@ test.describe('the Git page', () => {
     await tree.getByRole('button', { name: /feat: side work/ }).click()
     await expect(page.getByRole('button', { name: /side\.txt/ })).toBeVisible()
     await expect(page.locator('.monaco-diff-editor')).toContainText('side')
+
+    const hashes = await tree.locator('[data-commit]').evaluateAll(rows => rows.map(row => row.getAttribute('data-commit')))
+    const side = await tree.getByRole('button', { name: /feat: side work/ }).getAttribute('data-commit')
+    const below = hashes[hashes.indexOf(side) + 1]
+    await page.keyboard.press('ArrowDown')
+    await expect(tree.locator(`[data-commit="${below}"]`)).toHaveClass(/(^|\s)bg-accent(\s|$)/)
+    await expect(tree.locator(`[data-commit="${side}"]`)).not.toHaveClass(/(^|\s)bg-accent(\s|$)/)
+    await page.keyboard.press('ArrowUp')
+    await expect(tree.locator(`[data-commit="${side}"]`)).toHaveClass(/(^|\s)bg-accent(\s|$)/)
+  })
+
+  test('puts a diff filling the window back in its page once the page is left', async ({ page }) => {
+    await page.goto('/git/tools/checkouts')
+    await page.getByRole('link', { name: 'Tree', exact: true }).click()
+    await page.getByTestId('git-tree').getByRole('button', { name: /feat: side work/ }).click()
+    await expect(page.locator('.monaco-diff-editor')).toContainText('side')
+    await page.getByRole('button', { name: 'Fill the window' }).click()
+    await expect(page.getByRole('dialog')).toBeVisible()
+
+    await page.goBack()
+    await expect(page).toHaveURL(/\/git\/tools\/checkouts$/)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'New worktree' })).toBeVisible()
+  })
+
+  test('cuts a branch line far from its fork point short with arrows leading to its other end, drawn whole from the view options', async ({ page }) => {
+    const start = git('rev-parse', 'HEAD')
+    git('branch', 'e2e-long')
+    for (let index = 0; index < 35; index++) {
+      git('commit', '-q', '--allow-empty', '-m', `e2e main ${index}`)
+    }
+    git('switch', '-q', 'e2e-long')
+    git('commit', '-q', '--allow-empty', '-m', 'e2e long tip')
+    git('switch', '-q', 'main')
+    try {
+      await page.goto('/git/tools/tree')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      const tree = page.getByTestId('git-tree')
+      await expect(tree.getByText('e2e long tip')).toBeVisible()
+      await tree.getByRole('button', { name: `Go to the parent ${start.slice(0, 7)}` }).click()
+      await expect(tree.locator(`[data-commit="${start}"]`)).toHaveClass(/(^|\s)bg-accent(\s|$)/)
+      await expect(tree.getByRole('button', { name: /^Go to the child / })).toHaveCount(1)
+
+      await page.getByRole('button', { name: 'View options' }).click()
+      await page.getByRole('menuitemcheckbox', { name: 'Long edges' }).click()
+      await expect(page.getByRole('menuitemcheckbox', { name: 'Long edges' })).toHaveAttribute('aria-checked', 'true')
+      await expect(tree.locator('[data-graph-arrow]')).toHaveCount(0)
+      await page.getByRole('menuitemcheckbox', { name: 'Long edges' }).click()
+      await page.keyboard.press('Escape')
+    } finally {
+      git('reset', '-q', '--hard', start)
+      git('branch', '-q', '-D', 'e2e-long')
+    }
+  })
+
+  test('folds the linear branches into dotted lines from the view options, one shown again on a click, all from Expand', async ({ page }) => {
+    const start = git('rev-parse', 'HEAD')
+    for (let index = 0; index < 60; index++) {
+      git('commit', '-q', '--allow-empty', '-m', `e2e fold ${index}`)
+    }
+    try {
+      await page.goto('/git/tools/tree')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      const tree = page.getByTestId('git-tree')
+      const folded = tree.getByText('e2e fold 58', { exact: true })
+      await expect(folded).toBeVisible()
+      await tree.evaluate(element => element.scrollTo({ top: element.scrollHeight }))
+
+      await page.getByRole('button', { name: 'View options' }).click()
+      await page.getByRole('menuitem', { name: 'Collapse linear branches' }).click()
+      await expect(tree.locator('[data-commit]').first()).toBeVisible()
+      await expect(tree.getByText('e2e fold 59', { exact: true })).toBeVisible()
+      await expect(folded).toHaveCount(0)
+      await tree.locator('[data-graph-fold]').first().click()
+      await expect(folded).toBeVisible()
+
+      await page.getByRole('button', { name: 'View options' }).click()
+      await page.getByRole('menuitem', { name: 'Collapse linear branches' }).click()
+      await expect(folded).toHaveCount(0)
+      await page.getByRole('button', { name: 'View options' }).click()
+      await page.getByRole('menuitem', { name: 'Expand linear branches' }).click()
+      await expect(folded).toBeVisible()
+    } finally {
+      git('reset', '-q', '--hard', start)
+    }
+  })
+
+  test('draws each commit as the initials of its author from the view options, the merges as dots, the picture in the author column', async ({ page }) => {
+    await page.goto('/git/tools/tree')
+    const tree = page.getByTestId('git-tree')
+    await expect(tree.getByText('Merge branch side')).toBeVisible()
+    await expect(tree.locator('[data-graph-avatar]')).toHaveCount(0)
+    const merge = tree.locator('[data-commit]').filter({ hasText: 'Merge branch side' })
+    await expect(merge.locator('span[aria-hidden="true"]').filter({ hasText: /^[A-Z?]{1,2}$/ })).toHaveCount(1)
+
+    await page.getByRole('button', { name: 'View options' }).click()
+    await page.getByRole('menuitemcheckbox', { name: 'Avatar graph' }).click()
+    await page.keyboard.press('Escape')
+    await expect(tree.locator('[data-graph-avatar]').first()).toBeVisible()
+    await expect(merge.locator('[data-graph-avatar]')).toHaveCount(0)
+    const side = tree.locator('[data-commit]').filter({ hasText: 'feat: side work' })
+    await expect(side.locator('[data-graph-avatar] text')).toHaveText(/^[A-Z?]{1,2}$/)
+
+    await page.getByRole('button', { name: 'View options' }).click()
+    await page.getByRole('menuitemcheckbox', { name: 'Avatar graph' }).click()
+    await page.keyboard.press('Escape')
+    await expect(tree.locator('[data-graph-avatar]')).toHaveCount(0)
+  })
+
+  test('shows the changes of the checkout chosen not committed yet on top of its history, their files below once clicked', async ({ page }) => {
+    const wipFile = path.join(tools, 'e2e-wip.txt')
+    const wipImage = path.join(tools, 'e2e-wip.png')
+    await writeFile(wipFile, 'wip\n')
+    await writeFile(wipImage, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64'))
+    const wipMarkdown = path.join(tools, 'e2e-wip.md')
+    await writeFile(wipMarkdown, '# E2E rendered title\n')
+    const wipBom = path.join(tools, 'e2e-wip-bom.txt')
+    await writeFile(wipBom, '﻿bom\n')
+    const pageErrors: string[] = []
+    page.on('pageerror', error => pageErrors.push(error.message))
+    try {
+      await page.goto('/git/tools/tree')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      const tree = page.getByTestId('git-tree')
+      const wip = tree.locator('[data-commit="uncommitted"]')
+      await expect(wip).toContainText(/uncommitted changes?$/)
+      await expect(tree.locator('[data-commit]').first()).toHaveAttribute('data-commit', 'uncommitted')
+      await wip.click()
+      await expect(page.getByTestId('git-tree-changes').getByText('e2e-wip.txt')).toBeVisible()
+      await page.getByTestId('git-tree-changes').getByText('e2e-wip.png').click()
+      const image = page.getByTestId('git-media-diff')
+      await expect(image.locator('figure')).toHaveCount(1)
+      await expect(image.locator('figure[data-side="after"]')).toContainText('Added')
+      await expect(image.locator('figure[data-side="after"]')).toContainText('1 × 1 px')
+
+      await page.getByTestId('git-tree-changes').getByText('e2e-wip.md').click()
+      await page.getByRole('button', { name: 'Show the preview' }).click()
+      const markdown = page.getByTestId('git-markdown-diff')
+      await expect(markdown.getByRole('heading', { name: 'E2E rendered title' })).toBeVisible()
+      await expect(markdown.locator('figure[data-side="after"]')).toContainText('Added')
+      await page.getByRole('button', { name: 'Show the code' }).click()
+      await expect(markdown).toHaveCount(0)
+
+      await page.getByTestId('git-tree-changes').getByRole('button').filter({ hasText: 'e2e-wip.md' }).click()
+      await page.keyboard.press('ArrowDown')
+      await expect(image).toBeVisible()
+      await page.keyboard.press('ArrowUp')
+      await expect(image).toHaveCount(0)
+
+      await page.getByTestId('git-tree-changes').locator('.group').filter({ hasText: 'e2e-wip.txt' }).click({ position: { x: 3, y: 26 } })
+      const edited = page.getByTestId('git-tree-changes').locator('.monaco-diff-editor .editor.modified .view-lines:not(.line-delete)')
+      await expect(edited).toContainText('wip')
+      const plainWords = page.getByTestId('git-tree-changes').locator('.monaco-diff-editor .editor.modified .view-overlays > div:has(> .diff-plain-line) > .char-insert')
+      await expect(plainWords.first()).toBeAttached()
+      expect(await plainWords.evaluateAll(words => [...new Set(words.map(word => getComputedStyle(word).backgroundColor))])).toEqual(['rgba(0, 0, 0, 0)'])
+      await edited.locator('.view-line').first().click()
+      await page.keyboard.press('End')
+      await page.keyboard.type('\nedited')
+      await page.getByRole('button', { name: 'Save', exact: true }).dblclick()
+      await expect.poll(async () => readFile(wipFile, 'utf8')).toBe('wip\nedited\n')
+      await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
+      await expect(page.getByText(/changed on disk/)).toHaveCount(0)
+
+      await edited.locator('.view-line').first().click()
+      await page.keyboard.press('End')
+      await page.keyboard.type(' not saved')
+      await expect(page.getByTestId('git-tree-changes').getByLabel('Edits not saved')).toHaveCount(1)
+      await page.getByTestId('git-tree-changes').getByRole('button').filter({ hasText: 'e2e-wip.md' }).click()
+      await expect(edited).not.toContainText('not saved')
+      await page.getByTestId('git-tree-changes').getByRole('button').filter({ hasText: 'e2e-wip.txt' }).click()
+      await expect(edited).toContainText('not saved')
+      await page.getByRole('button', { name: 'Revert', exact: true }).click()
+      await expect(page.getByTestId('git-tree-changes').getByLabel('Edits not saved')).toHaveCount(0)
+      await expect(edited).not.toContainText('not saved')
+      await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
+      expect(await readFile(wipFile, 'utf8')).toBe('wip\nedited\n')
+
+      await page.getByTestId('git-tree-changes').getByRole('button').filter({ hasText: 'e2e-wip-bom.txt' }).click()
+      await expect(edited).toContainText('bom')
+      await edited.locator('.view-line').first().click()
+      await page.keyboard.press('End')
+      await page.keyboard.type(' edited')
+      await page.getByTestId('git-tree-changes').getByRole('button').filter({ hasText: 'e2e-wip.md' }).click()
+      await expect(edited).not.toContainText('bom edited')
+      await page.getByTestId('git-tree-changes').getByRole('button').filter({ hasText: 'e2e-wip-bom.txt' }).click()
+      await expect(edited).toContainText('bom edited')
+      await page.getByRole('button', { name: 'Save', exact: true }).dblclick()
+      await expect.poll(async () => readFile(wipBom, 'utf8')).toBe('﻿bom edited\n')
+      expect(pageErrors).toEqual([])
+    } finally {
+      await rm(wipBom, { force: true })
+      await rm(wipFile, { force: true })
+      await rm(wipImage, { force: true })
+      await rm(wipMarkdown, { force: true })
+    }
+  })
+
+  test('keeps the edits of a file staged whole in reach, and writes them into the commit once asked', async ({ page }) => {
+    const start = git('rev-parse', 'HEAD')
+    const file = path.join(tools, 'e2e-draft.txt')
+    await writeFile(file, 'draft\n')
+    const second = path.join(tools, 'e2e-draft-two.txt')
+    await writeFile(second, 'second\n')
+    try {
+      await page.goto('/git/tools/tree')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      await page.getByTestId('git-tree').locator('[data-commit="uncommitted"]').click()
+      const changes = page.getByTestId('git-tree-changes')
+      const edited = changes.locator('.monaco-diff-editor .editor.modified .view-lines:not(.line-delete)')
+      await changes.getByRole('button').filter({ hasText: 'e2e-draft.txt' }).click()
+      await expect(edited).toContainText('draft')
+      await edited.locator('.view-line').first().click()
+      await page.keyboard.press('End')
+      await page.keyboard.type(' kept')
+      await expect(changes.getByLabel('Edits not saved')).toHaveCount(1)
+
+      await changes.getByRole('checkbox', { name: 'Stage e2e-draft.txt', exact: true }).click()
+      await expect(changes.getByRole('checkbox', { name: 'Unstage e2e-draft.txt', exact: true })).toBeVisible()
+      await expect(changes.getByRole('checkbox', { name: 'Stage e2e-draft.txt', exact: true })).toBeDisabled()
+      await expect(changes.getByLabel('Edits not saved')).toHaveCount(1)
+      await changes.locator('.group').filter({ has: page.getByRole('checkbox', { name: 'Unstage e2e-draft.txt', exact: true }) }).getByRole('button').first().click()
+      await changes.locator('.group').filter({ has: page.getByRole('checkbox', { name: 'Stage e2e-draft.txt', exact: true }) }).getByRole('button').first().click()
+      await expect(edited).toContainText('draft kept')
+      await expect(changes.getByText(/not among the changes/)).toHaveCount(0)
+
+      await changes.getByRole('button').filter({ hasText: 'e2e-draft-two.txt' }).click()
+      await expect(edited).toContainText('second')
+      await edited.locator('.view-line').first().click()
+      await page.keyboard.press('End')
+      await page.keyboard.type(' too')
+      await expect(changes.getByLabel('Edits not saved')).toHaveCount(2)
+      await changes.getByRole('checkbox', { name: 'Stage e2e-draft-two.txt', exact: true }).click()
+      await expect(changes.getByRole('checkbox', { name: 'Unstage e2e-draft-two.txt', exact: true })).toBeVisible()
+
+      await changes.getByRole('textbox', { name: 'Message of the commit' }).fill('e2e draft')
+      await changes.getByRole('button', { name: /^Commit · / }).click()
+      const dialog = page.getByRole('alertdialog')
+      await expect(dialog).toContainText('e2e-draft.txt')
+      await expect(dialog).toContainText('e2e-draft-two.txt')
+      await dialog.getByRole('button', { name: 'Save all and commit' }).click()
+      await expect.poll(() => git('log', '-1', '--format=%s')).toBe('e2e draft')
+      expect(git('show', 'HEAD:e2e-draft.txt')).toBe('draft kept')
+      expect(git('show', 'HEAD:e2e-draft-two.txt')).toBe('second too')
+      await expect(changes.getByLabel('Edits not saved')).toHaveCount(0)
+    } finally {
+      git('reset', '-q', '--hard', start)
+      await rm(file, { force: true })
+      await rm(second, { force: true })
+    }
+  })
+
+  test('stages the lines chosen in a file being edited as they are shown, the file on disk left as it is', async ({ page }) => {
+    const file = path.join(tools, 'e2e-lines.txt')
+    await writeFile(file, 'a\nb\nc\n')
+    git('add', 'e2e-lines.txt')
+    git('commit', '-q', '-m', 'e2e lines')
+    await writeFile(file, 'a\nB\nc\n')
+    try {
+      await page.goto('/git/tools/tree')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      await page.getByTestId('git-tree').locator('[data-commit="uncommitted"]').click()
+      await page.getByTestId('git-tree-changes').getByText('e2e-lines.txt').click()
+      const edited = page.getByTestId('git-tree-changes').locator('.monaco-diff-editor .editor.modified .view-lines:not(.line-delete)')
+      await expect(edited).toContainText('B')
+      await edited.locator('.view-line').nth(1).click()
+      await page.keyboard.press('End')
+      await page.keyboard.type('Z')
+      await page.getByRole('button', { name: 'Stage selection' }).click()
+      await expect.poll(() => git('show', ':e2e-lines.txt')).toBe('a\nBZ\nc')
+      expect(await readFile(file, 'utf8')).toBe('a\nB\nc\n')
+      await expect(page.getByTestId('git-tree-changes').getByLabel('Edits not saved')).toHaveCount(1)
+      await page.getByRole('button', { name: 'Revert', exact: true }).click()
+      await expect(page.getByTestId('git-tree-changes').getByLabel('Edits not saved')).toHaveCount(0)
+    } finally {
+      git('reset', '-q', '--hard', 'HEAD~1')
+    }
+  })
+
+  test('hides a branch from the history from its eye in Branches, shows it again from the references menu, then shows it alone from the menu of its commit', async ({ page }) => {
+    const start = git('rev-parse', 'HEAD')
+    git('switch', '-q', '-c', 'e2e-hide')
+    git('commit', '-q', '--allow-empty', '-m', 'e2e hidden tip')
+    git('switch', '-q', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'e2e main only')
+    try {
+      await page.goto('/git/tools/branches')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      await page.locator('[data-branch="e2e-hide"]').getByRole('button', { name: 'Hide e2e-hide in the history' }).click()
+      await expect(page.locator('[data-branch="e2e-hide"]').getByRole('button', { name: 'Show e2e-hide in the history' })).toHaveAttribute('aria-pressed', 'true')
+
+      await page.getByRole('link', { name: 'Tree', exact: true }).click()
+      const tree = page.getByTestId('git-tree')
+      const branches = page.getByRole('button', { name: 'Branches', exact: true })
+      await expect(tree.getByText('Merge branch side')).toBeVisible()
+      await expect(tree.getByText('e2e hidden tip')).toHaveCount(0)
+      await expect(branches).toHaveText('Every branch · 1 hidden')
+      await branches.click()
+      await page.getByRole('tab', { name: /^Hidden/ }).click()
+      await page.getByRole('button', { name: 'Show all' }).click()
+      await expect(tree.getByText('e2e hidden tip')).toBeVisible()
+      await page.keyboard.press('Escape')
+
+      const onlyCheckout = page.getByRole('checkbox', { name: 'Show only the history of the checkout chosen' })
+      await onlyCheckout.click()
+      await expect(branches).toHaveText('History of the checkout')
+      await tree.getByText('e2e main only').click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Show alone' }).click()
+      await page.getByRole('menuitem', { name: 'main', exact: true }).click()
+      await expect(branches).toHaveText('main')
+      await expect(onlyCheckout).not.toBeChecked()
+      await branches.click()
+      await page.getByRole('button', { name: 'Show every branch', exact: true }).click()
+      await page.keyboard.press('Escape')
+
+      await tree.getByText('e2e hidden tip').click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Show alone' }).click()
+      await page.getByRole('menuitem', { name: 'e2e-hide', exact: true }).click()
+      await expect(tree.getByText('e2e main only')).toHaveCount(0)
+      await expect(tree.getByText('e2e hidden tip')).toBeVisible()
+      await expect(tree.getByText('Merge branch side')).toBeVisible()
+      await expect(branches).toHaveText('e2e-hide')
+
+      await branches.click()
+      const own = page.getByRole('checkbox', { name: /^Only commits not on / })
+      await own.click()
+      await expect(tree.getByText('Merge branch side')).toHaveCount(0)
+      await expect(tree.getByText('e2e hidden tip')).toBeVisible()
+      await own.click()
+      await expect(tree.getByText('Merge branch side')).toBeVisible()
+
+      await page.keyboard.press('Escape')
+      await onlyCheckout.click()
+      await expect(branches).toHaveText('History of the checkout')
+      await expect(tree.getByText('e2e main only')).toBeVisible()
+      await expect(tree.getByText('e2e hidden tip')).toHaveCount(0)
+      await onlyCheckout.click()
+      await expect(branches).toHaveText('e2e-hide')
+      await expect(tree.getByText('e2e main only')).toHaveCount(0)
+
+      await branches.click()
+      await page.getByRole('checkbox', { name: 'Choose main', exact: true }).click()
+      await expect(branches).toHaveText('2 branches')
+      await expect(tree.getByText('e2e main only')).toBeVisible()
+      await expect(tree.getByText('e2e hidden tip')).toBeVisible()
+      await page.getByRole('button', { name: 'Show every branch', exact: true }).click()
+      await expect(branches).toHaveText('Every branch')
+    } finally {
+      git('reset', '-q', '--hard', start)
+      git('branch', '-q', '-D', 'e2e-hide')
+    }
+  })
+
+  test('resizes a column of the history from its edge, kept on reload, and scrolls the labels of a commit by dragging them, the commit left unpicked', async ({ page }) => {
+    const tags = Array.from({ length: 30 }, (_, index) => `e2e-label-${index}`)
+    for (const tag of tags) {
+      git('tag', tag)
+    }
+    try {
+      await page.goto('/git/tools/tree')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      const tree = page.getByTestId('git-tree')
+      const author = page.getByRole('separator', { name: 'Width of the author column' })
+      const authorHeader = page.locator('[aria-label="Columns of the history"] > *').nth(2)
+      await expect(authorHeader).toHaveText('Author')
+      const edge = await author.boundingBox()
+      if (!edge) {
+        throw new Error('The edge of the author column is not shown')
+      }
+      await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(edge.x + edge.width / 2 - 40, edge.y + edge.height / 2, { steps: 4 })
+      await page.mouse.up()
+      await expect.poll(async () => (await authorHeader.boundingBox())?.width).toBe(168)
+      await page.reload()
+      await expect.poll(async () => (await authorHeader.boundingBox())?.width).toBe(168)
+      await author.dblclick()
+      await expect.poll(async () => (await authorHeader.boundingBox())?.width).toBe(128)
+
+      const labels = tree.locator('[data-commit-refs]').filter({ hasText: 'e2e-label-0' })
+      const row = tree.locator('[data-commit]').filter({ has: page.locator('[data-commit-refs]').filter({ hasText: 'e2e-label-0' }) })
+      await expect(labels).toBeVisible()
+      await expect(row).not.toHaveClass(/(^|\s)bg-accent(\s|$)/)
+      const box = await labels.boundingBox()
+      if (!box) {
+        throw new Error('The labels of the commit are not shown')
+      }
+      await page.mouse.move(box.x + box.width - 10, box.y + box.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width - 90, box.y + box.height / 2, { steps: 8 })
+      await page.mouse.up()
+      expect(await labels.evaluate(element => element.scrollLeft)).toBeGreaterThan(0)
+      await expect(row).not.toHaveClass(/(^|\s)bg-accent(\s|$)/)
+      await labels.click()
+      await expect(row).toHaveClass(/(^|\s)bg-accent(\s|$)/)
+    } finally {
+      for (const tag of tags) {
+        git('tag', '-d', tag)
+      }
+    }
   })
 
   test('lists in the push dialog the commit the remote branch has not', async ({ page }) => {
@@ -188,6 +610,38 @@ test.describe('the Git page', () => {
       await expect(hidden).toHaveCount(folded)
       await main.getByRole('button', { name: 'Show the whole file' }).click()
       await expect(hidden).toHaveCount(0)
+    } finally {
+      git('reset', '-q', '--hard', 'HEAD~1')
+    }
+  })
+
+  test('highlights the words of a change removing as many lines as it adds, and shows the other changes as lines alone', async ({ page }) => {
+    await writeFile(path.join(tools, 'words.txt'), 'alpha\nshared start\nmiddle\nbeta\nomega\n')
+    git('add', 'words.txt')
+    git('commit', '-q', '-m', 'e2e words file')
+    try {
+      await writeFile(path.join(tools, 'words.txt'), 'alpha\nshared start plus\nmiddle\nbeta changed\ncompletely different text here\nomega\n')
+      const main = await openTools(page)
+      await unfoldFiles(main, 1)
+      await main.getByTitle('words.txt', { exact: true }).click()
+      const modified = main.locator('.monaco-diff-editor .editor.modified')
+      await expect(modified).toContainText('completely different text here')
+      const backgrounds = async (text: string): Promise<string[]> => modified.evaluate((editor, wanted) => {
+        const line = [...editor.querySelectorAll<HTMLElement>('.view-lines .view-line')].find(candidate => candidate.textContent?.replaceAll(' ', ' ').includes(wanted))
+        const overlay = [...editor.querySelectorAll<HTMLElement>('.view-overlays > div')].find(candidate => candidate.style.top === line?.style.top)
+        return [...overlay?.querySelectorAll('.char-insert') ?? []].map(word => getComputedStyle(word).backgroundColor)
+      }, text)
+      const removed = async (text: string): Promise<{ plain: boolean, words: string[] }> => modified.evaluate((editor, wanted) => {
+        const line = [...editor.querySelectorAll('.line-delete > .view-line')].find(candidate => candidate.textContent?.replaceAll(' ', ' ').trim() === wanted)
+        return { plain: line?.classList.contains('diff-plain-line') ?? false, words: [...line?.querySelectorAll('.char-delete') ?? []].map(word => getComputedStyle(word).backgroundColor) }
+      }, text)
+      const transparent = 'rgba(0, 0, 0, 0)'
+      await expect.poll(async () => (await backgrounds('shared start plus')).some(color => color !== transparent)).toBe(true)
+      expect((await removed('shared start')).plain).toBe(false)
+      expect((await backgrounds('beta changed')).every(color => color === transparent)).toBe(true)
+      expect((await backgrounds('completely different text here')).every(color => color === transparent)).toBe(true)
+      expect(await removed('beta')).toMatchObject({ plain: true })
+      expect((await removed('beta')).words.every(color => color === transparent)).toBe(true)
     } finally {
       git('reset', '-q', '--hard', 'HEAD~1')
     }
@@ -371,6 +825,32 @@ test.describe('the Git page', () => {
     }
   })
 
+  test('shows thousands of tags and branches of a remote a window of rows at a time, any of them found by search', async ({ page }) => {
+    const head = git('rev-parse', 'HEAD')
+    const refs = [...Array.from({ length: 3000 }, (_, index) => `refs/tags/e2e-many-${index}`), ...Array.from({ length: 2000 }, (_, index) => `refs/remotes/origin/e2e-many/${index}`)]
+    execFileSync('git', ['update-ref', '--stdin'], { cwd: tools, env: gitEnv, input: refs.map(ref => `create ${ref} ${head}\n`).join('') })
+    try {
+      await page.goto('/git/tools/branches')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      await page.getByRole('tab', { name: /^Tags/ }).click()
+      const tags = page.getByRole('list', { name: 'Tags' })
+      await expect(tags.locator('[data-tag]').first()).toBeVisible()
+      expect(await tags.locator('[data-tag]').count()).toBeLessThan(100)
+      await tags.evaluate(element => element.scrollTo({ top: element.scrollHeight }))
+      await page.getByRole('textbox', { name: 'Search tags' }).fill('e2e-many-2999')
+      await expect(tags.locator('[data-tag="e2e-many-2999"]')).toBeVisible()
+
+      await page.getByRole('tab', { name: /^Remote/ }).click()
+      await page.getByRole('textbox', { name: 'Search branches' }).fill('')
+      const remote = page.getByRole('list', { name: 'Remote branches' })
+      await expect(remote.getByRole('button', { name: 'e2e-many 2000', exact: true })).toHaveAttribute('aria-expanded', 'true')
+      await expect(remote.locator('[data-branch]').first()).toBeVisible()
+      expect(await remote.locator('[data-branch]').count()).toBeLessThan(100)
+    } finally {
+      execFileSync('git', ['update-ref', '--stdin'], { cwd: tools, env: gitEnv, input: refs.map(ref => `delete ${ref}\n`).join('') })
+    }
+  })
+
   test('creates, renames and deletes a branch from the Branches tab, its folders shown as a tree', async ({ page }) => {
     await page.goto('/git/tools/branches')
     const list = page.getByRole('list', { name: 'Local branches' })
@@ -536,26 +1016,50 @@ test.describe('the Git page', () => {
     }
   })
 
-  test('filters the history by message, then shows it all again', async ({ page }) => {
+  test('filters the history by message, author, a period or an interval to the minute, then shows it all again', async ({ page }) => {
+    const old = '2000-01-01T09:00:00'
     git('commit', '-q', '--allow-empty', '-m', 'e2e filtered commit')
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'e2e filtered old'], { cwd: tools, env: { ...gitEnv, GIT_AUTHOR_DATE: old, GIT_COMMITTER_DATE: old } })
+    git('-c', 'user.name=Other', '-c', 'user.email=other@example.dev', 'commit', '-q', '--allow-empty', '-m', 'e2e filtered other')
     try {
       await page.goto('/git/tools/tree')
       await page.getByRole('button', { name: 'Read the repositories again' }).click()
       const tree = page.getByTestId('git-tree')
-      await expect(tree.locator('[data-commit]').nth(1)).toBeVisible()
+      const subjects = tree.locator('[data-commit]')
+      await expect(subjects.nth(1)).toBeVisible()
       await page.getByRole('textbox', { name: 'Text the message of a commit holds' }).fill('E2E FILTERED')
-      await expect(tree.locator('[data-commit]')).toHaveCount(1)
-      await expect(tree.locator('[data-commit]')).toContainText('e2e filtered commit')
-      await page.getByRole('combobox', { name: 'Period' }).click()
-      await page.getByRole('option', { name: 'Last 24 hours' }).click()
-      await page.getByRole('combobox', { name: 'Author' }).click()
-      await page.getByRole('option', { name: 'Every author' }).click()
-      await expect(tree.locator('[data-commit]')).toHaveCount(1)
+      await expect(subjects).toHaveCount(3)
+      const period = page.getByRole('button', { name: 'Period', exact: true })
+      const author = page.getByRole('button', { name: 'Author', exact: true })
+      await period.click()
+      await page.getByRole('button', { name: 'Last 24 hours' }).click()
+      await expect(period).toHaveText('Last 24 hours')
+      await expect(subjects).toHaveCount(2)
+      await expect(subjects).toContainText(['e2e filtered other', 'e2e filtered commit'])
+      await author.click()
+      await page.getByRole('group', { name: 'Authors' }).getByRole('checkbox', { name: 'Choose Other' }).click()
+      await page.keyboard.press('Escape')
+      await expect(author).toHaveText('Other')
+      await expect(subjects).toHaveCount(1)
+      await expect(subjects).toContainText('e2e filtered other')
+
+      await period.click()
+      await page.getByLabel('From', { exact: true }).fill('2000-01-01T08:00')
+      await page.getByLabel('To', { exact: true }).fill('2000-01-01T09:30')
+      await page.getByRole('form', { name: 'Interval' }).getByRole('button', { name: 'Apply' }).click()
+      await expect(period).not.toHaveText('Last 24 hours')
+      await expect(subjects).toHaveCount(0)
+      await author.click()
+      await page.getByRole('button', { name: 'Show every author' }).click()
+      await page.keyboard.press('Escape')
+      await expect(subjects).toHaveCount(1)
+      await expect(subjects).toContainText('e2e filtered old')
       await page.getByRole('button', { name: 'Clear' }).click()
-      await expect(tree.locator('[data-commit]').nth(1)).toBeVisible()
-      await expect(page.getByRole('combobox', { name: 'Period' })).toContainText('Any time')
+      await expect(subjects.nth(3)).toBeVisible()
+      await expect(period).toHaveText('Any time')
+      await expect(author).toHaveText('Every author')
     } finally {
-      git('reset', '-q', '--hard', 'HEAD~1')
+      git('reset', '-q', '--hard', 'HEAD~3')
     }
   })
 

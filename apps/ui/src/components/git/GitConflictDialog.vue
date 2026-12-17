@@ -9,6 +9,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import GitActionLine from '@/components/git/GitActionLine.vue'
 import GitConflictPanes from '@/components/git/GitConflictPanes.vue'
 import GitRefusal from '@/components/git/GitRefusal.vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import { Button } from '@/components/ui/button'
 import { DialogPortal } from '@/components/ui/dialog'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
@@ -332,12 +333,12 @@ watch(() => gitStore.conflictPrompts.value[props.checkout.path], payload => {
               @reload="guard(read)"
               @dirty="value => dirty = value"
             />
-            <p
+            <LoadingRows
               v-else
-              class="text-sm text-muted-foreground"
-            >
-              Reading the file…
-            </p>
+              label="Reading the file"
+              :rows="14"
+              dense
+            />
           </ResizablePanel>
         </ResizablePanelGroup>
         <div

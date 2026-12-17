@@ -17,7 +17,7 @@
     --secondary: oklch(0.97 0 0);
     --secondary-foreground: oklch(0.205 0 0);
     --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
+    --muted-foreground: oklch(0.5 0 0);
     --accent: oklch(0.935 0 0);
     --accent-foreground: oklch(0.205 0 0);
     --destructive: oklch(0.577 0.245 27.325);
@@ -25,7 +25,7 @@
     --valid: oklch(0.627 0.194 149.214);
     --valid-foreground: oklch(0.985 0 0);
     --border: oklch(0.885 0 0);
-    --input: oklch(0.885 0 0);
+    --input: oklch(0.82 0 0);
     --ring: oklch(0.708 0 0);
     --radius: 0.625rem;
     --chart-1: oklch(0.646 0.222 41.116);
@@ -132,6 +132,27 @@
     }
 }
 
+/* Shows only after a moment, so that what a read answered at once replaces never flashes. */
+@utility appear-late {
+    opacity: 0;
+    animation: appear-late 0s linear 200ms forwards;
+}
+
+@keyframes appear-late {
+    to {
+        opacity: 1;
+    }
+}
+
+/* A block of content standing out from the page: the color of the cards in light mode, the page itself in dark mode. */
+@utility surface {
+    background-color: var(--card);
+
+    @variant dark {
+        background-color: transparent;
+    }
+}
+
 @layer base {
     * {
         @apply border-border;
@@ -147,5 +168,31 @@
         height: 100%;
         width: 100%;
         margin: 0;
+    }
+
+    ::-webkit-scrollbar {
+        width: 10px;
+        height: 10px;
+    }
+
+    ::-webkit-scrollbar-track,
+    ::-webkit-scrollbar-corner {
+        background: transparent;
+    }
+
+    ::-webkit-scrollbar-thumb {
+        border: 2px solid transparent;
+        border-radius: 9999px;
+        background: color-mix(in oklab, var(--muted-foreground) 40%, transparent) padding-box;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+        background-color: color-mix(in oklab, var(--muted-foreground) 65%, transparent);
+    }
+
+    @supports not selector(::-webkit-scrollbar) {
+        * {
+            scrollbar-width: thin;
+        }
     }
 }

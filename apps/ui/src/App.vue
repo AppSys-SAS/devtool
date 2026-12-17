@@ -101,7 +101,11 @@ onMounted(() => {
         />
       </header>
       <main class="min-h-0 flex-1 overflow-hidden">
-        <RouterView />
+        <RouterView v-slot="{ Component }">
+          <KeepAlive include="GitView">
+            <component :is="Component" />
+          </KeepAlive>
+        </RouterView>
       </main>
     </div>
     <EmbedFrames />

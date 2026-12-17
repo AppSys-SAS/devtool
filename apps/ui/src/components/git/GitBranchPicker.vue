@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Check, ChevronDown, ChevronRight, Folder, GitBranch } from '@lucide/vue'
-import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger, TreeItem, TreeRoot } from 'reka-ui'
+import LoadingRows from '@/components/LoadingRows.vue'
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger, TreeItem, TreeRoot, TreeVirtualizer } from 'reka-ui'
 import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
 import { type BranchNode, branchFolderKeys, branchFolders, branchTree, HEAD } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -11,10 +12,15 @@ import wsStore from '@/stores/ws'
 const props = defineProps<{
   /** The identifier of the repository. */
   repository: string
-  /** The value chosen, marked in the list: a branch, local or of a remote, or `HEAD`. */
-  selected: string
+  /**
+   * The value chosen, marked in the list: a branch, local or of a remote, or `HEAD`; or the branches chosen, a list
+   * keeping the picker open while each is chosen or chosen again.
+   */
+  selected: string | readonly string[]
   /** The branch checked out, offered first as `HEAD`; undefined to offer branches only. */
   head?: string
+  /** Tabs shown after those of the branches, their content given by the slot `tab`. */
+  tabs?: { value: string, label: string, count?: number }[]
 }>()
 
 const emit = defineEmits<{
@@ -22,11 +28,17 @@ const emit = defineEmits<{
   choose: [value: string]
 }>()
 
+/** The height of a row of the list, in pixels. */
+const ROW_HEIGHT = 28
+
 const open = ref(false)
 const filter = ref('')
-const tab = ref<'local' | 'remote'>('local')
+const tab = ref('local')
 const expanded = ref<string[]>([])
 
+const chosen = computed(() => new Set(typeof props.selected === 'string' ? [props.selected] : props.selected))
+/** Whether several branches are chosen, each marked by a box ticked. */
+const multiple = computed(() => typeof props.selected !== 'string')
 const branches = computed(() => gitStore.branches.value[props.repository] ?? null)
 const names = computed(() => (tab.value === 'local' ? branches.value?.local : branches.value?.remote) ?? [])
 const items = computed<BranchNode[]>(() => {
@@ -46,18 +58,21 @@ function opened (value: boolean): void {
   if (!value) {
     return
   }
+  const first = [...chosen.value][0] ?? ''
   filter.value = ''
-  tab.value = branches.value?.remote.includes(props.selected) ? 'remote' : 'local'
-  expanded.value = branchFolders(props.selected)
+  tab.value = branches.value?.remote.includes(first) ? 'remote' : 'local'
+  expanded.value = [...new Set([...chosen.value].flatMap(name => branchFolders(name)))]
   wsStore.gitBranchesRead(props.repository)
 }
 
 /**
- * Chooses a value and closes the picker.
+ * Chooses a value, closing the picker unless several values are chosen.
  * @param value The branch or `HEAD`.
  */
 function choose (value: string): void {
-  open.value = false
+  if (typeof props.selected === 'string') {
+    open.value = false
+  }
   emit('choose', value)
 }
 
@@ -90,7 +105,7 @@ function onSelect (node: BranchNode, event: { detail: { originalEvent: Event } }
         align="start"
         :side-offset="4"
         :collision-padding="8"
-        class="z-50 flex max-h-(--reka-popover-content-available-height) w-80 flex-col rounded-md border bg-popover p-1 text-popover-foreground shadow-md"
+        class="z-50 flex max-h-(--reka-popover-content-available-height) w-104 max-w-(--reka-popover-content-available-width) flex-col rounded-md border bg-popover p-1 text-popover-foreground shadow-md"
       >
         <div class="mb-1 flex shrink-0 items-center gap-0.5">
           <input
@@ -104,26 +119,31 @@ function onSelect (node: BranchNode, event: { detail: { originalEvent: Event } }
             @expand="expanded = branchFolderKeys(items)"
             @collapse="expanded = []"
           />
+          <slot name="actions" />
         </div>
         <button
           v-if="head !== undefined"
           type="button"
-          :class="cn('relative flex shrink-0 items-center gap-2 rounded-sm py-1.5 pr-2 pl-7 text-left text-sm hover:bg-accent', selected === HEAD && 'font-medium')"
+          :class="cn('relative flex shrink-0 items-center gap-2 rounded-sm py-1.5 pr-2 pl-7 text-left text-sm hover:bg-accent', chosen.has(HEAD) && 'font-medium')"
           @click="choose(HEAD)"
         >
           <Check
-            v-if="selected === HEAD"
+            v-if="chosen.has(HEAD)"
             class="absolute left-2 size-3.5"
           />
           <span class="min-w-0 flex-1 truncate">HEAD ({{ head || 'detached' }})</span>
         </button>
+        <slot
+          name="before"
+          :close="() => opened(false)"
+        />
         <div
           class="mb-1 flex h-7 shrink-0 items-center gap-0.5 rounded-md border p-0.5"
           role="tablist"
           aria-label="Kind of branches"
         >
           <button
-            v-for="entry in [{ value: 'local', label: 'Local', count: branches?.local.length }, { value: 'remote', label: 'Remote', count: branches?.remote.length }] as const"
+            v-for="entry in [{ value: 'local', label: 'Local', count: branches?.local.length }, { value: 'remote', label: 'Remote', count: branches?.remote.length }, ...(tabs ?? [])]"
             :key="entry.value"
             type="button"
             role="tab"
@@ -138,12 +158,22 @@ function onSelect (node: BranchNode, event: { detail: { originalEvent: Event } }
             >{{ entry.count }}</span>
           </button>
         </div>
-        <p
-          v-if="!branches"
-          class="px-2 py-1.5 text-sm text-muted-foreground"
+        <div
+          v-if="tab !== 'local' && tab !== 'remote'"
+          class="min-h-0 overflow-y-auto"
+          role="tabpanel"
         >
-          Reading…
-        </p>
+          <slot
+            name="tab"
+            :tab="tab"
+            :search="filter.trim().toLowerCase()"
+          />
+        </div>
+        <LoadingRows
+          v-else-if="!branches"
+          label="Reading the branches"
+          icon
+        />
         <p
           v-else-if="branches.error"
           class="px-2 py-1.5 text-sm text-destructive"
@@ -158,46 +188,68 @@ function onSelect (node: BranchNode, event: { detail: { originalEvent: Event } }
         </p>
         <TreeRoot
           v-else
-          v-slot="{ flattenItems }"
           v-model:expanded="expanded"
           :items="items"
           :get-key="node => node.key"
           :aria-label="tab === 'local' ? 'Local branches' : 'Remote branches'"
           class="min-h-0 overflow-y-auto"
         >
-          <TreeItem
-            v-for="item in flattenItems"
-            :key="item._id"
-            v-slot="{ isExpanded }"
-            v-bind="item.bind"
-            :title="item.value.branch ?? undefined"
-            class="flex cursor-pointer items-center gap-1.5 rounded-sm py-1 pr-2 text-sm outline-none hover:bg-accent focus-visible:bg-accent"
-            :style="{ paddingLeft: `${(item.level - 1) * 14 + 6}px` }"
-            @select="event => onSelect(item.value, event)"
+          <TreeVirtualizer
+            v-slot="{ item }"
+            :estimate-size="ROW_HEIGHT"
+            :text-content="node => (node as BranchNode).label"
           >
-            <template v-if="item.value.branch === null">
-              <ChevronDown
-                v-if="isExpanded"
-                class="size-3.5 shrink-0 text-muted-foreground"
-              />
-              <ChevronRight
-                v-else
-                class="size-3.5 shrink-0 text-muted-foreground"
-              />
-              <Folder class="size-3.5 shrink-0 text-muted-foreground" />
-              <span class="min-w-0 flex-1 truncate">{{ item.value.label }}</span>
-              <span class="shrink-0 text-xs text-muted-foreground tabular-nums">{{ item.value.count }}</span>
-            </template>
-            <template v-else>
-              <span class="size-3.5 shrink-0" />
-              <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
-              <span :class="cn('min-w-0 flex-1 truncate', item.value.branch === selected && 'font-medium')">{{ item.value.label }}</span>
-              <Check
-                v-if="item.value.branch === selected"
-                class="size-3.5 shrink-0"
-              />
-            </template>
-          </TreeItem>
+            <TreeItem
+              v-slot="{ isExpanded }"
+              v-bind="item.bind"
+              :title="item.value.branch ?? undefined"
+              class="group flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-sm pr-2 text-sm outline-none hover:bg-accent focus-visible:bg-accent"
+              :style="{ paddingLeft: `${(item.level - 1) * 14 + 6}px` }"
+              @select="event => onSelect(item.value as BranchNode, event)"
+            >
+              <template v-if="item.value.branch === null">
+                <ChevronDown
+                  v-if="isExpanded"
+                  class="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <ChevronRight
+                  v-else
+                  class="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <Folder class="size-3.5 shrink-0 text-muted-foreground" />
+                <span class="min-w-0 flex-1 truncate">{{ item.value.label }}</span>
+                <span class="shrink-0 text-xs text-muted-foreground tabular-nums">{{ item.value.count }}</span>
+              </template>
+              <template v-else>
+                <span
+                  v-if="multiple"
+                  :class="cn('flex size-3.5 shrink-0 items-center justify-center rounded-sm border border-input', chosen.has(item.value.branch ?? '') && 'border-primary bg-primary text-primary-foreground')"
+                  role="checkbox"
+                  :aria-checked="chosen.has(item.value.branch ?? '')"
+                  :aria-label="`Choose ${item.value.branch}`"
+                >
+                  <Check
+                    v-if="chosen.has(item.value.branch ?? '')"
+                    class="size-3"
+                  />
+                </span>
+                <span
+                  v-else
+                  class="size-3.5 shrink-0"
+                />
+                <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
+                <span :class="cn('min-w-0 flex-1 truncate', chosen.has(item.value.branch ?? '') && 'font-medium')">{{ item.value.label }}</span>
+                <slot
+                  name="item"
+                  :branch="item.value.branch ?? ''"
+                />
+                <Check
+                  v-if="!multiple && chosen.has(item.value.branch ?? '')"
+                  class="size-3.5 shrink-0"
+                />
+              </template>
+            </TreeItem>
+          </TreeVirtualizer>
         </TreeRoot>
       </PopoverContent>
     </PopoverPortal>

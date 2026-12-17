@@ -14,7 +14,7 @@ export const GIT_EXPANDABLE: InjectionKey<GitExpandableContext> = Symbol('git-ex
 </script>
 
 <script setup lang="ts">
-import { provide } from 'vue'
+import { onDeactivated, provide } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { FocusScope } from 'reka-ui'
 
@@ -43,6 +43,9 @@ useEventListener(document, 'keydown', event => {
     expanded.value = false
   }
 })
+onDeactivated(() => {
+  expanded.value = false
+})
 </script>
 
 <template>
@@ -60,6 +63,8 @@ useEventListener(document, 'keydown', event => {
       as-child
       :trapped="expanded"
       :loop="expanded"
+      @mount-auto-focus="event => expanded || event.preventDefault()"
+      @unmount-auto-focus="event => expanded || event.preventDefault()"
     >
       <div
         v-bind="expanded ? {} : $attrs"

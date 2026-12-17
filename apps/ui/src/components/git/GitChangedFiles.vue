@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { useLocalStorage, useVirtualList } from '@vueuse/core'
+import { computed, ref, useTemplateRef, watch } from 'vue'
+import { useLocalStorage } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Undo2 } from '@lucide/vue'
 import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreKind, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
@@ -15,6 +15,10 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { useArrowKeys } from '@/composables/useArrowKeys'
+import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
+import { draftKey, useGitDrafts } from '@/composables/useGitDrafts'
+import { useVirtualRows } from '@/composables/useVirtualRows'
 import { changeLetter, fileFolderKeys, type FileRow, fileRows, FILES_TREE_KEY, statusClass } from '@/lib/git'
 import { cn } from '@/lib/utils'
 import gitStore, { checkoutKey, diffKey } from '@/stores/git'
@@ -41,6 +45,22 @@ const props = defineProps<{
 
 const router = useRouter()
 const selected = ref<{ path: string, staged: boolean } | null>(null)
+const diffView = useTemplateRef<{ discardEdits: () => void, revertLines: (changes: GitLineChange[], from: string) => boolean, flushEdits: () => void }>('diffView')
+const { drafts, saving, keep, drop, saveDrafts, draftedFiles, isWritten, settle } = useGitDrafts()
+/** The files whose changes are being thrown away, whose edits not written yet go once they are. */
+const discarded = ref(new Set<string>())
+
+/**
+ * Names the edits not written yet of a file of the checkout.
+ * @param file The path of the file.
+ * @returns The key of its draft.
+ */
+function draftOf (file: string): string {
+  return draftKey(props.repository, props.checkout.path, file)
+}
+
+/** The name of the edits of the file shown, null when its version in the index is shown. */
+const shownDraft = computed(() => (selected.value && !selected.value.staged ? draftOf(selected.value.path) : null))
 const message = ref('')
 /** Whether the next commit replaces the last one, its message given again. */
 const amend = ref(false)
@@ -48,14 +68,25 @@ const amend = ref(false)
 const committedAfter = ref<number | null>(null)
 /** Whether a change of lines was sent, the diff then read again once the checkout is. */
 const linesPending = ref(false)
-/** The lines asked to be thrown away, with their file and the fingerprint of its diff, kept until their confirmation closes. */
-const discardingLines = ref<{ path: string, changes: GitLineChange[], seen: string } | null>(null)
+/**
+ * The lines asked to be thrown away, with their file, the fingerprint of its diff and the file as edited when they were
+ * chosen in its edits, kept until their confirmation closes.
+ */
+const discardingLines = ref<{ path: string, changes: GitLineChange[], seen: string, edited: string | null } | null>(null)
 const discardLinesOpen = ref(false)
 /** Whether the last commit is on the branch the checkout follows already, amending it then needing a forced push. */
 const lastPushed = computed(() => props.checkout.upstream !== null && props.checkout.ahead === 0)
 /** The changes asked to be thrown away, kept until the confirmation closes. */
 const discarding = ref<GitChange[]>([])
 const discardOpen = ref(false)
+/** The file whose edits not written yet are asked to be thrown away, kept until the confirmation closes. */
+const droppingDraft = ref<string | null>(null)
+const dropDraftOpen = ref(false)
+/** The files whose edits not written yet a commit asked for would leave out, kept until the confirmation closes. */
+const unsavedForCommit = ref<string[]>([])
+const unsavedCommitOpen = ref(false)
+/** Whether the edits are being written before the commit asked for. */
+const savingForCommit = ref(false)
 
 const expanded = ref(false)
 const sideHidden = ref(false)
@@ -66,8 +97,16 @@ const closed = ref(new Set<string>())
 const staged = computed(() => props.checkout.changes.filter(isStaged))
 const unstaged = computed(() => props.checkout.changes.filter(isUnstaged))
 const discardable = computed(() => unstaged.value.filter(change => !isConflict(change)))
+/**
+ * The files of the checkout with edits not written yet but no change of their working tree, such as a file staged
+ * whole, each as a change of nothing listed with the changes of the working tree, so that the edits stay in reach.
+ */
+const draftedOnly = computed<GitChange[]>(() => {
+  const listed = new Set(unstaged.value.map(change => change.path))
+  return draftedFiles(props.repository, props.checkout.path).filter(file => !listed.has(file)).map(file => ({ status: '  ', path: file, from: null, folder: false }))
+})
 const rows = computed<ChangeRow[]>(() => [true, false].flatMap(inIndex => {
-  const changes = inIndex ? staged.value : unstaged.value
+  const changes = inIndex ? staged.value : [...unstaged.value, ...draftedOnly.value]
   const group = groupOf(inIndex)
   const closedHere = new Set([...closed.value].filter(key => key.startsWith(group)).map(key => key.slice(group.length)))
   return [
@@ -75,16 +114,46 @@ const rows = computed<ChangeRow[]>(() => [true, false].flatMap(inIndex => {
     ...fileRows(changes, change => change.path, tree.value, closedHere).map(row => ({ kind: 'entry' as const, staged: inIndex, row }))
   ]
 }))
-const { list, containerProps, wrapperProps } = useVirtualList(rows, { itemHeight: ROW_HEIGHT, overscan: 10 })
+const { list, containerProps, wrapperProps } = useVirtualRows(rows, { itemHeight: ROW_HEIGHT })
+const moveWithArrows = useArrowKeys(rows, {
+  container: containerProps.ref,
+  rowHeight: ROW_HEIGHT,
+  chosen: row => row.kind === 'entry' && row.row.item !== null && selected.value?.path === row.row.item.path && selected.value.staged === row.staged,
+  choosable: row => row.kind === 'entry' && row.row.item !== null,
+  choose: row => {
+    if (row.kind === 'entry' && row.row.item) {
+      choose({ path: row.row.item.path, staged: row.staged })
+    }
+  }
+})
 /** The height of the files and their diff: the rows of the list, within bounds leaving the diff room and the page in view. */
 const boxHeight = computed(() => Math.min(Math.max(rows.value.length * ROW_HEIGHT + HEADER_HEIGHT + 10, MIN_BOX_HEIGHT), MAX_BOX_HEIGHT))
 
 const target = computed<GitDiffTarget | null>(() => (selected.value ? { repository: props.repository, checkout: props.checkout.path, path: selected.value.path, staged: selected.value.staged } : null))
 const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.value)] ?? null : null))
+useDiffPrefetch(() => rows.value.flatMap(row => (row.kind === 'entry' && row.row.item ? [{ repository: props.repository, checkout: props.checkout.path, path: row.row.item.path, staged: row.staged }] : [])), () => target.value)
 
+watch([() => props.checkout.changes, drafts], ([changes]) => {
+  diffView.value?.flushEdits()
+  const listed = new Set(changes.filter(isUnstaged).map(change => change.path))
+  for (const key of Object.keys(drafts.value)) {
+    const [repository, checkout, file] = JSON.parse(key) as string[]
+    if (repository === props.repository && checkout === props.checkout.path && !listed.has(file) && (isWritten(key) || discarded.value.has(file))) {
+      if (shownDraft.value === key) {
+        diffView.value?.discardEdits()
+        selected.value = null
+      }
+      drop(key)
+    }
+  }
+  discarded.value = new Set([...discarded.value].filter(file => listed.has(file)))
+})
 watch(() => props.checkout.changes, changes => {
   const current = selected.value
   if (current && !changes.some(change => change.path === current.path && (current.staged ? isStaged(change) : isUnstaged(change)))) {
+    if (shownDraft.value && drafts.value[shownDraft.value]) {
+      return
+    }
     selected.value = null
   }
   if (target.value) {
@@ -94,6 +163,11 @@ watch(() => props.checkout.changes, changes => {
 watch(target, value => {
   if (value) {
     wsStore.gitDiffRead(value)
+  }
+})
+watch(diff, value => {
+  if (shownDraft.value && value?.content?.kind === 'text' && value.written) {
+    settle(shownDraft.value, value.content.after, value.written)
   }
 })
 watch(() => props.checkout.action, action => {
@@ -109,6 +183,7 @@ watch(() => props.checkout.action, action => {
 watch(() => gitStore.results.value[checkoutKey(props.repository, props.checkout.path)], refusal => {
   if (refusal) {
     committedAfter.value = null
+    discarded.value = new Set()
   }
 })
 
@@ -144,6 +219,13 @@ function toggleFolder (inIndex: boolean, key: string): void {
  * @returns The entries.
  */
 function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: boolean): ContextMenuEntry[] {
+  if (!inIndex && !folder && isDraftedOnly(path)) {
+    return [
+      { label: 'Throw away the edits', icon: Undo2, destructive: true, run: () => askDropDraft(path) },
+      'separator',
+      { label: 'Copy the path', icon: Copy, run: () => void navigator.clipboard.writeText(path) }
+    ]
+  }
   const thrown = changes.filter(change => !isConflict(change))
   const untracked = thrown.length > 0 && thrown.every(change => change.status === '??')
   const removed = thrown.length > 0 && thrown.every(isNewFile)
@@ -192,6 +274,16 @@ function changesUnder (inIndex: boolean, key: string): GitChange[] {
 }
 
 /**
+ * Shows the diff of a file.
+ * @param file The file.
+ * @param file.path Its path.
+ * @param file.staged Whether its change in the index is shown.
+ */
+function choose (file: { path: string, staged: boolean }): void {
+  selected.value = file
+}
+
+/**
  * Puts changes in the index, or takes them out of it.
  * @param changes The changes.
  * @param stage Whether they go in the index.
@@ -212,10 +304,46 @@ function askDiscard (changes: GitChange[]): void {
 }
 
 /**
- * Throws away the changes confirmed.
+ * Tells whether a file is listed only for its edits not written yet, its working tree holding no change.
+ * @param file The path of the file.
+ * @returns True when it is.
+ */
+function isDraftedOnly (file: string): boolean {
+  return draftedOnly.value.some(change => change.path === file)
+}
+
+/**
+ * Asks to confirm throwing away the edits not written yet of a file.
+ * @param file The path of the file.
+ */
+function askDropDraft (file: string): void {
+  droppingDraft.value = file
+  dropDraftOpen.value = true
+}
+
+/**
+ * Throws away the edits confirmed, the file shown then let go when they were its own.
+ */
+function dropDraft (): void {
+  const file = droppingDraft.value
+  if (file === null) {
+    return
+  }
+  const key = draftOf(file)
+  if (shownDraft.value === key) {
+    diffView.value?.discardEdits()
+    selected.value = null
+  }
+  drop(key)
+}
+
+/**
+ * Throws away the changes confirmed, the edits of those files not written yet thrown away once the files are.
  */
 function discard (): void {
   if (discarding.value.length) {
+    discarded.value = new Set(discarding.value.map(change => change.path))
+    gitStore.forgetResult(props.repository, props.checkout.path)
     wsStore.gitDiscard(props.repository, props.checkout.path, discarding.value.map(change => change.path))
   }
 }
@@ -229,38 +357,96 @@ function discard (): void {
  */
 function isWhole (file: { path: string, staged: boolean }): boolean {
   const change = props.checkout.changes.find(entry => entry.path === file.path)
-  return !change || change.status === '??' || change.folder || change.from !== null || isConflict(change)
+  return !change || change.status === '??' || change.folder || change.from !== null || isConflict(change) || (!file.staged && isDraftedOnly(file.path))
+}
+
+/**
+ * Tells whether the diff of a file shows the file on disk as its version after, a text that can be edited and saved:
+ * a change of the working tree, or a file listed for its edits only, not a folder, not in conflict and not deleted.
+ * @param file The file, as chosen.
+ * @param file.path Its path.
+ * @param file.staged Whether its change in the index is shown.
+ * @returns True when it can be edited.
+ */
+function isEditable (file: { path: string, staged: boolean }): boolean {
+  const change = [...unstaged.value, ...draftedOnly.value].find(entry => entry.path === file.path)
+  return !file.staged && change !== undefined && !change.folder && !isConflict(change) && change.status[1] !== 'D'
+}
+
+/**
+ * Writes the file shown with its edits, only while the file on disk is still the one they started from, the diff read
+ * again once the checkout is read again; the edits are let go once the diff shows them written.
+ */
+function saveFile (): void {
+  if (!selected.value || !shownDraft.value || !drafts.value[shownDraft.value]) {
+    return
+  }
+  void saveDrafts(props.repository, props.checkout.path, [selected.value.path])
+  linesPending.value = true
+}
+
+/**
+ * Keeps the edits of a file not written yet, or lets them go once there are none.
+ * @param key The name of the edits.
+ * @param text The text edited, null for none.
+ * @param written The fingerprint of the file the edits start from.
+ */
+function edit (key: string, text: string | null, written: string | null): void {
+  if (text === null) {
+    drop(key)
+  } else if (written) {
+    keep(key, text, written)
+  }
 }
 
 /**
  * Stages, unstages or throws away changes of the diff shown, once confirmed for throwing away, the diff read again
- * once the checkout is read again.
+ * once the checkout is read again; in a file with edits, as VS Code does, the changes are staged from the file as
+ * edited, and thrown away from its edits, which are then written.
  * @param action What is done with the changes.
  * @param changes The changes.
+ * @param edited The file as edited when they were chosen, null when it has no edits.
  */
-function changeLines (action: GitLinesAction, changes: GitLineChange[]): void {
+function changeLines (action: GitLinesAction, changes: GitLineChange[], edited: string | null): void {
   const seen = diff.value?.seen
   if (!selected.value || !seen || !changes.length) {
     return
   }
   if (action === 'discard') {
-    discardingLines.value = { path: selected.value.path, changes, seen }
+    discardingLines.value = { path: selected.value.path, changes, seen, edited }
     discardLinesOpen.value = true
     return
   }
-  sendLines(action, { path: selected.value.path, changes, seen })
+  sendLines(action, { path: selected.value.path, changes, seen, edited })
+}
+
+/**
+ * Throws away the lines confirmed: in the edits of the file when they were chosen in them, else on disk.
+ * @param chosen The file, its changes, the fingerprint of its diff and the file as edited.
+ * @param chosen.path The path of the file.
+ * @param chosen.changes The changes.
+ * @param chosen.seen The fingerprint of the diff.
+ * @param chosen.edited The file as edited when they were chosen, null when it had no edits.
+ */
+function discardLines (chosen: { path: string, changes: GitLineChange[], seen: string, edited: string | null }): void {
+  if (chosen.edited === null) {
+    sendLines('discard', { ...chosen, edited: null })
+  } else if (selected.value?.path !== chosen.path || !diffView.value?.revertLines(chosen.changes, chosen.edited)) {
+    gitStore.loadResult({ repository: props.repository, checkout: props.checkout.path, error: `${chosen.path} was edited since the lines were chosen: choose them again` })
+  }
 }
 
 /**
  * Sends changes of a diff to make or undo, with the fingerprint of the diff they were chosen in.
  * @param action What is done with the changes.
- * @param chosen The file, its changes, and the fingerprint of its diff.
+ * @param chosen The file, its changes, the fingerprint of its diff, and the file as edited to stage from.
  * @param chosen.path The path of the file.
  * @param chosen.changes The changes.
  * @param chosen.seen The fingerprint of the diff.
+ * @param chosen.edited The file as edited the changes to stage were chosen against, null for the file on disk.
  */
-function sendLines (action: GitLinesAction, chosen: { path: string, changes: GitLineChange[], seen: string }): void {
-  wsStore.gitStageLines(props.repository, props.checkout.path, chosen.path, action, chosen.changes, chosen.seen)
+function sendLines (action: GitLinesAction, chosen: { path: string, changes: GitLineChange[], seen: string, edited: string | null }): void {
+  wsStore.gitStageLines(props.repository, props.checkout.path, chosen.path, action, chosen.changes, chosen.seen, chosen.edited)
   linesPending.value = true
 }
 
@@ -285,11 +471,46 @@ watch(() => props.checkout, () => {
 /**
  * Commits what the index holds, or replaces the last commit with it and the message given, its outcome shown on the
  * checkout; the form is emptied once it succeeds.
+ * @param include The files whose content on disk goes in the index with the commit.
  */
-function commit (): void {
+function commit (include: string[] = []): void {
   committedAfter.value = props.checkout.action?.startedAt ?? 0
   gitStore.forgetResult(props.repository, props.checkout.path)
-  wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'commit', message: message.value, amend: amend.value, head: props.checkout.lastCommit?.hash })
+  wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'commit', message: message.value, amend: amend.value, head: props.checkout.lastCommit?.hash, ...(include.length ? { include } : {}) })
+}
+
+/**
+ * Commits, as VS Code does, once asked whether to write first the edits not written yet the commit would leave out:
+ * those of the files in the index, or of every file when the index holds nothing.
+ */
+function askCommit (): void {
+  diffView.value?.flushEdits()
+  const inIndex = new Set(staged.value.map(change => change.path))
+  const files = draftedFiles(props.repository, props.checkout.path)
+  const left = inIndex.size ? files.filter(file => inIndex.has(file)) : files
+  if (!left.length) {
+    commit()
+    return
+  }
+  unsavedForCommit.value = left
+  unsavedCommitOpen.value = true
+}
+
+/**
+ * Writes the edits a commit would leave out, then commits them with the index, the files of the index put in it again
+ * as written; nothing is committed when one of them is not written.
+ */
+async function saveAndCommit (): Promise<void> {
+  const files = unsavedForCommit.value
+  savingForCommit.value = true
+  try {
+    if (await saveDrafts(props.repository, props.checkout.path, files)) {
+      const inIndex = new Set(staged.value.map(change => change.path))
+      commit(files.filter(file => inIndex.has(file)))
+    }
+  } finally {
+    savingForCommit.value = false
+  }
 }
 
 watch(amend, value => {
@@ -320,7 +541,7 @@ const discardTitle = computed(() => {
         :key="expanded ? 'expanded' : 'inline'"
         direction="horizontal"
         :auto-save-id="expanded ? 'devtool-git-checkout-expanded' : 'devtool-git-checkout'"
-        class="min-h-0 flex-1 rounded-md border"
+        class="surface min-h-0 flex-1 rounded-md border"
       >
         <template v-if="!(expanded && sideHidden)">
           <ResizablePanel
@@ -341,7 +562,9 @@ const discardTitle = computed(() => {
             </div>
             <div
               v-bind="containerProps"
-              class="min-h-0 flex-1 p-1"
+              class="min-h-0 flex-1 p-1 outline-none"
+              tabindex="-1"
+              @keydown="moveWithArrows"
             >
               <div v-bind="wrapperProps">
                 <div
@@ -395,6 +618,7 @@ const discardTitle = computed(() => {
                     <div
                       class="flex h-7 items-center gap-1.5 rounded pr-2 text-xs text-muted-foreground hover:bg-accent/50"
                       :style="{ paddingLeft: `${entry.row.depth * INDENT + 8}px` }"
+                      @click.self="toggleFolder(entry.staged, entry.row.key)"
                     >
                       <Checkbox
                         :model-value="entry.staged"
@@ -403,7 +627,7 @@ const discardTitle = computed(() => {
                       />
                       <button
                         type="button"
-                        class="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        class="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left"
                         :title="entry.row.key"
                         :aria-expanded="!closed.has(`${groupOf(entry.staged)}${entry.row.key}`)"
                         @click="toggleFolder(entry.staged, entry.row.key)"
@@ -429,23 +653,41 @@ const discardTitle = computed(() => {
                     <div
                       :class="cn('group flex h-7 items-center gap-2 rounded pr-2 text-xs hover:bg-accent/50', selected?.path === entry.row.item.path && selected.staged === entry.staged && 'bg-accent')"
                       :style="{ paddingLeft: `${entry.row.depth * INDENT + 8}px` }"
+                      @click.self="choose({ path: entry.row.item!.path, staged: entry.staged })"
                     >
                       <Checkbox
                         :model-value="entry.staged"
+                        :disabled="!entry.staged && isDraftedOnly(entry.row.item.path)"
                         :aria-label="entry.staged ? `Unstage ${entry.row.item.path}` : `Stage ${entry.row.item.path}`"
                         @update:model-value="stage([entry.row.item!], !entry.staged)"
                       />
                       <button
                         type="button"
-                        class="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        class="flex min-w-0 flex-1 items-center gap-2 self-stretch text-left"
                         :title="entry.row.item.from ? `${entry.row.item.from} → ${entry.row.item.path}` : entry.row.item.path"
-                        @click="selected = { path: entry.row.item!.path, staged: entry.staged }"
+                        @click="choose({ path: entry.row.item!.path, staged: entry.staged })"
                       >
                         <span :class="cn('w-3 shrink-0 font-mono', statusClass(changeLetter(entry.row.item, entry.staged)))">{{ changeLetter(entry.row.item, entry.staged) }}</span>
                         <span class="min-w-0 flex-1 truncate font-mono">{{ entry.row.label }}</span>
+                        <span
+                          v-if="!entry.staged && drafts[draftOf(entry.row.item.path)]"
+                          class="size-2 shrink-0 rounded-full bg-foreground/70"
+                          title="Edits not saved"
+                          aria-label="Edits not saved"
+                        />
                       </button>
                       <Button
-                        v-if="!entry.staged && !isConflict(entry.row.item)"
+                        v-if="!entry.staged && isDraftedOnly(entry.row.item.path)"
+                        size="icon"
+                        variant="ghost"
+                        class="size-5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                        :title="`Throw away the edits of ${entry.row.item.path}`"
+                        @click="askDropDraft(entry.row.item!.path)"
+                      >
+                        <Undo2 class="size-3" />
+                      </Button>
+                      <Button
+                        v-else-if="!entry.staged && !isConflict(entry.row.item)"
                         size="icon"
                         variant="ghost"
                         class="size-5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
@@ -469,19 +711,27 @@ const discardTitle = computed(() => {
           :order="2"
         >
           <GitDiffView
+            ref="diffView"
             :path="selected?.path ?? null"
             :content="diff?.content ?? null"
             :error="diff?.error"
             :lines="selected && !isWhole(selected) ? (selected.staged ? 'staged' : 'unstaged') : null"
             :busy="busy || !diff?.seen"
+            :editable="selected !== null && isEditable(selected)"
+            :written="diff?.written ?? null"
+            :draft="shownDraft ? drafts[shownDraft]?.text ?? null : null"
+            :draft-key="shownDraft ?? undefined"
+            :saving="shownDraft !== null && shownDraft in saving"
             @lines="changeLines"
+            @save="saveFile"
+            @edit="edit"
           />
         </ResizablePanel>
       </ResizablePanelGroup>
     </GitExpandable>
     <form
       class="flex flex-wrap gap-2"
-      @submit.prevent="commit"
+      @submit.prevent="askCommit"
     >
       <Input
         v-model="message"
@@ -503,7 +753,7 @@ const discardTitle = computed(() => {
       <Button
         type="submit"
         size="sm"
-        :disabled="busy || !message.trim() || (amend ? !checkout.lastCommit : !staged.length)"
+        :disabled="busy || savingForCommit || !message.trim() || (amend ? !checkout.lastCommit : !staged.length)"
       >
         {{ amend ? 'Amend the last commit' : `Commit · ${staged.length} ${staged.length === 1 ? 'file' : 'files'}` }}
       </Button>
@@ -541,12 +791,46 @@ const discardTitle = computed(() => {
       v-model:open="discardLinesOpen"
       title="Throw away lines"
       confirm-label="Throw away"
-      @confirm="discardingLines && sendLines('discard', discardingLines)"
+      @confirm="discardingLines && discardLines(discardingLines)"
     >
       <p>
         The changes of {{ countLines(discardingLines?.changes ?? []) }} lines of
         <span class="font-mono">{{ discardingLines?.path }}</span> are lost for good, the other changes of the file kept.
       </p>
+    </ConfirmDialog>
+    <ConfirmDialog
+      v-model:open="dropDraftOpen"
+      title="Throw away edits not saved"
+      confirm-label="Throw away"
+      @confirm="dropDraft"
+    >
+      <p>
+        The edits of <span class="font-mono">{{ droppingDraft }}</span> not saved yet are lost for good, the file on
+        disk kept as it is.
+      </p>
+    </ConfirmDialog>
+    <ConfirmDialog
+      v-model:open="unsavedCommitOpen"
+      title="Edits not saved"
+      confirm-label="Save all and commit"
+      alternate-label="Commit anyway"
+      safe
+      @confirm="saveAndCommit"
+      @alternate="commit()"
+    >
+      <p>
+        {{ unsavedForCommit.length === 1 ? 'This file has edits not saved, which the commit leaves out:' : `These ${unsavedForCommit.length} files have edits not saved, which the commit leaves out:` }}
+      </p>
+      <ul class="mt-2 max-h-48 overflow-y-auto font-mono text-xs">
+        <li
+          v-for="file in unsavedForCommit"
+          :key="file"
+          class="truncate"
+          :title="file"
+        >
+          {{ file }}
+        </li>
+      </ul>
     </ConfirmDialog>
   </div>
 </template>

@@ -1,5 +1,5 @@
 import type { ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeTimelinePage, GitCommit, GitFileChange, PullRequestChecks, PullRequestReview } from '@appsys-sas/devtool-shared'
-import { CHANGE_PAGE_SIZE, CHANGE_PAGES, ForgeError, type GitForge, joinStates, LIST_SIZE, readPages, requestFile, requestJson } from './forge.js'
+import { CHANGE_PAGE_SIZE, CHANGE_PAGES, ForgeError, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from './forge.js'
 import { type ChangeSide, MAX_CHANGE_BYTES } from './status.js'
 import {
   GITHUB_REVIEW_THREADS_QUERY,
@@ -252,6 +252,15 @@ export interface GithubCommit {
   parents: { sha: string }[]
 }
 
+/** A commit of a repository with the account of its author, as the REST API of GitHub lists it. */
+interface GithubAuthoredCommit {
+  commit: { author: { email?: string } | null }
+  author: { avatar_url?: string } | null
+}
+
+/** How many pages of commits are read at most to find the pictures of authors. */
+const AVATAR_PAGES = 5
+
 /** The status letter of each status of a file GitHub gives. */
 const FILE_STATUSES: Record<string, string> = { added: 'A', removed: 'D', modified: 'M', renamed: 'R', copied: 'C', changed: 'M', unchanged: 'M' }
 
@@ -377,11 +386,40 @@ export const github: GitForge = {
 
   async fileSide (repository, token, commit, file) {
     const route = file.split('/').map(encodeURIComponent).join('/')
-    const response = await requestFile('GitHub', `${restApi(repository)}/contents/${route}?ref=${encodeURIComponent(commit)}`, restInit(token, 'application/vnd.github.object+json'))
-    return githubContentSide(response ? await response.json() as GithubContent : null)
+    const url = `${restApi(repository)}/contents/${route}?ref=${encodeURIComponent(commit)}`
+    const response = await requestFile('GitHub', url, restInit(token, 'application/vnd.github.object+json'))
+    const content = response ? await response.json() as GithubContent : null
+    if (content?.type === 'file' && content.encoding === 'none' && content.size <= MAX_CHANGE_BYTES) {
+      const raw = await requestFile('GitHub', url, restInit(token, 'application/vnd.github.raw+json'))
+      return raw ? readBodySide(raw) : { kind: 'absent' }
+    }
+    return githubContentSide(content)
+  },
+
+  async fileStream (repository, token, commit, file) {
+    const route = file.split('/').map(encodeURIComponent).join('/')
+    return requestFile('GitHub', `${restApi(repository)}/contents/${route}?ref=${encodeURIComponent(commit)}`, restInit(token, 'application/vnd.github.raw+json'))
   },
 
   async protectedBranches (repository, token) {
     return (await readRestList(repository, token, 'branches?protected=true', CHANGE_PAGES.commits, (answer: { name: string }[]) => answer)).entries.map(branch => branch.name)
+  },
+
+  async avatars (repository, token, authors) {
+    const found = new Map<string, string | null>(authors.map(author => [author.email.toLowerCase(), null]))
+    const wanted = new Set(found.keys())
+    for (let page = 1; page <= AVATAR_PAGES && [...wanted].some(email => found.get(email) === null); page += 1) {
+      const commits = await requestJson<GithubAuthoredCommit[]>('GitHub', `${restApi(repository)}/commits?per_page=${CHANGE_PAGE_SIZE}&page=${page}`, restInit(token))
+      for (const entry of commits) {
+        const email = entry.commit.author?.email?.toLowerCase()
+        if (email && !found.get(email)) {
+          found.set(email, entry.author?.avatar_url ?? null)
+        }
+      }
+      if (commits.length < CHANGE_PAGE_SIZE) {
+        break
+      }
+    }
+    return Object.fromEntries(found)
   }
 }

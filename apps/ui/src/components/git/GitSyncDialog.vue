@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { X } from '@lucide/vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import type { GitCheckoutPayload, GitPullMode } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
@@ -127,12 +128,12 @@ function forcePush (): void {
           </DialogClose>
         </div>
         <div :class="cn('flex min-h-0 flex-col p-3', sync?.commits.length && 'flex-1')">
-          <p
+          <LoadingRows
             v-if="!sync"
-            class="p-3 text-sm text-muted-foreground"
-          >
-            Reading…
-          </p>
+            label="Reading the commits"
+            :rows="4"
+            icon
+          />
           <p
             v-else-if="sync.error"
             class="p-3 text-sm text-destructive"

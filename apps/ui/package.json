@@ -53,5 +53,8 @@
     "vue-router": "^5.4.0",
     "vue-tsc": "^3.3.13",
     "yaml": "^2.9.1"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^6.5.438"
   }
 }

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useEventListener, useLocalStorage } from '@vueuse/core'
 import { ChevronLeft, ChevronRight, Columns3, FileCheck, RotateCcw, RotateCw, Rows2 } from '@lucide/vue'
-import type { GitConflictPayload, GitDiffSide, GitOperation } from '@appsys-sas/devtool-shared'
+import { type GitConflictPayload, type GitDiffSide, type GitOperation, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import GitConflictPane from '@/components/git/GitConflictPane.vue'
 import { Button } from '@/components/ui/button'
@@ -185,7 +185,7 @@ function noteOf (side: GitDiffSide): string | null {
     case 'binary':
       return `Binary file (${formatBytes(side.size)}).`
     default:
-      return `File too large (${formatBytes(side.size)}), the limit is 1 MB.`
+      return `File too large (${formatBytes(side.size)}), the limit is ${formatBytes(MAX_CHANGE_BYTES)}.`
   }
 }
 

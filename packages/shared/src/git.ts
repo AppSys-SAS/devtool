@@ -34,6 +34,8 @@ export interface GitRef {
 
 /** A commit of the history of a repository, with the references pointing at it. */
 export interface GitTreeCommit extends GitCommit {
+  /** The email of its author. */
+  email: string
   refs: GitRef[]
 }
 
@@ -50,12 +52,17 @@ export interface GitFileChange {
   deletions: number | null
 }
 
+/** The most bytes of each side of a change shown. */
+export const MAX_CHANGE_BYTES = 10 * 1024 * 1024
+
 /**
- * The two sides of a change of a file, or why neither is shown: one side is binary or larger than the limit, sizes in
- * bytes given, or the entry is a folder.
+ * The two sides of a change of a file: both texts, the addresses the browser reads both versions of an image, a video
+ * or a PDF of the media type given from, null when absent, or why neither is shown: one side is binary or larger than
+ * the limit, sizes in bytes given, or the entry is a folder.
  */
 export type GitDiffContent
   = | { kind: 'text', before: string, after: string }
+    | { kind: 'media', mime: string, before: string | null, after: string | null, beforeSize: number | null, afterSize: number | null }
     | { kind: 'binary' | 'tooLarge', beforeSize: number | null, afterSize: number | null }
     | { kind: 'folder' }
 
@@ -163,6 +170,8 @@ export interface GitRepositoryPayload {
   branchAction: GitActionState | null
   /** The last command started from its Stash tab, null when none or dismissed. */
   stashAction: GitActionState | null
+  /** The email it commits as, `user.email`, null when none is set. */
+  me: string | null
   /** Why it could not be read, null when it was. */
   error: string | null
 }
@@ -179,6 +188,10 @@ export interface GitBranchesPayload {
   local: string[]
   /** The branches of its remotes, such as `origin/feat/login`. */
   remote: string[]
+  /** Its remotes, by name. */
+  remotes: string[]
+  /** Its default branch, such as `origin/main`, null when none is found. */
+  base: string | null
   error: string | null
 }
 
@@ -353,6 +366,8 @@ export interface GitDiffPayload {
   content: GitDiffContent | null
   /** For a change of a checkout, the fingerprint of the diff, which a change of some of its lines gives back. */
   seen: string | null
+  /** For a change of the working tree shown as text, the fingerprint of the file on disk, which a save gives back. */
+  written?: string | null
   error: string | null
 }
 
@@ -420,33 +435,90 @@ export interface GitTreePayload {
   restart: boolean
   /** Whether the page ends the history. */
   end: boolean
+  /** Names the references the page was read with: pages of the same name show the same history and references. */
+  version: string | null
   error: string | null
 }
 
-/** How far back the history shown goes. */
-export type GitTreePeriod = 'day' | 'week' | 'month' | 'year'
+/**
+ * Tells whether a text is a date a history may start or end at: an instant in UTC as `2026-12-31T08:30:00.000Z`, a
+ * day as `2026-12-31`, or a time before now as `3.weeks.ago`.
+ * @param value The text.
+ * @returns Whether it is.
+ */
+export function isGitTreeDate (value: unknown): value is string {
+  return typeof value === 'string'
+    && (/^[1-9]\d{0,3}\.(hour|day|week|month|year)s?\.ago$/.test(value)
+      || (/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{3})?)?Z)?$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value.slice(0, 10)))
+}
 
 /** Which commits of the history are shown; every field left empty shows them all. */
 export interface GitTreeFilter {
   /** Text the message holds, whatever its case. */
   text: string
-  /** Text the name or the email of the author holds, whatever its case, empty for every author. */
-  author: string
+  /** The emails of the authors whose commits are shown, none for every author. */
+  authors: string[]
   /**
-   * The branches whose history is shown: every branch, remote branch and tag (`all`), the branch checked out in the
-   * main folder (`head`), the local branches (`local`), or one branch, local or of a remote, by name.
+   * The history shown: of every branch, remote branch and tag but the hidden ones (`all`), or of the branch checked
+   * out in a checkout (`head`).
    */
-  branches: 'all' | 'head' | 'local' | { branch: string }
-  /** How far back it goes, null for the whole history. */
-  since: GitTreePeriod | null
+  branches: 'all' | 'head'
+  /** The folder of the checkout whose branch `head` shows, null for the main folder. */
+  checkout: string | null
+  /** The date it starts at, as {@link isGitTreeDate} reads it, null from the first commit. */
+  since: string | null
+  /** The date it ends at, the day given included, null up to now. */
+  until: string | null
   /** Whether merge commits are left out. */
   noMerges: boolean
   /** A file or folder the commits change, from the root of the repository, empty for any. */
   path: string
+  /** Whether only the first parent of each commit is followed, the branches merged into it left out. */
+  firstParent: boolean
+  /**
+   * The order of the commits, each after all its children: the commits of a branch together (`topo`), or by the date
+   * they were committed (`date`).
+   */
+  order: 'topo' | 'date'
+  /**
+   * The references left out of the history of every branch, by short name: `*` for a whole group, `<remote>/*` for
+   * every branch of a remote. The commits only they lead to are left out with them.
+   */
+  hidden: GitRefNames
+  /** The only references whose history is shown, by short name, unless the branch of a checkout is; none for every one. */
+  solo: GitRefNames
+  /** Whether the references shown alone show only the commits the default branch of the repository does not hold. */
+  soloOwn: boolean
+}
+
+/** Names of references of a repository, by kind, short as git shows them: `main`, `origin/main`, `v1.0`. */
+export interface GitRefNames {
+  local: string[]
+  remote: string[]
+  tag: string[]
+}
+
+/** No reference. */
+export const NO_REF_NAMES: GitRefNames = { local: [], remote: [], tag: [] }
+
+/**
+ * Tells whether a text names a reference of a kind as git may name one, never taken for an option nor a pattern; or,
+ * with patterns, also `*` for the whole kind and `<remote>/*` for the branches of a remote.
+ * @param kind The kind of the reference.
+ * @param name The text.
+ * @param patterns Whether patterns are allowed.
+ * @returns Whether it does.
+ */
+export function isGitRefName (kind: keyof GitRefNames, name: unknown, patterns: boolean): name is string {
+  const plain = (text: string): boolean => text !== '' && !text.startsWith('-') && !/[ *?[\\~^:]/.test(text) && ![...text].some(character => character.charCodeAt(0) < 0x20 || character.charCodeAt(0) === 0x7f)
+  if (typeof name !== 'string') {
+    return false
+  }
+  return plain(name) || (patterns && (name === '*' || (kind === 'remote' && name.endsWith('/*') && plain(name.slice(0, -2)))))
 }
 
 /** The history shown when nothing is filtered. */
-export const NO_TREE_FILTER: GitTreeFilter = { text: '', author: '', branches: 'all', since: null, noMerges: false, path: '' }
+export const NO_TREE_FILTER: GitTreeFilter = { text: '', authors: [], branches: 'all', checkout: null, since: null, until: null, noMerges: false, path: '', firstParent: false, order: 'topo', hidden: NO_REF_NAMES, solo: NO_REF_NAMES, soloOwn: false }
 
 /** The authors of the commits of a repository, the most frequent first, and the author the repository commits as. */
 export interface GitAuthorsPayload {
@@ -455,6 +527,23 @@ export interface GitAuthorsPayload {
   /** The email of `user.email`, null when none is set. */
   me: string | null
   error: string | null
+}
+
+/** The pictures of authors of a repository as its forge shows them, by email in lower case. */
+export interface GitAvatarsPayload {
+  repository: string
+  /** The address of each picture, null for an author the forge shows none of, an author it failed to read left out. */
+  avatars: Record<string, string | null>
+}
+
+/** How many authors a request for their pictures names at most. */
+export const AVATARS_PER_REQUEST = 50
+
+/** An author of commits whose picture is asked for. */
+export interface GitAvatarAuthor {
+  email: string
+  /** The name the commits give. */
+  name: string
 }
 
 /**
@@ -489,7 +578,7 @@ export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'branchRename', branch: string, name: string }
   | { action: 'branchDelete', branches: { branch: string, lost: number }[] }
   | { action: 'branchDeleteRemote', branch: string }
-  | { action: 'stashPush', message: string, untracked: boolean, staged?: boolean, keepIndex?: boolean }
+  | { action: 'stashPush', message: string, untracked: boolean, staged?: boolean, keepIndex?: boolean, include?: string[] }
   | { action: 'tagCreate', name: string, commit: string, message: string }
   | { action: 'tagDelete' | 'tagPush' | 'tagDeleteRemote', tag: string }
   | { action: 'upstreamSet', branch: string, upstream: string | null }
@@ -498,7 +587,7 @@ export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'stashDrop', stash: string, index: number }
   | { action: 'stashRestoreFiles', stash: string, index: number, paths: string[], overwrite: boolean }
   | { action: 'switch' | 'merge' | 'rebase', branch: string }
-  | { action: 'commit', message: string, amend?: boolean, head?: string }
+  | { action: 'commit', message: string, amend?: boolean, head?: string, include?: string[] }
   | { action: 'worktreeAdd', name: string, branch: string, base: string | null }
 )
 
@@ -516,6 +605,14 @@ export interface GitResultPayload {
   repository: string
   checkout: string
   error: string | null
+}
+
+/** The answer to a write of a file of a checkout with its edits: the fingerprint of the file written, null when refused. */
+export interface GitSavedPayload {
+  repository: string
+  checkout: string
+  path: string
+  written: string | null
 }
 
 /** The commits and files of a pull request, or of one of its commits, as its forge gives them. */
