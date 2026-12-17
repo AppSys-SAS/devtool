@@ -3,7 +3,7 @@ import { computed, nextTick, provide, reactive, ref, useTemplateRef, watch } fro
 import { type RouteLocationRaw, RouterLink, useRoute, useRouter } from 'vue-router'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import { useIntervalFn, useLocalStorage } from '@vueuse/core'
-import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, LoaderCircle, Lock, Pencil } from '@lucide/vue'
+import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, ChevronDown, ChevronUp, CircleCheck, LoaderCircle, Lock, MessagesSquare, Pencil } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { ForgeAction, ForgeChangesTarget, ForgeEntry, ForgeItemsPayload, ForgeKind, IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { forgeEntries } from '@appsys-sas/devtool-shared'
@@ -20,6 +20,7 @@ import ForgeMergeWidget from '@/components/forge/ForgeMergeWidget.vue'
 import ForgePipelines from '@/components/forge/ForgePipelines.vue'
 import ForgeReactions from '@/components/forge/ForgeReactions.vue'
 import ForgeTimeline from '@/components/forge/ForgeTimeline.vue'
+import Hint from '@/components/Hint.vue'
 import { Button } from '@/components/ui/button'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import type { AgentPlace } from '@/lib/agents'
@@ -54,6 +55,11 @@ const ACTIVITY_FILTERS: { value: ForgeActivityFilter, label: string }[] = [
 /** What the activity shows and in which order, kept between visits. */
 const activity = useLocalStorage<ForgeActivityFilter>('devtool-forge-activity', 'all')
 const newestFirst = useLocalStorage('devtool-forge-newest-first', true)
+
+/** How far from the top of the conversation a thread counts as below or above it, in pixels. */
+const THREAD_MARGIN = 24
+/** How long a thread reached stays framed, in milliseconds. */
+const THREAD_FRAME_MS = 1500
 
 /** The class of the triggers of the tabs of the page. */
 const TAB_CLASS = '-mb-px flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground data-[state=active]:border-foreground data-[state=active]:text-foreground'
@@ -120,6 +126,45 @@ const shownJob = useRouteQuery('job')
 const images = ref<{ src: string, alt: string }[]>([])
 const imageIndex = ref<number | null>(null)
 const conversation = useTemplateRef<HTMLElement>('conversation')
+
+/** How many threads of the pull request are not resolved, and how many may be, null when the forge does not tell. */
+const openThreads = computed(() => {
+  const threads = detail.value?.pullRequest?.threads
+  return threads ? { open: threads.resolvable - threads.resolved, total: threads.resolvable } : null
+})
+
+/** The thread not resolved shown last by {@link goToThread}, null before any. */
+let shownThread: HTMLElement | null = null
+
+/**
+ * Shows a thread not resolved of the conversation, framed for a moment: the first, or the one after or before the
+ * thread shown last, or, before any, from where the conversation is scrolled; going round at the ends.
+ * @param which Which thread.
+ */
+async function goToThread (which: 'first' | 'next' | 'previous'): Promise<void> {
+  tab.value = 'conversation'
+  await nextTick()
+  const found = [...conversation.value?.querySelectorAll<HTMLElement>('[data-unresolved]') ?? []]
+  const last = shownThread ? found.indexOf(shownThread) : -1
+  const top = conversation.value?.parentElement?.getBoundingClientRect().top ?? 0
+  let shown: HTMLElement | undefined
+  if (which === 'first') {
+    shown = found[0]
+  } else if (last >= 0) {
+    shown = found[(last + (which === 'next' ? 1 : found.length - 1)) % found.length]
+  } else {
+    shown = which === 'next'
+      ? found.find(element => element.getBoundingClientRect().top > top + THREAD_MARGIN) ?? found[0]
+      : [...found].reverse().find(element => element.getBoundingClientRect().top < top - THREAD_MARGIN) ?? found.at(-1)
+  }
+  if (!shown) {
+    return
+  }
+  shownThread = shown
+  shown.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  shown.classList.add('ring-2', 'ring-primary')
+  setTimeout(() => shown.classList.remove('ring-2', 'ring-primary'), THREAD_FRAME_MS)
+}
 const description = useTemplateRef<HTMLElement>('description')
 const sidebar = useTemplateRef<InstanceType<typeof ForgeItemSidebar>>('sidebar')
 const editingTitle = ref(false)
@@ -617,6 +662,41 @@ const closeLabel = computed(() => {
               :class="FORGE_CHECK_STATES[checks.state].class"
             />
           </TabsTrigger>
+          <div
+            v-if="openThreads && openThreads.total"
+            class="ml-auto flex items-center gap-1 self-center text-xs text-muted-foreground"
+          >
+            <template v-if="openThreads.open">
+              <MessagesSquare class="size-3.5" />
+              <span class="tabular-nums">{{ openThreads.open }} unresolved thread{{ openThreads.open === 1 ? "" : "s" }}</span>
+              <Hint label="Go to the previous unresolved thread">
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  class="size-6"
+                  aria-label="Go to the previous unresolved thread"
+                  @click="goToThread('previous')"
+                >
+                  <ChevronUp class="size-3.5" />
+                </Button>
+              </Hint>
+              <Hint label="Go to the next unresolved thread">
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  class="size-6"
+                  aria-label="Go to the next unresolved thread"
+                  @click="goToThread('next')"
+                >
+                  <ChevronDown class="size-3.5" />
+                </Button>
+              </Hint>
+            </template>
+            <template v-else>
+              <CircleCheck class="size-3.5 text-emerald-600" />
+              All threads resolved
+            </template>
+          </div>
         </TabsList>
       </TabsRoot>
     </div>
@@ -762,7 +842,7 @@ const closeLabel = computed(() => {
             :detail="detail.pullRequest"
             :permissions="detail.permissions"
             @pipelines="tab = 'pipelines'"
-            @threads="conversation?.querySelector('[data-unresolved]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })"
+            @threads="goToThread('first')"
             @reviewers="sidebar?.edit('Reviewers')"
           />
           <section class="flex flex-col gap-3">

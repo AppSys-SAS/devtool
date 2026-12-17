@@ -359,7 +359,7 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
       </Button>
     </div>
     <section
-      v-if="file && target === null && (fileThreads.length || writingFileComment || commentable)"
+      v-if="file && target === null && (fileThreads.length || writingFileComment)"
       class="max-h-72 shrink-0 space-y-2 overflow-y-auto"
       aria-label="Comments on the file"
     >
@@ -389,16 +389,6 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
           @sent="writingFileComment = false"
         />
       </div>
-      <Button
-        v-else-if="commentable"
-        size="sm"
-        variant="ghost"
-        class="h-7 gap-1.5"
-        @click="writingFileComment = true"
-      >
-        <MessageSquarePlus class="size-3.5" />
-        Comment on this file
-      </Button>
     </section>
     <GitChangeColumns
       v-model:file="file"
@@ -466,6 +456,20 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
                 :is="pathCopied ? Check : Copy"
                 class="size-3.5"
               />
+            </Button>
+          </Hint>
+          <Hint
+            v-if="commentable && !writingFileComment"
+            label="Comment on this file"
+          >
+            <Button
+              size="icon"
+              variant="ghost"
+              class="size-6 shrink-0"
+              aria-label="Comment on this file"
+              @click="writingFileComment = true"
+            >
+              <MessageSquarePlus class="size-3.5" />
             </Button>
           </Hint>
           <Hint
