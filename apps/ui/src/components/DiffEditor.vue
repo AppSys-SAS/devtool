@@ -73,6 +73,10 @@ const EDIT_DELAY_MS = 300
 const MAX_AHEAD_MS = 10_000
 /** The byte order mark of a UTF-8 file, which the models keep apart from their text. */
 const BYTE_ORDER_MARK = '﻿'
+/** Marks, on the side before then the side after, the lines a change covers whole. */
+const plainLines: monaco.editor.IEditorDecorationsCollection[] = []
+/** Marks the lines removed the inline view draws apart once they are drawn, null before the editor is made. */
+let deletedLinesWatcher: MutationObserver | null = null
 /** The version of the model after that shows the file, its edits counted from it. */
 let cleanVersion = 0
 /** The fingerprint of the file the model after shows. */
@@ -500,6 +504,57 @@ function applyDraft (model: monaco.editor.ITextModel): void {
   }
 }
 
+/**
+ * Lists the lines of one side of a diff shown as lines changed alone, as GitLab and GitHub show them: the words of a
+ * line are highlighted only when its change removes as many lines as it adds, each line removed then facing the line
+ * added at the same rank.
+ * @param changes The changes of the diff.
+ * @param side The side the lines are of.
+ * @returns Their numbers.
+ */
+function plainLinesOf (changes: readonly monaco.editor.ILineChange[], side: 'original' | 'modified'): number[] {
+  const count = (start: number, end: number): number => (end === 0 ? 0 : end - start + 1)
+  return changes.flatMap(change => {
+    if (count(change.originalStartLineNumber, change.originalEndLineNumber) === count(change.modifiedStartLineNumber, change.modifiedEndLineNumber)) {
+      return []
+    }
+    const [start, end] = side === 'original' ? [change.originalStartLineNumber, change.originalEndLineNumber] : [change.modifiedStartLineNumber, change.modifiedEndLineNumber]
+    return Array.from({ length: count(start, end) }, (_, index) => start + index)
+  })
+}
+
+/** The lines removed of the changes shown as lines changed alone, as {@link plainLinesOf} gives them. */
+let plainRemovedLines = new Set<number>()
+
+/**
+ * Marks on both sides the lines shown as lines changed alone, their words then left without a highlight of their own.
+ */
+function markPlainLines (): void {
+  const changes = editor?.getLineChanges() ?? []
+  const marks = (lines: number[]): monaco.editor.IModelDeltaDecoration[] => lines.map(line => ({ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className: 'diff-plain-line' } }))
+  const removed = plainLinesOf(changes, 'original')
+  plainRemovedLines = new Set(removed)
+  plainLines[0]?.set(marks(removed))
+  plainLines[1]?.set(marks(plainLinesOf(changes, 'modified')))
+  markPlainDeletedLines()
+}
+
+/**
+ * Marks the lines removed that the inline view draws apart from the editor, each zone holding the lines of one change
+ * removing lines, in order, as {@link markPlainLines} marks those of the editors; nothing is marked when the zones do
+ * not match those changes one for one.
+ */
+function markPlainDeletedLines (): void {
+  const zones = [...container.value?.querySelectorAll('.editor.modified .view-lines.line-delete') ?? []]
+  const removed = (editor?.getLineChanges() ?? []).filter(change => change.originalEndLineNumber !== 0)
+  const matched = zones.length === removed.length
+  zones.forEach((zone, index) => {
+    ;[...zone.querySelectorAll(':scope > .view-line')].forEach((line, rank) => {
+      line.classList.toggle('diff-plain-line', matched && plainRemovedLines.has(removed[index].originalStartLineNumber + rank))
+    })
+  })
+}
+
 onMounted(() => {
   if (!container.value) {
     return
@@ -512,6 +567,7 @@ onMounted(() => {
     lineNumbersMinChars: monaco.textLineNumberDigits(props.before, props.after),
     renderMarginRevertIcon: false,
     renderGutterMenu: false,
+    experimental: { showEmptyDecorations: false },
     minimap: { enabled: false },
     links: false,
     renderSideBySide: props.sideBySide ?? false,
@@ -530,7 +586,14 @@ onMounted(() => {
       refold.lines = ''
     })
     refolds.push(() => showRefolds(side, refold))
+    plainLines.push(side.createDecorationsCollection())
   }
+  deletedLinesWatcher = new MutationObserver(records => {
+    if (!props.sideBySide && records.some(record => [...record.addedNodes].some(node => node instanceof HTMLElement && (node.matches('.view-lines.line-delete') || node.querySelector('.view-lines.line-delete') !== null)))) {
+      markPlainDeletedLines()
+    }
+  })
+  deletedLinesWatcher.observe(container.value, { childList: true, subtree: true })
   const modified = editor.getModifiedEditor()
   hideBar()
   modified.addOverlayWidget(barWidget)
@@ -563,6 +626,7 @@ onMounted(() => {
     diffOutdated = false
     hideBar()
     tellChosen()
+    markPlainLines()
   })
   showModels()
   alignFoldIcons()
@@ -592,6 +656,8 @@ onBeforeUnmount(() => {
   pending?.modified.dispose()
   pending = null
   clearTimeout(hideTimer)
+  deletedLinesWatcher?.disconnect()
+  deletedLinesWatcher = null
   const model = editor?.getModel()
   editor?.getModifiedEditor().removeOverlayWidget(barWidget)
   editor?.dispose()
@@ -628,6 +694,16 @@ onBeforeUnmount(() => {
 .diff-editor .monaco-editor .insert-sign,
 .diff-editor .monaco-editor .delete-sign {
   justify-content: center;
+}
+
+/* Monaco draws a whole-line decoration with this exact style, a range of words with its own offsets. */
+.diff-editor .monaco-editor .cdr.char-insert[style="left:0;width:100%;"],
+.diff-editor .monaco-editor .cdr.char-delete[style="left:0;width:100%;"],
+.diff-editor .monaco-editor .line-delete > .view-line.char-delete,
+.diff-editor .monaco-editor .view-overlays > div:has(> .diff-plain-line) > .char-insert,
+.diff-editor .monaco-editor .view-overlays > div:has(> .diff-plain-line) > .char-delete,
+.diff-editor .monaco-editor .line-delete > .view-line.diff-plain-line .char-delete {
+  background-color: transparent;
 }
 
 .diff-editor .monaco-editor .diff-refold.codicon {

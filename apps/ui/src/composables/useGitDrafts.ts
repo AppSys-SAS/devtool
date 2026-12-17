@@ -36,6 +36,8 @@ export const useGitDrafts = createGlobalState(() => {
   const uncertain = new Map<string, string>()
   /** Each write in flight, by key: whether it wrote the file, told once its answer comes or the connection is lost. */
   const writes = new Map<string, { written: Promise<boolean>, tell: (written: boolean) => void }>()
+  /** The last writes asked for in each checkout, by repository and checkout, the next ones waiting for them. */
+  const queues = new Map<string, Promise<void>>()
   useEventListener(globalThis.window, 'beforeunload', event => {
     if (Object.keys(drafts.value).length) {
       event.preventDefault()
@@ -111,9 +113,8 @@ export const useGitDrafts = createGlobalState(() => {
   }
 
   /**
-   * Writes the edits of files of a checkout as they are now: the writes already sent are waited for first, whoever sent
-   * them, and the edits are sent again only when none is left and they changed meanwhile, so that a file is never
-   * written twice at once; nothing is sent while the server cannot be reached.
+   * Writes the edits of files of a checkout as they are now, one file after the other and after the writes asked for
+   * before in the same checkout, which the server changes one at a time; the first file not written stops the others.
    * @param repository The identifier of the repository.
    * @param checkout The folder of the checkout.
    * @param files The paths of the files.
@@ -124,25 +125,51 @@ export const useGitDrafts = createGlobalState(() => {
       return false
     }
     gitStore.forgetResult(repository, checkout)
-    const written = files.map(async file => {
-      const key = draftKey(repository, checkout, file)
-      for (let running = writes.get(key); running; running = writes.get(key)) {
-        if (!await running.written) {
+    const queue = JSON.stringify([repository, checkout])
+    const before = queues.get(queue) ?? Promise.resolve()
+    const run = before.then(async () => {
+      for (const file of files) {
+        if (!await saveDraft(repository, checkout, file)) {
           return false
         }
       }
-      const draft = drafts.value[key]
-      if (!draft || isWritten(key)) {
-        return true
+      return true
+    })
+    const settledRun = run.then(() => undefined, () => undefined)
+    queues.set(queue, settledRun)
+    void settledRun.then(() => {
+      if (queues.get(queue) === settledRun) {
+        queues.delete(queue)
       }
-      if (!wsStore.ready.value) {
+    })
+    return run
+  }
+
+  /**
+   * Writes the edits of a file as they are now, a write already sent waited for first, then sent again when the edits
+   * changed meanwhile; nothing is sent while the server cannot be reached.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @param file The path of the file.
+   * @returns Whether the file holds the edits.
+   */
+  async function saveDraft (repository: string, checkout: string, file: string): Promise<boolean> {
+    const key = draftKey(repository, checkout, file)
+    for (let running = writes.get(key); running; running = writes.get(key)) {
+      if (!await running.written) {
         return false
       }
-      const done = startSaving(key, draft.text)
-      wsStore.gitSaveFile(repository, checkout, file, draft.text, draft.written)
-      return done
-    })
-    return (await Promise.all(written)).every(Boolean)
+    }
+    const draft = drafts.value[key]
+    if (!draft || isWritten(key)) {
+      return true
+    }
+    if (!wsStore.ready.value) {
+      return false
+    }
+    const done = startSaving(key, draft.text)
+    wsStore.gitSaveFile(repository, checkout, file, draft.text, draft.written)
+    return done
   }
 
   /**

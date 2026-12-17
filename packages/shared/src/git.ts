@@ -578,7 +578,7 @@ export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'branchRename', branch: string, name: string }
   | { action: 'branchDelete', branches: { branch: string, lost: number }[] }
   | { action: 'branchDeleteRemote', branch: string }
-  | { action: 'stashPush', message: string, untracked: boolean, staged?: boolean, keepIndex?: boolean }
+  | { action: 'stashPush', message: string, untracked: boolean, staged?: boolean, keepIndex?: boolean, include?: string[] }
   | { action: 'tagCreate', name: string, commit: string, message: string }
   | { action: 'tagDelete' | 'tagPush' | 'tagDeleteRemote', tag: string }
   | { action: 'upstreamSet', branch: string, upstream: string | null }

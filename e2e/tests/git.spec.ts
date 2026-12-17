@@ -286,6 +286,9 @@ test.describe('the Git page', () => {
       await page.getByTestId('git-tree-changes').locator('.group').filter({ hasText: 'e2e-wip.txt' }).click({ position: { x: 3, y: 26 } })
       const edited = page.getByTestId('git-tree-changes').locator('.monaco-diff-editor .editor.modified .view-lines:not(.line-delete)')
       await expect(edited).toContainText('wip')
+      const plainWords = page.getByTestId('git-tree-changes').locator('.monaco-diff-editor .editor.modified .view-overlays > div:has(> .diff-plain-line) > .char-insert')
+      await expect(plainWords.first()).toBeAttached()
+      expect(await plainWords.evaluateAll(words => [...new Set(words.map(word => getComputedStyle(word).backgroundColor))])).toEqual(['rgba(0, 0, 0, 0)'])
       await edited.locator('.view-line').first().click()
       await page.keyboard.press('End')
       await page.keyboard.type('\nedited')
@@ -332,6 +335,8 @@ test.describe('the Git page', () => {
     const start = git('rev-parse', 'HEAD')
     const file = path.join(tools, 'e2e-draft.txt')
     await writeFile(file, 'draft\n')
+    const second = path.join(tools, 'e2e-draft-two.txt')
+    await writeFile(second, 'second\n')
     try {
       await page.goto('/git/tools/tree')
       await page.getByRole('button', { name: 'Read the repositories again' }).click()
@@ -354,17 +359,29 @@ test.describe('the Git page', () => {
       await expect(edited).toContainText('draft kept')
       await expect(changes.getByText(/not among the changes/)).toHaveCount(0)
 
+      await changes.getByRole('button').filter({ hasText: 'e2e-draft-two.txt' }).click()
+      await expect(edited).toContainText('second')
+      await edited.locator('.view-line').first().click()
+      await page.keyboard.press('End')
+      await page.keyboard.type(' too')
+      await expect(changes.getByLabel('Edits not saved')).toHaveCount(2)
+      await changes.getByRole('checkbox', { name: 'Stage e2e-draft-two.txt', exact: true }).click()
+      await expect(changes.getByRole('checkbox', { name: 'Unstage e2e-draft-two.txt', exact: true })).toBeVisible()
+
       await changes.getByRole('textbox', { name: 'Message of the commit' }).fill('e2e draft')
       await changes.getByRole('button', { name: /^Commit · / }).click()
       const dialog = page.getByRole('alertdialog')
       await expect(dialog).toContainText('e2e-draft.txt')
+      await expect(dialog).toContainText('e2e-draft-two.txt')
       await dialog.getByRole('button', { name: 'Save all and commit' }).click()
       await expect.poll(() => git('log', '-1', '--format=%s')).toBe('e2e draft')
       expect(git('show', 'HEAD:e2e-draft.txt')).toBe('draft kept')
+      expect(git('show', 'HEAD:e2e-draft-two.txt')).toBe('second too')
       await expect(changes.getByLabel('Edits not saved')).toHaveCount(0)
     } finally {
       git('reset', '-q', '--hard', start)
       await rm(file, { force: true })
+      await rm(second, { force: true })
     }
   })
 
@@ -593,6 +610,38 @@ test.describe('the Git page', () => {
       await expect(hidden).toHaveCount(folded)
       await main.getByRole('button', { name: 'Show the whole file' }).click()
       await expect(hidden).toHaveCount(0)
+    } finally {
+      git('reset', '-q', '--hard', 'HEAD~1')
+    }
+  })
+
+  test('highlights the words of a change removing as many lines as it adds, and shows the other changes as lines alone', async ({ page }) => {
+    await writeFile(path.join(tools, 'words.txt'), 'alpha\nshared start\nmiddle\nbeta\nomega\n')
+    git('add', 'words.txt')
+    git('commit', '-q', '-m', 'e2e words file')
+    try {
+      await writeFile(path.join(tools, 'words.txt'), 'alpha\nshared start plus\nmiddle\nbeta changed\ncompletely different text here\nomega\n')
+      const main = await openTools(page)
+      await unfoldFiles(main, 1)
+      await main.getByTitle('words.txt', { exact: true }).click()
+      const modified = main.locator('.monaco-diff-editor .editor.modified')
+      await expect(modified).toContainText('completely different text here')
+      const backgrounds = async (text: string): Promise<string[]> => modified.evaluate((editor, wanted) => {
+        const line = [...editor.querySelectorAll<HTMLElement>('.view-lines .view-line')].find(candidate => candidate.textContent?.replaceAll(' ', ' ').includes(wanted))
+        const overlay = [...editor.querySelectorAll<HTMLElement>('.view-overlays > div')].find(candidate => candidate.style.top === line?.style.top)
+        return [...overlay?.querySelectorAll('.char-insert') ?? []].map(word => getComputedStyle(word).backgroundColor)
+      }, text)
+      const removed = async (text: string): Promise<{ plain: boolean, words: string[] }> => modified.evaluate((editor, wanted) => {
+        const line = [...editor.querySelectorAll('.line-delete > .view-line')].find(candidate => candidate.textContent?.replaceAll(' ', ' ').trim() === wanted)
+        return { plain: line?.classList.contains('diff-plain-line') ?? false, words: [...line?.querySelectorAll('.char-delete') ?? []].map(word => getComputedStyle(word).backgroundColor) }
+      }, text)
+      const transparent = 'rgba(0, 0, 0, 0)'
+      await expect.poll(async () => (await backgrounds('shared start plus')).some(color => color !== transparent)).toBe(true)
+      expect((await removed('shared start')).plain).toBe(false)
+      expect((await backgrounds('beta changed')).every(color => color === transparent)).toBe(true)
+      expect((await backgrounds('completely different text here')).every(color => color === transparent)).toBe(true)
+      expect(await removed('beta')).toMatchObject({ plain: true })
+      expect((await removed('beta')).words.every(color => color === transparent)).toBe(true)
     } finally {
       git('reset', '-q', '--hard', 'HEAD~1')
     }

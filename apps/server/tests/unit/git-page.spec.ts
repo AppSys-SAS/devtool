@@ -349,6 +349,20 @@ describe('changes of a checkout', () => {
     expect(git(shop, 'log', '-1', '--format=%s')).toBe('with a')
   })
 
+  it('stashes the files of the index given as they are on disk, only for a stash of the index', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    git(shop, 'add', 'a.txt')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'three\n')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashPush', message: '', untracked: false, include: ['a.txt'] })).error).toMatch(/only for a stash of the index/)
+    expect(git(shop, 'status', '--porcelain')).toBe('MM a.txt')
+    await page.run({ repository: 'shop', checkout: shop, action: 'stashPush', message: 'with a', untracked: false, staged: true, include: ['a.txt'] })
+    expect(await ended(page, 'shop', 'stash')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'show', 'stash@{0}:a.txt')).toBe('three')
+  })
+
   it('stages, unstages and throws away lines of a diff, only while the diff is the one they were chosen in', async () => {
     const shop = await createRepository('shop')
     await fs.writeFile(path.join(shop, 'f.txt'), 'a\nb\nc\nd\ne\n')

@@ -160,18 +160,23 @@ function resolve (folder: string): void {
   resolvingOpen.value = true
 }
 
+/** Whether the stash asked for takes only the changes of the index. */
+const stashingStaged = computed(() => taking.value === 'staged' && stagedCount.value > 0)
+
 /**
  * Stashes the changes of the target checkout and closes the form.
+ * @param include The files of the index whose content on disk goes in the index first, for a stash of the index.
  */
-function push (): void {
-  const staged = taking.value === 'staged' && stagedCount.value > 0
-  run({ action: 'stashPush', message: message.value, untracked: !staged && taking.value === 'untracked', staged, keepIndex: !staged && keepIndex.value })
+function push (include: string[] = []): void {
+  const staged = stashingStaged.value
+  run({ action: 'stashPush', message: message.value, untracked: !staged && taking.value === 'untracked', staged, keepIndex: !staged && keepIndex.value, ...(staged && include.length ? { include } : {}) })
   creating.value = false
 }
 
 /**
  * Stashes, as VS Code does, once asked whether to write first the edits not written yet the stash would leave out:
- * those of the files in the index of the target checkout, or of every file when its index holds nothing.
+ * those of the files in the index of the target checkout, or of every file when its index holds nothing and the
+ * stash takes the working tree.
  */
 function askPush (): void {
   const checkout = targetCheckout.value
@@ -180,7 +185,7 @@ function askPush (): void {
   }
   const inIndex = new Set(checkout.changes.filter(isStaged).map(change => change.path))
   const files = draftedFiles(props.repository.id, checkout.path)
-  const left = inIndex.size ? files.filter(file => inIndex.has(file)) : files
+  const left = inIndex.size || stashingStaged.value ? files.filter(file => inIndex.has(file)) : files
   if (!left.length) {
     push()
     return
@@ -191,17 +196,20 @@ function askPush (): void {
 
 /**
  * Writes the edits the stash would leave out, then stashes while the target checkout is still the one they were
- * written in; nothing is stashed when one of them is not written.
+ * written in, the files written put in the index again for a stash of the index; nothing is stashed when one of them is
+ * not written.
  */
 async function saveAndPush (): Promise<void> {
   const checkout = target.value
   if (!checkout) {
     return
   }
+  const files = unsavedForStash.value
   savingForStash.value = true
   try {
-    if (await saveDrafts(props.repository.id, checkout, unsavedForStash.value) && target.value === checkout) {
-      push()
+    if (await saveDrafts(props.repository.id, checkout, files) && target.value === checkout) {
+      const inIndex = new Set(targetCheckout.value?.changes.filter(isStaged).map(change => change.path))
+      push(files.filter(file => inIndex.has(file)))
     }
   } finally {
     savingForStash.value = false

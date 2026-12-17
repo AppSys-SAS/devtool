@@ -122,10 +122,16 @@ describe('the edits of files not written yet', () => {
     const sent = startSaving(draftKey('shop', store, 'f.txt'), 'f')
     gitSaveFile.mockClear()
     const all = saveDrafts('shop', store, ['e.txt', 'f.txt'])
-    expect(gitSaveFile.mock.calls).toEqual([['shop', store, 'e.txt', 'e', 'e-first']])
-    saved.value = [answer('e.txt', 'e-after', store), answer('f.txt', null, store)]
+    await vi.waitFor(() => expect(gitSaveFile.mock.calls).toEqual([['shop', store, 'e.txt', 'e', 'e-first']]))
+    saved.value = [answer('f.txt', null, store)]
     await nextTick()
     await expect(sent).resolves.toBe(false)
+    expect(gitSaveFile).toHaveBeenCalledTimes(1)
+    saved.value = [answer('e.txt', 'e-after', store)]
+    await nextTick()
+    await vi.waitFor(() => expect(gitSaveFile.mock.calls[1]).toEqual(['shop', store, 'f.txt', 'f', 'f-first']))
+    saved.value = [answer('f.txt', null, store)]
+    await nextTick()
     await expect(all).resolves.toBe(false)
 
     const again = saveDrafts('shop', store, ['f.txt'])

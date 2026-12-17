@@ -874,8 +874,8 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Gives the command putting files of a checkout in its index again as they are on disk before a commit, as VS Code
-   * does with the files of the index it saved: only files the index holds changes of, inside the checkout.
+   * Gives the command putting files of a checkout in its index again as they are on disk before a commit or a stash, as
+   * VS Code does with the files of the index it saved: only files the index holds changes of, inside the checkout.
    * @param folder The folder of the checkout.
    * @param files The paths of the files, from the root of the checkout, none for the index as it is.
    * @returns The command, none for no file.
@@ -1988,7 +1988,10 @@ export class DevtoolGitPage {
    */
   private async stashCommands (request: Extract<GitActionRequest, { action: 'stashPush' | 'stashApply' | 'stashDrop' | 'stashRestoreFiles' }>, folder: string): Promise<string[][]> {
     if (request.action === 'stashPush') {
-      return [['stash', 'push', ...(request.untracked ? ['--include-untracked'] : []), ...(request.staged === true ? ['--staged'] : []), ...(request.keepIndex === true ? ['--keep-index'] : []), ...(request.message.trim() ? ['-m', request.message.trim()] : [])]]
+      if (request.include !== undefined && request.staged !== true) {
+        throw new Error('files are put in the index again only for a stash of the index')
+      }
+      return [...await this.includedIn(folder, request.include), ['stash', 'push', ...(request.untracked ? ['--include-untracked'] : []), ...(request.staged === true ? ['--staged'] : []), ...(request.keepIndex === true ? ['--keep-index'] : []), ...(request.message.trim() ? ['-m', request.message.trim()] : [])]]
     }
     if (!(await isStash(folder, request.index, request.stash))) {
       throw new Error('the stashes changed since they were read, read them again')
