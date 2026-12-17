@@ -3,7 +3,7 @@ import { computed, nextTick, provide, reactive, ref, useTemplateRef, watch } fro
 import { type RouteLocationRaw, RouterLink, useRoute, useRouter } from 'vue-router'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import { useIntervalFn, useLocalStorage } from '@vueuse/core'
-import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, Pencil } from '@lucide/vue'
+import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, Lock, Pencil } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { ForgeAction, ForgeChangesTarget, ForgeEntry, ForgeItemsPayload, ForgeKind, IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { forgeEntries } from '@appsys-sas/devtool-shared'
@@ -351,112 +351,23 @@ const closeLabel = computed(() => {
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col">
-    <div class="w-full shrink-0 space-y-4 px-4 pt-4">
-      <Button
-        as-child
-        size="sm"
-        variant="ghost"
-        class="gap-1.5"
-      >
-        <RouterLink :to="backRoute">
-          <ArrowLeft class="size-3.5" />
-          {{ integration.name }}
-        </RouterLink>
-      </Button>
-      <p
-        v-if="!entry && alone?.error"
-        class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
-      >
-        {{ alone.error }}
-      </p>
-      <LoadingRows
-        v-else-if="!entry && !alone"
-        :label="`Reading ${reference}`"
-        :rows="3"
-      />
-      <p
-        v-else-if="!entry"
-        class="rounded-md border border-dashed p-4 text-sm text-muted-foreground"
-      >
-        {{ reference }} does not exist.
-      </p>
-      <header
-        v-else
-        class="flex flex-wrap items-start gap-3"
-      >
-        <component
-          :is="icon.icon"
-          v-if="icon"
-          class="mt-1 size-5 shrink-0"
-          :class="icon.class"
-        />
-        <div class="min-w-64 flex-1 basis-0 space-y-1.5">
-          <form
-            v-if="editingTitle"
-            class="flex items-center gap-2"
-            @submit.prevent="saveTitle"
-          >
-            <input
-              v-model="title"
-              class="h-8 min-w-0 flex-1 rounded-md border border-input bg-card px-2 text-base font-semibold outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
-              aria-label="Title"
-              @keydown.esc="editingTitle = false"
-            >
-            <Button
-              type="submit"
-              size="sm"
-              class="h-8"
-              :disabled="busy"
-            >
-              Save
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              class="h-8"
-              @click="editingTitle = false"
-            >
-              Cancel
-            </Button>
-          </form>
-          <h1
-            v-else
-            class="group/title text-lg leading-snug font-semibold break-words"
-          >
-            <span
-              v-if="pullRequest?.draft"
-              class="text-muted-foreground"
-            >Draft: </span>{{ entry.item.title }}
-            <button
-              v-if="detail?.permissions.update"
-              type="button"
-              class="ml-1 inline-flex rounded-sm p-1 align-middle text-muted-foreground opacity-0 group-hover/title:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100"
-              title="Edit the title"
-              aria-label="Edit the title"
-              @click="editTitle"
-            >
-              <Pencil class="size-3.5" />
-            </button>
-          </h1>
-          <ForgeItemSummary
-            :entry="entry"
-            :provider="provider"
-          />
-          <p
-            v-if="error"
-            class="text-xs text-destructive"
-          >
-            {{ error }}
-          </p>
-          <p
-            v-else-if="alone?.error"
-            class="text-xs text-destructive"
-          >
-            Could not read it again: {{ alone.error }}
-          </p>
-        </div>
-        <div class="ml-auto flex shrink-0 items-center gap-1.5">
+    <div
+      class="w-full shrink-0 space-y-4 px-4 pt-4"
+      :class="!pullRequest && 'pb-3'"
+    >
+      <div class="flex flex-wrap items-center gap-1.5">
+        <Button
+          as-child
+          size="sm"
+          variant="ghost"
+          class="mr-auto gap-1.5"
+        >
+          <RouterLink :to="backRoute">
+            <ArrowLeft class="size-3.5" />
+            {{ integration.name }}
+          </RouterLink>
+        </Button>
+        <template v-if="entry">
           <template v-if="detail && entry.item.state !== 'merged'">
             <Button
               v-if="pullRequest && entry.item.state === 'open' && detail.permissions.update"
@@ -491,6 +402,103 @@ const closeLabel = computed(() => {
             :detail="detail"
             @error="message => { error = message }"
           />
+        </template>
+      </div>
+      <p
+        v-if="!entry && alone?.error"
+        class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+      >
+        {{ alone.error }}
+      </p>
+      <LoadingRows
+        v-else-if="!entry && !alone"
+        :label="`Reading ${reference}`"
+        :rows="3"
+      />
+      <p
+        v-else-if="!entry"
+        class="rounded-md border border-dashed p-4 text-sm text-muted-foreground"
+      >
+        {{ reference }} does not exist.
+      </p>
+      <header
+        v-else
+        class="flex items-start gap-3"
+      >
+        <component
+          :is="icon.icon"
+          v-if="icon"
+          class="mt-1 size-5 shrink-0"
+          :class="icon.class"
+        />
+        <div class="min-w-0 flex-1 space-y-1.5">
+          <form
+            v-if="editingTitle"
+            class="flex items-center gap-2"
+            @submit.prevent="saveTitle"
+          >
+            <input
+              v-model="title"
+              class="h-8 min-w-0 flex-1 rounded-md border border-input bg-card px-2 text-base font-semibold outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              aria-label="Title"
+              @keydown.esc="editingTitle = false"
+            >
+            <Button
+              type="submit"
+              size="sm"
+              class="h-8"
+              :disabled="busy"
+            >
+              Save
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              class="h-8"
+              @click="editingTitle = false"
+            >
+              Cancel
+            </Button>
+          </form>
+          <h1
+            v-else
+            class="group/title pr-7 text-lg leading-snug font-semibold break-words"
+          >
+            <span
+              v-if="pullRequest?.draft"
+              class="text-muted-foreground"
+            >Draft: </span>{{ entry.item.title }}<span
+              v-if="detail?.permissions.update"
+              class="relative inline-block w-0"
+            ><button
+              type="button"
+              class="absolute -top-5 left-1 inline-flex rounded-sm p-1 text-muted-foreground opacity-0 group-hover/title:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100"
+              title="Edit the title"
+              aria-label="Edit the title"
+              @click="editTitle"
+            >
+              <Pencil class="size-3.5" />
+            </button></span>
+          </h1>
+          <ForgeItemSummary
+            :entry="entry"
+            :provider="provider"
+            :locked="detail?.locked === true"
+            :commits="detail?.pullRequest?.merge.commits ?? null"
+          />
+          <p
+            v-if="error"
+            class="text-xs text-destructive"
+          >
+            {{ error }}
+          </p>
+          <p
+            v-else-if="alone?.error"
+            class="text-xs text-destructive"
+          >
+            Could not read it again: {{ alone.error }}
+          </p>
         </div>
       </header>
       <TabsRoot
@@ -658,6 +666,14 @@ const closeLabel = computed(() => {
                 />
               </Button>
             </div>
+            <p
+              v-if="detail?.locked"
+              class="flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+              :class="!newestFirst && 'order-last'"
+            >
+              <Lock class="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              {{ detail.permissions.comment ? "This conversation is locked: only the members of the project can comment." : "This conversation is locked to the members of the project." }}
+            </p>
             <ForgeComposer
               v-if="detail?.permissions.comment"
               :class="!newestFirst && 'order-last'"
