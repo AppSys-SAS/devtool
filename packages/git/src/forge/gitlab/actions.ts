@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ForgeAction, ForgeCodeLine, ForgeCodeTarget, ForgeItemDetail, ForgeJobOperation, ForgeKind } from '@appsys-sas/devtool-shared'
 import { ForgeError, requestJson } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
-import { queryGitlab } from './items.js'
+import { DRAFT_TITLE, queryGitlab } from './items.js'
 
 /** The quick action of GitLab ending a review asking for changes, run when written in a note. */
 const REQUEST_CHANGES = '/submit_review requested_changes'
@@ -124,7 +124,8 @@ async function currentDescription (repository: ForgeRepository, token: string | 
 
 /**
  * Reverts the changes of a merged merge request of GitLab, or picks them, onto a branch: straight onto it, or onto a new
- * branch made from it with a new merge request into it, the new branch deleted again when the changes do not apply.
+ * branch made from it with a new merge request into it, the new branch deleted again when the changes do not apply. A
+ * blank title of the new merge request takes the one GitLab would give.
  * @param repository The repository.
  * @param token The access token.
  * @param number The number of the merge request.
@@ -135,11 +136,12 @@ async function currentDescription (repository: ForgeRepository, token: string | 
 async function pickChanges (repository: ForgeRepository, token: string | null, number: number, sha: string, action: Extract<ForgeAction, { type: 'revert' | 'cherryPick' }>): Promise<void> {
   const reverted = action.type === 'revert'
   const path = `repository/commits/${sha}/${reverted ? 'revert' : 'cherry_pick'}`
-  if (!action.newRequest) {
+  const request = action.newRequest
+  if (!request) {
     await rest(repository, token, 'POST', path, { branch: action.branch })
     return
   }
-  const { title } = await rest<{ title: string }>(repository, token, 'GET', `merge_requests/${number}`)
+  const picked = await rest<{ title: string, description: string | null }>(repository, token, 'GET', `merge_requests/${number}`)
   const branch = `${reverted ? 'revert' : 'cherry-pick'}-${sha.slice(0, 8)}`
   await rest(repository, token, 'POST', 'repository/branches', { branch, ref: action.branch })
   try {
@@ -148,11 +150,12 @@ async function pickChanges (repository: ForgeRepository, token: string | null, n
     await rest(repository, token, 'DELETE', `repository/branches/${encodeURIComponent(branch)}`).catch(() => undefined)
     throw error
   }
+  const title = request.title.trim() || (reverted ? `Revert "${picked.title}"` : picked.title)
   await rest(repository, token, 'POST', 'merge_requests', {
     source_branch: branch,
     target_branch: action.branch,
-    title: reverted ? `Revert "${title}"` : title,
-    description: reverted ? `Reverts !${number}` : `Picks the changes of !${number}`,
+    title: request.draft && !DRAFT_TITLE.test(title) ? `Draft: ${title}` : title,
+    description: request.copyDescription ? picked.description ?? '' : reverted ? `Reverts !${number}` : `Picks the changes of !${number}`,
     remove_source_branch: true
   })
 }

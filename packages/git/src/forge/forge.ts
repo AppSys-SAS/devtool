@@ -48,7 +48,7 @@ export interface ForgeList<T> extends ForgeItems<T> {
 }
 
 /** A page of what a forge suggests for a filter of a list, with where the next page starts, null after the last. */
-export type ForgeOptions = { next: string | null } & ({ field: 'users', options: ForgeUser[] } | { field: 'labels', options: ForgeLabel[] } | { field: 'milestones', options: string[] })
+export type ForgeOptions = { next: string | null } & ({ field: 'users', options: ForgeUser[] } | { field: 'labels', options: ForgeLabel[] } | { field: 'milestones', options: string[] } | { field: 'branches', options: string[] })
 
 /**
  * Reads the color of a label, `#rrggbb` with or without its `#`.
@@ -228,10 +228,10 @@ export interface GitForge {
    */
   issue(repository: ForgeRepository, token: string | null, number: number): Promise<{ viewer: string | null, item: IssuePayload | null }>
   /**
-   * Reads what the forge suggests for a filter of the lists of a repository.
+   * Reads what the forge suggests for a filter of the lists of a repository, or for a branch to choose.
    * @param repository The repository.
    * @param token The access token, null to read as an anonymous person.
-   * @param field What is suggested: people, labels or milestones.
+   * @param field What is suggested: people, labels, milestones or branches, the last updated branches first.
    * @param search Words the suggestions hold, empty for any.
    * @param after Where the page starts, as the page before it gave it, null for the first page.
    * @returns A page of the suggestions, the most relevant first.
@@ -382,6 +382,9 @@ export const REFERENCE_NUMBERS = 50
 
 /** How many references are read at once when they are searched by words. */
 export const REFERENCE_PAGE = 20
+
+/** How many branches a page of the suggestions holds. */
+export const BRANCH_PAGE = 30
 
 /**
  * Gives the numbers of items starting with some digits, the biggest first: those of as many digits as the last item,

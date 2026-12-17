@@ -263,13 +263,15 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
     case 'pipeline':
       await requestJson('GitHub', `${restApi(repository)}/actions/runs/${encodeURIComponent(action.pipelineId)}/${action.operation === 'retry' ? 'rerun-failed-jobs' : 'cancel'}`, { ...restInit(token), method: 'POST' })
       return
-    case 'revert':
-      if (!action.newRequest) {
-        throw new ForgeError(400, 'GitHub reverts a pull request only through a new pull request')
-      }
-      return mutate(repository, token, 'revertPullRequest', { pullRequestId: detail.id })
     case 'cherryPick':
       throw new ForgeError(400, 'GitHub cannot pick the changes of a pull request onto another branch')
+    case 'revert': {
+      const request = action.newRequest
+      if (!request) {
+        throw new ForgeError(400, 'GitHub reverts a pull request only through a new pull request')
+      }
+      return mutate(repository, token, 'revertPullRequest', { pullRequestId: detail.id, draft: request.draft, ...(request.title.trim() ? { title: request.title.trim() } : {}) })
+    }
     case 'sourceBranch': {
       const init = restInit(token)
       const { head } = await requestJson<{ head: { ref: string, sha: string } }>('GitHub', `${restApi(repository)}/pulls/${number}`, init)

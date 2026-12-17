@@ -1,5 +1,5 @@
 import type { ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeTimelinePage, ForgeUser, GitCommit, GitFileChange } from '@appsys-sas/devtool-shared'
-import { CHANGE_PAGE_SIZE, CHANGE_PAGES, ForgeError, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
+import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, ForgeError, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
 import { type ChangeSide, MAX_CHANGE_BYTES } from '../../status.js'
 import {
   GITHUB_ISSUE_FIELDS,
@@ -38,7 +38,8 @@ const KIND_FIELDS: Record<ForgeKind, string> = { pullRequests: GITHUB_PULL_REQUE
 const OPTION_QUERIES = {
   users: 'found: assignableUsers(query: $search, first: 20, after: $after) { nodes { login name avatarUrl url } pageInfo { hasNextPage endCursor } }',
   labels: 'found: labels(query: $search, first: 30, after: $after) { nodes { name color } pageInfo { hasNextPage endCursor } }',
-  milestones: 'found: milestones(query: $search, first: 30, after: $after, orderBy: { field: DUE_DATE, direction: DESC }) { nodes { title } pageInfo { hasNextPage endCursor } }'
+  milestones: 'found: milestones(query: $search, first: 30, after: $after, orderBy: { field: DUE_DATE, direction: DESC }) { nodes { title } pageInfo { hasNextPage endCursor } }',
+  branches: `found: refs(refPrefix: "refs/heads/", query: $search, first: ${BRANCH_PAGE}, after: $after, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) { nodes { title: name } pageInfo { hasNextPage endCursor } }`
 }
 
 /**

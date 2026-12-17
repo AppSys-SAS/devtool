@@ -224,4 +224,12 @@ describe('a page of a list of a GitHub repository', () => {
       { owner: 'example', name: 'api', search: null, after: null }
     ])
   })
+
+  it('suggests the branches of the repository, the last committed first', async () => {
+    const calls = answerGraphql(() => ({ viewer: { login: 'grace' }, repository: { found: { nodes: [{ title: 'feature/login' }], pageInfo: { hasNextPage: true, endCursor: 'Mw' } } } }))
+
+    expect(await github.options(REPOSITORY, 'token', 'branches', 'feat', null)).toEqual({ field: 'branches', next: 'Mw', options: ['feature/login'] })
+    expect(calls[0].query).toMatch(/refs\(refPrefix: "refs\/heads\/", query: \$search, first: 30, after: \$after, orderBy: \{ field: TAG_COMMIT_DATE, direction: DESC \}\) \{ nodes \{ title: name \}/)
+    expect(calls[0].variables).toEqual({ owner: 'example', name: 'api', search: 'feat', after: null })
+  })
 })

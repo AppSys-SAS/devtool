@@ -4,10 +4,11 @@ import { Ban, ChevronDown, CircleCheck, CircleDashed, CircleMinus, CircleX, Flas
 import type { ForgeAction, ForgeCheck, ForgeCheckState, ForgeItemDetail, ForgeMergeCheck, ForgeMergeCheckState, ForgeMergeMethod, PullRequestPayload } from '@appsys-sas/devtool-shared'
 import ForgeAvatars from '@/components/forge/ForgeAvatars.vue'
 import ForgeComposer from '@/components/forge/ForgeComposer.vue'
+import ForgePickDialog from '@/components/forge/ForgePickDialog.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
-import { FORGE_CHECK_STATES } from '@/lib/forge'
+import { FORGE_CHECK_STATES, forgeItemReference } from '@/lib/forge'
 import { formatRelativeDate } from '@/lib/format'
 import { shortHash } from '@/lib/git'
 
@@ -70,8 +71,18 @@ const editMessage = ref(false)
 const message = ref('')
 const checksOpen = ref(false)
 
-/** The changes being reverted or picked onto a branch, null while the form is closed. */
-const picking = ref<{ type: 'revert' | 'cherryPick', branch: string, newRequest: boolean } | null>(null)
+/** Whether the changes are being reverted or picked onto a branch, null while the dialog is closed. */
+const picking = ref<'revert' | 'cherryPick' | null>(null)
+
+/** Whether the dialog reverting or picking the changes shows. */
+const pickOpen = computed({
+  get: () => picking.value !== null,
+  set: (shown: boolean) => {
+    if (!shown) {
+      picking.value = null
+    }
+  }
+})
 
 const merge = computed(() => props.detail.merge)
 const checks = computed(() => props.detail.checks)
@@ -135,24 +146,20 @@ async function run (name: string, action: ForgeAction): Promise<string | null> {
 }
 
 /**
- * Opens the form reverting the changes of the pull request, or picking them onto another branch, its target branch and
- * a new merge request offered first.
+ * Opens the dialog reverting the changes of the pull request, or picking them onto another branch.
  * @param type Whether the changes are reverted or picked.
  */
 function startPick (type: 'revert' | 'cherryPick'): void {
-  picking.value = { type, branch: merge.value.target, newRequest: true }
+  error.value = null
+  picking.value = type
 }
 
 /**
- * Reverts the changes of the pull request, or picks them, as the form asks, closing the form once done.
+ * Reverts the changes of the pull request, or picks them, as the dialog asks, closing it once done.
+ * @param action What is done, onto which branch, and through which new pull request.
  */
-async function pick (): Promise<void> {
-  const asked = picking.value
-  if (!asked) {
-    return
-  }
-  const failed = await run(asked.type, { type: asked.type, branch: asked.branch.trim(), newRequest: asked.newRequest || !props.detail.merged?.cherryPickable })
-  if (failed === null) {
+async function pick (action: Extract<ForgeAction, { type: 'revert' | 'cherryPick' }>): Promise<void> {
+  if (await run(action.type, action) === null) {
     picking.value = null
   }
 }
@@ -637,63 +644,20 @@ async function requestChanges (body: string): Promise<string | null> {
           </Button>
         </template>
       </div>
-      <form
-        v-if="picking"
-        class="space-y-2 rounded-md border bg-muted/30 p-3"
-        @submit.prevent="pick"
-      >
-        <p class="font-medium">
-          {{ picking.type === "revert" ? "Revert this merge request" : "Cherry-pick this merge request" }}
-        </p>
-        <label
-          v-if="detail.merged.cherryPickable"
-          class="flex items-center gap-2 text-xs"
-        >
-          <span class="shrink-0 text-muted-foreground">{{ picking.type === "revert" ? "Revert in branch" : "Pick into branch" }}</span>
-          <input
-            v-model="picking.branch"
-            class="h-7 min-w-0 flex-1 rounded-sm border bg-card px-2 font-mono text-xs outline-none focus:border-ring"
-            aria-label="Branch"
-            required
-          >
-        </label>
-        <label
-          v-if="detail.merged.cherryPickable"
-          class="flex items-center gap-2 text-xs"
-        >
-          <Checkbox v-model="picking.newRequest" />
-          Start a new merge request with these changes
-        </label>
-        <p
-          v-else
-          class="text-xs text-muted-foreground"
-        >
-          Opens a pull request reverting these changes into {{ merge.target }}.
-        </p>
-        <div class="flex gap-2">
-          <Button
-            type="submit"
-            size="sm"
-            class="h-7 gap-1.5"
-            :disabled="busy !== null || !picking.branch.trim()"
-          >
-            <LoaderCircle
-              v-if="busy === picking.type"
-              class="size-3.5 animate-spin"
-            />
-            {{ picking.type === "revert" ? "Revert" : "Cherry-pick" }}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            class="h-7"
-            @click="picking = null"
-          >
-            Cancel
-          </Button>
-        </div>
-      </form>
+      <ForgePickDialog
+        v-if="context"
+        v-model:open="pickOpen"
+        :type="picking ?? 'revert'"
+        :integration="context.forgeKey"
+        :any-branch="detail.merged.cherryPickable"
+        :noun="context.provider === 'gitlab' ? 'merge request' : 'pull request'"
+        :reference="forgeItemReference(context.provider, 'pullRequests', item.number)"
+        :title="item.title"
+        :target="merge.target"
+        :busy="busy !== null"
+        :error="error"
+        @pick="pick"
+      />
       <div class="space-y-1.5 rounded-md bg-muted/30 px-3 py-2 text-xs">
         <p class="font-medium text-foreground">
           Merge details

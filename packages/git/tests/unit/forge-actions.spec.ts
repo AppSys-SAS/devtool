@@ -93,26 +93,44 @@ describe('the changes of a merged merge request of GitLab', () => {
   it('reverts them straight onto a branch', async () => {
     const calls = answer({ 'POST /revert': () => Response.json({ id: 'b'.repeat(40) }) })
 
-    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: false })
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: null })
 
     expect(calls).toEqual([{ method: 'POST', url: `${PROJECT}/repository/commits/${SHA}/revert`, body: { branch: 'main' } }])
   })
 
   it('picks them onto a new branch with a new merge request into the branch chosen', async () => {
     const calls = answer({
-      'GET merge_requests/3': () => Response.json({ title: 'Add login' }),
+      'GET merge_requests/3': () => Response.json({ title: 'Add login', description: 'Adds the login page' }),
       'POST repository/branches': () => Response.json({}),
       'POST /cherry_pick': () => Response.json({}),
       'POST merge_requests': () => Response.json({ iid: 4 })
     })
 
-    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'cherryPick', branch: 'release', newRequest: true })
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'cherryPick', branch: 'release', newRequest: { title: ' ', draft: false, copyDescription: false } })
 
     expect(calls.map(call => [call.method, call.url.replace(`${PROJECT}/`, ''), call.body])).toEqual([
       ['GET', 'merge_requests/3', null],
       ['POST', 'repository/branches', { branch: 'cherry-pick-abcdef01', ref: 'release' }],
       ['POST', `repository/commits/${SHA}/cherry_pick`, { branch: 'cherry-pick-abcdef01' }],
       ['POST', 'merge_requests', { source_branch: 'cherry-pick-abcdef01', target_branch: 'release', title: 'Add login', description: 'Picks the changes of !3', remove_source_branch: true }]
+    ])
+  })
+
+  it('opens the new merge request with the title chosen, as a draft, with the description of the one picked', async () => {
+    const calls = answer({
+      'GET merge_requests/3': () => Response.json({ title: 'Add login', description: 'Adds the login page' }),
+      'POST repository/branches': () => Response.json({}),
+      'POST /cherry_pick': () => Response.json({}),
+      'POST merge_requests': () => Response.json({ iid: 4 })
+    })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'cherryPick', branch: 'release', newRequest: { title: 'Login on release', draft: true, copyDescription: true } })
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'cherryPick', branch: 'release', newRequest: { title: 'Draft: kept', draft: true, copyDescription: false } })
+
+    const opened = calls.filter(call => call.method === 'POST' && call.url.endsWith('/merge_requests')).map(call => call.body)
+    expect(opened).toMatchObject([
+      { title: 'Draft: Login on release', description: 'Adds the login page' },
+      { title: 'Draft: kept', description: 'Picks the changes of !3' }
     ])
   })
 
@@ -124,7 +142,7 @@ describe('the changes of a merged merge request of GitLab', () => {
       'DELETE repository/branches': () => new Response(null, { status: 204 })
     })
 
-    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: true })).rejects.toThrow('Commit revert failed')
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: { title: '', draft: false, copyDescription: false } })).rejects.toThrow('Commit revert failed')
 
     expect(calls.at(-1)).toMatchObject({ method: 'DELETE', url: `${PROJECT}/repository/branches/revert-abcdef01` })
     expect(calls.some(call => call.url.endsWith('/merge_requests') && call.method === 'POST')).toBe(false)
@@ -133,7 +151,7 @@ describe('the changes of a merged merge request of GitLab', () => {
   it('refuses to pick the changes of a merge request not merged', async () => {
     answer({})
 
-    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'revert', branch: 'main', newRequest: false })).rejects.toThrow('merged merge request')
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'revert', branch: 'main', newRequest: null })).rejects.toThrow('merged merge request')
   })
 
   it('deletes the source branch, or makes it again at the last commit', async () => {
@@ -187,11 +205,15 @@ describe('the comments and merged pull requests of GitHub', () => {
   it('reverts a pull request through a new pull request only, and picks no changes', async () => {
     const calls = answer({ 'POST graphql': githubDone })
 
-    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: true })
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: { title: 'Revert the login', draft: true, copyDescription: false } })
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: { title: ' ', draft: false, copyDescription: false } })
 
-    expect(/result: (\w+)/.exec(String(calls[0].body?.query))?.[1]).toBe('revertPullRequest')
-    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: false })).rejects.toThrow('new pull request')
-    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'cherryPick', branch: 'main', newRequest: true })).rejects.toThrow('cannot pick')
+    expect(calls.map(call => [/result: (\w+)/.exec(String(call.body?.query))?.[1], call.body?.variables])).toEqual([
+      ['revertPullRequest', { input: { pullRequestId: 'gid://gitlab/MergeRequest/1', draft: true, title: 'Revert the login' } }],
+      ['revertPullRequest', { input: { pullRequestId: 'gid://gitlab/MergeRequest/1', draft: false } }]
+    ])
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'revert', branch: 'main', newRequest: null })).rejects.toThrow('new pull request')
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ merged }), { type: 'cherryPick', branch: 'main', newRequest: { title: '', draft: false, copyDescription: false } })).rejects.toThrow('cannot pick')
   })
 
   it('deletes the head branch, or restores it at its last commit', async () => {

@@ -413,6 +413,27 @@ describe('the merge requests and issues of a GitLab project', () => {
     expect(await gitlab.options(REPOSITORY, 'token', 'milestones', '', null)).toEqual({ field: 'milestones', next: 'page-2', options: ['v2'] })
     expect(calls.map(call => [call.variables.search, call.variables.after])).toEqual([['gr', null], [null, 'page-2'], [null, null]])
   })
+
+  it('suggests the branches of the project, the last updated first, page by page', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      urls.push(url)
+      const page = Number(new URL(url).searchParams.get('page'))
+      return Response.json(page === 1 ? Array.from({ length: 30 }, (_, index) => ({ name: `branch-${index}` })) : [{ name: 'main' }])
+    }))
+
+    const first = await gitlab.options(REPOSITORY, 'token', 'branches', 'feat', null)
+    const last = await gitlab.options(REPOSITORY, 'token', 'branches', '', first.next)
+
+    expect(first).toMatchObject({ field: 'branches', next: '2' })
+    expect(first.options).toHaveLength(30)
+    expect(last).toEqual({ field: 'branches', next: null, options: ['main'] })
+    expect(urls.map(url => Object.fromEntries(new URL(url).searchParams))).toEqual([
+      { sort: 'updated_desc', per_page: '30', page: '1', search: 'feat' },
+      { sort: 'updated_desc', per_page: '30', page: '2' }
+    ])
+    await expect(gitlab.options(REPOSITORY, 'token', 'branches', '', 'cursor')).rejects.toThrow('Not the start of a page of branches')
+  })
 })
 
 describe('the detail of a GitLab issue', () => {

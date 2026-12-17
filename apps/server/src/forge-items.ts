@@ -680,7 +680,7 @@ export class DevtoolForgeItems {
    * @returns A page of the suggestions, or why they could not be read.
    */
   async options (key: string, id: number, field: unknown, search: unknown, after: unknown, kinds: unknown): Promise<ForgeOptionsPayload> {
-    const asked: ForgeOptionField = field === 'labels' || field === 'milestones' || field === 'references' ? field : 'users'
+    const asked: ForgeOptionField = field === 'labels' || field === 'milestones' || field === 'branches' || field === 'references' ? field : 'users'
     const start = typeof after === 'string' && after ? after : null
     const source = this._sources.get(key)
     if (!source) {

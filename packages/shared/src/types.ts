@@ -499,7 +499,7 @@ export type ForgeListPayload = {
 } & ({ kind: 'pullRequests', items: PullRequestPayload[] } | { kind: 'issues', items: IssuePayload[] })
 
 /** What the filters of a list can suggest: people, labels or milestones. */
-export type ForgeOptionField = 'users' | 'labels' | 'milestones' | 'references'
+export type ForgeOptionField = 'users' | 'labels' | 'milestones' | 'branches' | 'references'
 
 /** A pull request or an issue a text may refer to. */
 export interface ForgeReference {
@@ -525,6 +525,7 @@ export type ForgeOptionsPayload = {
   | { field: 'users', options: ForgeUser[] }
   | { field: 'labels', options: ForgeLabel[] }
   | { field: 'milestones', options: string[] }
+  | { field: 'branches', options: string[] }
   | { field: 'references', options: ForgeReference[] }
 )
 
@@ -640,6 +641,15 @@ export interface ForgePermissions {
   merge: boolean
 }
 
+/** The pull request opened with the changes of a merged pull request reverted or picked onto a branch. */
+export interface ForgePickRequest {
+  title: string
+  /** Whether it opens as a draft. */
+  draft: boolean
+  /** Whether it takes the description of the merged pull request. */
+  copyDescription: boolean
+}
+
 /** Something the person does to an item of a forge, or to one of its comments, discussions or checks. */
 export type ForgeAction = (
   | { type: 'comment', body: string, internal: boolean, discussionId: string | null, thread: boolean, pending: boolean, resolve: boolean | null }
@@ -658,8 +668,7 @@ export type ForgeAction = (
   | { type: 'time', estimate: string | null, spend: string | null }
   | { type: 'codeComment', target: ForgeCodeTarget, body: string, pending: boolean }
   | { type: 'submitReview', event: ForgeReviewEvent, body: string }
-  | { type: 'revert', branch: string, newRequest: boolean }
-  | { type: 'cherryPick', branch: string, newRequest: boolean }
+  | { type: 'revert' | 'cherryPick', branch: string, newRequest: ForgePickRequest | null }
   | { type: 'sourceBranch', exists: boolean }
   | { type: 'discardReview' }
   | { type: 'draft', draft: boolean }

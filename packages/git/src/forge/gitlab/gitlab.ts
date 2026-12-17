@@ -1,6 +1,6 @@
 import type { ForgeItemBase, ForgeItemState, ForgeKind, GitCommit, GitFileChange } from '@appsys-sas/devtool-shared'
 import { DEFAULT_FORGE_LIST_QUERY } from '@appsys-sas/devtool-shared'
-import { CHANGE_PAGE_SIZE, CHANGE_PAGES, countPatchLines, ForgeError, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
+import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, countPatchLines, ForgeError, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
 import { countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions } from './items.js'
 import { gitlabAct } from './actions.js'
 import { readGitlabJobLog, readGitlabPipelines } from './pipelines.js'
@@ -150,8 +150,18 @@ export const gitlab: GitForge = {
     return readGitlabItem(repository, token, 'issues', number, (node: GitlabItemNode, viewer, origin) => gitlabIssue(node, viewer, origin))
   },
 
-  options (repository, token, field, search, after) {
-    return readGitlabOptions(repository, token, field, search, after)
+  async options (repository, token, field, search, after) {
+    if (field !== 'branches') {
+      return readGitlabOptions(repository, token, field, search, after)
+    }
+    const page = Number(after ?? '1')
+    if (!Number.isInteger(page) || page < 1) {
+      throw new ForgeError(400, 'Not the start of a page of branches')
+    }
+    const { project, init } = projectApi(repository, token)
+    const query = new URLSearchParams({ sort: 'updated_desc', per_page: String(BRANCH_PAGE), page: String(page), ...(search ? { search } : {}) })
+    const found = await requestJson<{ name: string }[]>('GitLab', `${project}/repository/branches?${query}`, init)
+    return { field, next: found.length === BRANCH_PAGE ? String(page + 1) : null, options: found.map(branch => branch.name) }
   },
 
   references (repository, token, kinds, search, after) {
