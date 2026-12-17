@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import { ArchiveRestore, FileDown, Plus, Trash2, Upload } from '@lucide/vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import { type GitFileChange, type GitRepositoryPayload, type GitStashEntry, isStaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import GitActionLine from '@/components/git/GitActionLine.vue'
@@ -11,6 +12,10 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { useArrowKeys } from '@/composables/useArrowKeys'
+import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
+import { useGitDrafts } from '@/composables/useGitDrafts'
+import { useVirtualRows } from '@/composables/useVirtualRows'
 import { formatRelativeDate } from '@/lib/format'
 import { shortHash } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -20,6 +25,9 @@ import wsStore from '@/stores/ws'
 const props = defineProps<{
   repository: GitRepositoryPayload
 }>()
+
+/** The height of a row of the list of stashes, in pixels. */
+const ROW_HEIGHT = 32
 
 const main = computed(() => props.repository.checkouts.find(checkout => checkout.main) ?? null)
 /** The checkout new stashes come from and stashes are applied in, by folder. */
@@ -40,6 +48,13 @@ const restoring = ref<string[]>([])
 /** The files the stash deletes among those asked, left as they are. */
 const skipped = ref<string[]>([])
 
+const { draftedFiles, saveDrafts } = useGitDrafts()
+/** The files whose edits not written yet a stash asked for would leave out, kept until the confirmation closes. */
+const unsavedForStash = ref<string[]>([])
+const unsavedStashOpen = ref(false)
+/** Whether the edits are being written before the stash asked for. */
+const savingForStash = ref(false)
+
 /** The checkout whose conflicts are shown, by folder, kept until its dialog closes. */
 const resolving = ref<string | null>(null)
 const resolvingOpen = ref(false)
@@ -49,10 +64,22 @@ const resolvingCheckout = computed(() => checkouts.value.find(checkout => checko
 const targetCheckout = computed(() => checkouts.value.find(checkout => checkout.path === target.value) ?? null)
 const targets = computed(() => checkouts.value.map(checkout => ({ label: checkout.main ? 'Main folder' : checkout.path.split('/').pop() ?? checkout.path, value: checkout.path })))
 const list = computed(() => gitStore.stashLists.value[props.repository.id] ?? null)
+const stashes = computed(() => list.value?.stashes ?? [])
+const { list: shownStashes, containerProps, wrapperProps } = useVirtualRows(stashes, { itemHeight: ROW_HEIGHT })
+const moveWithArrows = useArrowKeys(stashes, {
+  container: containerProps.ref,
+  rowHeight: ROW_HEIGHT,
+  chosen: entry => entry.hash === selected.value,
+  choosable: () => true,
+  choose: entry => {
+    selected.value = entry.hash
+  }
+})
 const stash = computed(() => list.value?.stashes.find(entry => entry.hash === selected.value) ?? null)
 const files = computed(() => (selected.value ? gitStore.stashFiles.value[checkoutKey(props.repository.id, selected.value)] ?? null : null))
 const diffTarget = computed(() => (selected.value && file.value ? { repository: props.repository.id, stash: selected.value, path: file.value } : null))
 const diff = computed(() => (diffTarget.value ? gitStore.diffs.value[diffKey(diffTarget.value)] ?? null : null))
+useDiffPrefetch(() => (selected.value ? (files.value?.files ?? []).map(entry => ({ repository: props.repository.id, stash: selected.value!, path: entry.path })) : []), () => diffTarget.value)
 const busy = computed(() => props.repository.stashAction?.status === 'running')
 /** The files asked to be brought back that have changes in the target checkout, which bringing them back loses. */
 const overwritten = computed(() => restoring.value.filter(path => targetCheckout.value?.changes.some(change => change.path === path)))
@@ -133,13 +160,60 @@ function resolve (folder: string): void {
   resolvingOpen.value = true
 }
 
+/** Whether the stash asked for takes only the changes of the index. */
+const stashingStaged = computed(() => taking.value === 'staged' && stagedCount.value > 0)
+
 /**
  * Stashes the changes of the target checkout and closes the form.
+ * @param include The files of the index whose content on disk goes in the index first, for a stash of the index.
  */
-function push (): void {
-  const staged = taking.value === 'staged' && stagedCount.value > 0
-  run({ action: 'stashPush', message: message.value, untracked: !staged && taking.value === 'untracked', staged, keepIndex: !staged && keepIndex.value })
+function push (include: string[] = []): void {
+  const staged = stashingStaged.value
+  run({ action: 'stashPush', message: message.value, untracked: !staged && taking.value === 'untracked', staged, keepIndex: !staged && keepIndex.value, ...(staged && include.length ? { include } : {}) })
   creating.value = false
+}
+
+/**
+ * Stashes, as VS Code does, once asked whether to write first the edits not written yet the stash would leave out:
+ * those of the files in the index of the target checkout, or of every file when its index holds nothing and the
+ * stash takes the working tree.
+ */
+function askPush (): void {
+  const checkout = targetCheckout.value
+  if (!checkout) {
+    return
+  }
+  const inIndex = new Set(checkout.changes.filter(isStaged).map(change => change.path))
+  const files = draftedFiles(props.repository.id, checkout.path)
+  const left = inIndex.size || stashingStaged.value ? files.filter(file => inIndex.has(file)) : files
+  if (!left.length) {
+    push()
+    return
+  }
+  unsavedForStash.value = left
+  unsavedStashOpen.value = true
+}
+
+/**
+ * Writes the edits the stash would leave out, then stashes while the target checkout is still the one they were
+ * written in, the files written put in the index again for a stash of the index; nothing is stashed when one of them is
+ * not written.
+ */
+async function saveAndPush (): Promise<void> {
+  const checkout = target.value
+  if (!checkout) {
+    return
+  }
+  const files = unsavedForStash.value
+  savingForStash.value = true
+  try {
+    if (await saveDrafts(props.repository.id, checkout, files) && target.value === checkout) {
+      const inIndex = new Set(targetCheckout.value?.changes.filter(isStaged).map(change => change.path))
+      push(files.filter(file => inIndex.has(file)))
+    }
+  } finally {
+    savingForStash.value = false
+  }
 }
 
 /**
@@ -207,7 +281,7 @@ function refOf (entry: GitStashEntry): string {
     <form
       v-if="creating"
       class="flex flex-wrap items-center gap-3 rounded-lg border border-dashed p-3"
-      @submit.prevent="push"
+      @submit.prevent="askPush"
     >
       <Input
         v-model="message"
@@ -244,17 +318,18 @@ function refOf (entry: GitStashEntry): string {
       <Button
         type="submit"
         size="sm"
-        :disabled="busy || !takenCount"
+        :disabled="busy || savingForStash || !takenCount"
       >
         Stash {{ takenCount }} {{ takenCount === 1 ? 'change' : 'changes' }}
       </Button>
     </form>
-    <p
+    <LoadingRows
       v-if="!list"
-      class="p-2 text-sm text-muted-foreground"
-    >
-      Reading…
-    </p>
+      label="Reading the stashes"
+      :rows="4"
+      icon
+      two-lines
+    />
     <p
       v-else-if="list.error"
       class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
@@ -269,62 +344,67 @@ function refOf (entry: GitStashEntry): string {
     </p>
     <template v-else>
       <div
-        class="max-h-56 shrink-0 overflow-y-auto rounded-md border p-1"
+        v-bind="containerProps"
+        class="surface max-h-56 shrink-0 rounded-md border p-1 outline-none"
         role="list"
         aria-label="Stashes"
+        tabindex="-1"
+        @keydown="moveWithArrows"
       >
-        <div
-          v-for="entry in list.stashes"
-          :key="entry.hash"
-          :class="cn('group flex h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-accent/50', selected === entry.hash && 'bg-accent')"
-          role="listitem"
-          :data-stash="entry.index"
-          @click="selected = entry.hash"
-        >
-          <span class="w-16 shrink-0 font-mono text-xs text-muted-foreground">{{ refOf(entry) }}</span>
-          <span
-            class="min-w-0 flex-1 truncate"
-            :title="entry.subject"
-          >{{ entry.subject }}</span>
-          <span
-            v-if="entry.untracked"
-            class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground"
-          >untracked</span>
-          <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(entry.date).toISOString()) }}</span>
-          <span class="w-16 shrink-0 text-right font-mono text-xs text-primary">{{ shortHash(entry.hash) }}</span>
-          <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
-            <Button
-              size="sm"
-              variant="ghost"
-              class="h-6 gap-1 px-2 text-xs"
-              :disabled="busy || !target"
-              title="Apply its changes in the checkout, keeping the stash"
-              @click.stop="run({ action: 'stashApply', stash: entry.hash, index: entry.index, pop: false })"
-            >
-              <ArchiveRestore class="size-3.5" />
-              Apply
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              class="h-6 gap-1 px-2 text-xs"
-              :disabled="busy || !target"
-              title="Apply its changes in the checkout, then drop the stash unless they conflict"
-              @click.stop="run({ action: 'stashApply', stash: entry.hash, index: entry.index, pop: true })"
-            >
-              <Upload class="size-3.5" />
-              Pop
-            </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              class="size-6 text-destructive"
-              :disabled="busy"
-              :title="`Drop ${refOf(entry)}`"
-              @click.stop="confirming = entry; dropOpen = true"
-            >
-              <Trash2 class="size-3.5" />
-            </Button>
+        <div v-bind="wrapperProps">
+          <div
+            v-for="{ data: entry } in shownStashes"
+            :key="entry.hash"
+            :class="cn('group flex h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-accent/50', selected === entry.hash && 'bg-accent')"
+            role="listitem"
+            :data-stash="entry.index"
+            @click="selected = entry.hash"
+          >
+            <span class="w-16 shrink-0 font-mono text-xs text-muted-foreground">{{ refOf(entry) }}</span>
+            <span
+              class="min-w-0 flex-1 truncate"
+              :title="entry.subject"
+            >{{ entry.subject }}</span>
+            <span
+              v-if="entry.untracked"
+              class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground"
+            >untracked</span>
+            <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(entry.date).toISOString()) }}</span>
+            <span class="w-16 shrink-0 text-right font-mono text-xs text-primary">{{ shortHash(entry.hash) }}</span>
+            <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+              <Button
+                size="sm"
+                variant="ghost"
+                class="h-6 gap-1 px-2 text-xs"
+                :disabled="busy || !target"
+                title="Apply its changes in the checkout, keeping the stash"
+                @click.stop="run({ action: 'stashApply', stash: entry.hash, index: entry.index, pop: false })"
+              >
+                <ArchiveRestore class="size-3.5" />
+                Apply
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                class="h-6 gap-1 px-2 text-xs"
+                :disabled="busy || !target"
+                title="Apply its changes in the checkout, then drop the stash unless they conflict"
+                @click.stop="run({ action: 'stashApply', stash: entry.hash, index: entry.index, pop: true })"
+              >
+                <Upload class="size-3.5" />
+                Pop
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-6 text-destructive"
+                :disabled="busy"
+                :title="`Drop ${refOf(entry)}`"
+                @click.stop="confirming = entry; dropOpen = true"
+              >
+                <Trash2 class="size-3.5" />
+              </Button>
+            </div>
           </div>
         </div>
       </div>
@@ -344,7 +424,7 @@ function refOf (entry: GitStashEntry): string {
             <FileDown class="size-3.5 shrink-0" />
             <span class="truncate">Restore {{ file ? file.split('/').pop() : 'a file' }}</span>
           </Button>
-          <div class="flex overflow-hidden rounded-md border">
+          <div class="surface flex overflow-hidden rounded-md border">
             <Button
               size="sm"
               variant="ghost"
@@ -439,6 +519,29 @@ function refOf (entry: GitStashEntry): string {
       >
         {{ skipped.length }} {{ skipped.length === 1 ? 'file the stash deletes is' : 'files the stash deletes are' }} left as they are.
       </p>
+    </ConfirmDialog>
+    <ConfirmDialog
+      v-model:open="unsavedStashOpen"
+      title="Edits not saved"
+      confirm-label="Save all and stash"
+      alternate-label="Stash anyway"
+      safe
+      @confirm="saveAndPush"
+      @alternate="push"
+    >
+      <p>
+        {{ unsavedForStash.length === 1 ? 'This file has edits not saved, which the stash leaves out:' : `These ${unsavedForStash.length} files have edits not saved, which the stash leaves out:` }}
+      </p>
+      <ul class="mt-2 max-h-48 overflow-y-auto font-mono text-xs">
+        <li
+          v-for="unsaved in unsavedForStash"
+          :key="unsaved"
+          class="truncate"
+          :title="unsaved"
+        >
+          {{ unsaved }}
+        </li>
+      </ul>
     </ConfirmDialog>
   </div>
 </template>

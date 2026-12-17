@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { computed, ref, useTemplateRef, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import { ArrowDownUp, Bookmark, Bot, ChevronsDownUp, ChevronsUpDown, Download, FileCog, FolderDot, FolderTree, FolderX, GitBranch, Play, RefreshCw, RotateCcw, Square, Trash2, Waypoints } from '@lucide/vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
@@ -13,6 +13,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import type { CommandArg, DirectoryDefaultAction, DirectoryDefinition, ProjectRestore } from '@appsys-sas/devtool-shared'
 import ShortcutLine from '@/components/ShortcutLine.vue'
+import { useArrowKeys } from '@/composables/useArrowKeys'
 import { defaultShortcut, directoryShortcuts, integrationShortcuts, type SidebarShortcut } from '@/lib/shortcuts'
 import { closeSection, iconFromMeta, startSection, stopSection } from '@/lib/directory-commands'
 import { hoverButtonsClass } from '@/lib/utils'
@@ -87,6 +88,7 @@ interface SidebarProject {
 }
 
 const route = useRoute()
+const router = useRouter()
 const mcpWaiting = computed(() => mcpStore.state.value?.pending.length ?? 0)
 const bookmarkedOnly = ref(false)
 const appVersion = window.devtool?.version ?? '0.0.0'
@@ -300,6 +302,37 @@ const routedSection = computed(() => {
 })
 
 /**
+ * Gives the slug of the page of a section: its only owner when it has one, else its own.
+ * @param project The section.
+ * @returns The slug.
+ */
+function projectPageSlug (project: SidebarProject): string {
+  return project.owners.length === 1 ? project.owners[0] : project.slug
+}
+
+/** A page the up and down arrows move between: the page of a section or of one of its directories. */
+type SidebarPage = { project: SidebarProject, directory?: undefined } | { project?: undefined, directory: SidebarDirectory }
+
+/** The pages of the sections and of their directories shown, in the order they are shown. */
+const pages = computed(() => projects.value.flatMap((project): SidebarPage[] => [
+  ...(project.missing ? [] : [{ project }]),
+  ...(isFolded(project) ? [] : project.content.flatMap(({ directory }) => (directory && !directory.absentFrom && !directory.missing ? [{ directory }] : [])))
+]))
+const pageList = useTemplateRef<HTMLElement>('pageList')
+const moveWithArrows = useArrowKeys(pages, {
+  container: pageList,
+  chosen: page => (page.directory
+    ? route.params.projectSlug === page.directory.projectSlug && route.params.directorySlug === page.directory.slug
+    : route.params.projectSlug === projectPageSlug(page.project) && route.params.directorySlug === undefined),
+  choosable: () => true,
+  choose: page => {
+    void router.push(page.directory
+      ? { name: 'directory', params: { projectSlug: page.directory.projectSlug, directorySlug: page.directory.slug } }
+      : { name: 'project', params: { projectSlug: projectPageSlug(page.project) } })
+  }
+})
+
+/**
  * Tells whether a section shows folded: folded by the user, unless it may not fold or holds the page open.
  * @param project The section.
  * @returns True when its rows are hidden.
@@ -445,7 +478,12 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
 <template>
   <aside class="flex h-full min-h-0 flex-col bg-card">
     <ScrollArea class="min-h-0 flex-1">
-      <div class="flex flex-col gap-4 px-3 py-3">
+      <div
+        ref="pageList"
+        class="flex flex-col gap-4 px-3 py-3 outline-none"
+        tabindex="-1"
+        @keydown="moveWithArrows"
+      >
         <RouterLink
           v-if="configStore.warnings.value.length"
           :to="{ name: 'dashboard' }"
@@ -570,7 +608,8 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
           </div>
           <RouterLink
             v-else
-            :to="{ name: 'project', params: { projectSlug: project.owners.length === 1 ? project.owners[0] : project.slug } }"
+            :to="{ name: 'project', params: { projectSlug: projectPageSlug(project) } }"
+            data-arrow-row
             class="group flex items-center gap-2 rounded-md px-2 py-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:bg-accent/50"
           >
             <button
@@ -708,6 +747,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                 <RouterLink
                   v-else
                   :to="{ name: 'directory', params: { projectSlug: directory.projectSlug, directorySlug: directory.slug } }"
+                  data-arrow-row
                   class="group relative flex items-center gap-2 rounded-md border px-2 py-1.5 text-sm transition-colors hover:bg-accent/60"
                   :class="{
                     'bg-accent/60': directory.stream?.status === 'RUNNING',

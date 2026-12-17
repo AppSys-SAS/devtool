@@ -1,8 +1,12 @@
-import type { GitCommit, GitDiffContent, GitFileChange, GitRef, GitReflogEntry, GitTreeCommit, GitTreeFilter, GitTreePeriod } from '@appsys-sas/devtool-shared'
+import type { GitCommit, GitFileChange, GitRef, GitRefNames, GitReflogEntry, GitTreeCommit, GitTreeFilter } from '@appsys-sas/devtool-shared'
 import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
-import { git, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
-import { COMMIT_FORMAT, diffOf, listBranches, LOG_OPTIONS, parseCommits, readCommits, readRevisionSide } from './status.js'
-import { unlessAbsent } from './worktrees.js'
+import { readDefaultBranchRef } from './branches.js'
+import { type ChangeDiff, mediaChange, mediaTypeOf, revisionMedia } from './media.js'
+import { findRevisions } from './objects.js'
+import { keptObjectRead, keptRead, keptRefsByCommit, keptRefsVersion, keptRevisions, replacementsVersion } from './ref-cache.js'
+import { git, gitAtLeast, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
+import { COMMIT_FORMAT, diffOf, LOG_OPTIONS, parseCommits, readCommits, readRevisionSides } from './status.js'
+import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
 
 /** How many positions of HEAD a reflog read gives at most. */
 export const REFLOG_LIMIT = 200
@@ -23,6 +27,12 @@ export interface TreePage {
   restart: boolean
   /** Whether the page ends the history. */
   end: boolean
+  /**
+   * Names the references the page was read with: pages of the same name show the same history and references; null
+   * when the page depends on more than them, such as dates read against the time it is read at, or they could not be
+   * named.
+   */
+  version: string | null
 }
 
 /** The commits a push or a pull of a checkout would send or bring, and the range they make. */
@@ -38,75 +48,112 @@ export interface SyncRange {
 }
 
 /**
- * Reads the references `%D` writes with `--decorate=full`: `HEAD -> refs/heads/<branch>` for the branch checked out,
- * `HEAD` alone when it is detached, `refs/heads/`, `refs/remotes/` and `tag: refs/tags/` for the others.
- * @param decoration What git wrote.
- * @returns The references, the stash and other references left out.
+ * Gives a date a history starts or ends at as git reads it, a day taken from its first or up to its last second.
+ * @param date The date, an instant in UTC, a day as `2026-12-31` or a time before now as `3.weeks.ago`.
+ * @param end Whether the history ends at it.
+ * @returns The date for git.
  */
-export function parseRefs (decoration: string): GitRef[] {
-  const refs: GitRef[] = []
-  for (const part of decoration.split(', ').filter(Boolean)) {
-    const current = part.startsWith('HEAD -> ')
-    const name = current ? part.slice('HEAD -> '.length) : part
-    if (name === 'HEAD') {
-      refs.push({ name: 'HEAD', kind: 'head', current: false })
-    } else if (name.startsWith('refs/heads/')) {
-      refs.push({ name: name.slice('refs/heads/'.length), kind: 'local', current })
-    } else if (name.startsWith('refs/remotes/') && !name.endsWith('/HEAD')) {
-      refs.push({ name: name.slice('refs/remotes/'.length), kind: 'remote', current: false })
-    } else if (name.startsWith('tag: refs/tags/')) {
-      refs.push({ name: name.slice('tag: refs/tags/'.length), kind: 'tag', current: false })
-    }
-  }
-  return refs
+function gitDate (date: string, end: boolean): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? `${date} ${end ? '23:59:59' : '00:00:00'}` : date
 }
 
-/** How far back each period goes, as git reads it. */
-const PERIODS: Record<GitTreePeriod, string> = { day: '1.day.ago', week: '1.week.ago', month: '1.month.ago', year: '1.year.ago' }
+/**
+ * Gives the full names of the references of a repository among those named, the absent ones left out.
+ * @param folder A folder of the repository.
+ * @param names The references, by short name.
+ * @returns Their full names, such as `refs/heads/main`.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+async function presentRefs (folder: string, names: GitRefNames): Promise<string[]> {
+  const wanted = [...names.local.map(name => `refs/heads/${name}`), ...names.remote.map(name => `refs/remotes/${name}`), ...names.tag.map(name => `refs/tags/${name}`)]
+  if (!wanted.length) {
+    return []
+  }
+  const present = new Set((await git(folder, ['for-each-ref', '--format=%(refname)', ...wanted])).split('\n'))
+  return wanted.filter(ref => present.has(ref))
+}
 
 /**
- * Gives the arguments of git limiting a history as a filter asks: the branches walked, the message and author held,
- * whatever their case and taken as plain text, the period, merges left out, and parents rewritten along a path so
- * that the graph stays joined.
+ * Tells whether HEAD is a local branch left out by the names given.
+ * @param folder A folder of the repository.
+ * @param hidden The local branches left out, `*` for all of them.
+ * @returns Whether it is.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+async function isHeadHidden (folder: string, hidden: string[]): Promise<boolean> {
+  if (!hidden.length) {
+    return false
+  }
+  const ref = (await unlessAbsent(git(folder, ['symbolic-ref', '-q', 'HEAD']))).trim()
+  if (!ref.startsWith(BRANCH_PREFIX)) {
+    return false
+  }
+  return hidden.includes('*') || hidden.includes(ref.slice(BRANCH_PREFIX.length))
+}
+
+/**
+ * Gives the arguments of git leaving references out of the group of references the next one names.
+ * @param names The references left out, by short name or pattern.
+ * @returns The arguments.
+ */
+function excluding (names: string[]): string[] {
+  return names.map(name => `--exclude=${name}`)
+}
+
+/**
+ * Gives the arguments of git naming the references a history walks, as a filter asks.
  * @param folder A folder of the repository.
  * @param filter The filter.
  * @returns The arguments.
- * @throws {Error} When the branch asked is not one of the repository, or git cannot be run.
+ * @throws When git cannot be run, refuses or does not answer in time.
  */
-async function treeFilterArgs (folder: string, filter: GitTreeFilter): Promise<string[]> {
-  let refs: string[]
+async function treeRefArgs (folder: string, filter: GitTreeFilter): Promise<string[]> {
   if (filter.branches === 'head') {
-    refs = ['HEAD']
-  } else if (filter.branches === 'local') {
-    refs = ['--branches']
-  } else if (filter.branches === 'all') {
-    refs = ['--branches', '--remotes', '--tags', 'HEAD']
-  } else {
-    const { local, remote } = await listBranches(folder)
-    const name = filter.branches.branch
-    if (!local.includes(name) && !remote.includes(name)) {
-      throw new Error(`${name} is not a branch of the repository`)
-    }
-    refs = [`${local.includes(name) ? 'refs/heads/' : 'refs/remotes/'}${name}`]
+    return ['HEAD']
   }
-  const text = filter.text.trim()
-  const author = filter.author.trim()
+  const solo = await presentRefs(folder, filter.solo)
+  if (solo.length) {
+    const base = filter.soloOwn ? await readDefaultBranchRef(folder) : null
+    return base ? [...solo, '--not', base] : solo
+  }
   return [
-    ...refs,
+    ...excluding(filter.hidden.local),
+    '--branches',
+    ...excluding(filter.hidden.remote),
+    '--remotes',
+    ...excluding(filter.hidden.tag),
+    '--tags',
+    ...(await isHeadHidden(folder, filter.hidden.local) ? [] : ['HEAD'])
+  ]
+}
+
+/**
+ * Gives the arguments of git limiting and ordering a history as a filter asks, the references walked left out.
+ * @param filter The filter.
+ * @returns The arguments.
+ * @throws When git cannot be run or does not answer in time.
+ */
+async function treeLimitArgs (filter: GitTreeFilter): Promise<string[]> {
+  const text = filter.text.trim()
+  return [
     '--regexp-ignore-case',
     '--fixed-strings',
     ...(text ? [`--grep=${text}`] : []),
-    ...(author ? [`--author=${author}`] : []),
-    ...(filter.since ? [`--since=${PERIODS[filter.since]}`] : []),
+    ...filter.authors.map(email => `--author=<${email}>`),
+    ...(filter.since ? [`${await gitAtLeast(2, 37) ? '--since-as-filter' : '--since'}=${gitDate(filter.since, false)}`] : []),
+    ...(filter.until ? [`--until=${gitDate(filter.until, true)}`] : []),
     ...(filter.noMerges ? ['--no-merges'] : []),
+    ...(filter.firstParent ? ['--first-parent'] : []),
+    filter.order === 'date' ? '--date-order' : '--topo-order',
     ...(filter.path.trim() ? ['--parents'] : [])
   ]
 }
 
 /**
  * Reads a page of the history of a repository, every local and remote branch and tag unless a filter limits it, the
- * newest first in topological order. A page following others names the last commit read before it, so that a
- * history changed meanwhile is told rather than joined to pages it no longer follows.
+ * newest first, each commit after all its children, in topological or date order. A page following others names the last commit read before it, so that a
+ * history changed meanwhile is told rather than joined to pages it no longer follows. A page is kept until a reference
+ * of the repository changes, but one limited to a period, which can be relative to now.
  * @param folder A folder of the repository.
  * @param skip How many commits come before the page.
  * @param after The last commit read before the page, null for the first page.
@@ -116,19 +163,45 @@ async function treeFilterArgs (folder: string, filter: GitTreeFilter): Promise<s
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function readTreePage (folder: string, skip: number, after: string | null, filter: GitTreeFilter = NO_TREE_FILTER, size = TREE_PAGE_SIZE): Promise<TreePage> {
-  const follows = skip > 0 && after !== null
-  const output = await git(folder, ['--literal-pathspecs', 'log', ...(await treeFilterArgs(folder, filter)), '--topo-order', '--decorate=full', ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}%x00%D`, `--skip=${follows ? skip - 1 : skip}`, `-n${size + (follows ? 1 : 0)}`, '--', ...(filter.path.trim() ? [filter.path.trim()] : [])], { timeout: GIT_SCAN_TIMEOUT_MS })
-    .catch(async (error: unknown) => {
-      if (isGitRefusal(error) && !(await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD']))).trim()) {
-        return ''
-      }
-      throw error
-    })
-  const commits = parseCommits(output, 1).map(({ commit, fields }) => ({ ...commit, refs: parseRefs(fields[0] ?? '') }))
-  if (follows && commits.shift()?.hash !== after) {
-    return { commits: [], restart: true, end: false }
+  if (filter.since !== null || filter.until !== null) {
+    return readTreePageNow(folder, skip, after, filter, size)
   }
-  return { commits, restart: false, end: commits.length < size }
+  return keptRead(folder, JSON.stringify(['tree', filter, skip, after, size]), async () => readTreePageNow(folder, skip, after, filter, size))
+}
+
+/**
+ * Reads a page of the history of a repository from git, as {@link readTreePage} gives it.
+ * @param folder A folder of the repository.
+ * @param skip How many commits come before the page.
+ * @param after The last commit read before the page, null for the first page.
+ * @param filter Which commits are read.
+ * @param size How many commits the page holds at most.
+ * @returns The page.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+async function readTreePageNow (folder: string, skip: number, after: string | null, filter: GitTreeFilter, size: number): Promise<TreePage> {
+  const follows = skip > 0 && after !== null
+  const version = filter.since !== null || filter.until !== null ? null : await keptRefsVersion(folder).catch(() => null)
+  const read = async (): Promise<{ output: string, refs: Map<string, GitRef[]> }> => {
+    const [revisions, refs] = await Promise.all([keptRevisions(folder, await treeRefArgs(folder, filter)), keptRefsByCommit(folder)])
+    if (!revisions.length) {
+      return { output: '', refs }
+    }
+    const args = ['--literal-pathspecs', 'log', '--stdin', ...await treeLimitArgs(filter), ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}%x00%ae`, `--skip=${follows ? skip - 1 : skip}`, `-n${size + (follows ? 1 : 0)}`, '--', ...(filter.path.trim() ? [filter.path.trim()] : [])]
+    return { output: await git(folder, args, { timeout: GIT_SCAN_TIMEOUT_MS, input: `${revisions.join('\n')}\n` }), refs }
+  }
+  const { output, refs } = await read().catch(async (error: unknown) => {
+    if (isGitRefusal(error) && !(await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD']))).trim()) {
+      return { output: '', refs: new Map<string, GitRef[]>() }
+    }
+    throw error
+  })
+  const commits = parseCommits(output, 1).map(({ commit, fields }) => ({ ...commit, email: fields[0] ?? '', refs: refs.get(commit.hash) ?? [] }))
+  const stable = version !== null && await keptRefsVersion(folder).catch(() => null) === version ? version : null
+  if (follows && commits.shift()?.hash !== after) {
+    return { commits: [], restart: true, end: false, version: stable }
+  }
+  return { commits, restart: false, end: commits.length < size, version: stable }
 }
 
 /**
@@ -158,8 +231,17 @@ export async function listAuthors (folder: string): Promise<{ authors: { name: s
     const found = /^\s*(\d+)\t(.*) <([^>]*)>$/.exec(line)
     return found ? [{ name: found[2], email: found[3], commits: Number(found[1]) }] : []
   })
-  const me = (await unlessAbsent(git(folder, ['config', '--get', 'user.email']))).trim() || null
-  return { authors, me }
+  return { authors, me: await readCommitterEmail(folder) }
+}
+
+/**
+ * Reads the email a repository commits as.
+ * @param folder A folder of the repository.
+ * @returns The email, `user.email`, null when none is set.
+ * @throws When git cannot be run or does not answer in time.
+ */
+export async function readCommitterEmail (folder: string): Promise<string | null> {
+  return (await unlessAbsent(git(folder, ['config', '--get', 'user.email']))).trim() || null
 }
 
 /**
@@ -256,11 +338,12 @@ export function parseFileChanges (output: string): GitFileChange[] {
  * @throws When git cannot be run, refuses, does not answer in time or writes too much.
  */
 export async function listCommitFiles (folder: string, base: string, tip: string): Promise<GitFileChange[]> {
-  return parseFileChanges(await git(folder, ['diff', ...DIFF_OPTIONS, base, tip, '--']))
+  return keptObjectRead(JSON.stringify(['files', folder, base, tip, await replacementsVersion(folder)]), async () => parseFileChanges(await git(folder, ['diff', ...DIFF_OPTIONS, base, tip, '--'])))
 }
 
 /**
- * Reads the diff of a file between two commits of a repository, its former path read before when it was renamed.
+ * Reads the diff of a file between two commits of a repository, its former path read before when it was renamed; an
+ * image, a video or a PDF gives where both versions are read rather than their bytes.
  * @param folder A folder of the repository.
  * @param base The whole hash of the commit, or tree, the range starts after.
  * @param tip The whole hash of the last commit of the range.
@@ -268,8 +351,31 @@ export async function listCommitFiles (folder: string, base: string, tip: string
  * @returns The diff.
  * @throws When git cannot be run, refuses or does not answer in time.
  */
-export async function readCommitDiff (folder: string, base: string, tip: string, file: GitFileChange): Promise<GitDiffContent> {
-  return diffOf(await readRevisionSide(folder, `${base}:${file.from ?? file.path}`), await readRevisionSide(folder, `${tip}:${file.path}`))
+export async function readCommitDiff (folder: string, base: string, tip: string, file: GitFileChange): Promise<ChangeDiff> {
+  return keptObjectRead(JSON.stringify(['diff', folder, base, tip, file.from, file.path, await replacementsVersion(folder)]), async () => readCommitDiffNow(folder, base, tip, file), diff => (diff.kind === 'text' ? diff.before.length + diff.after.length : 0))
+}
+
+/**
+ * Reads the diff of a file between two commits of a repository from git, as {@link readCommitDiff} gives it.
+ * @param folder A folder of the repository.
+ * @param base The whole hash of the commit, or tree, the range starts after.
+ * @param tip The whole hash of the last commit of the range.
+ * @param file The file, as {@link listCommitFiles} lists it.
+ * @returns The diff.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+async function readCommitDiffNow (folder: string, base: string, tip: string, file: GitFileChange): Promise<ChangeDiff> {
+  const revisions = [`${base}:${file.from ?? file.path}`, `${tip}:${file.path}`]
+  const mime = mediaTypeOf(file.path)
+  if (mime) {
+    const [before, after] = await revisionMedia(folder, revisions, await findRevisions(folder, revisions))
+    const media = mediaChange(mime, before, after)
+    if (media) {
+      return media
+    }
+  }
+  const [before, after] = await readRevisionSides(folder, revisions)
+  return diffOf(before, after)
 }
 
 /**

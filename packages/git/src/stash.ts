@@ -1,5 +1,6 @@
-import type { GitDiffContent, GitFileChange, GitStashEntry } from '@appsys-sas/devtool-shared'
+import type { GitFileChange, GitStashEntry } from '@appsys-sas/devtool-shared'
 import { emptyTree, listCommitFiles, readCommitDiff } from './history.js'
+import type { ChangeDiff } from './media.js'
 import { git, isGitRefusal } from './run.js'
 
 /** What `git stash list` writes for each stash, its fields separated by a NUL byte. */
@@ -84,7 +85,7 @@ export async function listStashFiles (folder: string, hash: string): Promise<Git
  * @returns The diff.
  * @throws When the stash holds no such file, or git cannot be run, refuses or does not answer in time.
  */
-export async function readStashDiff (folder: string, hash: string, file: string): Promise<GitDiffContent> {
+export async function readStashDiff (folder: string, hash: string, file: string): Promise<ChangeDiff> {
   const { base, untracked } = await stashParents(folder, hash)
   const tracked = (await listCommitFiles(folder, base, hash)).find(change => change.path === file)
   if (tracked) {

@@ -5,6 +5,7 @@ import type { Duplex } from 'node:stream'
 import mime from 'mime-types'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { logger } from '@appsys-sas/devtool-shared'
+import { GIT_MEDIA_PATH } from './git-media.js'
 import { serveAppIcon, serveIcons } from './icons.js'
 import { IDENTITY_PATH, interfaceOrigins } from './instance-registry.js'
 import type { ServerContextLike } from './types.js'
@@ -220,6 +221,11 @@ export class DevtoolHttp {
       const urlPath = (req.url ?? '/').split('?')[0]
       if (urlPath === MCP_PATH) {
         await this.context.onMcpRequest(req, res)
+        return
+      }
+
+      if (urlPath.startsWith(GIT_MEDIA_PATH)) {
+        await this.context.onGitMediaRequest(req, res)
         return
       }
 

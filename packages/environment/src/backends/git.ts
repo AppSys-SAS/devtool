@@ -252,13 +252,14 @@ class GitBackend implements EnvironmentBackend {
 
   /**
    * Creates the bare copy of the repository, in the object format of the remote, cloned aside then
-   * moved in place, so that an interrupted creation leaves no copy.
+   * moved in place, so that an interrupted creation leaves no copy. A repository of this machine is
+   * read through git like any remote, never copied file by file while others may change it.
    * @param signal Stops the clone.
    */
   private async create (signal?: AbortSignal): Promise<void> {
     await fs.mkdir(path.dirname(this._folder), { recursive: true })
     const temporary = await scratchPath(this._cacheDir, 'git')
-    await this.git(['clone', '-q', '--bare', '--single-branch', '--no-tags', '--', this._settings.url, temporary], { signal, folder: path.dirname(temporary) })
+    await this.git(['clone', '-q', '--bare', '--no-local', '--single-branch', '--no-tags', '--', this._settings.url, temporary], { signal, folder: path.dirname(temporary) })
     await fs.rename(temporary, this._folder)
   }
 

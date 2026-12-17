@@ -1,7 +1,7 @@
 import type { ConfigSources, RawConfig } from '@appsys-sas/devtool-config'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { McpUiMessage } from '@appsys-sas/devtool-mcp'
-import type { CommandInputValue, EnvironmentAction, FileEntryPayload, GitActionRequest, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { CommandInputValue, EnvironmentAction, FileEntryPayload, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
@@ -180,7 +180,8 @@ export type ConnectionMessage
   }
   | {
     type: 'gitRead'
-    data: Record<string, never>
+    /** Whether the repositories as read last are enough at once, read again behind. */
+    data: { kept?: boolean }
   }
   | {
     type: 'gitBranchesRead' | 'gitBranchListRead' | 'gitStashListRead'
@@ -225,6 +226,10 @@ export type ConnectionMessage
     data: { repository: string }
   }
   | {
+    type: 'gitAvatarsRead'
+    data: { repository: string, authors: GitAvatarAuthor[] }
+  }
+  | {
     type: 'gitReflogRead'
     data: { repository: string, checkout: string }
   }
@@ -241,7 +246,12 @@ export type ConnectionMessage
   | {
     /** `seen`: the fingerprint of the diff the lines were chosen in. */
     type: 'gitStageLines'
-    data: { repository: string, checkout: string, path: string, action: GitLinesAction, changes: GitLineChange[], seen: string }
+    data: { repository: string, checkout: string, path: string, action: GitLinesAction, changes: GitLineChange[], seen: string, edited?: string | null }
+  }
+  | {
+    /** `written`: the fingerprint of the text of the file the edit started from, as its diff gave it. */
+    type: 'gitSaveFile'
+    data: { repository: string, checkout: string, path: string, content: string, written: string }
   }
   | {
     type: 'gitRun'
@@ -375,4 +385,6 @@ export interface ServerContextLike {
   onConnectionMessage(type: string, data: unknown, ws: WebSocket): Promise<void>
   onConnectionClose(ws: WebSocket): void
   onMcpRequest(req: IncomingMessage, res: ServerResponse): Promise<void>
+  /** Answers a request for a version of a medium of a diff. */
+  onGitMediaRequest(req: IncomingMessage, res: ServerResponse): Promise<void>
 }

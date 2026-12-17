@@ -3,7 +3,9 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { GitActionState, GitLineChange, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { GitActionState, GitAvatarAuthor, GitLineChange, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
+import { GitMediaShelf } from '../../src/git-media.js'
 import { DevtoolGitPage } from '../../src/git-page.js'
 
 let folder: string
@@ -54,9 +56,15 @@ async function createRepository (name: string): Promise<string> {
 /**
  * Creates the Git page over repositories of `adt.git.repositories`, keeping what it sends to the pages.
  * @param repositories The repositories.
+ * @param forgeProtected The branches the forge protects.
+ * @param forgeAvatars Reads the pictures of authors from the forge.
  * @returns The page and what it sent.
  */
-function createPage (repositories: Partial<GitRepositorySetting>[], forgeProtected: string[] = []): { page: DevtoolGitPage, published: GitRepositoriesPayload[] } {
+function createPage (
+  repositories: Partial<GitRepositorySetting>[],
+  forgeProtected: string[] = [],
+  forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, string | null>> = async () => ({})
+): { page: DevtoolGitPage, published: GitRepositoriesPayload[] } {
   const config = {
     adt: { git: { repositories: repositories.map(entry => ({ integrations: [], restore: null, path: '', ...entry })), ignore: [], conflictPrompt: 'Fix the %{ADT:OPERATION} on %{ADT:BRANCH}:\n%{ADT:FILES}' } },
     projects: {}
@@ -67,7 +75,9 @@ function createPage (repositories: Partial<GitRepositorySetting>[], forgeProtect
     publish: async payload => {
       published.push(payload)
     },
-    forgeProtected: async () => forgeProtected
+    forgeProtected: async () => forgeProtected,
+    forgeAvatars,
+    media: new GitMediaShelf()
   })
   return { page, published }
 }
@@ -114,6 +124,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllEnvs()
+  vi.restoreAllMocks()
   await fs.rm(folder, { recursive: true, force: true })
 })
 
@@ -145,6 +156,42 @@ describe('the repositories of the Git page', () => {
     const after = await page.repositoryChanged('shop')
     expect(after.repositories.find(repository => repository.id === 'shop')?.checkouts[0].changes).toEqual([{ status: ' M', path: 'a.txt', from: null, folder: false }])
     expect(after.repositories.find(repository => repository.id === 'tools')).toBe(before.repositories.find(repository => repository.id === 'tools'))
+  })
+
+  it('reads again only the checkout changed, the other checkouts and repositories kept as read last', async () => {
+    const shop = await createRepository('shop')
+    const feat = path.join(shop, '.worktrees', 'feat')
+    git(shop, 'worktree', 'add', '-q', '-b', 'feat', feat)
+    const tools = await createRepository('tools')
+    const { page } = createPage([{ path: shop }, { path: tools }])
+    const before = await page.repositories()
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    await fs.writeFile(path.join(feat, 'a.txt'), 'two\n')
+    const after = await page.checkoutChanged('shop', feat)
+    const checkouts = after.repositories.find(repository => repository.id === 'shop')?.checkouts
+    expect(checkouts?.map(checkout => checkout.changes.some(change => change.path === 'a.txt'))).toEqual([false, true])
+    expect(checkouts?.[0]).toBe(before.repositories.find(repository => repository.id === 'shop')?.checkouts[0])
+    expect(after.repositories.find(repository => repository.id === 'tools')).toBe(before.repositories.find(repository => repository.id === 'tools'))
+    expect((await page.checkoutChanged('shop', shop)).repositories.find(repository => repository.id === 'shop')?.checkouts[0].changes.some(change => change.path === 'a.txt')).toBe(true)
+    expect((await page.checkoutChanged('tools', path.join(folder, 'elsewhere'))).repositories).toHaveLength(2)
+  })
+
+  it('gives the repositories as read last at once, then publishes them once read again only when they changed, with the email each commits as', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'config', 'user.email', 'me@example.dev')
+    const { page, published } = createPage([{ path: shop }])
+    const first = await page.keptRepositories()
+    expect(first.repositories[0]).toMatchObject({ id: 'shop', me: 'me@example.dev' })
+
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    const kept = await page.keptRepositories()
+    expect(kept.repositories[0].checkouts[0].changes).toEqual([])
+    await vi.waitFor(() => expect(published).toHaveLength(1), { timeout: 10_000 })
+    expect(published[0].repositories[0].checkouts[0].changes).toEqual([{ status: ' M', path: 'a.txt', from: null, folder: false }])
+
+    await page.keptRepositories()
+    await page.repositories()
+    expect(published).toHaveLength(1)
   })
 
   it('shows the error of a repository whose checkout cannot be read, the others read', async () => {
@@ -221,6 +268,101 @@ describe('changes of a checkout', () => {
     expect(git(shop, 'status', '--porcelain')).toBe('')
   })
 
+  it('writes a file edited in its diff, its mode kept, only while the file on disk is the one the edit started from', async () => {
+    const shop = await createRepository('shop')
+    const file = path.join(shop, 'f.txt')
+    await fs.writeFile(file, 'a\n')
+    await fs.chmod(file, 0o755)
+    git(shop, 'add', 'f.txt')
+    git(shop, 'commit', '-q', '-m', 'file')
+    await fs.writeFile(file, 'b\n')
+    await fs.writeFile(path.join(shop, 'new.txt'), 'new\n')
+    const { page } = createPage([{ path: shop }])
+    const writtenOf = async (name: string, staged = false): Promise<string | null | undefined> => (await page.diff({ repository: 'shop', checkout: shop, path: name, staged })).written
+
+    const written = await writtenOf('f.txt')
+    expect(written).toMatch(/^[0-9a-f]{64}$/)
+    expect(await page.saveFile('shop', shop, 'f.txt', 'c\n', written)).toEqual({ repository: 'shop', checkout: shop, error: null })
+    expect(await fs.readFile(file, 'utf8')).toBe('c\n')
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o755)
+    expect((await page.saveFile('shop', shop, 'f.txt', 'd\n', written)).error).toMatch(/changed on disk since it was read/)
+    expect(await fs.readFile(file, 'utf8')).toBe('c\n')
+
+    expect((await page.saveFile('shop', shop, 'new.txt', 'newer\n', await writtenOf('new.txt'))).error).toBeNull()
+    expect(await fs.readFile(path.join(shop, 'new.txt'), 'utf8')).toBe('newer\n')
+    const mark = String.fromCharCode(0xfeff)
+    await fs.writeFile(path.join(shop, 'bom.txt'), `${mark}bom\r\n`)
+    const bom = await writtenOf('bom.txt')
+    expect((await page.saveFile('shop', shop, 'bom.txt', `${mark}bom\r\nmore\r\n`, bom)).error).toBeNull()
+    expect(await fs.readFile(path.join(shop, 'bom.txt'))).toEqual(Buffer.from(`${mark}bom\r\nmore\r\n`))
+    await fs.writeFile(path.join(shop, 'latin.txt'), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]))
+    await fs.symlink('new.txt', path.join(shop, 'link.txt'))
+    expect([await writtenOf('latin.txt'), await writtenOf('link.txt')]).toEqual([null, null])
+    git(shop, 'add', 'f.txt')
+    expect(await writtenOf('f.txt', true)).toBeNull()
+    expect((await page.saveFile('shop', shop, 'f.txt', 'e\n', 'x')).error).toMatch(/changed on disk since it was read/)
+    await fs.writeFile(file, Buffer.from([0xff, 0xfe, 0x00]))
+    expect((await page.saveFile('shop', shop, 'f.txt', 'e\n', 'x')).error).toMatch(/not UTF-8/)
+    expect((await page.saveFile('shop', shop, 'f.txt', 3, 'x')).error).toMatch(/not a text/)
+  })
+
+  it('reads and writes a file the index holds without a change of its working tree, never a file the index does not hold', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    git(shop, 'add', 'a.txt')
+    await fs.writeFile(path.join(shop, '.gitignore'), 'secret.env\n')
+    await fs.writeFile(path.join(shop, 'secret.env'), 'token\n')
+    const { page } = createPage([{ path: shop }])
+
+    const staged = await page.diff({ repository: 'shop', checkout: shop, path: 'a.txt', staged: false })
+    expect(staged.content).toEqual({ kind: 'text', before: 'two\n', after: 'two\n' })
+    expect(await page.saveFile('shop', shop, 'a.txt', 'three\n', staged.written)).toEqual({ repository: 'shop', checkout: shop, error: null })
+    expect(git(shop, 'status', '--porcelain')).toBe('MM a.txt\n?? .gitignore')
+
+    await fs.writeFile(path.join(shop, 'new.txt'), 'new\n')
+    git(shop, 'add', 'new.txt')
+    expect((await page.diff({ repository: 'shop', checkout: shop, path: 'new.txt', staged: false })).content).toEqual({ kind: 'text', before: 'new\n', after: 'new\n' })
+
+    expect((await page.diff({ repository: 'shop', checkout: shop, path: 'secret.env', staged: false })).error).toMatch(/not among the changes/)
+    expect((await page.saveFile('shop', shop, 'secret.env', 'leaked\n', 'x')).error).toMatch(/not among the changes/)
+    expect(await fs.readFile(path.join(shop, 'secret.env'), 'utf8')).toBe('token\n')
+  })
+
+  it('commits the files of the index given as they are on disk, never a file outside the checkout or out of the index', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    git(shop, 'add', 'a.txt')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'three\n')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'b\n')
+    git(shop, 'add', 'b.txt')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'b changed\n')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'with a', include: ['a.txt'] })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'show', 'HEAD:a.txt')).toBe('three')
+    expect(git(shop, 'show', 'HEAD:b.txt')).toBe('b')
+    expect(git(shop, 'status', '--porcelain')).toBe('M b.txt')
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'outside', include: ['../outside.txt'] })).error).toMatch(/lies outside/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'unstaged', include: ['b.txt'] })).error).toMatch(/not among the changes/)
+    expect(git(shop, 'log', '-1', '--format=%s')).toBe('with a')
+  })
+
+  it('stashes the files of the index given as they are on disk, only for a stash of the index', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    git(shop, 'add', 'a.txt')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'three\n')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashPush', message: '', untracked: false, include: ['a.txt'] })).error).toMatch(/only for a stash of the index/)
+    expect(git(shop, 'status', '--porcelain')).toBe('MM a.txt')
+    await page.run({ repository: 'shop', checkout: shop, action: 'stashPush', message: 'with a', untracked: false, staged: true, include: ['a.txt'] })
+    expect(await ended(page, 'shop', 'stash')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'show', 'stash@{0}:a.txt')).toBe('three')
+  })
+
   it('stages, unstages and throws away lines of a diff, only while the diff is the one they were chosen in', async () => {
     const shop = await createRepository('shop')
     await fs.writeFile(path.join(shop, 'f.txt'), 'a\nb\nc\nd\ne\n')
@@ -245,6 +387,44 @@ describe('changes of a checkout', () => {
 
     expect((await page.stageLines('shop', shop, 'f.txt', 'discard', [lineChange(5, 5, 5, 6)], await seenOf(false))).error).toBeNull()
     expect(await fs.readFile(path.join(shop, 'f.txt'), 'utf8')).toBe('a\nB\nc\nd\ne\n')
+  })
+
+  it('stages lines of a file as edited in its diff and not written yet, the file on disk left as it is', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'f.txt'), 'a\nb\nc\n')
+    git(shop, 'add', 'f.txt')
+    git(shop, 'commit', '-q', '-m', 'lines')
+    await fs.writeFile(path.join(shop, 'f.txt'), 'a\nB\nc\n')
+    const { page } = createPage([{ path: shop }])
+    const seen = (await page.diff({ repository: 'shop', checkout: shop, path: 'f.txt', staged: false })).seen ?? ''
+
+    expect((await page.stageLines('shop', shop, 'f.txt', 'discard', [lineChange(2, 2, 2, 2)], seen, 'a\nZ\nc\n')).error).toMatch(/only changes to stage/)
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', [lineChange(2, 2, 2, 2)], seen, 7)).error).toMatch(/only changes to stage/)
+    expect((await page.stageLines('shop', shop, 'f.txt', 'stage', [lineChange(2, 2, 2, 2)], seen, 'a\nZ\nc\n')).error).toBeNull()
+    expect(git(shop, 'show', ':f.txt')).toBe('a\nZ\nc')
+    expect(await fs.readFile(path.join(shop, 'f.txt'), 'utf8')).toBe('a\nB\nc\n')
+  })
+
+  it('leaves a file changed on disk while its new content is written, the write refused', async () => {
+    const shop = await createRepository('shop')
+    const file = path.join(shop, 'f.txt')
+    await fs.writeFile(file, 'a\n')
+    git(shop, 'add', 'f.txt')
+    git(shop, 'commit', '-q', '-m', 'file')
+    await fs.writeFile(file, 'b\n')
+    const { page } = createPage([{ path: shop }])
+    const written = (await page.diff({ repository: 'shop', checkout: shop, path: 'f.txt', staged: false })).written
+    const open = fs.open.bind(fs)
+    vi.spyOn(fs, 'open').mockImplementation(async (target, ...rest) => {
+      if (String(target).includes('.devtool-')) {
+        await fs.writeFile(file, 'external\n')
+      }
+      return open(target, ...rest)
+    })
+
+    expect((await page.saveFile('shop', shop, 'f.txt', 'c\n', written)).error).toMatch(/changed on disk since it was read/)
+    expect(await fs.readFile(file, 'utf8')).toBe('external\n')
+    expect((await fs.readdir(shop)).filter(name => name.includes('.devtool-'))).toEqual([])
   })
 
   it('stages the end of a file with no final line break as it is, and changes a file that is not UTF-8 whole only', async () => {
@@ -906,7 +1086,9 @@ describe('stashes', () => {
     await page.run({ repository: 'shop', checkout: shop, action: 'stashApply', stash: stash.hash, index: 0, pop: true })
     expect(await ended(page, 'shop', 'stash')).toMatchObject({ status: 'conflicts', folder: shop })
     expect((await page.stashList('shop')).stashes.map(entry => entry.hash)).toEqual([stash.hash])
+    expect((await page.repositoryChanged('shop')).repositories[0].stashAction).toMatchObject({ status: 'conflicts' })
     git(shop, 'add', 'a.txt')
+    expect((await page.checkoutChanged('shop', shop)).repositories[0].stashAction).toMatchObject({ status: 'resolved' })
     expect((await page.repositoryChanged('shop')).repositories[0].stashAction).toMatchObject({ status: 'resolved' })
   })
 
@@ -1009,7 +1191,7 @@ describe('stashes', () => {
     })
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/shop', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 }
     const config = { adt: { git: { repositories: [{ path: shop, integrations: [pulls], restore: null }], ignore: [], conflictPrompt: '' } }, projects: {} } as unknown as RuntimeConfig
-    const page = new DevtoolGitPage({ config: () => config, publish: async () => undefined, forgeProtected: async () => checked.then(() => []) })
+    const page = new DevtoolGitPage({ config: () => config, publish: async () => undefined, forgeProtected: async () => checked.then(() => []), forgeAvatars: async () => ({}), media: new GitMediaShelf() })
     await page.repositories()
 
     const started = page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'feat/old', lost: 0 }] })
@@ -1059,6 +1241,37 @@ async function createDiverged (name: string, ours: string | Buffer, theirs: stri
 }
 
 describe('conflicts', () => {
+  it('keeps a command stopped on conflicts as it is when a status read before it ended shows none', async () => {
+    const origin = await createRepository('origin')
+    git(folder, 'clone', '-q', origin, 'shop')
+    const shop = path.join(folder, 'shop')
+    await fs.writeFile(path.join(origin, 'a.txt'), 'theirs\n')
+    git(origin, 'commit', '-q', '-am', 'theirs')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'ours\n')
+    git(shop, 'commit', '-q', '-am', 'ours')
+    const { page } = createPage([{ path: shop }])
+    await page.repositories()
+
+    const bin = path.join(folder, 'bin')
+    const armed = path.join(folder, 'armed')
+    const real = execFileSync('sh', ['-c', 'command -v git']).toString().trim()
+    await fs.mkdir(bin)
+    await fs.writeFile(path.join(bin, 'git'), [
+      '#!/bin/sh',
+      'case " $* " in',
+      `  *" status "*) if [ -f '${armed}' ]; then rm '${armed}'; '${real}' "$@" > '${folder}/status.out'; code=$?; touch '${folder}/status.read'; sleep 1; cat '${folder}/status.out'; exit $code; fi ;;`,
+      `  *" pull "*) while [ ! -f '${folder}/status.read' ]; do sleep 0.05; done ;;`,
+      'esac',
+      `exec '${real}' "$@"`
+    ].join('\n'), { mode: 0o755 })
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`)
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'pull', mode: 'merge' })
+    await fs.writeFile(armed, '')
+    await page.repositories()
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'conflicts' })
+  })
+
   it('stops a pull on its conflicts, writes a resolution only over the file read, its mode kept, then continues the merge', async () => {
     const origin = await createRepository('origin')
     await fs.writeFile(path.join(origin, 'run.sh'), '#!/bin/sh\n', { mode: 0o755 })
@@ -1345,6 +1558,64 @@ describe('commits of the history', () => {
   })
 })
 
+describe('pictures of the authors', () => {
+  /**
+   * Names authors by their emails, each named after the part before its `@`.
+   * @param emails The emails.
+   * @returns The authors.
+   */
+  const authors = (...emails: string[]): GitAvatarAuthor[] => emails.map(email => ({ email, name: email.split('@')[0] }))
+
+  it('reads each email once from the forge of the repository, leaves out pictures from Gravatar or not over HTTPS, and none without a forge', async () => {
+    const shop = await createRepository('shop')
+    const asked: GitAvatarAuthor[][] = []
+    const integration = { type: 'pullRequests', slug: 'pulls', name: 'Pull requests' } as unknown as GitRepositorySetting['integrations'][number]
+    const { page } = createPage([{ path: shop, integrations: [integration] }], [], async (_key, wanted) => {
+      asked.push([...wanted])
+      return { 'ada@example.dev': 'https://avatars.example.dev/ada', 'bob@example.dev': 'https://secure.gravatar.com/avatar/1', 'eve@example.dev': 'http://avatars.example.dev/eve' }
+    })
+
+    expect(await page.avatars('shop', authors('Ada@example.dev', 'bob@example.dev', 'eve@example.dev', 'joe@example.dev'))).toEqual({
+      repository: 'shop',
+      avatars: { 'ada@example.dev': 'https://avatars.example.dev/ada', 'bob@example.dev': null, 'eve@example.dev': null, 'joe@example.dev': null }
+    })
+    expect(await page.avatars('shop', authors('ada@example.dev', 'kim@example.dev'))).toMatchObject({ avatars: { 'ada@example.dev': 'https://avatars.example.dev/ada', 'kim@example.dev': null } })
+    expect(asked).toEqual([
+      [{ email: 'ada@example.dev', name: 'Ada' }, { email: 'bob@example.dev', name: 'bob' }, { email: 'eve@example.dev', name: 'eve' }, { email: 'joe@example.dev', name: 'joe' }],
+      [{ email: 'kim@example.dev', name: 'kim' }]
+    ])
+    expect(await page.avatars('shop', authors('a b@example.dev', 'ada@example.dev'))).toEqual({ repository: 'shop', avatars: { 'a b@example.dev': null, 'ada@example.dev': 'https://avatars.example.dev/ada' } })
+    expect(await page.avatars('shop', ['ada@example.dev'])).toEqual({ repository: 'shop', avatars: {} })
+    expect(await page.avatars('gone', authors('ada@example.dev'))).toEqual({ repository: 'gone', avatars: {} })
+    expect(asked).toHaveLength(2)
+
+    const { page: bare } = createPage([{ path: shop }], [], async () => {
+      throw new Error('never asked')
+    })
+    expect(await bare.avatars('shop', authors('ada@example.dev'))).toEqual({ repository: 'shop', avatars: { 'ada@example.dev': null } })
+  })
+
+  it('leaves out the authors a failing forge could not read, to be asked again, and keeps the other authors it gave', async () => {
+    const shop = await createRepository('shop')
+    const asked: string[][] = []
+    let failing = true
+    const integration = { type: 'pullRequests', slug: 'pulls', name: 'Pull requests' } as unknown as GitRepositorySetting['integrations'][number]
+    const { page } = createPage([{ path: shop, integrations: [integration] }], [], async (_key, wanted) => {
+      asked.push(wanted.map(author => author.email))
+      if (failing) {
+        throw new Error('rate limit')
+      }
+      return { 'ada@example.dev': 'https://avatars.example.dev/ada', 'bob@example.dev': 'https://avatars.example.dev/bob' }
+    })
+
+    expect(await page.avatars('shop', authors('ada@example.dev'))).toEqual({ repository: 'shop', avatars: {} })
+    failing = false
+    expect(await page.avatars('shop', authors('ada@example.dev'))).toEqual({ repository: 'shop', avatars: { 'ada@example.dev': 'https://avatars.example.dev/ada' } })
+    expect(await page.avatars('shop', authors('bob@example.dev'))).toEqual({ repository: 'shop', avatars: { 'bob@example.dev': 'https://avatars.example.dev/bob' } })
+    expect(asked).toEqual([['ada@example.dev'], ['ada@example.dev']])
+  })
+})
+
 describe('history and ranges', () => {
   it('reads a commit by its hash only and the files of a range found among those it changes', async () => {
     const shop = await createRepository('shop')
@@ -1360,5 +1631,37 @@ describe('history and ranges', () => {
     expect((await page.diff({ repository: 'shop', base: null, tip, path: 'b.txt' })).content).toEqual({ kind: 'text', before: '', after: 'b\n' })
     expect((await page.tree('shop', 1, 0, '--all')).error).toMatch(/not a page/)
     expect(await page.tree('shop', 2, 0, null)).toMatchObject({ request: 2, commits: [{ subject: 'second' }, { subject: 'first' }] })
+    expect((await page.tree('shop', 3, 0, null, { ...NO_TREE_FILTER, order: 'random' as 'date' })).error).toMatch(/not a filter/)
+    expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, firstParent: 'yes' as unknown as boolean })).error).toMatch(/not a filter/)
+    expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, branches: { branch: 'main' } as unknown as 'all' })).error).toMatch(/not a filter/)
+    for (const date of ['--all', 'yesterday', '2026-13-45', '0.days.ago', '2026-12-31 08:00']) {
+      expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, since: date })).error).toMatch(/not a filter/)
+      expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, until: date })).error).toMatch(/not a filter/)
+    }
+    expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, authors: ['a@b.c>'] })).error).toMatch(/not a filter/)
+    expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, soloOwn: 'yes' as unknown as boolean })).error).toMatch(/not a filter/)
+    expect(await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, authors: ['nobody@example.dev'], since: '2.weeks.ago', until: '2099-12-31T23:59:00.000Z' })).toMatchObject({ commits: [], error: null })
+    for (const [hidden, solo] of [
+      [{ local: ['--all'], remote: [], tag: [] }, NO_REF_NAMES],
+      [{ local: ['feat/*'], remote: [], tag: [] }, NO_REF_NAMES],
+      [{ local: [], remote: ['*/main'], tag: [] }, NO_REF_NAMES],
+      [{ local: [] }, NO_REF_NAMES],
+      [NO_REF_NAMES, { local: ['*'], remote: [], tag: [] }],
+      [NO_REF_NAMES, { local: [], remote: ['origin/*'], tag: [] }]
+    ]) {
+      expect((await page.tree('shop', 5, 0, null, { ...NO_TREE_FILTER, hidden: hidden as GitRefNames, solo: solo as GitRefNames })).error).toMatch(/not a filter/)
+    }
+    expect(await page.tree('shop', 6, 0, null, { ...NO_TREE_FILTER, hidden: { local: ['main'], remote: ['origin/*'], tag: ['*'] } })).toMatchObject({ commits: [], error: null })
+
+    const feat = path.join(folder, 'feat')
+    git(shop, 'worktree', 'add', '-q', '-b', 'feat', feat)
+    await fs.writeFile(path.join(feat, 'c.txt'), 'c\n')
+    git(feat, 'add', '.')
+    git(feat, 'commit', '-q', '-m', 'on feat')
+    const subjects = async (checkout: string | null): Promise<unknown> => (await page.tree('shop', 7, 0, null, { ...NO_TREE_FILTER, branches: 'head', checkout })).commits.map(entry => entry.subject)
+    expect(await subjects(feat)).toEqual(['on feat', 'second', 'first'])
+    expect(await subjects(null)).toEqual(['second', 'first'])
+    expect((await page.tree('shop', 8, 0, null, { ...NO_TREE_FILTER, branches: 'head', checkout: folder })).error).toMatch(/not a checkout/)
+    expect((await page.tree('shop', 8, 0, null, { ...NO_TREE_FILTER, checkout: 3 as unknown as string })).error).toMatch(/not a filter/)
   })
 })

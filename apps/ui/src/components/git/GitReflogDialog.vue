@@ -2,6 +2,7 @@
 import { computed, watch } from 'vue'
 import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { Copy, GitBranchPlus, History, X } from '@lucide/vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import type { GitReflogEntry } from '@appsys-sas/devtool-shared'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
 import { Button } from '@/components/ui/button'
@@ -93,12 +94,11 @@ function menuOf (entry: GitReflogEntry): ContextMenuEntry[] {
           </DialogClose>
         </div>
         <div class="flex min-h-0 flex-col p-3">
-          <p
+          <LoadingRows
             v-if="!reflog"
-            class="p-2 text-sm text-muted-foreground"
-          >
-            Reading…
-          </p>
+            label="Reading the reflog"
+            :rows="8"
+          />
           <p
             v-else-if="reflog.error"
             class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"

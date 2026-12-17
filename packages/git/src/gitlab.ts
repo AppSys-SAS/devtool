@@ -266,6 +266,37 @@ async function withExcerpts (item: string, init: RequestInit, placed: PlacedEven
   })
 }
 
+/** How many pages of members of a project are read at most to find the pictures of authors. */
+const AVATAR_MEMBER_PAGES = 10
+
+/** A member of a project, as the REST API of GitLab lists it. */
+interface GitlabMember {
+  username: string
+  name: string
+  avatar_url: string | null
+}
+
+/**
+ * Tells whether two names may be those of one person: every word of the shorter one is a word of the other, whatever
+ * their accents and case.
+ * @param name A name.
+ * @param other Another name.
+ * @returns Whether they may be.
+ */
+function namesMatch (name: string, other: string): boolean {
+  const [shorter, longer] = [name, other].map(entry => plainName(entry).split(/[\s-]+/).filter(Boolean)).sort((first, second) => first.length - second.length)
+  return shorter.length > 0 && shorter.every(word => longer.includes(word))
+}
+
+/**
+ * Gives a name as people write it in different ways: without accents, in lower case, spaces joined.
+ * @param name The name.
+ * @returns The name made plain.
+ */
+function plainName (name: string): string {
+  return name.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim()
+}
+
 /**
  * Gives the REST API of the project of a repository and the headers carrying a token.
  * @param repository The repository.
@@ -446,9 +477,34 @@ export const gitlab: GitForge = {
     return raw ? readBodySide(raw) : { kind: 'absent' }
   },
 
+  async fileStream (repository, token, commit, file) {
+    const { project, init } = projectApi(repository, token)
+    return requestFile('GitLab', `${project}/repository/files/${encodeURIComponent(file)}/raw?ref=${encodeURIComponent(commit)}`, init)
+  },
+
   async protectedBranches (repository, token) {
     const { project, init } = projectApi(repository, token)
     const listed = await readPages(async read => requestJson<{ name: string }[]>('GitLab', `${project}/protected_branches?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), CHANGE_PAGES.commits)
     return listed.entries.map(branch => branch.name)
+  },
+
+  async avatars (repository, token, authors) {
+    const { project, init } = projectApi(repository, token)
+    const members = (await readPages(async read => requestJson<GitlabMember[]>('GitLab', `${project}/members/all?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), AVATAR_MEMBER_PAGES)).entries
+    const byUsername = new Map(members.map(member => [member.username.toLowerCase(), member]))
+    const names = members.map(member => plainName(member.name))
+    const byName = new Map(members.flatMap((member, index) => (names[index] && names.indexOf(names[index]) === names.lastIndexOf(names[index]) ? [[names[index], member] as const] : [])))
+    const host = new URL(repository.webUrl).hostname.toLowerCase()
+    const parent = host.split('.').slice(1).join('.')
+    return Object.fromEntries(authors.map(author => {
+      const [local, domain = ''] = author.email.toLowerCase().split('@')
+      const noreply = domain === `users.noreply.${host}` ? /^(?:\d+-)?(.+)$/.exec(local) : null
+      const onHost = domain === host || domain.endsWith(`.${host}`)
+      const byLocal = noreply ? byUsername.get(noreply[1]) : onHost || (parent.includes('.') && domain === parent) ? byUsername.get(local) : undefined
+      const member = noreply
+        ? byLocal
+        : (byLocal && (onHost || namesMatch(author.name, byLocal.name)) ? byLocal : undefined) ?? (plainName(author.name) ? byName.get(plainName(author.name)) : undefined)
+      return [author.email.toLowerCase(), member?.avatar_url ?? null]
+    }))
   }
 }

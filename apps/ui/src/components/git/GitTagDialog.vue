@@ -63,7 +63,7 @@ function create (): void {
         Message (optional)
         <textarea
           v-model="message"
-          class="min-h-20 rounded-md border border-input bg-transparent px-3 py-2 text-sm text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          class="min-h-20 rounded-md border border-input bg-card px-3 dark:bg-input/30 py-2 text-sm text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
           placeholder="Leave empty for a lightweight tag"
           aria-label="Message of the tag"
         />

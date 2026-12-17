@@ -77,6 +77,23 @@ describe('listBranchDetails', () => {
     expect(remote.map(branch => [branch.name, branch.remote, branch.merged])).toEqual([['origin/feat/ahead', 'origin', false], ['origin/main', 'origin', true]])
     expect(remote[0].lastCommit.date).toBeGreaterThan(Date.now() - 60_000)
   })
+
+  it('reads the branches again once a worktree switches branch or a branch follows another one', async () => {
+    const clone = await createClone()
+    await listBranchDetails(clone)
+    git(path.join(folder, 'wt'), 'switch', '-q', 'feat/merged')
+    git(clone, 'branch', '-q', '--set-upstream-to', 'origin/main', 'feat/merged')
+    const { local } = await listBranchDetails(clone)
+    expect(local.find(branch => branch.name === 'feat/merged')).toMatchObject({ checkout: path.join(folder, 'wt'), upstream: 'origin/main' })
+    expect(local.find(branch => branch.name === 'feat/in-worktree')?.checkout).toBeNull()
+  })
+
+  it('reads the branches again once a worktree moves', async () => {
+    const clone = await createClone()
+    expect((await listBranchDetails(clone)).local.find(branch => branch.name === 'feat/in-worktree')?.checkout).toBe(path.join(folder, 'wt'))
+    git(clone, 'worktree', 'move', path.join(folder, 'wt'), path.join(folder, 'moved'))
+    expect((await listBranchDetails(clone)).local.find(branch => branch.name === 'feat/in-worktree')?.checkout).toBe(path.join(folder, 'moved'))
+  })
 })
 
 describe('isProtectedBranch', () => {

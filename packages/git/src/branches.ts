@@ -1,4 +1,5 @@
 import type { GitBranchInfo, GitTagInfo } from '@appsys-sas/devtool-shared'
+import { keptRead } from './ref-cache.js'
 import { git, GIT_SCAN_TIMEOUT_MS } from './run.js'
 import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
 
@@ -55,19 +56,45 @@ export function isProtectedBranch (name: string, base: string | null, forge: rea
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function readDefaultBranch (folder: string): Promise<string | null> {
+  return shortBranchName(await readDefaultBranchRef(folder))
+}
+
+/**
+ * Gives the full name of the default branch of a repository, as `listBranchDetails` finds it.
+ * @param folder A folder of the repository.
+ * @returns The reference, such as `refs/remotes/origin/main`, null when none is found.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+export async function readDefaultBranchRef (folder: string): Promise<string | null> {
   const local = (await git(folder, ['for-each-ref', '--format=%(refname:lstrip=2)', BRANCH_PREFIX])).split('\n').filter(Boolean)
-  return defaultBranch(folder, local)
+  return defaultBranchRef(folder, local)
 }
 
 /**
  * Finds the default branch of a repository: the one `origin/HEAD` names, else a local `main` or `master`.
  * @param folder A folder of the repository.
  * @param local The local branches.
- * @returns The branch, null when none is found.
+ * @returns The full name of the branch, null when none is found.
  */
-async function defaultBranch (folder: string, local: readonly string[]): Promise<string | null> {
-  const remote = (await unlessAbsent(git(folder, ['symbolic-ref', '-q', '--short', `${REMOTE_PREFIX}origin/HEAD`]))).trim()
-  return remote || (['main', 'master'].find(name => local.includes(name)) ?? null)
+async function defaultBranchRef (folder: string, local: readonly string[]): Promise<string | null> {
+  const remote = (await unlessAbsent(git(folder, ['symbolic-ref', '-q', `${REMOTE_PREFIX}origin/HEAD`]))).trim()
+  if (remote) {
+    return remote
+  }
+  const name = ['main', 'master'].find(branch => local.includes(branch))
+  return name ? `${BRANCH_PREFIX}${name}` : null
+}
+
+/**
+ * Gives the name of a branch as the page shows it, such as `main` or `origin/main`.
+ * @param ref The full name of the branch, null for none.
+ * @returns The name, null for none.
+ */
+function shortBranchName (ref: string | null): string | null {
+  if (ref === null) {
+    return null
+  }
+  return [BRANCH_PREFIX, REMOTE_PREFIX].reduce((name, prefix) => (name.startsWith(prefix) ? name.slice(prefix.length) : name), ref)
 }
 
 /**
@@ -76,10 +103,22 @@ async function defaultBranch (folder: string, local: readonly string[]): Promise
  * branch holds it, whether it is protected and the checkout it is checked out in; and its tags.
  * @param folder A folder of the repository.
  * @param forge The branches the forge protects: names, or patterns where `*` stands for any characters.
- * @returns The branches, sorted by name, and the default branch.
+ * @returns The branches, sorted by name, and the default branch, kept until a reference, a HEAD or the configuration
+ *   of the repository changes.
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function listBranchDetails (folder: string, forge: readonly string[] = []): Promise<BranchDetails> {
+  return keptRead(folder, JSON.stringify(['branches', forge]), async () => listBranchDetailsNow(folder, forge))
+}
+
+/**
+ * Lists the branches of a repository from git, as {@link listBranchDetails} gives them.
+ * @param folder A folder of the repository.
+ * @param forge The branches the forge protects: names, or patterns where `*` stands for any characters.
+ * @returns The branches, sorted by name, and the default branch.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+async function listBranchDetailsNow (folder: string, forge: readonly string[]): Promise<BranchDetails> {
   const remotes = (await git(folder, ['remote'])).split('\n').filter(Boolean).sort((a, b) => b.length - a.length)
   const lines = (await git(folder, ['for-each-ref', `--format=${BRANCH_FORMAT}`, BRANCH_PREFIX, REMOTE_PREFIX])).split('\n').filter(Boolean)
   const local: GitBranchInfo[] = []
@@ -103,12 +142,13 @@ export async function listBranchDetails (folder: string, forge: readonly string[
     }
     ;(isLocal ? local : remote).push(branch)
   }
-  const base = await defaultBranch(folder, local.map(branch => branch.name))
+  const baseRef = await defaultBranchRef(folder, local.map(branch => branch.name))
+  const base = shortBranchName(baseRef)
   for (const branch of [...local, ...remote]) {
     branch.protected = isProtectedBranch(branch.remote === null ? branch.name : branch.name.slice(branch.remote.length + 1), base, forge)
   }
-  if (base) {
-    const merged = new Set((await git(folder, ['for-each-ref', '--format=%(refname)', '--merged', base, BRANCH_PREFIX, REMOTE_PREFIX], { timeout: GIT_SCAN_TIMEOUT_MS })).split('\n'))
+  if (baseRef) {
+    const merged = new Set((await git(folder, ['for-each-ref', '--format=%(refname)', '--merged', baseRef, BRANCH_PREFIX, REMOTE_PREFIX], { timeout: GIT_SCAN_TIMEOUT_MS })).split('\n'))
     for (const branch of [...local, ...remote]) {
       branch.merged = merged.has(`${branch.remote === null ? BRANCH_PREFIX : REMOTE_PREFIX}${branch.name}`)
     }

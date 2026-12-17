@@ -1,8 +1,11 @@
 import { execFile } from 'node:child_process'
+import { Readable } from 'node:stream'
+import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { promisify } from 'node:util'
-import type { ForgeChangesPayload, ForgeDiffPayload, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeTimelinePayload, ForgeKind, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { ForgeChangesPayload, ForgeDiffPayload, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeTimelinePayload, ForgeKind, GitAvatarAuthor, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { gitIntegrationKey, integrationKey, logger } from '@appsys-sas/devtool-shared'
-import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
+import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, type MediaSource, mediaTypeOf, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
+import type { GitMediaShelf } from './git-media.js'
 import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
 import { integrationAutomationKey } from './configure.js'
 
@@ -53,6 +56,8 @@ export interface ForgeItemsHost {
   publish: (payload: ForgeItemsPayload[]) => Promise<void>
   /** Reads the values of the signed-in developer for the value blocks of the tokens. */
   readAuth: AuthReader
+  /** Where the versions of the media of the diffs are served. */
+  media: Pick<GitMediaShelf, 'publish'>
 }
 
 /** An integration listing what a forge holds, with what reading it needs. */
@@ -279,12 +284,27 @@ export class DevtoolForgeItems {
         throw new Error(`${file} is not among the files read last, read them again`)
       }
       const { repository, forge } = this.forgeOf(source)
+      const beforeCommit = change.status === 'A' || !changes.base ? null : changes.base
+      const afterCommit = change.status === 'D' ? null : changes.head
+      const mime = mediaTypeOf(change.path)
+      if (mime) {
+        const version = (commit: string | null, path: string): MediaSource | null => (commit === null
+          ? null
+          : {
+              kind: 'stream',
+              identity: `forge:${key}:${commit}:${path}`,
+              size: null,
+              open: async () => this.openFile(key, source, commit, path)
+            })
+        const content = this._host.media.publish({ kind: 'mediaSources', mime, before: version(beforeCommit, change.from ?? change.path), after: version(afterCommit, change.path) })
+        return { ...payload, content, error: null }
+      }
       used = this.token(key, source)
       const token = await used
       const absent = { kind: 'absent' } as const
       const [before, after] = await Promise.all([
-        change.status === 'A' || !changes.base ? absent : forge.fileSide(repository, token, changes.base, change.from ?? change.path),
-        change.status === 'D' ? absent : forge.fileSide(repository, token, changes.head, change.path)
+        beforeCommit === null ? absent : forge.fileSide(repository, token, beforeCommit, change.from ?? change.path),
+        afterCommit === null ? absent : forge.fileSide(repository, token, afterCommit, change.path)
       ])
       return { ...payload, content: diffOf(before, after), error: null }
     } catch (error) {
@@ -308,6 +328,28 @@ export class DevtoolForgeItems {
     try {
       used = this.token(key, source)
       return await forge.protectedBranches(repository, await used)
+    } catch (error) {
+      throw new Error(this.failure(key, error, used), { cause: error })
+    }
+  }
+
+  /**
+   * Reads the pictures the forge of an integration shows for authors of commits.
+   * @param key The integration.
+   * @param authors The authors, by email and name.
+   * @returns The address of each picture, by email in lower case, null when the forge shows none.
+   * @throws {Error} When no integration has that key, no forge hosts it, or the forge refuses or fails.
+   */
+  async avatars (key: string, authors: readonly GitAvatarAuthor[]): Promise<Record<string, string | null>> {
+    const source = this._sources.get(key)
+    if (!source) {
+      throw new Error(`no integration ${key}`)
+    }
+    const { repository, forge } = this.forgeOf(source)
+    let used: Promise<string | null> | null = null
+    try {
+      used = this.token(key, source)
+      return await forge.avatars(repository, await used, authors)
     } catch (error) {
       throw new Error(this.failure(key, error, used), { cause: error })
     }
@@ -340,6 +382,31 @@ export class DevtoolForgeItems {
       throw new Error(`no forge for ${source.integration.url}`)
     }
     return { repository, forge }
+  }
+
+  /**
+   * Opens a file of a commit of the repository of an integration, while the integration still reads it as it did.
+   * @param key The integration.
+   * @param source What reading its items needed when the file was offered.
+   * @param commit The whole hash of the commit.
+   * @param file The path of the file.
+   * @returns The bytes, null when the integration changed or was removed since, or when the forge has no such file.
+   * @throws When the forge refuses or cannot be reached.
+   */
+  private async openFile (key: string, source: ForgeSource, commit: string, file: string): Promise<Readable | null> {
+    const current = this._sources.get(key)
+    if (!current || !readsAlike(source, current)) {
+      return null
+    }
+    const { repository, forge } = this.forgeOf(current)
+    const used = this.token(key, current)
+    try {
+      const body = (await forge.fileStream(repository, await used, commit, file))?.body
+      return body ? Readable.fromWeb(body as WebReadableStream<Uint8Array>) : null
+    } catch (error) {
+      this.failure(key, error, used)
+      throw error
+    }
   }
 
   /**

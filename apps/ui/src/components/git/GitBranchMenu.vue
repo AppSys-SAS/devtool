@@ -35,7 +35,7 @@ function chosen (branch: string): void {
   >
     <button
       type="button"
-      class="flex h-6 max-w-48 min-w-0 shrink items-center gap-1 rounded-md border px-1.5 text-xs hover:bg-accent disabled:opacity-50"
+      class="surface flex h-6 max-w-48 min-w-0 shrink items-center gap-1 rounded-md border border-input px-1.5 text-xs hover:bg-accent disabled:opacity-50"
       :title="current ? `${current}, switch to another branch` : 'Detached HEAD, switch to a branch'"
       :disabled="disabled"
       aria-label="Switch branch"

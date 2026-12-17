@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { GitLineChange } from '@appsys-sas/devtool-shared'
-import { applyLineChanges, invertLineChange } from '../../src/staging.js'
+import type { GitLineChange } from '../../src/git.js'
+import { applyLineChanges, invertLineChange } from '../../src/line-changes.js'
 
 /**
  * Builds a change as the diff editor gives it.

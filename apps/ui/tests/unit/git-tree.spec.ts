@@ -10,7 +10,7 @@ import { GitTreeLoader, TREE_PREFETCH_ROWS } from '@/lib/git-tree'
  * @returns The commits.
  */
 function commits (from: number, count: number): GitTreeCommit[] {
-  return Array.from({ length: count }, (_, index) => ({ hash: `c${from + index}`, parents: [], subject: '', author: '', date: 0, refs: [] }))
+  return Array.from({ length: count }, (_, index) => ({ hash: `c${from + index}`, parents: [], subject: '', author: '', email: '', date: 0, refs: [] }))
 }
 
 /** The number of the last page a loader asked for. */
@@ -24,7 +24,7 @@ let lastRequest = 0
  * @returns The page.
  */
 function page (skip: number, count: number, page: Partial<GitTreePayload> = {}): GitTreePayload {
-  return { repository: 'acme', request: lastRequest, filter: NO_TREE_FILTER, skip, commits: commits(skip, count), restart: false, end: false, error: null, ...page }
+  return { repository: 'acme', request: lastRequest, filter: NO_TREE_FILTER, skip, commits: commits(skip, count), restart: false, end: false, version: 'refs-1', error: null, ...page }
 }
 
 /**
@@ -44,7 +44,7 @@ describe('GitTreeLoader', () => {
   it('reads the history again from the top once filtered, a page read with another filter ignored', () => {
     const { loader, asked } = createLoader()
     loader.start()
-    const mine = { ...NO_TREE_FILTER, author: 'ada' }
+    const mine = { ...NO_TREE_FILTER, authors: ['ada@example.dev'] }
     loader.filter(mine)
     loader.receive(page(0, 200, { request: lastRequest - 1 }))
     expect(loader.commits.value).toEqual([])
@@ -100,17 +100,78 @@ describe('GitTreeLoader', () => {
     expect(loader.commits.value.map(commit => commit.hash)).toEqual(['c0', 'c1'])
   })
 
-  it('reads the history again from the top when it changed, and nothing once left', () => {
+  it('reads the history again from the top when it changed, the commits shown staying until the new top takes their place, and nothing once left', () => {
     const { loader, asked } = createLoader()
     loader.start()
     loader.receive(page(0, 200))
     loader.next()
     loader.receive(page(200, 0, { restart: true }))
-    expect(loader.commits.value).toEqual([])
+    expect(loader.commits.value).toHaveLength(200)
     expect(asked.at(-1)).toEqual([0, null])
+    loader.receive(page(0, 50))
+    expect(loader.commits.value).toHaveLength(50)
+
+    loader.filter({ ...NO_TREE_FILTER, text: 'fix' })
+    expect(loader.commits.value).toHaveLength(50)
     loader.close()
-    loader.receive(page(0, 200))
-    expect(loader.commits.value).toEqual([])
+    loader.receive(page(0, 3))
+    expect(loader.commits.value).toHaveLength(50)
     expect(loader.next()).toBe(false)
+  })
+
+  it('takes the first page of a filter in place of the commits shown though shown again meanwhile, and asks again for a next page a check cut short', () => {
+    const { loader, asked } = createLoader()
+    loader.start()
+    loader.receive(page(0, 200))
+    const mine = { ...NO_TREE_FILTER, text: 'fix' }
+    loader.filter(mine)
+    loader.show(mine)
+    loader.receive(page(0, 2, { filter: mine, end: true }))
+    expect(loader.commits.value.map(commit => commit.hash)).toEqual(['c0', 'c1'])
+
+    loader.start()
+    loader.receive(page(0, 200, { filter: mine }))
+    loader.next()
+    expect(asked.at(-1)).toEqual([200, 'c199'])
+    loader.show(mine)
+    expect(asked.at(-1)).toEqual([0, null])
+    loader.receive(page(0, 200, { filter: mine }))
+    expect(asked.at(-1)).toEqual([200, 'c199'])
+  })
+
+  it('shows the commits loaded at once once shown again, reading the top again and taking it only when the references changed', () => {
+    const { loader, asked } = createLoader()
+    loader.show(NO_TREE_FILTER)
+    loader.receive(page(0, 200))
+    loader.next()
+    loader.receive(page(200, 100, { end: true }))
+    loader.close()
+
+    loader.show(NO_TREE_FILTER)
+    expect(asked.at(-1)).toEqual([0, null])
+    expect(loader.commits.value).toHaveLength(300)
+    loader.receive(page(0, 200))
+    expect(loader.commits.value).toHaveLength(300)
+    expect(loader.end.value).toBe(true)
+
+    loader.show(NO_TREE_FILTER)
+    const changed = page(0, 200, { version: 'refs-2' })
+    changed.commits[0] = { ...changed.commits[0], subject: 'amended' }
+    loader.receive(changed)
+    expect(loader.commits.value).toHaveLength(200)
+    expect(loader.commits.value[0].subject).toBe('amended')
+    expect(loader.end.value).toBe(false)
+
+    loader.next()
+    loader.receive(page(200, 100, { version: 'refs-3' }))
+    loader.show(NO_TREE_FILTER)
+    loader.receive(page(0, 200, { version: 'refs-3' }))
+    expect(loader.commits.value).toHaveLength(200)
+
+    loader.show({ ...NO_TREE_FILTER, text: 'fix' })
+    expect(loader.commits.value).toHaveLength(200)
+    expect(asked.at(-1)).toEqual([0, null])
+    loader.receive(page(0, 2, { end: true }))
+    expect(loader.commits.value).toHaveLength(2)
   })
 })

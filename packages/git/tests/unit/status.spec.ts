@@ -2,12 +2,17 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { GitChange } from '@appsys-sas/devtool-shared'
+import { MAX_MEDIA_BYTES, type MediaChange, type MediaRange, type MediaSource, openMedia } from '../../src/media.js'
 import { gitBytes, MAX_OUTPUT_BYTES } from '../../src/run.js'
-import { gitPath, isBranchName, isIgnored, listBranches, MAX_CHANGE_BYTES, parseCheckoutStatus, readChangeDiff, readCheckoutStatus, readLastCommit, repositoryName, restoreWorkingFiles, stageChanges, unstageChanges } from '../../src/status.js'
+import { gitPath, isBranchName, isIgnored, listBranches, MAX_CHANGE_BYTES, parseCheckoutStatus, readChangeDiff, readRevisionSides, readCheckoutStatus, readLastCommit, repositoryName, restoreWorkingFiles, stageChanges, unstageChanges } from '../../src/status.js'
 
 let folder: string
+
+/** Options of the tests running git, whose processes a busy machine slows down many times over. */
+const GIT_TESTS = { timeout: 30_000 }
 
 /**
  * Runs git in a folder, without the configuration of the machine.
@@ -103,7 +108,7 @@ describe('parseCheckoutStatus', () => {
   })
 })
 
-describe('reading a checkout', () => {
+describe('reading a checkout', GIT_TESTS, () => {
   it('tells how far a branch is from the branch it follows, ahead and behind', async () => {
     const clone = await createClone()
     const other = path.join(folder, 'other')
@@ -189,7 +194,7 @@ describe('reading a checkout', () => {
   })
 })
 
-describe('repositoryName', () => {
+describe('repositoryName', GIT_TESTS, () => {
   it('names a repository after the repository of its origin remote, else after its folder', async () => {
     const clone = await createClone()
     expect(await repositoryName(clone)).toBe('clone')
@@ -202,7 +207,7 @@ describe('repositoryName', () => {
   })
 })
 
-describe('readChangeDiff', () => {
+describe('readChangeDiff', GIT_TESTS, () => {
   it('compares the working tree with the index, and the index with the last commit, for a file changed on both', async () => {
     const clone = await createClone()
     await fs.writeFile(path.join(clone, 'a.txt'), 'two\n')
@@ -237,6 +242,132 @@ describe('readChangeDiff', () => {
     expect(await readChangeDiff(clone, change, true)).toEqual({ kind: 'text', before: lines, after: `${lines}more\n` })
   })
 
+  it('reads both sides of a diff in two runs of git at most, whatever the names of the files', async () => {
+    const clone = await createClone()
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'devtool-git-calls-'))
+    const log = path.join(folder, 'calls.log')
+    const real = execFileSync('sh', ['-c', 'command -v git']).toString().trim()
+    await fs.writeFile(path.join(folder, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 })
+    const calls = async (read: () => Promise<unknown>): Promise<string[]> => {
+      await fs.writeFile(log, '')
+      const path_ = process.env.PATH
+      process.env.PATH = `${folder}:${path_ ?? ''}`
+      try {
+        await read()
+      } finally {
+        process.env.PATH = path_
+      }
+      return (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean).map(line => line.replace(/^-C \S+ (-c \S+ )*/, '').split(' ').slice(0, 2).join(' '))
+    }
+    await fs.writeFile(path.join(clone, 'a b.txt'), 'one\n')
+    git(clone, 'add', '.')
+    git(clone, 'commit', '-q', '-m', 'spaces')
+    await fs.writeFile(path.join(clone, 'a b.txt'), 'two\n')
+    git(clone, 'add', 'a b.txt')
+    await fs.writeFile(path.join(clone, 'a b.txt'), 'three\n')
+
+    const unstaged = await changeOf(clone, 'a b.txt')
+    expect(await calls(async () => expect(await readChangeDiff(clone, unstaged, false)).toEqual({ kind: 'text', before: 'two\n', after: 'three\n' }))).toEqual(['cat-file --batch-check', 'cat-file --batch'])
+    const staged = (await readCheckoutStatus(clone)).changes.find(change => change.path === 'a b.txt')
+    expect(await calls(async () => readChangeDiff(clone, staged!, true))).toEqual(['cat-file --batch-check', 'cat-file --batch'])
+    expect(await calls(async () => readRevisionSides(clone, [':1:a b.txt', 'HEAD:missing', 'HEAD:a b.txt']))).toEqual(['cat-file --batch-check', 'cat-file --batch'])
+    expect(await readRevisionSides(clone, [':1:a b.txt', 'HEAD:missing', 'HEAD:a b.txt', 'HEAD:'])).toEqual([{ kind: 'absent' }, { kind: 'absent' }, { kind: 'bytes', bytes: Buffer.from('one\n') }, { kind: 'folder' }])
+
+    await fs.writeFile(path.join(clone, 'two\nlines.txt'), 'odd\n')
+    git(clone, 'add', '.')
+    git(clone, 'commit', '-q', '-m', 'odd name')
+    expect(await readRevisionSides(clone, ['HEAD:two\nlines.txt', 'HEAD:a b.txt'])).toEqual([{ kind: 'bytes', bytes: Buffer.from('odd\n') }, { kind: 'bytes', bytes: Buffer.from('three\n') }])
+
+    await fs.writeFile(path.join(clone, 'cr\r'), 'carriage\n')
+    git(clone, 'add', '.')
+    git(clone, 'update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},sub`)
+    expect(await readRevisionSides(clone, [':0:cr\r', ':0:sub', ':0:a b.txt'])).toEqual([{ kind: 'bytes', bytes: Buffer.from('carriage\n') }, { kind: 'folder' }, { kind: 'bytes', bytes: Buffer.from('three\n') }])
+    expect(await readRevisionSides(clone, [':0:sub', ':0:a b.txt'])).toEqual([{ kind: 'folder' }, { kind: 'bytes', bytes: Buffer.from('three\n') }])
+  })
+
+  it('gives where both versions of an image, a video or a PDF are read, their bytes read later and in ranges, and an SVG as text', async () => {
+    const clone = await createClone()
+    const before = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1])
+    const after = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 2, 3])
+    const bytes = async (source: MediaSource | null, range: MediaRange | null = null): Promise<Buffer> => {
+      const stream = source && await openMedia(source, range)
+      return Buffer.concat(stream ? await stream.toArray() as Buffer[] : [])
+    }
+    await fs.writeFile(path.join(clone, 'logo.PNG'), before)
+    const added = await readChangeDiff(clone, await changeOf(clone, 'logo.PNG'), false)
+    expect(added).toMatchObject({ kind: 'mediaSources', mime: 'image/png', before: null, after: { kind: 'file', size: 6 } })
+    expect(await bytes((added as MediaChange).after)).toEqual(before)
+    git(clone, 'add', 'logo.PNG')
+    git(clone, 'commit', '-q', '-m', 'logo')
+    await fs.writeFile(path.join(clone, 'logo.PNG'), after)
+    const changed = await readChangeDiff(clone, await changeOf(clone, 'logo.PNG'), false) as MediaChange
+    expect(changed).toMatchObject({ kind: 'mediaSources', before: { kind: 'blob', size: 6 }, after: { kind: 'file', size: 7 } })
+    expect(await bytes(changed.before)).toEqual(before)
+    expect(await bytes(changed.before, { start: 1, end: 3 })).toEqual(before.subarray(1, 4))
+    expect(await bytes(changed.after, { start: 5, end: 6 })).toEqual(after.subarray(5))
+    git(clone, 'add', 'logo.PNG')
+    const staged = await readChangeDiff(clone, await changeOf(clone, 'logo.PNG'), true) as MediaChange
+    expect(staged).toMatchObject({ kind: 'mediaSources', before: { kind: 'blob', size: 6 }, after: { kind: 'blob', size: 7 } })
+    expect(await bytes(staged.after)).toEqual(after)
+    expect((await readChangeDiff(clone, await changeOf(clone, 'logo.PNG'), true) as MediaChange).after?.identity).toBe(staged.after?.identity)
+
+    await fs.writeFile(path.join(clone, 'clip.mov'), Buffer.from([0, 0, 0, 1]))
+    expect(await readChangeDiff(clone, await changeOf(clone, 'clip.mov'), false)).toMatchObject({ kind: 'mediaSources', mime: 'video/quicktime', before: null })
+    await fs.writeFile(path.join(clone, 'doc.pdf'), '%PDF-1.4\n')
+    expect(await readChangeDiff(clone, await changeOf(clone, 'doc.pdf'), false)).toMatchObject({ kind: 'mediaSources', mime: 'application/pdf', after: { size: 9 } })
+
+    await fs.writeFile(path.join(clone, 'icon.svg'), '<svg/>\n')
+    expect(await readChangeDiff(clone, await changeOf(clone, 'icon.svg'), false)).toEqual({ kind: 'text', before: '', after: '<svg/>\n' })
+    await fs.writeFile(path.join(clone, 'big.png'), '')
+    await fs.truncate(path.join(clone, 'big.png'), MAX_MEDIA_BYTES + 1)
+    expect(await readChangeDiff(clone, await changeOf(clone, 'big.png'), false)).toEqual({ kind: 'tooLarge', beforeSize: null, afterSize: MAX_MEDIA_BYTES + 1 })
+  })
+
+  it('reads a medium on disk only while it is the very file found, and stops reading a version when a range of it is dropped unread', async () => {
+    const clone = await createClone()
+    const file = path.join(clone, 'logo.png')
+    await fs.writeFile(file, 'abcd')
+    const found = (await readChangeDiff(clone, await changeOf(clone, 'logo.png'), false) as MediaChange).after!
+    expect(await openMedia(found, null)).not.toBeNull()
+    await fs.writeFile(`${file}.new`, 'wxyz')
+    await fs.rename(`${file}.new`, file)
+    expect(await openMedia(found, null)).toBeNull()
+
+    const replaced = (await readChangeDiff(clone, await changeOf(clone, 'logo.png'), false) as MediaChange).after!
+    await fs.writeFile(file, 'zyxw')
+    const later = new Date(Date.now() + 60_000)
+    await fs.utimes(file, later, later)
+    expect(await openMedia(replaced, null)).toBeNull()
+
+    const inner = Readable.from(['abcd'])
+    const ranged = await openMedia({ kind: 'stream', identity: 'stream', size: 4, open: async () => inner }, { start: 1, end: 2 })
+    ranged!.destroy()
+    await new Promise(resolve => {
+      setImmediate(resolve)
+    })
+    expect(inner.destroyed).toBe(true)
+  })
+
+  it('shows a link named as an image as the path it leads to, added, staged or deleted', async () => {
+    const clone = await createClone()
+    await fs.symlink('a.txt', path.join(clone, 'logo.png'))
+    git(clone, 'add', 'logo.png')
+    expect(await readChangeDiff(clone, await changeOf(clone, 'logo.png'), true)).toEqual({ kind: 'text', before: '', after: 'a.txt' })
+    git(clone, 'commit', '-q', '-m', 'link')
+    await fs.rm(path.join(clone, 'logo.png'))
+    expect(await readChangeDiff(clone, await changeOf(clone, 'logo.png'), false)).toEqual({ kind: 'text', before: 'a.txt', after: '' })
+  })
+
+  it('compares a file listed as not tracked with the index as it is now, once added and changed since', async () => {
+    const clone = await createClone()
+    await fs.writeFile(path.join(clone, 'new.txt'), 'new\n')
+    const listed = await changeOf(clone, 'new.txt')
+    expect(listed.status).toBe('??')
+    git(clone, 'add', 'new.txt')
+    await fs.writeFile(path.join(clone, 'new.txt'), 'newer\n')
+    expect(await readChangeDiff(clone, listed, false)).toEqual({ kind: 'text', before: 'new\n', after: 'newer\n' })
+  })
+
   it('gives no content for a binary file, a file too large on either side, or a repository inside, with the sizes', async () => {
     const clone = await createClone()
     await fs.writeFile(path.join(clone, 'bin'), Buffer.from([1, 0, 2]))
@@ -262,7 +393,7 @@ describe('readChangeDiff', () => {
   })
 })
 
-describe('changing the index and the working tree', () => {
+describe('changing the index and the working tree', GIT_TESTS, () => {
   it('stages and unstages files named literally, a name looking like a pattern included', async () => {
     const clone = await createClone()
     await fs.writeFile(path.join(clone, ':(glob)*'), 'x\n')
@@ -322,16 +453,16 @@ describe('changing the index and the working tree', () => {
   })
 })
 
-describe('running git', () => {
+describe('running git', GIT_TESTS, () => {
   it('stops git once it writes more than the limit, with an error saying so', async () => {
     const clone = await createClone()
     await fs.writeFile(path.join(clone, 'big.txt'), 'x'.repeat(MAX_OUTPUT_BYTES + 1))
     git(clone, 'add', 'big.txt')
-    await expect(gitBytes(clone, ['cat-file', 'blob', ':0:big.txt'])).rejects.toThrow('git cat-file wrote more than 8 MB')
+    await expect(gitBytes(clone, ['cat-file', 'blob', ':0:big.txt'])).rejects.toThrow(`git cat-file wrote more than ${MAX_OUTPUT_BYTES / 1024 / 1024} MB`)
   })
 })
 
-describe('checks', () => {
+describe('checks', GIT_TESTS, () => {
   it('tells the paths git ignores, a missing folder included', async () => {
     const clone = await createClone()
     expect(await isIgnored(clone, '.worktrees/')).toBe(false)

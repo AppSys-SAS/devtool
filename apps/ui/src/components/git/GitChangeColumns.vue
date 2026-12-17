@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useLocalStorage, useVirtualList } from '@vueuse/core'
+import { useLocalStorage } from '@vueuse/core'
 import { ChevronDown, ChevronRight, Folder, Sigma } from '@lucide/vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import type { GitCommit, GitDiffContent, GitFileChange } from '@appsys-sas/devtool-shared'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
 import GitDiffView from '@/components/git/GitDiffView.vue'
@@ -9,10 +10,14 @@ import GitExpandable from '@/components/git/GitExpandable.vue'
 import GitFilesViewToggle from '@/components/git/GitFilesViewToggle.vue'
 import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { useArrowKeys } from '@/composables/useArrowKeys'
+import { useVirtualRows } from '@/composables/useVirtualRows'
 import { commitDate, fileFolderKeys, fileRows, FILES_TREE_KEY, shortHash, statusClass } from '@/lib/git'
 import { cn } from '@/lib/utils'
 
 const FILE_ROW_HEIGHT = 28
+/** The height of a row of the column of commits, in pixels. */
+const COMMIT_ROW_HEIGHT = 48
 /** How far each level of the tree of files is indented, in pixels. */
 const INDENT = 12
 
@@ -51,7 +56,28 @@ const closed = ref(new Set<string>())
 const side = computed(() => !(expanded.value && sideHidden.value))
 
 const rows = computed(() => fileRows(props.files ?? [], change => change.path, tree.value, closed.value))
-const { list: shownRows, containerProps, wrapperProps } = useVirtualList(rows, { itemHeight: FILE_ROW_HEIGHT, overscan: 10 })
+const { list: shownRows, containerProps, wrapperProps } = useVirtualRows(rows, { itemHeight: FILE_ROW_HEIGHT })
+const moveWithArrows = useArrowKeys(rows, {
+  container: containerProps.ref,
+  rowHeight: FILE_ROW_HEIGHT,
+  chosen: row => row.item !== null && row.item.path === file.value,
+  choosable: row => row.item !== null,
+  choose: row => {
+    file.value = row.item?.path ?? file.value
+  }
+})
+const commitRows = computed(() => props.commits ?? [])
+const { list: shownCommits, containerProps: commitsContainerProps, wrapperProps: commitsWrapperProps } = useVirtualRows(commitRows, { itemHeight: COMMIT_ROW_HEIGHT })
+const moveCommitWithArrows = useArrowKeys(computed(() => [null, ...commitRows.value.map(entry => entry.hash)]), {
+  container: commitsContainerProps.ref,
+  rowHeight: COMMIT_ROW_HEIGHT,
+  rowsBefore: 1,
+  chosen: hash => hash === commit.value,
+  choosable: () => true,
+  choose: hash => {
+    commit.value = hash
+  }
+})
 
 /**
  * Opens a folder of the tree of files, or closes it.
@@ -78,7 +104,7 @@ function toggleFolder (key: string): void {
       :key="expanded ? 'expanded' : 'inline'"
       direction="horizontal"
       :auto-save-id="expanded ? `${autoSaveId}-expanded` : autoSaveId"
-      class="min-h-0 flex-1 rounded-md border"
+      class="surface min-h-0 flex-1 rounded-md border"
     >
       <template v-if="commits && side">
         <ResizablePanel
@@ -86,30 +112,39 @@ function toggleFolder (key: string): void {
           :default-size="25"
           :min-size="12"
           :order="1"
-          class="overflow-y-auto p-1"
+          class="flex flex-col p-1"
+          @keydown="moveCommitWithArrows"
         >
           <button
             type="button"
-            :class="cn('flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent/50', commit === null && 'bg-accent')"
+            :class="cn('flex w-full shrink-0 items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent/50', commit === null && 'bg-accent')"
             @click="commit = null"
           >
             <Sigma class="size-3.5 shrink-0 text-primary" />
             <span class="truncate">All commits ({{ commits.length }})</span>
           </button>
-          <button
-            v-for="entry in commits"
-            :key="entry.hash"
-            type="button"
-            :class="cn('flex w-full flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left hover:bg-accent/50', commit === entry.hash && 'bg-accent')"
-            :title="entry.subject"
-            @click="commit = entry.hash"
+          <div
+            v-bind="commitsContainerProps"
+            class="min-h-0 flex-1 outline-none"
+            tabindex="-1"
           >
-            <span class="flex w-full min-w-0 items-center gap-2 text-sm">
-              <span class="shrink-0 font-mono text-xs text-primary">{{ shortHash(entry.hash) }}</span>
-              <span class="truncate">{{ entry.subject }}</span>
-            </span>
-            <span class="w-full truncate text-xs text-muted-foreground">{{ entry.author }} · {{ commitDate(entry) }}</span>
-          </button>
+            <div v-bind="commitsWrapperProps">
+              <button
+                v-for="{ data: entry } in shownCommits"
+                :key="entry.hash"
+                type="button"
+                :class="cn('flex h-12 w-full flex-col items-start justify-center gap-0.5 rounded px-2 text-left hover:bg-accent/50', commit === entry.hash && 'bg-accent')"
+                :title="entry.subject"
+                @click="commit = entry.hash"
+              >
+                <span class="flex w-full min-w-0 items-center gap-2 text-sm">
+                  <span class="shrink-0 font-mono text-xs text-primary">{{ shortHash(entry.hash) }}</span>
+                  <span class="truncate">{{ entry.subject }}</span>
+                </span>
+                <span class="w-full truncate text-xs text-muted-foreground">{{ entry.author }} · {{ commitDate(entry) }}</span>
+              </button>
+            </div>
+          </div>
         </ResizablePanel>
         <ResizableHandle />
       </template>
@@ -136,12 +171,12 @@ function toggleFolder (key: string): void {
           >
             {{ filesError }}
           </p>
-          <p
+          <LoadingRows
             v-else-if="!files"
-            class="p-3 text-sm text-muted-foreground"
-          >
-            Reading…
-          </p>
+            label="Reading the files"
+            :rows="6"
+            icon
+          />
           <p
             v-else-if="!files.length"
             class="p-3 text-sm text-muted-foreground"
@@ -156,7 +191,9 @@ function toggleFolder (key: string): void {
           </p>
           <div
             v-bind="containerProps"
-            class="min-h-0 flex-1 p-1"
+            class="min-h-0 flex-1 p-1 outline-none"
+            tabindex="-1"
+            @keydown="moveWithArrows"
           >
             <div v-bind="wrapperProps">
               <template

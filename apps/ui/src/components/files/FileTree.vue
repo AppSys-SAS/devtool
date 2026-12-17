@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ChevronRight, FileCog, FileKey, FilePlus, FileText, Folder, FolderOpen, FolderPlus, Pencil, Sparkles, Trash2, TriangleAlert } from '@lucide/vue'
 import { agentSkillFolderOf, type AgentSkillSummary, type FileEntryPayload } from '@appsys-sas/devtool-shared'
+import { useArrowKeys } from '@/composables/useArrowKeys'
 import { cn } from '@/lib/utils'
 
 interface TreeNode {
@@ -87,7 +88,7 @@ const rows = computed(() => {
   const walk = (node: TreeNode, depth: number): void => {
     for (const child of node.children) {
       visible.push({ node: child, depth, skill: depth === 0 ? (skillsByFolder.value.get(child.path) ?? null) : null })
-      if (child.kind === 'directory' && (!props.editable || expanded.value.has(child.path))) {
+      if (child.kind === 'directory' && opened(child.path)) {
         walk(child, depth + 1)
       }
     }
@@ -119,25 +120,62 @@ function toggle (path: string): void {
 }
 
 /**
+ * Gives the `SKILL.md` of a skill.
+ * @param path The path of the folder of the skill.
+ * @returns Its path, undefined when the folder has none.
+ */
+function skillFileOf (path: string): string | undefined {
+  return props.entries.find(entry => entry.kind === 'file' && agentSkillFolderOf(entry.path) === path)?.path
+}
+
+/**
  * Opens the `SKILL.md` of a skill not shown yet, or opens or closes its folder.
  * @param path The path of the folder of the skill.
  */
 function selectSkill (path: string): void {
-  const skillFile = props.entries.find(entry => entry.kind === 'file' && agentSkillFolderOf(entry.path) === path)?.path
+  const skillFile = skillFileOf(path)
   if (!skillFile || props.current === skillFile) {
     toggle(path)
     return
   }
   void router.push({ query: { path: skillFile } })
 }
+
+/**
+ * Tells whether the rows of a folder are listed under it.
+ * @param path The path of the folder.
+ * @returns True when they are.
+ */
+function opened (path: string): boolean {
+  return !props.editable || expanded.value.has(path)
+}
+
+const list = useTemplateRef<HTMLElement>('list')
+const moveWithArrows = useArrowKeys(rows, {
+  container: list,
+  chosen: ({ node }) => (node.kind === 'directory' ? !opened(node.path) && props.current?.startsWith(`${node.path}/`) === true : node.path === props.current),
+  choosable: ({ node, skill }) => (skill ? !opened(node.path) && skillFileOf(node.path) !== undefined : node.kind === 'file'),
+  choose: ({ node, skill }) => {
+    const path = skill ? skillFileOf(node.path) : node.path
+    if (path !== undefined && path !== props.current) {
+      void router.push({ query: { path } })
+    }
+  }
+})
 </script>
 
 <template>
-  <div class="flex flex-col gap-0.5">
+  <div
+    ref="list"
+    class="flex flex-col gap-0.5 outline-none"
+    tabindex="-1"
+    @keydown="moveWithArrows"
+  >
     <div
       v-for="{ node, depth, skill } in rows"
       :key="node.path"
       class="group relative flex items-center"
+      data-arrow-row
     >
       <button
         v-if="skill"

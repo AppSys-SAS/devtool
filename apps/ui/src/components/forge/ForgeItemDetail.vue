@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { type RouteLocationRaw, RouterLink } from 'vue-router'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import { ArrowLeft } from '@lucide/vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import type { ForgeItemsPayload, IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { forgeEntries } from '@appsys-sas/devtool-shared'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
@@ -172,12 +173,13 @@ function loadPrevious (): void {
           <h2 class="text-sm font-semibold">
             Timeline
           </h2>
-          <p
+          <LoadingRows
             v-if="!timeline"
-            class="text-sm text-muted-foreground"
-          >
-            Reading…
-          </p>
+            label="Reading what happened"
+            :rows="5"
+            icon
+            two-lines
+          />
           <p
             v-else-if="timeline.error"
             class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
