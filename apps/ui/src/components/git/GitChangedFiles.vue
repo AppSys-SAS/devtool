@@ -2,7 +2,7 @@
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useRouter } from 'vue-router'
-import { ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Undo2 } from '@lucide/vue'
+import { ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Search, Undo2, X } from '@lucide/vue'
 import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreKind, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
 import { isConflict, isNewFile, isStaged, isUnstaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -27,6 +27,8 @@ import wsStore from '@/stores/ws'
 const ROW_HEIGHT = 28
 /** The height of the bar above the list, in pixels. */
 const HEADER_HEIGHT = 32
+/** The height of the row filtering the files, in pixels. */
+const FILTER_HEIGHT = 33
 const MIN_BOX_HEIGHT = 256
 const MAX_BOX_HEIGHT = 448
 /** How far each level of the tree of files is indented, in pixels. */
@@ -105,8 +107,25 @@ const draftedOnly = computed<GitChange[]>(() => {
   const listed = new Set(unstaged.value.map(change => change.path))
   return draftedFiles(props.repository, props.checkout.path).filter(file => !listed.has(file)).map(file => ({ status: '  ', path: file, from: null, folder: false }))
 })
+/** The words the paths of the files listed hold, empty for every file. */
+const fileFilter = ref('')
+
+/**
+ * Keeps the changes of the files whose path holds the words of the filter, whatever their case.
+ * @param changes The changes.
+ * @returns The changes listed.
+ */
+function listed (changes: GitChange[]): GitChange[] {
+  const words = fileFilter.value.trim().toLowerCase()
+  return words ? changes.filter(change => change.path.toLowerCase().includes(words)) : changes
+}
+
+/** The changes listed in the index and in the working tree, those the actions on every file of a group act on. */
+const shownStaged = computed(() => listed(staged.value))
+const shownUnstaged = computed(() => listed(unstaged.value))
+const shownDiscardable = computed(() => listed(discardable.value))
 const rows = computed<ChangeRow[]>(() => [true, false].flatMap(inIndex => {
-  const changes = inIndex ? staged.value : [...unstaged.value, ...draftedOnly.value]
+  const changes = inIndex ? shownStaged.value : [...shownUnstaged.value, ...listed(draftedOnly.value)]
   const group = groupOf(inIndex)
   const closedHere = new Set([...closed.value].filter(key => key.startsWith(group)).map(key => key.slice(group.length)))
   return [
@@ -127,7 +146,18 @@ const moveWithArrows = useArrowKeys(rows, {
   }
 })
 /** The height of the files and their diff: the rows of the list, within bounds leaving the diff room and the page in view. */
-const boxHeight = computed(() => Math.min(Math.max(rows.value.length * ROW_HEIGHT + HEADER_HEIGHT + 10, MIN_BOX_HEIGHT), MAX_BOX_HEIGHT))
+/** How many rows the list holds without a filter, the height of the box staying as it is while the person filters. */
+const unfilteredRows = ref(0)
+watch(rows, value => {
+  if (!fileFilter.value.trim()) {
+    unfilteredRows.value = value.length
+  }
+}, { immediate: true })
+const boxHeight = computed(() => {
+  const listedRows = fileFilter.value.trim() ? unfilteredRows.value : rows.value.length
+  const filterHeight = props.checkout.changes.length > 1 ? FILTER_HEIGHT : 0
+  return Math.min(Math.max(listedRows * ROW_HEIGHT + HEADER_HEIGHT + filterHeight + 10, MIN_BOX_HEIGHT), MAX_BOX_HEIGHT)
+})
 
 const target = computed<GitDiffTarget | null>(() => (selected.value ? { repository: props.repository, checkout: props.checkout.path, path: selected.value.path, staged: selected.value.staged } : null))
 const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.value)] ?? null : null))
@@ -264,13 +294,13 @@ function collapseAll (): void {
 }
 
 /**
- * Lists the changes of a group under a folder.
+ * Lists the changes of a group under a folder, among those the filter keeps.
  * @param inIndex Whether it is the group of the changes in the index.
  * @param key The key of the folder, ending with `/`.
  * @returns The changes.
  */
 function changesUnder (inIndex: boolean, key: string): GitChange[] {
-  return (inIndex ? staged.value : unstaged.value).filter(change => change.path.startsWith(key))
+  return (inIndex ? shownStaged.value : shownUnstaged.value).filter(change => change.path.startsWith(key))
 }
 
 /**
@@ -552,13 +582,35 @@ const discardTitle = computed(() => {
             class="flex flex-col"
           >
             <div class="flex h-8 shrink-0 items-center gap-1 border-b px-2 text-xs text-muted-foreground">
-              <span class="min-w-0 flex-1 truncate">{{ checkout.changes.length }} {{ checkout.changes.length === 1 ? 'change' : 'changes' }}</span>
+              <span class="min-w-0 flex-1 truncate">{{ fileFilter.trim() ? `${shownStaged.length + shownUnstaged.length} of ${checkout.changes.length}` : checkout.changes.length }} {{ checkout.changes.length === 1 ? 'change' : 'changes' }}</span>
               <GitFoldButtons
                 v-if="tree"
                 @expand="closed = new Set()"
                 @collapse="collapseAll"
               />
               <GitFilesViewToggle v-model="tree" />
+            </div>
+            <div
+              v-if="checkout.changes.length > 1"
+              class="flex shrink-0 items-center gap-1.5 border-b px-2 py-1"
+            >
+              <Search class="size-3.5 shrink-0 text-muted-foreground" />
+              <input
+                v-model="fileFilter"
+                class="h-6 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
+                placeholder="Filter the files"
+                aria-label="Filter the files"
+                @keydown.escape.stop="fileFilter = ''"
+              >
+              <button
+                v-if="fileFilter"
+                type="button"
+                class="rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                aria-label="Clear the filter"
+                @click="fileFilter = ''"
+              >
+                <X class="size-3.5" />
+              </button>
             </div>
             <div
               v-bind="containerProps"
@@ -582,9 +634,9 @@ const discardTitle = computed(() => {
                       size="icon"
                       variant="ghost"
                       class="size-5"
-                      title="Unstage all"
-                      :disabled="!entry.count"
-                      @click="stage(staged, false)"
+                      :title="fileFilter.trim() ? 'Unstage the files shown' : 'Unstage all'"
+                      :disabled="!shownStaged.length"
+                      @click="stage(shownStaged, false)"
                     >
                       <Minus class="size-3.5" />
                     </Button>
@@ -593,9 +645,9 @@ const discardTitle = computed(() => {
                         size="icon"
                         variant="ghost"
                         class="size-5"
-                        title="Stage all"
-                        :disabled="!entry.count"
-                        @click="stage(unstaged, true)"
+                        :title="fileFilter.trim() ? 'Stage the files shown' : 'Stage all'"
+                        :disabled="!shownUnstaged.length"
+                        @click="stage(shownUnstaged, true)"
                       >
                         <Plus class="size-3.5" />
                       </Button>
@@ -603,9 +655,9 @@ const discardTitle = computed(() => {
                         size="icon"
                         variant="ghost"
                         class="size-5 text-destructive"
-                        title="Discard all"
-                        :disabled="!discardable.length"
-                        @click="askDiscard(discardable)"
+                        :title="fileFilter.trim() ? 'Discard the files shown' : 'Discard all'"
+                        :disabled="!shownDiscardable.length"
+                        @click="askDiscard(shownDiscardable)"
                       >
                         <Undo2 class="size-3.5" />
                       </Button>
