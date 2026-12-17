@@ -683,6 +683,7 @@ export type ForgeAction = (
   | { type: 'discardReview' }
   | { type: 'draft', draft: boolean }
   | { type: 'applySuggestions', ids: string[], message: string | null }
+  | { type: 'viewFile', path: string, viewed: boolean }
   | { type: 'state', open: boolean }
   | { type: 'description', body: string, base: string }
   | { type: 'cancelAutoMerge' }
@@ -1069,6 +1070,19 @@ export interface ForgeTimelinePayload {
 
 /** A part of the timeline of an item: the last events, or every event before a place. */
 export type ForgeTimelinePage = { last: number } | { before: string }
+
+/** What the devtool keeps about an item of a forge that the forge itself does not keep, read when asked for. */
+export interface ForgeLocalPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  number: number
+  /** The texts being written about the item, by the place they are written in. */
+  drafts: Record<string, string>
+  /** The fingerprint of the changes of each file marked viewed, by path, for a forge that keeps no such mark. */
+  viewed: Record<string, string>
+  /** Why it could not be read or kept. */
+  error: string | null
+}
 
 /** The events of a part of a timeline, and what comes before them. */
 export interface ForgeTimelinePart {
@@ -1773,6 +1787,7 @@ export interface WsPayloadMap {
   worktreeRemoval: WorktreeRemovalPayload
   forgeChanges: ForgeChangesPayload
   forgeDiff: ForgeDiffPayload
+  forgeLocal: ForgeLocalPayload
   gitRepositories: GitRepositoriesPayload
   gitBranches: GitBranchesPayload
   gitBranchList: GitBranchListPayload

@@ -659,10 +659,21 @@ export interface ForgeChangesPayload {
   base: string | null
   /** The commit holding the files as changed. */
   head: string | null
-  files: GitFileChange[]
+  files: ForgeFileChange[]
   /** Whether the forge gave only part of the files, from its own limit. */
   truncated: boolean
   error: string | null
+}
+
+/** A file a pull request, or part of it, changes, as its forge gives it. */
+export interface ForgeFileChange extends GitFileChange {
+  /** A fingerprint of its changes, which changes when they do, as far as the forge tells them. */
+  fingerprint: string
+  /**
+   * Whether the person marked it viewed on the forge, `changed` when it changed since; null when the forge keeps no
+   * such mark or tells it only for the whole pull request.
+   */
+  viewed: 'viewed' | 'changed' | 'unviewed' | null
 }
 
 /** The diff of a file of a pull request, or of part of it, read through its forge. */

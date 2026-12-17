@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload } from '@appsys-sas/devtool-shared'
 import { MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
 import wsStore from './ws'
 
@@ -64,6 +64,12 @@ class ForgeListsStore {
 
   /** The pipelines of the pull requests read, by `<integration>#<number>`. */
   pipelines = shallowRef<Record<string, ForgePipelinesPayload>>({})
+
+  /** What the devtool keeps about the items the forges do not keep, by `<integration>#<number>`. */
+  local = shallowRef<Record<string, ForgeLocalPayload>>({})
+
+  /** Why what the devtool keeps about an item could not be read or kept last, by `<integration>#<number>`. */
+  localErrors = shallowRef<Record<string, string>>({})
 
   /** The log of the job read last of each pull request, by `<integration>#<number>`. */
   jobLogs = shallowRef<Record<string, ForgeJobLogPayload>>({})
@@ -299,6 +305,61 @@ class ForgeListsStore {
    */
   pipelinesOf (key: string, number: number): ForgePipelinesPayload | null {
     return this.pipelines.value[`${key}#${number}`] ?? null
+  }
+
+  /**
+   * Reads what the devtool keeps about an item: the texts being written and the files marked viewed.
+   * @param key The integration.
+   * @param number The number of the item.
+   */
+  readLocal (key: string, number: number): void {
+    wsStore.send('forgeLocalRead', { key, number })
+  }
+
+  /**
+   * Takes what the devtool keeps about an item, sent by the server; a failure keeps what was kept before.
+   * @param payload What is kept, or why it could not be read or kept.
+   */
+  loadLocal (payload: ForgeLocalPayload): void {
+    const name = `${payload.key}#${payload.number}`
+    if (payload.error !== null) {
+      this.localErrors.value = { ...this.localErrors.value, [name]: payload.error }
+      return
+    }
+    this.local.value = { ...this.local.value, [name]: payload }
+    this.localErrors.value = Object.fromEntries(Object.entries(this.localErrors.value).filter(([kept]) => kept !== name))
+  }
+
+  /**
+   * Gives what the devtool keeps about an item.
+   * @param key The integration.
+   * @param number The number of the item.
+   * @returns What is kept, null until the server sends it.
+   */
+  localOf (key: string, number: number): ForgeLocalPayload | null {
+    return this.local.value[`${key}#${number}`] ?? null
+  }
+
+  /**
+   * Keeps the text being written in a place about an item, or forgets it.
+   * @param key The integration.
+   * @param number The number of the item.
+   * @param slot The place the text is written in.
+   * @param text The text, null or blank to forget it.
+   */
+  keepDraft (key: string, number: number, slot: string, text: string | null): void {
+    wsStore.send('forgeDraftWrite', { key, number, slot, text })
+  }
+
+  /**
+   * Keeps a file of an item marked viewed with the fingerprint of its changes, or forgets the mark.
+   * @param key The integration.
+   * @param number The number of the item.
+   * @param path The path of the file.
+   * @param fingerprint The fingerprint of its changes, null to forget the mark.
+   */
+  keepViewed (key: string, number: number, path: string, fingerprint: string | null): void {
+    wsStore.send('forgeViewedWrite', { key, number, path, fingerprint })
   }
 
   /**

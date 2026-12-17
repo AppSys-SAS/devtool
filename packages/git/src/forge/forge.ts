@@ -2,6 +2,7 @@ import type {
   ForgeAction,
   ForgeChangesTarget,
   ForgeCommit,
+  ForgeFileChange,
   ForgeItemBase,
   ForgeItemDetail,
   ForgeItemState,
@@ -20,6 +21,7 @@ import type {
   IssuePayload,
   PullRequestPayload
 } from '@appsys-sas/devtool-shared'
+import { createHash } from 'node:crypto'
 import type { ForgeRepository } from '../repository.js'
 import { type ChangeSide, MAX_CHANGE_BYTES } from '../status.js'
 
@@ -312,6 +314,18 @@ export interface GitForge {
 }
 
 /**
+ * Gives a file a pull request changes its fingerprint and whether the person viewed it.
+ * @param change The file.
+ * @param patch Its patch as the forge gives it, null or empty when the forge leaves it out.
+ * @param viewed Whether the person viewed it, as the forge tells it, null when it does not.
+ * @returns The file, its fingerprint changing with its patch, or with its counts of lines when the patch is left out.
+ */
+export function forgeFile (change: GitFileChange, patch: string | null | undefined, viewed: ForgeFileChange['viewed']): ForgeFileChange {
+  const changes = patch || `${change.status}\0${change.additions ?? ''}\0${change.deletions ?? ''}`
+  return { ...change, fingerprint: createHash('sha1').update(`${change.from ?? ''}\0${change.path}\0${changes}`).digest('hex'), viewed }
+}
+
+/**
  * Escapes text for HTML.
  * @param text The text.
  * @returns The text, its special characters escaped.
@@ -337,7 +351,7 @@ export interface ForgeChanges {
   base: string | null
   /** The commit holding the files as changed. */
   head: string | null
-  files: GitFileChange[]
+  files: ForgeFileChange[]
   /** Whether the forge gave only part of the files, from its own limit. */
   truncated: boolean
 }

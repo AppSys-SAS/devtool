@@ -266,6 +266,7 @@ const note = computed(() => {
         class="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
         :title="path ?? undefined"
       >{{ path ?? 'Choose a file' }}</span>
+      <slot name="actions" />
       <span
         v-if="editable && odd && !rendered"
         class="shrink-0 text-xs text-muted-foreground"

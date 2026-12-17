@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { countPatchLines, readPages } from '../../src/forge/forge.js'
+import { countPatchLines, forgeFile, readPages } from '../../src/forge/forge.js'
 import { github } from '../../src/forge/github/github.js'
 import { gitlab } from '../../src/forge/gitlab/gitlab.js'
 import type { ForgeRepository } from '../../src/repository.js'
@@ -18,6 +18,9 @@ const GITHUB_COMMIT = {
   author: { login: 'ada', avatar_url: 'https://avatars.example.dev/ada' },
   parents: [{ sha: 'p0' }]
 }
+
+/** Matches the fingerprint of the changes of a file, a SHA-1 in hexadecimal. */
+const FINGERPRINT: unknown = expect.stringMatching(/^[\da-f]{40}$/)
 
 /** A file of a pull request, as the REST API of GitHub gives it, renamed and changed. */
 const GITHUB_FILE = { sha: 'f', filename: 'src/new.ts', previous_filename: 'src/old.ts', status: 'renamed', additions: 3, deletions: 1, changes: 4, patch: '@@ -1 +1 @@' }
@@ -52,6 +55,17 @@ describe('reading lists page by page', () => {
     expect(full.entries).toHaveLength(200)
   })
 
+  it('gives a file a fingerprint that changes when its changes do, from its counts when the forge leaves its patch out', () => {
+    const change = { status: 'M', path: 'a.ts', from: null, additions: 1, deletions: 1 }
+    const print = (patch: string | null, changes = change): string => forgeFile(changes, patch, null).fingerprint
+
+    expect(print('@@ -1 +1 @@\n-x\n+y')).toBe(print('@@ -1 +1 @@\n-x\n+y'))
+    expect(print('@@ -1 +1 @@\n-x\n+z')).not.toBe(print('@@ -1 +1 @@\n-x\n+y'))
+    expect(print('@@ -1 +1 @@\n-x\n+y', { ...change, path: 'b.ts' })).not.toBe(print('@@ -1 +1 @@\n-x\n+y'))
+    expect(print(null)).toBe(print(''))
+    expect(print(null, { ...change, additions: 2 })).not.toBe(print(null))
+  })
+
   it('counts the lines a patch adds and removes', () => {
     expect(countPatchLines('@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d')).toEqual({ additions: 2, deletions: 1 })
   })
@@ -64,7 +78,17 @@ describe('the changes of a GitHub pull request', () => {
       [`${GITHUB_API}/pulls/7/files?per_page=100&page=1`]: [GITHUB_FILE],
       [`${GITHUB_API}/pulls/7`]: { base: { sha: 'tip-of-main' }, head: { sha: 'c2' } },
       [`${GITHUB_API}/compare/tip-of-main...c2?per_page=1`]: { merge_base_commit: { sha: 'ancestor' } },
-      'POST https://api.github.com/graphql': { data: { viewer: { login: 'ada' }, repository: { item: { commits: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ commit: { oid: 'c1', statusCheckRollup: { state: 'FAILURE' } } }, { commit: { oid: 'c2', statusCheckRollup: null } }] } } } } }
+      'POST https://api.github.com/graphql': {
+        data: {
+          viewer: { login: 'ada' },
+          repository: {
+            item: {
+              commits: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ commit: { oid: 'c1', statusCheckRollup: { state: 'FAILURE' } } }, { commit: { oid: 'c2', statusCheckRollup: null } }] },
+              files: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ path: 'src/new.ts', viewerViewedState: 'DISMISSED' }] }
+            }
+          }
+        }
+      }
     })
     expect(await github.pullRequestChanges(GITHUB, 'token', 7, null)).toEqual({
       commits: [
@@ -73,7 +97,7 @@ describe('the changes of a GitHub pull request', () => {
       ],
       base: 'ancestor',
       head: 'c2',
-      files: [{ status: 'R', path: 'src/new.ts', from: 'src/old.ts', additions: 3, deletions: 1 }],
+      files: [{ status: 'R', path: 'src/new.ts', from: 'src/old.ts', additions: 3, deletions: 1, fingerprint: FINGERPRINT, viewed: 'changed' }],
       truncated: false
     })
   })
@@ -164,8 +188,8 @@ describe('the changes of a GitLab merge request', () => {
       base: 'ancestor',
       head: 'c2',
       files: [
-        { status: 'R', path: 'b.ts', from: 'a.ts', additions: 2, deletions: 1 },
-        { status: 'M', path: 'big.json', from: null, additions: null, deletions: null }
+        { status: 'R', path: 'b.ts', from: 'a.ts', additions: 2, deletions: 1, fingerprint: FINGERPRINT, viewed: null },
+        { status: 'M', path: 'big.json', from: null, additions: null, deletions: null, fingerprint: FINGERPRINT, viewed: null }
       ],
       truncated: false
     })
@@ -186,7 +210,7 @@ describe('the changes of a GitLab merge request', () => {
       commits: [],
       base: 'p0',
       head: 'c2',
-      files: [{ status: 'M', path: 'a.ts', from: null, additions: 1, deletions: 1 }],
+      files: [{ status: 'M', path: 'a.ts', from: null, additions: 1, deletions: 1, fingerprint: FINGERPRINT, viewed: null }],
       truncated: false
     })
     expect(await gitlab.pullRequestChanges(GITLAB, 'token', 7, { type: 'version', version: '50', from: null })).toMatchObject({ base: 'base', head: 'v50', files: [{ path: 'a.ts' }] })

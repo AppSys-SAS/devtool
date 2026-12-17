@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
-import { ChevronDown, ChevronRight, Folder, Sigma } from '@lucide/vue'
+import { Check, ChevronDown, ChevronRight, Folder, Sigma } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { GitCommit, GitDiffContent, GitFileChange } from '@appsys-sas/devtool-shared'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
@@ -41,6 +41,8 @@ const props = defineProps<{
   fixed?: boolean
   /** Gives the entries of the menu a right click on a file opens, none by default. */
   fileMenu?: (file: GitFileChange) => ContextMenuEntry[]
+  /** The paths of the files the person marked viewed, drawn checked and dimmed; none by default. */
+  viewed?: ReadonlySet<string>
   /** Gives the entries of the menu a right click on a folder of the tree opens, from its key and its files; none by default. */
   folderMenu?: (folder: string, files: GitFileChange[]) => ContextMenuEntry[]
   /** Whether a click with Shift chooses the commits from the commit chosen to the one clicked. */
@@ -208,6 +210,7 @@ function toggleFolder (key: string): void {
         >
           <div class="flex h-8 shrink-0 items-center gap-2 border-b px-2 text-xs text-muted-foreground">
             <span class="min-w-0 flex-1 truncate">{{ files ? `${files.length} ${files.length === 1 ? 'file' : 'files'}` : 'Files' }}</span>
+            <slot name="files-actions" />
             <GitFoldButtons
               v-if="tree"
               @expand="closed = new Set()"
@@ -287,7 +290,12 @@ function toggleFolder (key: string): void {
                     @click="file = row.item!.path"
                   >
                     <span :class="cn('w-3 shrink-0 font-mono', statusClass(row.item.status))">{{ row.item.status }}</span>
-                    <span class="min-w-0 flex-1 truncate font-mono">{{ row.label }}</span>
+                    <span :class="cn('min-w-0 flex-1 truncate font-mono', viewed?.has(row.item.path) && 'text-muted-foreground')">{{ row.label }}</span>
+                    <Check
+                      v-if="viewed?.has(row.item.path)"
+                      class="size-3.5 shrink-0 text-emerald-600"
+                      aria-label="Viewed"
+                    />
                     <span
                       v-if="row.item.additions !== null"
                       class="shrink-0 text-emerald-600"
@@ -318,7 +326,11 @@ function toggleFolder (key: string): void {
           :commentable="commentable"
           @zones="elements => emit('zones', elements)"
           @comment="target => emit('comment', target)"
-        />
+        >
+          <template #actions>
+            <slot name="diff-actions" />
+          </template>
+        </GitDiffView>
       </ResizablePanel>
     </ResizablePanelGroup>
   </GitExpandable>

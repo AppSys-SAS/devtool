@@ -179,6 +179,8 @@ async function applyBatch (): Promise<void> {
 
 const context: ForgeItemContext = reactive({
   quote: quoteInComment,
+  draftOf: (slot: string) => forgeListsStore.localOf(props.forgeKey, props.number)?.drafts[slot] ?? null,
+  keepDraft: (slot: string, text: string | null) => forgeListsStore.keepDraft(props.forgeKey, props.number, slot, text),
   suggestionBatch,
   toggleSuggestion,
   act,
@@ -335,11 +337,17 @@ watch(
   },
   { immediate: true }
 )
+watch(() => context.draftOf('description'), draft => {
+  if (draft !== null && detail.value?.permissions.update) {
+    editingDescription.value = true
+  }
+}, { immediate: true })
 watch(
   [() => props.forgeKey, () => props.number, wsStore.ready],
   ([integration, number, ready]) => {
     if (ready) {
       wsStore.forgeTimelineRead(integration, number)
+      forgeListsStore.readLocal(integration, number)
     }
   },
   { immediate: true }
@@ -720,6 +728,7 @@ const closeLabel = computed(() => {
               submit-label="Save"
               placeholder="Describe it, in Markdown"
               :initial="entry.item.body"
+              draft-slot="description"
               cancellable
               :send="saveDescription"
               @cancel="editingDescription = false"
@@ -810,6 +819,7 @@ const closeLabel = computed(() => {
               :threadable="provider === 'gitlab'"
               :close-label="closeLabel"
               :review-label="provider === 'gitlab' && pullRequest ? (context.pendingComments ? 'Add to review' : 'Start a review') : undefined"
+              draft-slot="comment"
               :send="comment"
             />
             <LoadingRows

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { inject, ref, useTemplateRef } from 'vue'
+import { inject, ref, useTemplateRef, watch } from 'vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import { EllipsisVertical, Pencil, Reply, Trash2 } from '@lucide/vue'
 import type { ForgeNote } from '@appsys-sas/devtool-shared'
@@ -36,6 +36,12 @@ const emit = defineEmits<{
 const context = inject(FORGE_ITEM_CONTEXT, null)
 const reactions = useTemplateRef<InstanceType<typeof ForgeReactions>>('reactions')
 const editing = ref(false)
+
+watch(() => context?.draftOf(`edit:${props.note.id}`) ?? null, draft => {
+  if (draft !== null && props.note.canEdit) {
+    editing.value = true
+  }
+}, { immediate: true })
 const confirming = ref(false)
 const busy = ref(false)
 const error = ref<string | null>(null)
@@ -250,6 +256,7 @@ async function save (body: string): Promise<string | null> {
         class="mt-2"
         submit-label="Save"
         :initial="note.body"
+        :draft-slot="`edit:${note.id}`"
         cancellable
         :send="body => save(body)"
         @cancel="editing = false"

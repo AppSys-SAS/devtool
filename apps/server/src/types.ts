@@ -218,6 +218,20 @@ export type ConnectionMessage
     data: { key: string, number: number, target?: ForgeChangesTarget | null, path: string }
   }
   | {
+    type: 'forgeLocalRead'
+    data: { key: string, number: number }
+  }
+  | {
+    /** `text`: null or blank to forget the text. */
+    type: 'forgeDraftWrite'
+    data: { key: string, number: number, slot: string, text: string | null }
+  }
+  | {
+    /** `fingerprint`: null to forget the mark. */
+    type: 'forgeViewedWrite'
+    data: { key: string, number: number, path: string, fingerprint: string | null }
+  }
+  | {
     type: 'gitRead'
     /** Whether the repositories as read last are enough at once, read again behind. */
     data: { kept?: boolean }

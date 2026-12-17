@@ -28,6 +28,18 @@ export interface ForgeItemContext {
    * @param block The Markdown of the quote.
    */
   quote: (block: string) => Promise<void>
+  /**
+   * Gives the text the devtool keeps as being written in a place about the item.
+   * @param slot The place, such as `comment` or `reply:<discussion>`.
+   * @returns The text, null for none or until the devtool tells it.
+   */
+  draftOf: (slot: string) => string | null
+  /**
+   * Keeps the text being written in a place about the item, or forgets it.
+   * @param slot The place.
+   * @param text The text, null or blank to forget it.
+   */
+  keepDraft: (slot: string, text: string | null) => void
   /** The identifiers of the code suggestions put aside to be applied together. */
   suggestionBatch: string[]
   /**

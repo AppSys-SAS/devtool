@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { computed, inject, ref, shallowRef, watch } from 'vue'
-import { LoaderCircle, X } from '@lucide/vue'
-import type { ForgeChangesTarget, ForgeDiscussion } from '@appsys-sas/devtool-shared'
+import { useLocalStorage } from '@vueuse/core'
+import { Eye, EyeOff, LoaderCircle, X } from '@lucide/vue'
+import type { ForgeChangesTarget, ForgeDiscussion, GitFileChange } from '@appsys-sas/devtool-shared'
 import { forgeChangesTargetName } from '@appsys-sas/devtool-shared'
+import type { ContextMenuEntry } from '@/components/ContextMenu.vue'
 import type { DiffAnchor, DiffCommentTarget } from '@/components/DiffEditor.vue'
+import Hint from '@/components/Hint.vue'
 import ForgeComposer, { type ForgeComposerOptions } from '@/components/forge/ForgeComposer.vue'
 import ForgeReviewBar from '@/components/forge/ForgeReviewBar.vue'
 import ForgeThread from '@/components/forge/ForgeThread.vue'
 import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import { shortHash } from '@/lib/git'
 import forgeItemsStore from '@/stores/forge-items'
@@ -84,6 +88,32 @@ const anchors = computed((): DiffAnchor[] => [
   ...(draft.value && draft.value.path === file.value ? [{ key: 'draft', side: draft.value.target.side, line: draft.value.target.end.line }] : [])
 ])
 
+/**
+ * Opens the comment on lines of a file, or closes it, the devtool keeping where it is written until it is sent or
+ * cancelled.
+ * @param at The file and the lines commented, null to close the comment.
+ */
+function writeAt (at: { path: string, target: DiffCommentTarget } | null): void {
+  draft.value = at
+  context?.keepDraft('code-target', at ? JSON.stringify(at) : null)
+}
+
+/**
+ * Reads where a comment on lines kept by the devtool is written.
+ * @param raw What the devtool keeps.
+ * @returns The file and the lines, null when what is kept is not that.
+ */
+function keptPlaceOf (raw: string): { path: string, target: DiffCommentTarget } | null {
+  try {
+    const place = JSON.parse(raw) as { path?: unknown, target?: { side?: unknown, end?: { line?: unknown } } }
+    return typeof place.path === 'string' && (place.target?.side === 'old' || place.target?.side === 'new') && typeof place.target.end?.line === 'number'
+      ? place as { path: string, target: DiffCommentTarget }
+      : null
+  } catch {
+    return null
+  }
+}
+
 /** The element of each place under a line the page shows a discussion or the comment being written in. */
 const zones = shallowRef<Record<string, HTMLElement>>({})
 
@@ -132,10 +162,77 @@ function choose (commit: string | null, through: string | null): void {
   target.value = commit === null || !newest || !from ? null : { type: 'range', from, to: newest.hash }
 }
 
+/** Whether the files marked viewed are left out of the list of files. */
+const hideViewed = useLocalStorage('devtool-forge-hide-viewed', false)
+/** What the devtool keeps about the pull request, the files marked viewed among it for a forge that keeps no such mark. */
+const local = computed(() => forgeListsStore.localOf(props.forgeKey, props.number))
+/** The marks just given, until the forge or the devtool tells them back. */
+const marking = ref<Record<string, boolean>>({})
+const viewedError = ref<string | null>(null)
+
+/** The paths of the files of the pull request marked viewed, unless they changed since. */
+const viewed = computed(() => new Set((whole.value?.files ?? [])
+  .filter(entry => marking.value[entry.path] ?? (entry.viewed === null ? local.value?.viewed[entry.path] === entry.fingerprint : entry.viewed === 'viewed'))
+  .map(entry => entry.path)))
+const shownFiles = computed(() => (hideViewed.value && changes.value ? changes.value.files.filter(entry => !viewed.value.has(entry.path) || entry.path === file.value) : changes.value?.files ?? null))
+
+/**
+ * Marks a file of the pull request viewed, or not: on the forge when it keeps the mark, else in the devtool, with the
+ * fingerprint of its changes so that it shows again once they change.
+ * @param path The path of the file.
+ * @param on Whether it is marked viewed.
+ */
+async function markViewed (path: string, on: boolean): Promise<void> {
+  const found = whole.value?.files.find(entry => entry.path === path)
+  if (!found || !context) {
+    return
+  }
+  viewedError.value = null
+  marking.value = { ...marking.value, [path]: on }
+  if (found.viewed === null) {
+    forgeListsStore.keepViewed(props.forgeKey, props.number, path, on ? found.fingerprint : null)
+    return
+  }
+  const failed = await context.act({ type: 'viewFile', path, viewed: on })
+  if (failed !== null) {
+    marking.value = Object.fromEntries(Object.entries(marking.value).filter(([marked]) => marked !== path))
+    viewedError.value = failed
+  }
+}
+
+/**
+ * Gives the entries of the menu a right click on a file opens.
+ * @param change The file.
+ * @returns The entries.
+ */
+function fileMenu (change: GitFileChange): ContextMenuEntry[] {
+  const marked = viewed.value.has(change.path)
+  return whole.value?.files.some(entry => entry.path === change.path)
+    ? [{ label: marked ? 'Mark as not viewed' : 'Mark as viewed', icon: marked ? EyeOff : Eye, run: () => void markViewed(change.path, !marked) }]
+    : []
+}
+
+watch([whole, local], () => {
+  marking.value = {}
+})
+watch([() => context?.draftOf('code-target') ?? null, whole], ([raw, read]) => {
+  const place = raw === null ? null : keptPlaceOf(raw)
+  if (place && !draft.value && target.value === null && read?.files.some(entry => entry.path === place.path)) {
+    draft.value = place
+    file.value = place.path
+  }
+}, { immediate: true })
+watch(() => forgeListsStore.localErrors.value[`${props.forgeKey}#${props.number}`], failed => {
+  if (failed) {
+    marking.value = {}
+    viewedError.value = failed
+  }
+})
 watch([() => props.forgeKey, () => props.number], () => {
   target.value = null
   file.value = null
   draft.value = null
+  viewedError.value = null
 })
 watch(() => forgeChangesTargetName(target.value), () => {
   file.value = null
@@ -189,8 +286,10 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
       :commit="chosen?.last ?? null"
       :through="chosen && chosen.first !== chosen.last ? chosen.first : null"
       :commits="commits"
-      :files="changes?.files ?? null"
+      :files="shownFiles"
       :files-error="changes?.error"
+      :viewed="viewed"
+      :file-menu="fileMenu"
       :truncated="changes?.truncated"
       :content="diff?.content ?? null"
       :diff-error="diff?.error"
@@ -199,8 +298,47 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
       @update:commit="commit => choose(commit, null)"
       @update:through="through => choose(chosen?.last ?? null, through)"
       @zones="elements => zones = elements"
-      @comment="lines => file && (draft = { path: file, target: lines })"
-    />
+      @comment="lines => file && writeAt({ path: file, target: lines })"
+    >
+      <template #files-actions>
+        <span
+          v-if="whole?.files.length"
+          class="shrink-0 tabular-nums"
+        >{{ viewed.size }} / {{ whole.files.length }} viewed</span>
+        <Hint :label="hideViewed ? 'Show the files viewed' : 'Hide the files viewed'">
+          <Button
+            size="icon"
+            variant="ghost"
+            class="size-6 shrink-0"
+            :aria-label="hideViewed ? 'Show the files viewed' : 'Hide the files viewed'"
+            :aria-pressed="hideViewed"
+            @click="hideViewed = !hideViewed"
+          >
+            <component
+              :is="hideViewed ? EyeOff : Eye"
+              class="size-3.5"
+            />
+          </Button>
+        </Hint>
+      </template>
+      <template #diff-actions>
+        <span
+          v-if="viewedError"
+          class="max-w-64 shrink truncate text-xs text-destructive"
+          :title="viewedError"
+        >{{ viewedError }}</span>
+        <label
+          v-if="file && whole?.files.some(entry => entry.path === file)"
+          class="flex shrink-0 items-center gap-1.5 text-xs"
+        >
+          <Checkbox
+            :model-value="viewed.has(file)"
+            @update:model-value="value => file && markViewed(file, value === true)"
+          />
+          Viewed
+        </label>
+      </template>
+    </GitChangeColumns>
     <template
       v-for="discussion in threads"
       :key="discussion.id"
@@ -231,10 +369,11 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
           :review-label="detail?.pullRequest?.pendingComments ? 'Add to review' : 'Start a review'"
           :suggestion="draft.target.side === 'new' ? suggestionOf(draft.target) : undefined"
           placeholder="Comment on the code, in Markdown"
+          draft-slot="code"
           cancellable
           :send="comment"
-          @cancel="draft = null"
-          @sent="draft = null"
+          @cancel="writeAt(null)"
+          @sent="writeAt(null)"
         />
       </div>
     </Teleport>

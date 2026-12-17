@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, inject, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { computedAsync } from '@vueuse/core'
 import { ChevronDown, ChevronRight, FileCode } from '@lucide/vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
@@ -30,6 +30,14 @@ const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
 const context = inject(FORGE_ITEM_CONTEXT, null)
 const composer = useTemplateRef<InstanceType<typeof ForgeComposer>>('composer')
 const replying = ref(false)
+/** The place the reply to the discussion is written in, the devtool keeping it there until it is sent or cancelled. */
+const replySlot = computed(() => `reply:${props.discussion.id}`)
+
+watch(() => context?.draftOf(replySlot.value) ?? null, draft => {
+  if (draft !== null) {
+    replying.value = true
+  }
+}, { immediate: true })
 const resolving = ref(false)
 const error = ref<string | null>(null)
 
@@ -194,6 +202,7 @@ const colored = computedAsync(async () => {
         placeholder="Reply"
         :internal="context.provider === 'gitlab'"
         :review-label="reviewLabel"
+        :draft-slot="replySlot"
         cancellable
         :send="reply"
         @cancel="replying = false"
@@ -293,6 +302,7 @@ const colored = computedAsync(async () => {
         :internal="context.provider === 'gitlab'"
         :review-label="reviewLabel"
         :resolve-label="discussion.canResolve ? (discussion.resolved ? 'Unresolve thread' : 'Resolve thread') : undefined"
+        :draft-slot="replySlot"
         cancellable
         :send="reply"
         @cancel="replying = false"

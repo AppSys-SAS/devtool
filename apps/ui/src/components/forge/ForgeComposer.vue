@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useDebounceFn, useEventListener, useLocalStorage } from '@vueuse/core'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import { AtSign, Bold, Check, ChevronDown, Code, FileDiff, Hash, Heading, Italic, Link, List, ListCollapse, ListOrdered, ListTodo, LoaderCircle, Maximize2, Minimize2, Paperclip, Strikethrough, Table, TextQuote } from '@lucide/vue'
@@ -57,6 +57,8 @@ const props = defineProps<{
   threadable?: boolean
   /** The words of the button sending the text then closing or reopening the item, none when it cannot. */
   closeLabel?: string
+  /** The place the text is written in, under which the devtool keeps it until it is sent or cancelled; none keeps nothing. */
+  draftSlot?: string
   /**
    * Sends the text.
    * @param body The text, in Markdown.
@@ -114,6 +116,8 @@ const TOOLS: Tool[][] = [
 /** How the text is written: in the rich editor, or as Markdown. */
 type ComposerMode = 'rich' | 'text'
 
+/** How long after the last change the text being written is kept, in milliseconds. */
+const DRAFT_KEEP_DELAY_MS = 500
 /** The width and the most height of the list of suggestions, in pixels. */
 const SUGGESTIONS_WIDTH = 448
 const SUGGESTIONS_HEIGHT = 360
@@ -130,7 +134,28 @@ const OPTION_FIELDS: Partial<Record<ForgeCompletionKind, ForgeOptionField>> = {
 
 const context = inject(FORGE_ITEM_CONTEXT, null)
 const field = useTemplateRef<HTMLTextAreaElement>('field')
-const body = ref(props.initial ?? '')
+/** The text the devtool keeps as being written in the place of the composer, null for none. */
+const keptDraft = computed(() => (props.draftSlot && context ? context.draftOf(props.draftSlot) : null))
+const body = ref(keptDraft.value ?? props.initial ?? '')
+/** The timer writing the text being written once the person stops typing, null when nothing waits. */
+let keeping: ReturnType<typeof setTimeout> | null = null
+/** Whether the text changed since the composer opened, after which a text kept by the devtool no longer replaces it. */
+let changed = false
+
+/**
+ * Keeps the text being written in the place of the composer at once, or forgets it when it is blank or the text the
+ * composer started with.
+ * @param text The text.
+ */
+function keepNow (text: string): void {
+  if (keeping !== null) {
+    clearTimeout(keeping)
+    keeping = null
+  }
+  if (props.draftSlot && context) {
+    context.keepDraft(props.draftSlot, text.trim() && text !== (props.initial ?? '') ? text : null)
+  }
+}
 /** Whether the composer fills the window. */
 const expanded = ref(false)
 /** How the person writes, the last way chosen kept for the next composers. */
@@ -593,11 +618,41 @@ async function submit (pending = false, close = false): Promise<void> {
     if (body.value === sent) {
       body.value = ''
     }
+    keepNow(body.value)
     preview.value = false
     resolve.value = false
     emit('sent')
   }
 }
+
+/**
+ * Closes the composer without sending, forgetting the text being written.
+ */
+function cancel (): void {
+  keepNow('')
+  emit('cancel')
+}
+
+watch(keptDraft, draft => {
+  if (draft !== null && !changed && body.value === (props.initial ?? '')) {
+    body.value = draft
+  }
+})
+watch(body, text => {
+  changed = true
+  if (!props.draftSlot) {
+    return
+  }
+  if (keeping !== null) {
+    clearTimeout(keeping)
+  }
+  keeping = setTimeout(() => keepNow(text), DRAFT_KEEP_DELAY_MS)
+})
+onBeforeUnmount(() => {
+  if (keeping !== null) {
+    keepNow(body.value)
+  }
+})
 </script>
 
 <template>
@@ -964,7 +1019,7 @@ async function submit (pending = false, close = false): Promise<void> {
             variant="ghost"
             size="sm"
             class="h-7"
-            @click="emit('cancel')"
+            @click="cancel"
           >
             Cancel
           </Button>

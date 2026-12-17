@@ -66,6 +66,12 @@ const context = inject(FORGE_ITEM_CONTEXT, null)
 const busy = ref<string | null>(null)
 const error = ref<string | null>(null)
 const requesting = ref(false)
+
+watch(() => context?.draftOf('request-changes') ?? null, draft => {
+  if (draft !== null) {
+    requesting.value = true
+  }
+}, { immediate: true })
 const method = ref<ForgeMergeMethod>('merge')
 const squash = ref(false)
 const deleteBranch = ref(false)
@@ -524,6 +530,7 @@ async function requestChanges (body: string): Promise<string | null> {
       <ForgeComposer
         submit-label="Request changes"
         placeholder="What should change"
+        draft-slot="request-changes"
         cancellable
         :send="requestChanges"
         @cancel="requesting = false"

@@ -249,6 +249,21 @@ describe('the code suggestions of a merge request', () => {
   })
 })
 
+describe('the files viewed of a pull request', () => {
+  it('marks a file viewed or not on GitHub, and leaves GitLab, which keeps no such mark, to the devtool', async () => {
+    const calls = answer({ 'POST graphql': githubDone })
+
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'viewFile', path: 'src/a.ts', viewed: true })
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'viewFile', path: 'src/a.ts', viewed: false })
+
+    expect(calls.map(call => [/result: (\w+)/.exec(String(call.body?.query))?.[1], call.body?.variables])).toEqual([
+      ['markFileAsViewed', { input: { pullRequestId: 'gid://gitlab/MergeRequest/1', path: 'src/a.ts' } }],
+      ['unmarkFileAsViewed', { input: { pullRequestId: 'gid://gitlab/MergeRequest/1', path: 'src/a.ts' } }]
+    ])
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'viewFile', path: 'src/a.ts', viewed: true })).rejects.toThrow('in the browser')
+  })
+})
+
 describe('the messages of a merge', () => {
   const merging = (changes: Partial<Extract<ForgeAction, { type: 'merge' }>>): ForgeAction => ({ type: 'merge', method: 'merge', squash: false, deleteBranch: false, auto: false, head: SHA, message: 'Merge it', squashMessage: 'Squash it', ...changes })
 

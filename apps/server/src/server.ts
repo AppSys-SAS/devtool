@@ -24,6 +24,7 @@ import { DevtoolLB } from './lb.js'
 import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange, type McpServerHost, type McpUiMessage } from '@appsys-sas/devtool-mcp'
 import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
+import { ForgeLocalStore } from './forge-local.js'
 import { GitMediaShelf } from './git-media.js'
 import { DevtoolGitPage, fingerprint } from './git-page.js'
 import { SecretPrompts } from './secret-prompts.js'
@@ -96,6 +97,8 @@ export class DevtoolServer implements McpServerHost {
   readonly certificates: DevtoolCertificates
 
   readonly forgeItems: DevtoolForgeItems
+  /** What the forges do not keep about their items: the texts being written and the files marked viewed. */
+  readonly forgeLocal = new ForgeLocalStore()
   /** The versions of the media of the diffs, served at addresses of their own. */
   private readonly gitMedia = new GitMediaShelf()
 
@@ -487,6 +490,11 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'forgeLocalRead' || message.type === 'forgeDraftWrite' || message.type === 'forgeViewedWrite') {
+      await this.onForgeLocalMessage(message, ws)
+      return
+    }
+
     if (message.type.startsWith('git')) {
       await this.onGitMessage(message, ws)
       return
@@ -659,6 +667,33 @@ export class DevtoolServer implements McpServerHost {
 
     logger.warn('Server', 'WS', `Unknown message type ${type}`)
     ws.send(JSON.stringify({ type: 'error', data: { message: `Unknown WS action type: ${type}` } }))
+  }
+
+  /**
+   * Handles a message about what the devtool keeps of an item of a forge: a read is answered to the interface asking,
+   * a change to every interface, so that each window holds the same texts and marks; why it failed goes to the
+   * interface asking only.
+   * @param message The message.
+   * @param ws The connection of the interface.
+   */
+  private async onForgeLocalMessage (message: Extract<ConnectionMessage, { type: 'forgeLocalRead' | 'forgeDraftWrite' | 'forgeViewedWrite' }>, ws: WebSocket): Promise<void> {
+    const { key, number } = message.data
+    if (typeof key !== 'string' || !Number.isInteger(number)) {
+      return
+    }
+    try {
+      if (message.type === 'forgeLocalRead') {
+        await this.http.sendToWsConnections('forgeLocal', await this.forgeLocal.read(key, number), ws)
+        return
+      }
+      const changed = message.type === 'forgeDraftWrite'
+        ? await this.forgeLocal.writeDraft(key, number, String(message.data.slot), typeof message.data.text === 'string' ? message.data.text : null)
+        : await this.forgeLocal.writeViewed(key, number, String(message.data.path), typeof message.data.fingerprint === 'string' ? message.data.fingerprint : null)
+      await this.http.sendToWsConnections('forgeLocal', changed)
+    } catch (error) {
+      logger.warn('Server', 'Forges', `${key}#${number}: ${error instanceof Error ? error.message : String(error)}`)
+      await this.http.sendToWsConnections('forgeLocal', { key, number, drafts: {}, viewed: {}, error: error instanceof Error ? error.message : String(error) }, ws)
+    }
   }
 
   /**
@@ -1714,6 +1749,7 @@ export class DevtoolServer implements McpServerHost {
     this.environment.configure(nextConfig.raw)
     await this.certificates.configure(this.config, this.configWrapper.automations)
     this.forgeItems.configure(this.config, this.configWrapper.automations, this.configWrapper.integrationTokens)
+    this.forgeLocal.configure(this.config.adt.cacheDir)
     this.fileSpaces.configure(nextConfig.raw, nextConfig.files, this.config.projects, () => Promise.resolve(this.refreshEnvironment()))
     this._readConfigFiles = readFiles
     await this.mcp.configure()

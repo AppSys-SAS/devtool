@@ -318,6 +318,8 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
       }
       await rest(repository, token, 'PUT', '/suggestions/batch_apply', { ids: action.ids.map(Number), ...(action.message ? { commit_message: action.message } : {}) })
       return
+    case 'viewFile':
+      throw new ForgeError(400, 'GitLab keeps the files viewed in the browser, not on the forge')
     case 'state':
       return mergeRequests
         ? mutate(repository, token, 'mergeRequestUpdate', { ...item, state: action.open ? 'OPEN' : 'CLOSED' })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { inject, ref } from 'vue'
+import { inject, ref, watch } from 'vue'
 import { MessageSquareDashed } from '@lucide/vue'
 import type { ForgeReviewEvent } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -23,6 +23,12 @@ const EVENTS: { value: ForgeReviewEvent, label: string, detail: string }[] = [
 
 const context = inject(FORGE_ITEM_CONTEXT, null)
 const finishing = ref(false)
+
+watch(() => context?.draftOf('review') ?? null, draft => {
+  if (draft !== null) {
+    finishing.value = true
+  }
+}, { immediate: true })
 const discarding = ref(false)
 const event = ref<ForgeReviewEvent>('comment')
 const error = ref<string | null>(null)
@@ -104,6 +110,7 @@ async function discard (): Promise<void> {
       <ForgeComposer
         submit-label="Submit review"
         placeholder="Leave a summary of your review"
+        draft-slot="review"
         cancellable
         optional
         :send="submit"

@@ -1,6 +1,6 @@
 import type { ForgeCommit, ForgeItemBase, ForgeItemState, ForgeKind, GitFileChange } from '@appsys-sas/devtool-shared'
 import { DEFAULT_FORGE_LIST_QUERY } from '@appsys-sas/devtool-shared'
-import { absoluteUrl, BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, countPatchLines, ForgeError, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
+import { absoluteUrl, BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, countPatchLines, ForgeError, forgeFile, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
 import { checkState, countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, queryGitlab, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions } from './items.js'
 import { gitlabAct } from './actions.js'
 import { readGitlabJobLog, readGitlabPipelines } from './pipelines.js'
@@ -321,7 +321,7 @@ export const gitlab: GitForge = {
     if (target === null) {
       const files = await readPages(async read => requestJson<GitlabDiff[]>('GitLab', `${project}/merge_requests/${number}/diffs?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), CHANGE_PAGES.files)
       const range = (await requestJson<{ diff_refs: { base_sha: string | null, head_sha: string | null } | null }>('GitLab', `${project}/merge_requests/${number}`, init)).diff_refs
-      return { commits, base: range?.base_sha ?? null, head: range?.head_sha ?? null, files: files.entries.map(gitlabFileChange), truncated: files.full }
+      return { commits, base: range?.base_sha ?? null, head: range?.head_sha ?? null, files: files.entries.map(entry => forgeFile(gitlabFileChange(entry), entry.diff, null)), truncated: files.full }
     }
     const version = target.type === 'version'
       ? await requestJson<{ head_commit_sha: string, base_commit_sha: string }>('GitLab', `${project}/merge_requests/${number}/versions/${encodeURIComponent(target.version)}`, init)
@@ -329,7 +329,7 @@ export const gitlab: GitForge = {
     const from = target.from ?? version?.base_commit_sha ?? ''
     const to = target.type === 'range' ? target.to : version?.head_commit_sha ?? ''
     const compared = await requestJson<{ diffs: GitlabDiff[] }>('GitLab', `${project}/repository/compare?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&straight=true`, init)
-    return { commits, base: from, head: to, files: compared.diffs.map(gitlabFileChange), truncated: false }
+    return { commits, base: from, head: to, files: compared.diffs.map(entry => forgeFile(gitlabFileChange(entry), entry.diff, null)), truncated: false }
   },
 
   async fileSide (repository, token, commit, file) {

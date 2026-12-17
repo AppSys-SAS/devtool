@@ -161,6 +161,9 @@ class WsStore {
           case 'forgeOptions':
             forgeListsStore.loadOptions(payload.data as never)
             break
+          case 'forgeLocal':
+            forgeListsStore.loadLocal(payload.data as never)
+            break
           case 'worktreeFiles':
             worktreesStore.loadFiles(payload.data as never)
             break

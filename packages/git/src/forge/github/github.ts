@@ -1,5 +1,5 @@
-import type { ForgeCommit, ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeTimelinePage, ForgeUser, GitFileChange } from '@appsys-sas/devtool-shared'
-import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, ForgeError, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
+import type { ForgeCommit, ForgeFileChange, ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeTimelinePage, ForgeUser, GitFileChange } from '@appsys-sas/devtool-shared'
+import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, ForgeError, forgeFile, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
 import { type ChangeSide, MAX_CHANGE_BYTES } from '../../status.js'
 import {
   GITHUB_ISSUE_FIELDS,
@@ -211,7 +211,16 @@ export interface GithubDiffEntry {
   additions: number
   deletions: number
   previous_filename?: string
+  patch?: string
 }
+
+/** The files of a pull request GitHub gives with whether the person viewed them. */
+const FILE_STATES_QUERY = `query ($owner: String!, $name: String!, $number: Int!, $after: String) { viewer { login } repository(owner: $owner, name: $name) { item: pullRequest(number: $number) {
+  files(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { path viewerViewedState } }
+} } }`
+
+/** Whether the person viewed a file, by the state GitHub tells. */
+const VIEWED_STATES: Record<string, NonNullable<ForgeFileChange['viewed']>> = { VIEWED: 'viewed', DISMISSED: 'changed', UNVIEWED: 'unviewed' }
 
 /** A file, a folder, a link or a submodule of a commit, as the contents API of GitHub gives it in its object form. */
 export interface GithubContent {
@@ -447,12 +456,16 @@ export const github: GitForge = {
       const route = `compare/${encodeURIComponent(target.from)}...${encodeURIComponent(target.to)}`
       const compared = await requestJson<{ merge_base_commit: { sha: string } }>('GitHub', `${restApi(repository)}/${route}?per_page=1`, restInit(token))
       const files = await readRestList(repository, token, route, CHANGE_PAGES.files, (answer: { files?: GithubDiffEntry[] }) => answer.files ?? [])
-      return { commits, base: compared.merge_base_commit.sha, head: target.to, files: files.entries.map(githubFileChange), truncated: files.full }
+      return { commits, base: compared.merge_base_commit.sha, head: target.to, files: files.entries.map(entry => forgeFile(githubFileChange(entry), entry.patch, null)), truncated: files.full }
     }
-    const files = await readRestList(repository, token, `pulls/${number}/files`, CHANGE_PAGES.files, (answer: GithubDiffEntry[]) => answer)
+    const [files, states] = await Promise.all([
+      readRestList(repository, token, `pulls/${number}/files`, CHANGE_PAGES.files, (answer: GithubDiffEntry[]) => answer),
+      token ? readItemList<{ path: string, viewerViewedState: string }>(repository, token, FILE_STATES_QUERY, number, 'files') : null
+    ])
+    const viewed = new Map(states?.map(node => [node.path, VIEWED_STATES[node.viewerViewedState] ?? null]))
     const pull = await requestJson<{ base: { sha: string }, head: { sha: string } }>('GitHub', `${restApi(repository)}/pulls/${number}`, restInit(token))
     const compared = await requestJson<{ merge_base_commit: { sha: string } }>('GitHub', `${restApi(repository)}/compare/${pull.base.sha}...${pull.head.sha}?per_page=1`, restInit(token))
-    return { commits, base: compared.merge_base_commit.sha, head: pull.head.sha, files: files.entries.map(githubFileChange), truncated: files.full }
+    return { commits, base: compared.merge_base_commit.sha, head: pull.head.sha, files: files.entries.map(entry => forgeFile(githubFileChange(entry), entry.patch, viewed.get(entry.filename) ?? null)), truncated: files.full }
   },
 
   async fileSide (repository, token, commit, file) {
