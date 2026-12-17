@@ -573,7 +573,8 @@ export class DevtoolGitPage {
         return this.readRepositoryAgain(id)
       }
       const { worktree, main } = await this.checkout(id, folder)
-      const [checkout] = this.settleActions([await this.readCheckout(worktree, main)])
+      const readFrom = Date.now()
+      const [checkout] = this.settleActions([await this.readCheckout(worktree, main)], readFrom)
       const repository = { ...kept, checkouts: kept.checkouts.map((entry, position) => (position === index ? checkout : entry)) }
       this._read = (this._read ?? []).map(candidate => (candidate.id === id ? repository : candidate))
       return { repositories: this._read }
@@ -599,15 +600,17 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Tells a command stopped on conflicts in a checkout resolved once no file of it conflicts any more, and gives each
-   * checkout the state of the command running in it.
+   * Tells a command stopped on conflicts in a checkout resolved once a status read after it ended shows no file of it
+   * in conflict, and gives each checkout the state of the command running in it.
    * @param checkouts The checkouts, as read.
+   * @param readFrom When their reading started.
    * @returns The checkouts, each with its command.
    */
-  private settleActions (checkouts: GitCheckoutPayload[]): GitCheckoutPayload[] {
+  private settleActions (checkouts: GitCheckoutPayload[], readFrom: number): GitCheckoutPayload[] {
     for (const action of this._actions.values()) {
       const checkout = checkouts.find(entry => entry.path === action.state.folder)
-      if (action.state.status === 'conflicts' && checkout?.error === null && !checkout.changes.some(isConflict)) {
+      const readAfter = action.state.endedAt !== null && action.state.endedAt < readFrom
+      if (action.state.status === 'conflicts' && readAfter && checkout?.error === null && !checkout.changes.some(isConflict)) {
         action.state = { ...action.state, status: 'resolved' }
       }
     }
@@ -644,7 +647,8 @@ export class DevtoolGitPage {
     } catch (error) {
       payload.error = messageOf(error)
     }
-    payload.checkouts = this.settleActions(await Promise.all(repository.worktrees.filter(worktree => !worktree.bare).map(async (worktree, index) => this.readCheckout(worktree, index === 0 && worktree.path === repository.path))))
+    const readFrom = Date.now()
+    payload.checkouts = this.settleActions(await Promise.all(repository.worktrees.filter(worktree => !worktree.bare).map(async (worktree, index) => this.readCheckout(worktree, index === 0 && worktree.path === repository.path))), readFrom)
     payload.branchAction = this._actions.get(branchesSlot(repository.id))?.state ?? null
     payload.stashAction = this._actions.get(stashSlot(repository.id))?.state ?? null
     return payload

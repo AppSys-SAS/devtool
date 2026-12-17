@@ -1125,6 +1125,37 @@ async function createDiverged (name: string, ours: string | Buffer, theirs: stri
 }
 
 describe('conflicts', () => {
+  it('keeps a command stopped on conflicts as it is when a status read before it ended shows none', async () => {
+    const origin = await createRepository('origin')
+    git(folder, 'clone', '-q', origin, 'shop')
+    const shop = path.join(folder, 'shop')
+    await fs.writeFile(path.join(origin, 'a.txt'), 'theirs\n')
+    git(origin, 'commit', '-q', '-am', 'theirs')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'ours\n')
+    git(shop, 'commit', '-q', '-am', 'ours')
+    const { page } = createPage([{ path: shop }])
+    await page.repositories()
+
+    const bin = path.join(folder, 'bin')
+    const armed = path.join(folder, 'armed')
+    const real = execFileSync('sh', ['-c', 'command -v git']).toString().trim()
+    await fs.mkdir(bin)
+    await fs.writeFile(path.join(bin, 'git'), [
+      '#!/bin/sh',
+      'case " $* " in',
+      `  *" status "*) if [ -f '${armed}' ]; then rm '${armed}'; '${real}' "$@" > '${folder}/status.out'; code=$?; touch '${folder}/status.read'; sleep 1; cat '${folder}/status.out'; exit $code; fi ;;`,
+      `  *" pull "*) while [ ! -f '${folder}/status.read' ]; do sleep 0.05; done ;;`,
+      'esac',
+      `exec '${real}' "$@"`
+    ].join('\n'), { mode: 0o755 })
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`)
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'pull', mode: 'merge' })
+    await fs.writeFile(armed, '')
+    await page.repositories()
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'conflicts' })
+  })
+
   it('stops a pull on its conflicts, writes a resolution only over the file read, its mode kept, then continues the merge', async () => {
     const origin = await createRepository('origin')
     await fs.writeFile(path.join(origin, 'run.sh'), '#!/bin/sh\n', { mode: 0o755 })
