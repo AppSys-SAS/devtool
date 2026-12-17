@@ -461,6 +461,7 @@ export function githubDetail (answer: GithubDetailAnswer, pullRequests: boolean)
             update: mergeState === 'BEHIND' && item.viewerCanUpdateBranch ? { rebase: true, merge: true, inProgress: false } : null,
             autoMergeAvailable: repository.autoMergeAllowed === true && item.viewerCanEnableAutoMerge === true,
             methods,
+            fastForward: false,
             squash: null,
             deleteBranch: repository.deleteBranchOnMerge,
             autoMerge: item.autoMergeRequest !== null && item.autoMergeRequest !== undefined

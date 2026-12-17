@@ -677,6 +677,7 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
             update: item.shouldBeRebased || item.rebaseInProgress ? { rebase: true, merge: false, inProgress: item.rebaseInProgress === true } : null,
             autoMergeAvailable: (item.availableAutoMergeStrategies ?? []).includes('MERGE_WHEN_CHECKS_PASS'),
             methods: ['merge'],
+            fastForward: false,
             squash: { value: item.squashOnMerge ?? item.squash === true, editable: item.squashReadOnly !== true },
             deleteBranch: item.forceRemoveSourceBranch ?? item.shouldRemoveSourceBranch ?? null,
             autoMerge: item.autoMergeEnabled === true

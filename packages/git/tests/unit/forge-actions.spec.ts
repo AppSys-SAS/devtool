@@ -230,3 +230,37 @@ describe('the comments and merged pull requests of GitHub', () => {
     expect(calls[3]).toMatchObject({ method: 'POST', url: 'https://api.github.com/repos/acme/api/git/refs', body: { ref: 'refs/heads/feature/login', sha: SHA } })
   })
 })
+
+describe('the messages of a merge', () => {
+  const merging = (changes: Partial<Extract<ForgeAction, { type: 'merge' }>>): ForgeAction => ({ type: 'merge', method: 'merge', squash: false, deleteBranch: false, auto: false, head: SHA, message: 'Merge it', squashMessage: 'Squash it', ...changes })
+
+  it('gives GitLab the merge commit message, and the squash commit message only when it squashes', async () => {
+    const calls = answer({ 'POST mergeRequestAccept': gitlabDone })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({ squash: true }))
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({}))
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({ squash: true, message: null }))
+
+    expect(calls.map(call => {
+      const input = (call.body?.variables as { input: Record<string, unknown> }).input
+      return [input.commitMessage, input.squashCommitMessage]
+    })).toEqual([['Merge it', 'Squash it'], ['Merge it', undefined], [undefined, 'Squash it']])
+  })
+
+  it('gives GitHub the message of the commit the way of merging makes, none for a rebase', async () => {
+    const calls = answer({
+      'POST graphql': call => (String(call.body?.query).startsWith('mutation') ? githubDone() : Response.json({ data: { repository: { deleteBranchOnMerge: false, item: { body: '', headRef: null } } } }))
+    })
+
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), merging({ method: 'squash', squashMessage: 'Squash it\n\nbody' }))
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), merging({ method: 'merge' }))
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), merging({ method: 'rebase' }))
+
+    const inputs = calls.filter(call => String(call.body?.query).startsWith('mutation')).map(call => (call.body?.variables as { input: Record<string, unknown> }).input)
+    expect(inputs.map(input => [input.mergeMethod, input.commitHeadline, input.commitBody])).toEqual([
+      ['SQUASH', 'Squash it', 'body'],
+      ['MERGE', 'Merge it', ''],
+      ['REBASE', undefined, undefined]
+    ])
+  })
+})

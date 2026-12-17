@@ -11,13 +11,19 @@ const NO_BREAK_SPACE = String.fromCodePoint(0xa0)
  * given, keeping the variables of the queries sent.
  * @param data The data of the answer.
  * @param discussions The discussions the REST API lists, none by default.
+ * @param changes The changes the REST API lists apart from the notes, by the name of their list, none by default.
  * @returns The variables of the queries sent, in order.
  */
-function answerTimeline (data: unknown, discussions: unknown[] = []): Record<string, unknown>[] {
+function answerTimeline (data: unknown, discussions: unknown[] = [], changes: Record<string, unknown[]> = {}): Record<string, unknown>[] {
   const sent: Record<string, unknown>[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+    const first = new URL(url).searchParams.get('page') === '1'
     if (url.includes('/discussions?')) {
-      return Response.json(new URL(url).searchParams.get('page') === '1' ? discussions : [])
+      return Response.json(first ? discussions : [])
+    }
+    const list = /\/resource_(\w+)_events\?/.exec(url)?.[1]
+    if (list) {
+      return Response.json(first ? changes[list] ?? [] : [])
     }
     sent.push((JSON.parse(init.body as string) as { variables: Record<string, unknown> }).variables)
     return new Response(JSON.stringify({ data }), { status: 200 })
@@ -170,8 +176,41 @@ describe('the timeline of a GitLab merge request', () => {
 
     const part = await gitlab.timeline(REPOSITORY, null, 'issues', 7, { before: 'cursor-1' })
 
-    expect(part).toMatchObject({ before: 'cursor-0', remaining: 1, events: [{ type: 'discussion', discussion: { position: null, canResolve: false } }] })
+    expect(part).toMatchObject({ remaining: 1, events: [{ type: 'discussion', discussion: { position: null, canResolve: false } }] })
+    expect(JSON.parse(part.before ?? '')).toEqual({ cursor: 'cursor-0', until: Date.parse('2026-12-01T10:00:00Z') })
     expect(sent).toEqual([{ path: 'team/api', iid: '7', last: 100, before: 'cursor-1' }])
+  })
+
+  it('puts the changes of labels, milestone and state GitLab lists apart into the part of the timeline of their time', async () => {
+    const discussion = (id: string, createdAt: string): unknown => ({ id: `gid://gitlab/Discussion/${id}`, resolvable: false, resolved: false, resolvedBy: null, userPermissions: { resolveNote: false }, notes: { nodes: [gitlabNote(id, { createdAt })] } })
+    const ada = { username: 'ada', name: 'Ada', avatar_url: '/uploads/ada.png', web_url: null }
+    const changes = {
+      label: [
+        { created_at: '2026-12-06T10:00:00+01:00', user: ada, action: 'add', label: { name: 'bug', color: '#DC143C' } },
+        { created_at: '2026-12-02T10:00:00Z', user: ada, action: 'remove', label: { name: 'wip', color: '#00FF00' } }
+      ],
+      milestone: [{ created_at: '2026-12-06T12:00:00Z', user: null, action: 'add', milestone: { title: 'v2 <next>' } }],
+      state: [{ created_at: '2026-12-07T10:00:00Z', user: ada, state: 'merged', source_commit: null }, { created_at: '2026-12-07T11:00:00Z', user: ada, state: 'closed', source_commit: 'abcdef0123456789' }]
+    }
+
+    answerTimeline(timelineAnswer([discussion('late', '2026-12-05T10:00:00Z')], 'cursor-0'), [], changes)
+    const last = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 30 })
+    const sent = answerTimeline(timelineAnswer([discussion('early', '2026-12-01T10:00:00Z')]), [], changes)
+    const earlier = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { before: last.before ?? '' })
+
+    const shown = (part: typeof last): unknown[] => part.events.map(event => (event.type === 'event' ? [event.kind, event.html, event.label?.name ?? null, event.actor?.username ?? null] : event.type))
+    expect(shown(last)).toEqual([
+      'discussion',
+      ['label', 'added the label', 'bug', 'ada'],
+      ['milestone', 'added this to the v2 &lt;next&gt; milestone', null, null],
+      ['merge', 'merged', null, 'ada'],
+      ['close', 'closed via commit abcdef01', null, 'ada']
+    ])
+    expect(last.events[1]).toMatchObject({ label: { color: '#dc143c' }, actor: { avatarUrl: 'https://gitlab.example.dev/uploads/ada.png' } })
+    expect(shown(earlier)).toEqual(['discussion', ['label', 'removed the label', 'wip', 'ada']])
+    expect(earlier.before).toBeNull()
+    expect(sent).toEqual([{ path: 'team/api', iid: '7', last: 100, before: 'cursor-0' }])
+    await expect(gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { before: '{"until":1}' })).rejects.toThrow('Not the start of a part of the timeline')
   })
 
   it('refuses the timeline of an item the project does not hold', async () => {
@@ -468,6 +507,24 @@ describe('the merge requests and issues of a GitLab project', () => {
       { sort: 'updated_desc', per_page: '30', page: '2' }
     ])
     await expect(gitlab.options(REPOSITORY, 'token', 'branches', '', 'cursor')).rejects.toThrow('Not the start of a page of branches')
+  })
+})
+
+describe('the detail of a GitLab merge request', () => {
+  it('tells whether the project fast-forwards its target rather than adding a merge commit', async () => {
+    const answerFor = (method: string): void => {
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        if (url.endsWith('/graphql')) {
+          return Response.json({ data: { currentUser: { username: 'ada' }, project: { item: { id: 'gid://gitlab/MergeRequest/7', descriptionHtml: '', targetBranch: 'main', commitCount: 2, subscribed: false, discussionLocked: false, timeEstimate: 0, totalTimeSpent: 0, userPermissions: { updateMergeRequest: true, createNote: true } } } } })
+        }
+        return Response.json(url.includes('/draft_notes') ? [] : { merge_method: method })
+      }))
+    }
+
+    answerFor('ff')
+    expect((await gitlab.detail({ ...REPOSITORY, webUrl: 'https://fast.example.dev/team/api' }, 'token', 'pullRequests', 7))?.pullRequest?.merge).toMatchObject({ fastForward: true, target: 'main', commits: 2 })
+    answerFor('rebase_merge')
+    expect((await gitlab.detail({ ...REPOSITORY, webUrl: 'https://semi.example.dev/team/api' }, 'token', 'pullRequests', 7))?.pullRequest?.merge).toMatchObject({ fastForward: false })
   })
 })
 

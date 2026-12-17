@@ -312,6 +312,15 @@ export interface GitForge {
 }
 
 /**
+ * Escapes text for HTML.
+ * @param text The text.
+ * @returns The text, its special characters escaped.
+ */
+export function escapeHtml (text: string): string {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+}
+
+/**
  * Gives the message of a commit after its first line, without the blank lines around it.
  * @param message The whole message.
  * @returns The rest of the message, empty for none.

@@ -303,7 +303,8 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
       return mutate(repository, token, 'mergeRequestAccept', {
         ...item,
         sha,
-        ...(action.message ? { [action.squash ? 'squashCommitMessage' : 'commitMessage']: action.message } : {}),
+        ...(action.message ? { commitMessage: action.message } : {}),
+        ...(action.squash && action.squashMessage ? { squashCommitMessage: action.squashMessage } : {}),
         squash: action.squash,
         shouldRemoveSourceBranch: action.deleteBranch,
         ...(action.auto ? { strategy: 'MERGE_WHEN_CHECKS_PASS' } : {})

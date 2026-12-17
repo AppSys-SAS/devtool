@@ -177,7 +177,8 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       return mutate(repository, token, 'addPullRequestReview', { pullRequestId: detail.id, event: 'REQUEST_CHANGES', body: action.body })
     case 'merge': {
       const head = action.head ?? detail.pullRequest?.head ?? undefined
-      const [headline, ...body] = (action.method === 'rebase' ? '' : action.message ?? '').split('\n')
+      const written = action.method === 'squash' ? action.squashMessage : action.method === 'merge' ? action.message : null
+      const [headline, ...body] = (written ?? '').split('\n')
       const message = headline.trim() ? { commitHeadline: headline.trim(), commitBody: body.join('\n').trim() } : {}
       if (action.auto) {
         return mutate(repository, token, 'enablePullRequestAutoMerge', { pullRequestId: detail.id, mergeMethod: MERGE_METHODS[action.method], expectedHeadOid: head, ...message })

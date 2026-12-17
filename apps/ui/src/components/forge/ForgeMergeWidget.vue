@@ -70,6 +70,7 @@ const squash = ref(false)
 const deleteBranch = ref(false)
 const editMessage = ref(false)
 const message = ref('')
+const squashMessage = ref('')
 const checksOpen = ref(false)
 
 /** Whether the changes are being reverted or picked onto a branch, null while the dialog is closed. */
@@ -93,15 +94,18 @@ const passed = computed(() => merge.value.checks.filter(check => check.state ===
 /** The conditions shown: those not met always, those met once the list is opened. */
 const shownChecks = computed(() => merge.value.checks.filter(check => check.state !== 'success' || checksOpen.value))
 const squashing = computed(() => method.value === 'squash' || squash.value)
+/** Whether merging adds a merge commit on top of the commits, or of the commit they are squashed into. */
+const mergeCommit = computed(() => method.value === 'merge' && !merge.value.fastForward)
 
 watch(merge, value => {
   method.value = value.methods.includes(method.value) ? method.value : value.methods[0] ?? 'merge'
   squash.value = value.squash?.value ?? false
   deleteBranch.value = value.deleteBranch ?? false
 }, { immediate: true })
-watch([squashing, editMessage], () => {
-  if (editMessage.value) {
-    message.value = (squashing.value ? merge.value.messages.squash : merge.value.messages.merge) ?? ''
+watch(editMessage, editing => {
+  if (editing) {
+    message.value = merge.value.messages.merge ?? ''
+    squashMessage.value = merge.value.messages.squash ?? ''
   }
 }, { immediate: true })
 
@@ -120,14 +124,17 @@ const groups = computed(() => {
 })
 const checksActive = computed(() => checks.value !== null && ['running', 'pending'].includes(checks.value.state))
 
-/** What merging adds to the target branch, in words, null when unknown. */
+/** What merging adds to the target branch, in the words before and after the name of the branch, null when unknown. */
 const added = computed(() => {
   const count = merge.value.commits
   if (count === null) {
     return null
   }
   const commits = squashing.value ? '1 commit' : `${count} commit${count === 1 ? '' : 's'}`
-  return method.value === 'merge' && !squash.value ? `${commits} and 1 merge commit will be added to` : `${commits} will be added to`
+  if (!mergeCommit.value) {
+    return { before: `${commits} will be added to`, after: '' }
+  }
+  return { before: `${commits} and 1 merge commit will be added to`, after: squashing.value ? ` (squashes ${count} commit${count === 1 ? '' : 's'})` : '' }
 })
 
 /**
@@ -177,7 +184,8 @@ function mergeNow (auto: boolean): void {
     deleteBranch: deleteBranch.value,
     auto,
     head: props.detail.head,
-    message: editMessage.value && message.value.trim() ? message.value : null
+    message: editMessage.value && mergeCommit.value && message.value.trim() ? message.value : null,
+    squashMessage: editMessage.value && squashing.value && squashMessage.value.trim() ? squashMessage.value : null
   })
 }
 
@@ -600,24 +608,40 @@ async function requestChanges (body: string): Promise<string | null> {
             Squash commits
           </label>
           <label
-            v-if="method !== 'rebase'"
+            v-if="squashing || mergeCommit"
             class="flex items-center gap-1.5 text-xs"
           >
             <Checkbox v-model="editMessage" />
-            Edit the commit message
+            Edit the commit message{{ squashing && mergeCommit ? "s" : "" }}
           </label>
         </div>
-        <textarea
-          v-if="editMessage && method !== 'rebase'"
-          v-model="message"
-          class="block min-h-24 w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs field-sizing-content outline-none focus-visible:border-ring"
-          :aria-label="squashing ? 'Squashed commit message' : 'Merge commit message'"
-        />
+        <template v-if="editMessage">
+          <label
+            v-if="squashing"
+            class="block space-y-1 text-xs"
+          >
+            <span class="font-medium">Squash commit message</span>
+            <textarea
+              v-model="squashMessage"
+              class="block min-h-24 w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs field-sizing-content outline-none focus-visible:border-ring"
+            />
+          </label>
+          <label
+            v-if="mergeCommit"
+            class="block space-y-1 text-xs"
+          >
+            <span class="font-medium">Merge commit message</span>
+            <textarea
+              v-model="message"
+              class="block min-h-24 w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs field-sizing-content outline-none focus-visible:border-ring"
+            />
+          </label>
+        </template>
         <p
           v-if="added && merge.target"
           class="text-xs text-muted-foreground"
         >
-          {{ added }} <code class="text-foreground">{{ merge.target }}</code>.
+          {{ added.before }} <code class="text-foreground">{{ merge.target }}</code>{{ added.after }}.
         </p>
         <div class="flex flex-wrap items-center gap-2">
           <Button

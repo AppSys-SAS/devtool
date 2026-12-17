@@ -244,13 +244,19 @@ export const gitlab: GitForge = {
     const drafts = kind === 'pullRequests' && token
       ? requestJson<unknown[]>('GitLab', `${project}/merge_requests/${number}/draft_notes?per_page=100`, init).catch(kept)
       : Promise.resolve([])
-    const [detail, pending] = await Promise.all([readGitlabDetail(repository, token, kind, number), drafts])
+    const settings = kind === 'pullRequests'
+      ? requestJson<{ merge_method?: string }>('GitLab', project, init).catch((error: unknown) => {
+          kept(error)
+          return null
+        })
+      : Promise.resolve(null)
+    const [detail, pending, found] = await Promise.all([readGitlabDetail(repository, token, kind, number), drafts, settings])
     if (!detail?.pullRequest) {
       return detail
     }
     const merged = detail.pullRequest.merged
     if (!merged) {
-      return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length } }
+      return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, merge: { ...detail.pullRequest.merge, fastForward: found?.merge_method === 'ff' } } }
     }
     const [request, closed] = await Promise.all([
       requestJson<{ merge_commit_sha: string | null, squash_commit_sha: string | null }>('GitLab', `${project}/merge_requests/${number}`, init),

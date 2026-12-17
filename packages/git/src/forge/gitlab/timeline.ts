@@ -1,6 +1,6 @@
-import type { ForgeDiscussion, ForgeEventKind, ForgeKind, ForgeNote, ForgeTimelineEvent, ForgeTimelinePage, ForgeTimelinePart, ForgeUser } from '@appsys-sas/devtool-shared'
-import { absoluteUrl, CHANGE_PAGE_SIZE, ForgeError, readPages, requestJson } from '../forge.js'
-import { AWARD_FIELDS, type GitlabAwarded, queryGitlab, reactionsOf } from './items.js'
+import type { ForgeDiscussion, ForgeEventKind, ForgeKind, ForgeNote, ForgeTimelineEvent, ForgeTimelinePage, ForgeTimelinePart } from '@appsys-sas/devtool-shared'
+import { CHANGE_PAGE_SIZE, escapeHtml, ForgeError, labelColor, readPages, requestJson } from '../forge.js'
+import { AWARD_FIELDS, type GitlabAwarded, type GitlabUserNode, queryGitlab, reactionsOf, userOf } from './items.js'
 import type { ForgeRepository } from '../../repository.js'
 
 const USER_FIELDS = 'username name avatarUrl webUrl'
@@ -33,14 +33,6 @@ const SYSTEM_NOTES: [RegExp, RegExp, ForgeEventKind][] = [
  */
 function systemNoteKind (icon: string | null, body: string): ForgeEventKind {
   return SYSTEM_NOTES.find(([iconPattern, text]) => iconPattern.test(icon ?? '') && text.test(body.trim()))?.[2] ?? 'other'
-}
-
-/** A person of GitLab, as the timeline reads it. */
-interface GitlabUserNode {
-  username: string
-  name: string | null
-  avatarUrl: string | null
-  webUrl: string | null
 }
 
 /** A note of GitLab, as the timeline reads it. */
@@ -115,16 +107,6 @@ function timelineQuery (kind: ForgeKind): string {
     }
   }
 }`
-}
-
-/**
- * Reads a person of GitLab.
- * @param user The person as GitLab gives it.
- * @param origin The origin of the instance.
- * @returns The person.
- */
-function userOf (user: GitlabUserNode, origin: string): ForgeUser {
-  return { username: user.username, name: user.name || user.username, avatarUrl: absoluteUrl(user.avatarUrl, origin), url: absoluteUrl(user.webUrl, origin) }
 }
 
 /**
@@ -269,6 +251,108 @@ async function readStartLines (repository: ForgeRepository, token: string | null
   return starts
 }
 
+/** A person as the REST API of GitLab gives it. */
+interface GitlabRestUser {
+  username: string
+  name: string | null
+  avatar_url: string | null
+  web_url: string | null
+}
+
+/** A change of the labels, the milestone or the state of an item of GitLab, which its REST API lists apart from the notes. */
+interface GitlabResourceEvent {
+  created_at: string
+  user: GitlabRestUser | null
+  action?: string
+  label?: { name: string, color: string | null } | null
+  milestone?: { title: string } | null
+  state?: string
+  source_commit?: string | null
+}
+
+/** The changes of an item GitLab lists apart from its notes, by the name of their list. */
+const RESOURCE_EVENTS = ['label', 'milestone', 'state'] as const
+
+/** How many pages of each list of changes of an item are read at most. */
+const RESOURCE_PAGES = 10
+
+/** The kind and the words of each change of the state of an item of GitLab. */
+const STATE_EVENTS: Record<string, { kind: ForgeEventKind, text: string }> = {
+  closed: { kind: 'close', text: 'closed' },
+  reopened: { kind: 'reopen', text: 'reopened' },
+  merged: { kind: 'merge', text: 'merged' }
+}
+
+/**
+ * Reads a change of the labels, the milestone or the state of an item of GitLab as an event of its timeline.
+ * @param list The list the change comes from.
+ * @param entry The change.
+ * @param origin The origin of the instance.
+ * @returns The event, null for a change the timeline does not show.
+ */
+function resourceEvent (list: typeof RESOURCE_EVENTS[number], entry: GitlabResourceEvent, origin: string): ForgeTimelineEvent | null {
+  const actor = entry.user ? userOf({ username: entry.user.username, name: entry.user.name, avatarUrl: entry.user.avatar_url, webUrl: entry.user.web_url }, origin) : null
+  const removed = entry.action === 'remove'
+  if (list === 'label') {
+    return entry.label
+      ? { type: 'event', actor, createdAt: entry.created_at, kind: 'label', html: removed ? 'removed the label' : 'added the label', label: { name: entry.label.name, color: labelColor(entry.label.color) } }
+      : null
+  }
+  if (list === 'milestone') {
+    return entry.milestone
+      ? { type: 'event', actor, createdAt: entry.created_at, kind: 'milestone', html: escapeHtml(removed ? `removed this from the ${entry.milestone.title} milestone` : `added this to the ${entry.milestone.title} milestone`), label: null }
+      : null
+  }
+  const state = STATE_EVENTS[entry.state ?? '']
+  return state
+    ? { type: 'event', actor, createdAt: entry.created_at, kind: state.kind, html: escapeHtml(entry.source_commit ? `${state.text} via commit ${entry.source_commit.slice(0, 8)}` : state.text), label: null }
+    : null
+}
+
+/**
+ * Reads the changes of the labels, the milestone and the state of a merge request or an issue of GitLab, which its
+ * GraphQL API leaves out of the notes.
+ * @param repository The repository.
+ * @param token The access token, null to read as an anonymous person.
+ * @param kind Whether the item is a merge request or an issue.
+ * @param number The number of the item.
+ * @returns The changes as events, in no particular order.
+ * @throws {ForgeError} When GitLab refuses or fails.
+ */
+async function readResourceEvents (repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number): Promise<ForgeTimelineEvent[]> {
+  const origin = new URL(repository.webUrl).origin
+  const item = `${origin}/api/v4/projects/${encodeURIComponent(repository.path)}/${kind === 'pullRequests' ? 'merge_requests' : 'issues'}/${number}`
+  const init = token ? { headers: { 'PRIVATE-TOKEN': token } } : {}
+  const lists = await Promise.all(RESOURCE_EVENTS.map(async list => ({
+    list,
+    read: await readPages(async page => requestJson<GitlabResourceEvent[]>('GitLab', `${item}/resource_${list}_events?per_page=${CHANGE_PAGE_SIZE}&page=${page}`, init), RESOURCE_PAGES)
+  })))
+  return lists.flatMap(({ list, read }) => read.entries.flatMap(entry => resourceEvent(list, entry, origin) ?? []))
+}
+
+/**
+ * Reads where a part of the timeline starts: the cursor of its discussions and the time its changes end at, the place
+ * the part after it gave, or a bare cursor.
+ * @param before The place, as the part after it gave it.
+ * @returns The cursor of the discussions and the time, exclusive, the changes of the part end at, null for none.
+ * @throws {ForgeError} For a place no part gave.
+ */
+function timelinePlace (before: string): { cursor: string, until: number | null } {
+  if (!before.startsWith('{')) {
+    return { cursor: before, until: null }
+  }
+  let place: { cursor?: unknown, until?: unknown } | null
+  try {
+    place = JSON.parse(before) as { cursor?: unknown, until?: unknown } | null
+  } catch {
+    place = null
+  }
+  if (typeof place?.cursor !== 'string' || (place.until !== null && typeof place.until !== 'number')) {
+    throw new ForgeError(400, 'Not the start of a part of the timeline')
+  }
+  return { cursor: place.cursor, until: place.until }
+}
+
 /**
  * Reads a part of the timeline of a merge request or an issue of GitLab from its end: its discussions, its comments and
  * the changes its system notes tell, every system note its own event.
@@ -281,14 +365,16 @@ async function readStartLines (repository: ForgeRepository, token: string | null
  * @throws {ForgeError} When GitLab refuses or fails, or holds no such project or item.
  */
 export async function readGitlabTimeline (repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number, page: ForgeTimelinePage): Promise<ForgeTimelinePart> {
-  const [answer, startLines] = await Promise.all([
+  const place = 'before' in page ? timelinePlace(page.before) : { cursor: null, until: null }
+  const [answer, startLines, changes] = await Promise.all([
     queryGitlab<GitlabTimelineAnswer>(repository, token, () => timelineQuery(kind), {
       path: repository.path,
       iid: String(number),
       last: 'last' in page ? page.last : 100,
-      before: 'before' in page ? page.before : null
+      before: place.cursor
     }),
-    kind === 'pullRequests' ? readStartLines(repository, token, number) : new Map<string, number>()
+    kind === 'pullRequests' ? readStartLines(repository, token, number) : new Map<string, number>(),
+    readResourceEvents(repository, token, kind, number)
   ])
   const item = answer.project?.item
   if (!item) {
@@ -296,7 +382,14 @@ export async function readGitlabTimeline (repository: ForgeRepository, token: st
   }
   const viewer = answer.currentUser?.username ?? null
   const origin = new URL(repository.webUrl).origin
-  const events = item.discussions.nodes.flatMap(discussion => discussionEvents(discussion, viewer, origin, item.diffHeadSha ?? null, item.userPermissions.createNote, startLines.get(discussion.id) ?? null))
-  const before = item.discussions.pageInfo.hasPreviousPage ? item.discussions.pageInfo.startCursor : null
+  const discussions = item.discussions.nodes.flatMap(discussion => discussionEvents(discussion, viewer, origin, item.diffHeadSha ?? null, item.userPermissions.createNote, startLines.get(discussion.id) ?? null))
+  const { hasPreviousPage, startCursor } = item.discussions.pageInfo
+  const from = hasPreviousPage ? Math.min(...item.discussions.nodes.map(discussion => Date.parse(discussion.notes.nodes[0]?.createdAt ?? ''))) : null
+  const within = changes.filter(change => {
+    const at = Date.parse(change.createdAt)
+    return (from === null || Number.isNaN(from) || at >= from) && (place.until === null || at < place.until)
+  })
+  const events = [...discussions, ...within].sort((first, second) => Date.parse(first.createdAt) - Date.parse(second.createdAt))
+  const before = hasPreviousPage && startCursor ? JSON.stringify({ cursor: startCursor, until: from !== null && !Number.isNaN(from) ? from : null }) : null
   return { events, before, remaining: before ? 1 : 0 }
 }

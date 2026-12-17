@@ -1,5 +1,5 @@
 import type { ForgeDiscussion, ForgeEventKind, ForgeKind, ForgeNote, ForgeReaction, ForgeReviewState, ForgeTimelineEvent, ForgeUser } from '@appsys-sas/devtool-shared'
-import { labelColor } from '../forge.js'
+import { escapeHtml, labelColor } from '../forge.js'
 
 const USER_FIELDS = 'login avatarUrl url ... on User { name }'
 
@@ -171,15 +171,6 @@ export interface GithubTimelineNode extends Partial<GithubNoteNode> {
  */
 function userOf (actor: GithubActor): ForgeUser {
   return { username: actor.login, name: actor.name || actor.login, avatarUrl: actor.avatarUrl || null, url: actor.url || null }
-}
-
-/**
- * Escapes text for HTML.
- * @param text The text.
- * @returns The text, its special characters escaped.
- */
-function escapeHtml (text: string): string {
-  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 }
 
 /**
