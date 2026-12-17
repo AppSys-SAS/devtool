@@ -17,7 +17,8 @@ export const GITHUB_PULL_REQUEST_FIELDS = `${ITEM_FIELDS} isDraft headRefName ba
 /** The fields read of an issue of GitHub, in a list or alone. */
 export const GITHUB_ISSUE_FIELDS = ITEM_FIELDS
 
-const CHECKS: Record<string, PullRequestChecks> = { SUCCESS: 'success', PENDING: 'pending', EXPECTED: 'pending', FAILURE: 'failure', ERROR: 'failure' }
+/** Where the checks of a commit stand, by the state of their rollup on GitHub. */
+export const ROLLUP_STATES: Record<string, PullRequestChecks> = { SUCCESS: 'success', PENDING: 'pending', EXPECTED: 'pending', FAILURE: 'failure', ERROR: 'failure' }
 
 const REVIEWS: Record<string, PullRequestReview> = { APPROVED: 'approved', CHANGES_REQUESTED: 'changesRequested', REVIEW_REQUIRED: 'required' }
 
@@ -135,7 +136,7 @@ export function githubPullRequest (pullRequest: GithubPullRequestNode, viewer: s
     branch: pullRequest.headRefName,
     base: pullRequest.baseRefName,
     draft: pullRequest.isDraft,
-    checks: checks ? (CHECKS[checks] ?? null) : null,
+    checks: checks ? (ROLLUP_STATES[checks] ?? null) : null,
     review: REVIEWS[pullRequest.reviewDecision ?? ''] ?? null,
     reviewRequested: reviewers.some(reviewer => reviewer.state === 'pending' && reviewer.username === viewer),
     reviewers,

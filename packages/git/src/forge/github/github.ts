@@ -1,5 +1,5 @@
-import type { ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeTimelinePage, ForgeUser, GitCommit, GitFileChange } from '@appsys-sas/devtool-shared'
-import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, ForgeError, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
+import type { ForgeCommit, ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeTimelinePage, ForgeUser, GitFileChange } from '@appsys-sas/devtool-shared'
+import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, ForgeError, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
 import { type ChangeSide, MAX_CHANGE_BYTES } from '../../status.js'
 import {
   GITHUB_ISSUE_FIELDS,
@@ -14,7 +14,8 @@ import {
   githubListQuery,
   githubPullRequest,
   type GithubPullRequestNode,
-  githubSearch
+  githubSearch,
+  ROLLUP_STATES
 } from './items.js'
 import {
   GITHUB_REVIEW_THREADS_QUERY,
@@ -247,10 +248,16 @@ export function githubContentSide (content: GithubContent | null): ChangeSide {
 /** A commit of a pull request, as the REST API of GitHub gives it. */
 export interface GithubCommit {
   sha: string
-  commit: { message: string, author: { name?: string, date?: string } | null }
-  author: { login?: string } | null
+  html_url?: string
+  commit: { message: string, author: { name?: string, date?: string } | null, verification?: { verified: boolean, reason?: string } | null }
+  author: { login?: string, avatar_url?: string } | null
   parents: { sha: string }[]
 }
+
+/** The commits of a pull request GitHub gives with where their checks stand. */
+const COMMIT_CHECKS_QUERY = `query ($owner: String!, $name: String!, $number: Int!, $after: String) { viewer { login } repository(owner: $owner, name: $name) { item: pullRequest(number: $number) {
+  commits(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { commit { oid statusCheckRollup { state } } } }
+} } }`
 
 /** A commit of a repository with the account of its author, as the REST API of GitHub lists it. */
 interface GithubAuthoredCommit {
@@ -280,17 +287,23 @@ export function githubFileChange (entry: GithubDiffEntry): GitFileChange {
 }
 
 /**
- * Reads a commit of a pull request as GitHub gives it.
+ * Reads a commit of a pull request as the REST API of GitHub lists it.
  * @param entry The commit.
- * @returns The commit.
+ * @returns The commit, its checks unknown.
  */
-export function githubCommit (entry: GithubCommit): GitCommit {
+export function githubCommit (entry: GithubCommit): ForgeCommit {
+  const verification = entry.commit.verification
   return {
     hash: entry.sha,
     parents: entry.parents.map(parent => parent.sha),
     subject: entry.commit.message.split('\n')[0],
     author: entry.author?.login ?? entry.commit.author?.name ?? '',
-    date: Date.parse(entry.commit.author?.date ?? '') || 0
+    date: Date.parse(entry.commit.author?.date ?? '') || 0,
+    body: commitBody(entry.commit.message),
+    avatarUrl: entry.author?.avatar_url ?? null,
+    url: entry.html_url ?? null,
+    verified: !verification || (!verification.verified && verification.reason === 'unsigned') ? null : verification.verified,
+    checks: null
   }
 }
 
@@ -421,7 +434,12 @@ export const github: GitForge = {
   },
 
   async pullRequestChanges (repository, token, number, target) {
-    const commits = (await readRestList(repository, token, `pulls/${number}/commits`, CHANGE_PAGES.commits, (answer: GithubCommit[]) => answer)).entries.map(githubCommit)
+    const [listed, checked] = await Promise.all([
+      readRestList(repository, token, `pulls/${number}/commits`, CHANGE_PAGES.commits, (answer: GithubCommit[]) => answer),
+      target === null && token ? readItemList<{ commit: { oid: string, statusCheckRollup: { state: string } | null } }>(repository, token, COMMIT_CHECKS_QUERY, number, 'commits') : []
+    ])
+    const checks = new Map(checked.map(node => [node.commit.oid, node.commit.statusCheckRollup ? (ROLLUP_STATES[node.commit.statusCheckRollup.state] ?? null) : null]))
+    const commits = listed.entries.map(entry => ({ ...githubCommit(entry), checks: checks.get(entry.sha) ?? null }))
     if (target?.type === 'version') {
       throw new ForgeError(400, 'GitHub keeps no versions of a pull request')
     }

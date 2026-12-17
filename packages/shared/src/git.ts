@@ -1,4 +1,4 @@
-import type { IntegrationDefinition, ProjectRestore } from './types.js'
+import type { ForgeCheckState, IntegrationDefinition, ProjectRestore } from './types.js'
 
 /** A file of a checkout git does not hold as it is: changed, added, removed, renamed, in conflict or not tracked. */
 export interface GitChange {
@@ -633,14 +633,28 @@ export function forgeChangesTargetName (target: ForgeChangesTarget | null): stri
   return target.type === 'range' ? `${target.from}..${target.to}` : `version ${target.version}${target.from ? ` from ${target.from}` : ''}`
 }
 
+/** A commit of a pull request, as its forge tells it. */
+export interface ForgeCommit extends GitCommit {
+  /** Its message after its first line, without the blank lines around it, empty for none. */
+  body: string
+  /** The address of the picture of its author, null when unknown. */
+  avatarUrl: string | null
+  /** Its address on the forge, null when unknown. */
+  url: string | null
+  /** Whether the forge verified its signature, null when it is not signed or the forge does not tell. */
+  verified: boolean | null
+  /** Where the checks of the commit stand, null when it has none or the forge does not tell. */
+  checks: ForgeCheckState | null
+}
+
 /** The commits and files of a pull request, or of part of it, as its forge gives them. */
 export interface ForgeChangesPayload {
   key: string
   number: number
   /** Which of its changes the files are, null for the whole pull request. */
   target: ForgeChangesTarget | null
-  /** The commits of the pull request, the oldest first. */
-  commits: GitCommit[]
+  /** The commits of the pull request, the oldest first; signatures and checks are told only for the whole pull request. */
+  commits: ForgeCommit[]
   /** The commit the files are compared with, null when there is none. */
   base: string | null
   /** The commit holding the files as changed. */

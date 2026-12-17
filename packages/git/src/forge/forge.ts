@@ -1,6 +1,7 @@
 import type {
   ForgeAction,
   ForgeChangesTarget,
+  ForgeCommit,
   ForgeItemBase,
   ForgeItemDetail,
   ForgeItemState,
@@ -15,7 +16,6 @@ import type {
   ForgeTimelinePart,
   ForgeUser,
   GitAvatarAuthor,
-  GitCommit,
   GitFileChange,
   IssuePayload,
   PullRequestPayload
@@ -311,10 +311,19 @@ export interface GitForge {
   avatars(repository: ForgeRepository, token: string | null, authors: readonly GitAvatarAuthor[]): Promise<Record<string, string | null>>
 }
 
+/**
+ * Gives the message of a commit after its first line, without the blank lines around it.
+ * @param message The whole message.
+ * @returns The rest of the message, empty for none.
+ */
+export function commitBody (message: string): string {
+  return message.split('\n').slice(1).join('\n').replace(/^\s*\n|\s+$/g, '')
+}
+
 /** The commits of a pull request and the files it, or one of its commits, changes. */
 export interface ForgeChanges {
-  /** The commits, the oldest first. */
-  commits: GitCommit[]
+  /** The commits, the oldest first; their signatures and checks are told only for the whole pull request. */
+  commits: ForgeCommit[]
   /** The commit the files are compared with: the common ancestor of the pull request with its target, or the first parent of the commit. */
   base: string | null
   /** The commit holding the files as changed. */

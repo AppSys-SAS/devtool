@@ -1,7 +1,7 @@
-import type { ForgeItemBase, ForgeItemState, ForgeKind, GitCommit, GitFileChange } from '@appsys-sas/devtool-shared'
+import type { ForgeCommit, ForgeItemBase, ForgeItemState, ForgeKind, GitFileChange } from '@appsys-sas/devtool-shared'
 import { DEFAULT_FORGE_LIST_QUERY } from '@appsys-sas/devtool-shared'
-import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, countPatchLines, ForgeError, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
-import { countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions } from './items.js'
+import { absoluteUrl, BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, countPatchLines, ForgeError, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
+import { checkState, countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, queryGitlab, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions } from './items.js'
 import { gitlabAct } from './actions.js'
 import { readGitlabJobLog, readGitlabPipelines } from './pipelines.js'
 import { readGitlabReferences } from './references.js'
@@ -89,9 +89,59 @@ export interface GitlabDiff {
 export interface GitlabCommit {
   id: string
   title: string
+  message?: string
   author_name: string
   committed_date: string
   parent_ids?: string[]
+  web_url?: string
+}
+
+/** What GitLab tells of a commit of a merge request besides its REST list, as {@link readCommitStates} reads it. */
+interface GitlabCommitStateNode {
+  sha: string
+  author: { avatarUrl: string | null } | null
+  signature: { verificationStatus: string | null } | null
+  pipelines: { nodes: { status: string }[] } | null
+}
+
+/** The commits of a merge request GitLab gives with the picture of their author, their signature and their last pipeline. */
+const COMMIT_STATES_QUERY = `query ($path: ID!, $iid: String!, $after: String) { project(fullPath: $path) { mergeRequest(iid: $iid) {
+  commits(first: ${CHANGE_PAGE_SIZE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { sha author { avatarUrl } signature { verificationStatus } pipelines(first: 1) { nodes { status } } } }
+} } }`
+
+/**
+ * Reads the picture of the author, the signature and the last pipeline of each commit of a merge request of GitLab.
+ * @param repository The repository.
+ * @param token The access token, null to read as an anonymous person.
+ * @param number The number of the merge request.
+ * @returns What GitLab tells of each commit, by its hash.
+ * @throws {ForgeError} When GitLab refuses, fails or holds no such merge request.
+ */
+async function readCommitStates (repository: ForgeRepository, token: string | null, number: number): Promise<Map<string, Pick<ForgeCommit, 'avatarUrl' | 'verified' | 'checks'>>> {
+  const origin = new URL(repository.webUrl).origin
+  const states = new Map<string, Pick<ForgeCommit, 'avatarUrl' | 'verified' | 'checks'>>()
+  let after: string | null = null
+  for (let page = 0; page < CHANGE_PAGES.commits; page += 1) {
+    const answer: { project: { mergeRequest: { commits: { pageInfo: { hasNextPage: boolean, endCursor: string | null }, nodes: GitlabCommitStateNode[] } } | null } | null } = await queryGitlab(repository, token, () => COMMIT_STATES_QUERY, { path: repository.path, iid: String(number), after })
+    const commits = answer.project?.mergeRequest?.commits
+    if (!commits) {
+      throw new ForgeError(404, `GitLab: no merge request !${number} in ${repository.path}`)
+    }
+    for (const node of commits.nodes) {
+      const status = node.signature?.verificationStatus ?? null
+      const pipeline = node.pipelines?.nodes[0]?.status ?? null
+      states.set(node.sha, {
+        avatarUrl: absoluteUrl(node.author?.avatarUrl ?? null, origin),
+        verified: status === null ? null : status.startsWith('VERIFIED'),
+        checks: pipeline === null ? null : checkState(pipeline)
+      })
+    }
+    if (!commits.pageInfo.hasNextPage) {
+      break
+    }
+    after = commits.pageInfo.endCursor
+  }
+  return states
 }
 
 /**
@@ -108,12 +158,23 @@ export function gitlabFileChange (entry: GitlabDiff): GitFileChange {
 }
 
 /**
- * Reads a commit of a merge request as GitLab gives it.
+ * Reads a commit of a merge request as the REST API of GitLab lists it.
  * @param entry The commit.
- * @returns The commit.
+ * @returns The commit, the picture of its author, its signature and its checks unknown.
  */
-export function gitlabCommit (entry: GitlabCommit): GitCommit {
-  return { hash: entry.id, parents: entry.parent_ids ?? [], subject: entry.title, author: entry.author_name, date: Date.parse(entry.committed_date) || 0 }
+export function gitlabCommit (entry: GitlabCommit): ForgeCommit {
+  return {
+    hash: entry.id,
+    parents: entry.parent_ids ?? [],
+    subject: entry.title,
+    author: entry.author_name,
+    date: Date.parse(entry.committed_date) || 0,
+    body: commitBody(entry.message ?? ''),
+    avatarUrl: null,
+    url: entry.web_url ?? null,
+    verified: null,
+    checks: null
+  }
 }
 
 /** GitLab, hosted or on gitlab.com, read through its REST API. */
@@ -246,8 +307,11 @@ export const gitlab: GitForge = {
 
   async pullRequestChanges (repository, token, number, target) {
     const { project, init } = projectApi(repository, token)
-    const listed = await readPages(async read => requestJson<GitlabCommit[]>('GitLab', `${project}/merge_requests/${number}/commits?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), CHANGE_PAGES.commits)
-    const commits = listed.entries.map(gitlabCommit).reverse()
+    const [listed, states] = await Promise.all([
+      readPages(async read => requestJson<GitlabCommit[]>('GitLab', `${project}/merge_requests/${number}/commits?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), CHANGE_PAGES.commits),
+      target === null ? readCommitStates(repository, token, number) : null
+    ])
+    const commits = listed.entries.map(entry => ({ ...gitlabCommit(entry), ...states?.get(entry.id) })).reverse()
     if (target === null) {
       const files = await readPages(async read => requestJson<GitlabDiff[]>('GitLab', `${project}/merge_requests/${number}/diffs?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), CHANGE_PAGES.files)
       const range = (await requestJson<{ diff_refs: { base_sha: string | null, head_sha: string | null } | null }>('GitLab', `${project}/merge_requests/${number}`, init)).diff_refs

@@ -9,6 +9,7 @@ import type { ForgeAction, ForgeChangesTarget, ForgeEntry, ForgeItemsPayload, Fo
 import { forgeEntries } from '@appsys-sas/devtool-shared'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
 import ForgeChangesView from '@/components/forge/ForgeChangesView.vue'
+import ForgeCommitsView from '@/components/forge/ForgeCommitsView.vue'
 import ForgeComposer, { type ForgeComposerOptions } from '@/components/forge/ForgeComposer.vue'
 import ForgeImageViewer from '@/components/forge/ForgeImageViewer.vue'
 import ForgeItemActions from '@/components/forge/ForgeItemActions.vue'
@@ -84,7 +85,7 @@ const timeline = computed(() => forgeItemsStore.timelineOf(props.forgeKey, props
 const loadingPrevious = ref(false)
 const pullRequest = computed(() => (entry.value?.kind === 'pullRequests' ? entry.value.item : null))
 /** The tabs of a pull request, the conversation being the one shown when the address names none. */
-const TABS = ['conversation', 'files', 'pipelines'] as const
+const TABS = ['conversation', 'commits', 'files', 'pipelines'] as const
 const shownTab = useRouteQuery('show')
 const tab = computed<typeof TABS[number]>({
   get: () => TABS.find(name => name === shownTab.value) ?? 'conversation',
@@ -92,7 +93,13 @@ const tab = computed<typeof TABS[number]>({
     shownTab.value = value === 'conversation' ? null : value
   }
 })
-const fileCount = computed(() => gitStore.forgeChanges.value[forgeChangesKey(props.forgeKey, props.number, null)]?.files.length ?? null)
+const wholeChanges = computed(() => gitStore.forgeChanges.value[forgeChangesKey(props.forgeKey, props.number, null)] ?? null)
+const fileCount = computed(() => (wholeChanges.value && !wholeChanges.value.error ? wholeChanges.value.files.length : null))
+const commitCount = computed(() => (wholeChanges.value && !wholeChanges.value.error ? wholeChanges.value.commits.length : null))
+const pipelineCount = computed(() => {
+  const read = forgeListsStore.pipelinesOf(props.forgeKey, props.number)
+  return read && !read.error ? read.pipelines.length : null
+})
 const checks = computed(() => detail.value?.pullRequest?.checks ?? null)
 
 /** How long between two reads of a pull request while its checks run, in milliseconds. */
@@ -300,6 +307,7 @@ watch(
   ([integration, number, isPullRequest]) => {
     if (isPullRequest) {
       wsStore.forgeChangesRead(integration, number, null)
+      forgeListsStore.readPipelines(integration, number)
     }
   },
   { immediate: true }
@@ -524,6 +532,16 @@ const closeLabel = computed(() => {
             Conversation
           </TabsTrigger>
           <TabsTrigger
+            value="commits"
+            :class="TAB_CLASS"
+          >
+            Commits
+            <span
+              v-if="commitCount !== null"
+              class="rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground tabular-nums"
+            >{{ commitCount }}</span>
+          </TabsTrigger>
+          <TabsTrigger
             value="files"
             :class="TAB_CLASS"
           >
@@ -538,6 +556,10 @@ const closeLabel = computed(() => {
             :class="TAB_CLASS"
           >
             {{ provider === "github" ? "Checks" : "Pipelines" }}
+            <span
+              v-if="pipelineCount !== null"
+              class="rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground tabular-nums"
+            >{{ pipelineCount }}</span>
             <component
               :is="FORGE_CHECK_STATES[checks.state].icon"
               v-if="checks"
@@ -549,7 +571,17 @@ const closeLabel = computed(() => {
       </TabsRoot>
     </div>
     <div
-      v-if="entry && pullRequest && tab === 'files'"
+      v-if="entry && pullRequest && tab === 'commits'"
+      class="min-h-0 flex-1 overflow-auto p-4"
+    >
+      <ForgeCommitsView
+        :forge-key="forgeKey"
+        :number="number"
+        @browse="openCommit"
+      />
+    </div>
+    <div
+      v-else-if="entry && pullRequest && tab === 'files'"
       class="flex min-h-0 flex-1 flex-col p-4"
     >
       <ForgeChangesView
