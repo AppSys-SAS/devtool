@@ -160,6 +160,15 @@ describe('the timeline of a GitLab merge request', () => {
     ])
   })
 
+  it('tells a discussion about a whole file from one about lines', async () => {
+    const thread = (id: string, position: Record<string, unknown>): unknown => ({ id, resolvable: true, resolved: false, resolvedBy: null, userPermissions: { resolveNote: true }, notes: { nodes: [gitlabNote(`n${id}`, { position: { filePath: 'src/a.ts', newPath: 'src/a.ts', oldPath: 'src/a.ts', newLine: null, oldLine: null, diffRefs: null, ...position } })] } })
+    answerTimeline(timelineAnswer([thread('f', { positionType: 'file' }), thread('l', { positionType: 'text', newLine: 4 })]))
+
+    const { events } = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 30 })
+
+    expect(events.map(event => (event.type === 'discussion' ? [event.discussion.position?.file, event.discussion.position?.line] : null))).toEqual([[true, null], [false, 4]])
+  })
+
   it('gives each note the code suggestions only the REST API of GitLab tells', async () => {
     const note = (id: string): unknown => ({ id: `gid://gitlab/Discussion/${id}`, resolvable: true, resolved: false, resolvedBy: null, userPermissions: { resolveNote: true }, notes: { nodes: [gitlabNote(`gid://gitlab/Note/${id}`)] } })
     answerTimeline(timelineAnswer([note('41'), note('42')]), [

@@ -684,6 +684,7 @@ export type ForgeAction = (
   | { type: 'draft', draft: boolean }
   | { type: 'applySuggestions', ids: string[], message: string | null }
   | { type: 'viewFile', path: string, viewed: boolean }
+  | { type: 'fileComment', path: string, oldPath: string | null, body: string, pending: boolean }
   | { type: 'state', open: boolean }
   | { type: 'description', body: string, base: string }
   | { type: 'cancelAutoMerge' }
@@ -1007,7 +1008,9 @@ export interface ForgeSuggestion {
 /** Where a discussion about the code of a pull request is. */
 export interface ForgeCodePosition {
   path: string
-  /** The last line commented, null when the forge no longer places it. */
+  /** Whether it is about the whole file rather than some of its lines. */
+  file: boolean
+  /** The last line commented, null for the whole file or when the forge no longer places it. */
   line: number | null
   /** The first line commented, null for a single line. */
   startLine: number | null

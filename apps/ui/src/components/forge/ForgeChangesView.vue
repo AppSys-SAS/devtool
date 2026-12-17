@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, ref, shallowRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
-import { Check, Copy, ExternalLink, Eye, EyeOff, LoaderCircle, X } from '@lucide/vue'
+import { Check, Copy, ExternalLink, Eye, EyeOff, LoaderCircle, MessageSquarePlus, X } from '@lucide/vue'
 import type { ForgeChangesTarget, ForgeDiscussion, GitFileChange } from '@appsys-sas/devtool-shared'
 import { forgeChangesTargetName } from '@appsys-sas/devtool-shared'
 import type { ContextMenuEntry } from '@/components/ContextMenu.vue'
@@ -79,6 +79,39 @@ const threads = computed((): (ForgeDiscussion & { position: NonNullable<ForgeDis
     .filter((discussion): discussion is ForgeDiscussion & { position: NonNullable<ForgeDiscussion['position']> & { line: number } } =>
       discussion.position !== null && discussion.position.path === file.value && !discussion.position.outdated && discussion.position.line !== null)
 })
+
+/** The discussions about the whole file shown. */
+const fileThreads = computed((): ForgeDiscussion[] => {
+  if (target.value !== null || file.value === null) {
+    return []
+  }
+  const events = forgeItemsStore.timelineOf(props.forgeKey, props.number)?.events ?? []
+  return events
+    .flatMap(event => (event.type === 'discussion' ? [event.discussion] : event.type === 'review' ? event.discussions : []))
+    .filter(discussion => discussion.position?.file === true && discussion.position.path === file.value)
+})
+/** The place the comment on the whole file shown is written in, the devtool keeping it until it is sent or cancelled. */
+const fileCommentSlot = computed(() => `file:${file.value ?? ''}`)
+/** Whether the person writes a comment on the whole file shown. */
+const writingFileComment = ref(false)
+
+/**
+ * Sends the comment on the whole file shown, at once or waiting in the review of the person.
+ * @param body The comment, in Markdown.
+ * @param options Whether it waits in the review.
+ * @returns Why the forge refused it, null once sent.
+ */
+function commentFile (body: string, options: ForgeComposerOptions): Promise<string | null> {
+  const change = changes.value?.files.find(entry => entry.path === file.value)
+  if (!context || !change) {
+    return Promise.resolve('Nothing can be sent here')
+  }
+  return context.act({ type: 'fileComment', path: change.path, oldPath: change.from, body, pending: options.pending })
+}
+
+watch([file, () => context?.draftOf(fileCommentSlot.value) ?? null], ([, kept]) => {
+  writingFileComment.value = kept !== null
+}, { immediate: true })
 
 /** The lines the person is writing a comment on, in the file it was started on. */
 const draft = ref<{ path: string, target: DiffCommentTarget } | null>(null)
@@ -325,6 +358,48 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
         All changes
       </Button>
     </div>
+    <section
+      v-if="file && target === null && (fileThreads.length || writingFileComment || commentable)"
+      class="max-h-72 shrink-0 space-y-2 overflow-y-auto"
+      aria-label="Comments on the file"
+    >
+      <ForgeThread
+        v-for="discussion in fileThreads"
+        :key="discussion.id"
+        :discussion="discussion"
+        :base-url="context?.baseUrl ?? ''"
+        :media="forgeItemsStore.timelineOf(forgeKey, number)?.media ?? {}"
+        in-diff
+      />
+      <div
+        v-if="writingFileComment"
+        class="rounded-lg border bg-card p-2"
+      >
+        <p class="mb-1 text-xs text-muted-foreground">
+          Comment on the whole file
+        </p>
+        <ForgeComposer
+          submit-label="Add comment now"
+          :review-label="detail?.pullRequest?.pendingComments ? 'Add to review' : 'Start a review'"
+          placeholder="Comment on the file, in Markdown"
+          :draft-slot="fileCommentSlot"
+          cancellable
+          :send="commentFile"
+          @cancel="writingFileComment = false"
+          @sent="writingFileComment = false"
+        />
+      </div>
+      <Button
+        v-else-if="commentable"
+        size="sm"
+        variant="ghost"
+        class="h-7 gap-1.5"
+        @click="writingFileComment = true"
+      >
+        <MessageSquarePlus class="size-3.5" />
+        Comment on this file
+      </Button>
+    </section>
     <GitChangeColumns
       v-model:file="file"
       class="flex-1"

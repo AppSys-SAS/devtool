@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ForgeListQuery } from '@appsys-sas/devtool-shared'
 import { github } from '../../src/forge/github/github.js'
 import { githubDetail, githubSearch } from '../../src/forge/github/items.js'
-import { githubTimelineEvent } from '../../src/forge/github/timeline.js'
+import { githubReviewThread, type GithubReviewThreadNode, githubTimelineEvent } from '../../src/forge/github/timeline.js'
 import type { ForgeRepository } from '../../src/repository.js'
 
 const REPOSITORY: ForgeRepository = { host: 'github.com', path: 'example/api', webUrl: 'https://github.com/example/api' }
@@ -282,6 +282,31 @@ describe('the checks of a pull request of GitHub', () => {
       { id: '8', name: 'skip', group: null, state: 'skipped', url: null, duration: 0, required: false, allowFailure: false },
       { id: null, name: 'ci/legacy', group: null, state: 'success', url: null, duration: null, required: false, allowFailure: false }
     ])
+  })
+})
+
+describe('a review thread of GitHub', () => {
+  it('tells a thread about a whole file from one about lines', () => {
+    const thread = (subjectType: string, line: number | null): GithubReviewThreadNode => ({
+      id: `PRRT_${subjectType}`,
+      isResolved: false,
+      isOutdated: false,
+      path: 'src/a.ts',
+      line,
+      startLine: null,
+      originalLine: line,
+      originalStartLine: null,
+      diffSide: 'RIGHT',
+      subjectType,
+      viewerCanResolve: true,
+      viewerCanUnresolve: false,
+      viewerCanReply: true,
+      resolvedBy: null,
+      comments: { nodes: [{ id: `C_${subjectType}`, author: null, body: 'x', bodyHTML: '<p>x</p>', createdAt: '2026-12-01T10:00:00Z', lastEditedAt: null, viewerCanUpdate: false, viewerCanReact: true, reactionGroups: [], diffHunk: null }] }
+    })
+
+    expect(githubReviewThread(thread('FILE', null))?.[1].position).toMatchObject({ file: true, line: null })
+    expect(githubReviewThread(thread('LINE', 4))?.[1].position).toMatchObject({ file: false, line: 4 })
   })
 })
 

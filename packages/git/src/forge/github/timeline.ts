@@ -92,7 +92,7 @@ export const GITHUB_REVIEW_THREADS_QUERY = `query ($owner: String!, $name: Strin
       reviewThreads(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          id isResolved isOutdated path line startLine originalLine originalStartLine diffSide viewerCanResolve viewerCanUnresolve viewerCanReply
+          id isResolved isOutdated path line startLine originalLine originalStartLine diffSide subjectType viewerCanResolve viewerCanUnresolve viewerCanReply
           resolvedBy { ${USER_FIELDS} }
           comments(first: 100) { nodes { ${NOTE_FIELDS} diffHunk } }
         }
@@ -135,6 +135,7 @@ export interface GithubReviewThreadNode {
   originalLine: number | null
   originalStartLine: number | null
   diffSide: string
+  subjectType?: string
   viewerCanResolve: boolean
   viewerCanUnresolve: boolean
   viewerCanReply: boolean
@@ -229,7 +230,7 @@ export function githubReviewThread (node: GithubReviewThreadNode): [string, Forg
       resolvedBy: node.resolvedBy ? userOf(node.resolvedBy) : null,
       canReply: node.viewerCanReply,
       canResolve: node.isResolved ? node.viewerCanUnresolve : node.viewerCanResolve,
-      position: { path: node.path, line, startLine: startLine !== line ? startLine : null, side: node.diffSide === 'LEFT' ? 'old' : 'new', outdated: node.isOutdated, diffHunk: first.diffHunk }
+      position: { path: node.path, file: node.subjectType === 'FILE', line, startLine: startLine !== line ? startLine : null, side: node.diffSide === 'LEFT' ? 'old' : 'new', outdated: node.isOutdated, diffHunk: first.diffHunk }
     }
   ]
 }

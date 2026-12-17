@@ -249,6 +249,43 @@ describe('the code suggestions of a merge request', () => {
   })
 })
 
+describe('a comment on a whole file of a pull request', () => {
+  it('places it on the file on GitLab, at once or in the review', async () => {
+    const calls = answer({
+      'POST graphql': () => Response.json({ data: { project: { mergeRequest: { diffRefs: { baseSha: 'b', startSha: 's', headSha: 'h' } } } } }),
+      'POST draft_notes': () => Response.json({ id: 1 }),
+      'POST discussions': () => Response.json({ id: 'd' })
+    })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'fileComment', path: 'src/new.ts', oldPath: 'src/old.ts', body: 'Split it', pending: false })
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'fileComment', path: 'src/a.ts', oldPath: null, body: 'Later', pending: true })
+
+    const position = { position_type: 'file', base_sha: 'b', start_sha: 's', head_sha: 'h' }
+    expect(calls.filter(call => call.url.startsWith(PROJECT)).map(call => [call.url.replace(`${PROJECT}/`, ''), call.body])).toEqual([
+      ['merge_requests/3/discussions', { body: 'Split it', position: { ...position, old_path: 'src/old.ts', new_path: 'src/new.ts' } }],
+      ['merge_requests/3/draft_notes', { note: 'Later', position: { ...position, old_path: 'src/a.ts', new_path: 'src/a.ts' } }]
+    ])
+    await expect(gitlabAct(GITLAB, 'token', 'issues', 3, detail(null), { type: 'fileComment', path: 'a', oldPath: null, body: 'x', pending: false })).rejects.toThrow('only the code of a merge request')
+  })
+
+  it('places it on the file on GitHub, at once at the last commit or in the review of the person', async () => {
+    const calls = answer({
+      'POST pulls/3/comments': () => Response.json({ id: 1 }),
+      'POST graphql': call => (String(call.body?.query).includes('reviews(states: PENDING')
+        ? Response.json({ data: { viewer: { login: 'ada' }, repository: { pullRequest: { reviews: { nodes: [{ id: 'PRR_1', author: { login: 'ada' } }] } } } } })
+        : githubDone())
+    })
+
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'fileComment', path: 'src/a.ts', oldPath: null, body: 'Split it', pending: false })
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'fileComment', path: 'src/a.ts', oldPath: null, body: 'Later', pending: true })
+
+    expect(calls[0]).toMatchObject({ method: 'POST', url: 'https://api.github.com/repos/acme/api/pulls/3/comments', body: { body: 'Split it', commit_id: SHA, path: 'src/a.ts', subject_type: 'file' } })
+    const mutation = calls.find(call => String(call.body?.query).startsWith('mutation'))
+    expect(mutation?.body?.variables).toEqual({ input: { pullRequestReviewId: 'PRR_1', path: 'src/a.ts', subjectType: 'FILE', body: 'Later' } })
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ head: null }), { type: 'fileComment', path: 'a', oldPath: null, body: 'x', pending: false })).rejects.toThrow('last commit')
+  })
+})
+
 describe('the files viewed of a pull request', () => {
   it('marks a file viewed or not on GitHub, and leaves GitLab, which keeps no such mark, to the devtool', async () => {
     const calls = answer({ 'POST graphql': githubDone })

@@ -67,16 +67,14 @@ async function milestoneId (repository: ForgeRepository, token: string | null, t
 }
 
 /**
- * Writes where a comment on lines of a merge request of GitLab goes, as its REST API takes it: the commits compared,
- * the paths, the lines in both versions when unchanged, and for several lines their range named by line codes.
+ * Reads the commits a merge request of GitLab compares, as the position of a comment on its code names them.
  * @param repository The repository.
  * @param token The access token.
  * @param number The number of the merge request.
- * @param target The lines.
- * @returns The position.
+ * @returns The commits, as the REST API of GitLab takes them.
  * @throws {ForgeError} When GitLab gives no commits compared for the merge request.
  */
-async function gitlabPosition (repository: ForgeRepository, token: string | null, number: number, target: ForgeCodeTarget): Promise<Record<string, unknown>> {
+async function diffRefs (repository: ForgeRepository, token: string | null, number: number): Promise<{ base_sha: string | null, start_sha: string | null, head_sha: string }> {
   const answer = await queryGitlab<{ project: { mergeRequest: { diffRefs: { baseSha: string | null, startSha: string | null, headSha: string | null } | null } | null } | null }>(
     repository,
     token,
@@ -87,6 +85,21 @@ async function gitlabPosition (repository: ForgeRepository, token: string | null
   if (!refs?.headSha) {
     throw new ForgeError(409, 'GitLab: the merge request has no diff to comment on')
   }
+  return { base_sha: refs.baseSha, start_sha: refs.startSha, head_sha: refs.headSha }
+}
+
+/**
+ * Writes where a comment on lines of a merge request of GitLab goes, as its REST API takes it: the commits compared,
+ * the paths, the lines in both versions when unchanged, and for several lines their range named by line codes.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param number The number of the merge request.
+ * @param target The lines.
+ * @returns The position.
+ * @throws {ForgeError} When GitLab gives no commits compared for the merge request.
+ */
+async function gitlabPosition (repository: ForgeRepository, token: string | null, number: number, target: ForgeCodeTarget): Promise<Record<string, unknown>> {
+  const refs = await diffRefs(repository, token, number)
   const lines = (code: ForgeCodeLine): Record<string, number> => {
     const [old, current] = target.side === 'new' ? [code.unchanged ? code.other : null, code.line] : [code.line, code.unchanged ? code.other : null]
     return { ...(old === null ? {} : { old_line: old }), ...(current === null ? {} : { new_line: current }) }
@@ -98,9 +111,7 @@ async function gitlabPosition (repository: ForgeRepository, token: string | null
   }
   return {
     position_type: 'text',
-    base_sha: refs.baseSha,
-    start_sha: refs.startSha,
-    head_sha: refs.headSha,
+    ...refs,
     old_path: target.oldPath ?? target.path,
     new_path: target.path,
     ...lines(target.end),
@@ -230,8 +241,14 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
       }
       return
     }
-    case 'codeComment': {
-      const position = await gitlabPosition(repository, token, number, action.target)
+    case 'codeComment':
+    case 'fileComment': {
+      if (!mergeRequests) {
+        throw new ForgeError(400, 'GitLab: only the code of a merge request may be commented on')
+      }
+      const position = action.type === 'codeComment'
+        ? await gitlabPosition(repository, token, number, action.target)
+        : { position_type: 'file', ...await diffRefs(repository, token, number), old_path: action.oldPath ?? action.path, new_path: action.path }
       await (action.pending
         ? rest(repository, token, 'POST', `merge_requests/${number}/draft_notes`, { note: action.body, position })
         : rest(repository, token, 'POST', `merge_requests/${number}/discussions`, { body: action.body, position }))

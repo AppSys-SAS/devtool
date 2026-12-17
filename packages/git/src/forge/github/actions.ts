@@ -206,6 +206,23 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       }
       return mutate(repository, token, 'addPullRequestReviewThread', { pullRequestReviewId: await startedReview(repository, token, number, detail), ...threadOf(action.target), body: action.body })
     }
+    case 'fileComment': {
+      if (action.pending) {
+        return mutate(repository, token, 'addPullRequestReviewThread', { pullRequestReviewId: await startedReview(repository, token, number, detail), path: action.path, subjectType: 'FILE', body: action.body })
+      }
+      const head = detail.pullRequest?.head
+      if (!head) {
+        throw new ForgeError(409, 'GitHub: the last commit of the pull request is unknown, read it again')
+      }
+      const init = restInit(token)
+      await requestJson('GitHub', `${restApi(repository)}/pulls/${number}/comments`, {
+        ...init,
+        method: 'POST',
+        headers: { ...init.headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: action.body, commit_id: head, path: action.path, subject_type: 'file' })
+      })
+      return
+    }
     case 'submitReview': {
       const review = await pendingReview(repository, token, number)
       const body = action.body.trim() ? { body: action.body } : {}

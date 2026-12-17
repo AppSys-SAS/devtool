@@ -50,7 +50,7 @@ interface GitlabNoteNode extends GitlabAwarded {
   maxAccessLevelOfAuthor: string | null
   authorIsContributor: boolean | null
   userPermissions: { adminNote: boolean, awardEmoji: boolean }
-  position: { filePath: string | null, newPath: string | null, oldPath: string | null, newLine: number | null, oldLine: number | null, diffRefs: { headSha: string } | null } | null
+  position: { positionType?: string | null, filePath: string | null, newPath: string | null, oldPath: string | null, newLine: number | null, oldLine: number | null, diffRefs: { headSha: string } | null } | null
 }
 
 /** A discussion of GitLab, as the timeline reads it. */
@@ -99,7 +99,7 @@ function timelineQuery (kind: ForgeKind): string {
               id body bodyHtml system systemNoteIconName internal createdAt lastEditedAt author { ${USER_FIELDS} } url maxAccessLevelOfAuthor authorIsContributor
               ${AWARD_FIELDS}
               userPermissions { adminNote awardEmoji }
-              position { filePath newPath oldPath newLine oldLine diffRefs { headSha } }
+              position { positionType filePath newPath oldPath newLine oldLine diffRefs { headSha } }
             }
           }
         }
@@ -198,6 +198,7 @@ function discussionEvents (discussion: GitlabDiscussionNode, viewer: string | nu
     position: position && path
       ? {
           path,
+          file: position.positionType?.toLowerCase() === 'file',
           line: position.newLine ?? position.oldLine,
           startLine: rest.startLines.get(discussion.id) ?? null,
           side: position.newLine === null && position.oldLine !== null ? 'old' : 'new',
