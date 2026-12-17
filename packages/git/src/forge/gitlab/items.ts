@@ -51,6 +51,7 @@ const MISSING_NAMES: Record<string, string> = {
   availableAutoMergeStrategies: 'availableAutoMergeStrategies',
   codeQualityReportSummary: 'codeQualityReportSummary',
   securityReportSummary: 'securityReportSummary',
+  workItems: 'workItems',
   ...Object.fromEntries(['sast', 'dast', 'dependencyScanning', 'containerScanning', 'secretDetection', 'coverageFuzzing', 'apiFuzzing', 'clusterImageScanning', 'vulnerabilitiesCount'].map(scanner => [scanner, 'securityReportSummary']))
 }
 
@@ -593,14 +594,15 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
        headPipeline { id iid sha createdAt warnings status path stages { nodes { name jobs { nodes { id name status detailedStatus { detailsPath } } } } }
          testReportSummary { total { count failed skipped error } } ${optionalField(refused, 'codeQualityReportSummary')} ${optionalField(refused, 'securityReportSummary')} }
        ${FOLLOW_FIELDS} userPermissions { updateMergeRequest createNote canMerge canApprove }`
-    : `id descriptionHtml ${AWARD_FIELDS} ${FOLLOW_FIELDS} userPermissions { updateIssue createNote reopenIssue }`)
-  const answer = await queryGitlab<{ currentUser: { username: string } | null, project: { item: GitlabDetailNode | null } | null }>(
+    : `id descriptionHtml ${refused.has('workItems') ? AWARD_FIELDS : ''} ${FOLLOW_FIELDS} userPermissions { updateIssue createNote reopenIssue }`)
+  const answer = await queryGitlab<{ currentUser: { username: string } | null, project: { item: GitlabDetailNode | null, workItems?: { nodes: { widgets: Partial<GitlabAwarded>[] }[] } | null } | null }>(
     repository,
     token,
     refused => `query ($path: ID!, $iid: String!) {
   currentUser { username }
   project(fullPath: $path) {
     item: ${mergeRequest ? 'mergeRequest' : 'issue'}(iid: $iid) { ${fields(refused)} }
+    ${mergeRequest || refused.has('workItems') ? '' : `workItems(iid: $iid, first: 1) { nodes { widgets { ... on WorkItemWidgetAwardEmoji { ${AWARD_FIELDS} } } } }`}
   }
 }`,
     { path: repository.path, iid: String(number) }
@@ -647,7 +649,7 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
   return {
     id: item.id,
     html: item.descriptionHtml ?? '',
-    reactions: reactionsOf(item, viewer),
+    reactions: reactionsOf({ awardEmoji: answer.project.workItems?.nodes[0]?.widgets.find(widget => widget.awardEmoji)?.awardEmoji ?? item.awardEmoji }, viewer),
     subscribed: item.subscribed,
     locked: item.discussionLocked,
     todo: item.currentUserTodos?.nodes[0]?.id ?? null,

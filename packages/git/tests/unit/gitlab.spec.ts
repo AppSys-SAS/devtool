@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { gitlab } from '../../src/forge/gitlab/gitlab.js'
+import { readGitlabDetail } from '../../src/forge/gitlab/items.js'
 import type { ForgeRepository } from '../../src/repository.js'
 
 const REPOSITORY: ForgeRepository = { host: 'gitlab.example.dev', path: 'team/api', webUrl: 'https://gitlab.example.dev/team/api' }
@@ -411,5 +412,44 @@ describe('the merge requests and issues of a GitLab project', () => {
     expect(await gitlab.options(REPOSITORY, 'token', 'labels', '', 'page-2')).toEqual({ field: 'labels', next: null, options: [{ name: 'bug', color: '#00ff00' }] })
     expect(await gitlab.options(REPOSITORY, 'token', 'milestones', '', null)).toEqual({ field: 'milestones', next: 'page-2', options: ['v2'] })
     expect(calls.map(call => [call.variables.search, call.variables.after])).toEqual([['gr', null], [null, 'page-2'], [null, null]])
+  })
+})
+
+describe('the detail of a GitLab issue', () => {
+  const issue = { id: 'gid://gitlab/Issue/7', descriptionHtml: '<p>Hi</p>', subscribed: false, discussionLocked: false, timeEstimate: 0, totalTimeSpent: 0, userPermissions: { updateIssue: true, createNote: true } }
+  const thumbs = { nodes: [{ name: 'thumbsup', emoji: '👍', user: { username: 'grace' } }, { name: 'thumbsup', emoji: '👍', user: { username: 'bob' } }] }
+
+  /**
+   * Answers each GraphQL query sent to GitLab with the next answer and keeps the queries sent.
+   * @param answers The bodies of the answers, in order.
+   * @returns The queries sent, in order.
+   */
+  function answerInTurn (answers: unknown[]): string[] {
+    const queries: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      queries.push((JSON.parse(init.body as string) as { query: string }).query)
+      return new Response(JSON.stringify(answers[queries.length - 1]), { status: 200 })
+    }))
+    return queries
+  }
+
+  it('reads its reactions from its work item, never from the issue type', async () => {
+    const queries = answerInTurn([{ data: { currentUser: { username: 'grace' }, project: { item: issue, workItems: { nodes: [{ widgets: [{}, { awardEmoji: thumbs }, {}] }] } } } }])
+    const detail = await readGitlabDetail({ ...REPOSITORY, webUrl: 'https://work-items.example.dev/team/api' }, 'token', 'issues', 7)
+    expect(detail?.reactions).toEqual([{ name: 'thumbsup', emoji: '👍', count: 2, mine: true }])
+    expect(queries).toHaveLength(1)
+    expect(queries[0]).toMatch(/workItems\(iid: \$iid, first: 1\)/)
+    expect(/issue\(iid: \$iid\) \{[^}]*awardEmoji/.exec(queries[0])).toBeNull()
+  })
+
+  it('reads the reactions of the issue itself on an instance without work items', async () => {
+    const queries = answerInTurn([
+      { errors: [{ message: 'Field \'workItems\' doesn\'t exist on type \'Project\'' }] },
+      { data: { currentUser: { username: 'ada' }, project: { item: { ...issue, awardEmoji: thumbs } } } }
+    ])
+    const detail = await readGitlabDetail({ ...REPOSITORY, webUrl: 'https://older.example.dev/team/api' }, 'token', 'issues', 7)
+    expect(detail?.reactions).toEqual([{ name: 'thumbsup', emoji: '👍', count: 2, mine: false }])
+    expect(queries[1]).not.toContain('workItems')
+    expect(queries[1]).toMatch(/issue\(iid: \$iid\) \{[^}]*awardEmoji/)
   })
 })
