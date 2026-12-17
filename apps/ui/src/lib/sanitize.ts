@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify'
+import type { ForgeSuggestion } from '@appsys-sas/devtool-shared'
 
 /** A link to a file uploaded to a project of a forge: the secret of its folder, then its name. */
 const UPLOAD_LINK = /\/uploads\/([\da-f]{32})\/([^/?#]+)/
@@ -31,6 +32,39 @@ export function adoptForgeHtml (root: DocumentFragment, baseUrl: string | undefi
       }
     }
   }
+}
+
+/**
+ * Shows each code suggestion a forge rendered as its new lines alone as the lines it replaces and the lines it adds,
+ * drawn as GitHub draws its own suggestions.
+ * @param root The HTML of the forge, changed in place.
+ * @param suggestions The changes the suggestions make, in the order of the text.
+ */
+export function showSuggestions (root: DocumentFragment, suggestions: readonly Pick<ForgeSuggestion, 'from' | 'to'>[]): void {
+  const blocks = root.querySelectorAll('pre[data-canonical-lang="suggestion"]')
+  blocks.forEach((block, index) => {
+    const suggestion = suggestions[index]
+    if (!suggestion) {
+      return
+    }
+    const shown = document.createElement('div')
+    shown.className = 'js-suggested-changes-blob'
+    const title = document.createElement('div')
+    title.className = 'border-bottom'
+    title.textContent = 'Suggested change'
+    const table = document.createElement('table')
+    const body = table.createTBody()
+    for (const [text, kind] of [[suggestion.from, 'deletion'], [suggestion.to, 'addition']] as const) {
+      for (const line of text.replace(/\n$/, '').split('\n')) {
+        const cell = body.insertRow().insertCell()
+        cell.className = `blob-code-inner blob-code-${kind}`
+        cell.textContent = line
+      }
+    }
+    shown.append(title, table)
+    const wrapper = block.parentElement?.classList.contains('markdown-code-block') ? block.parentElement : block
+    wrapper.replaceWith(shown)
+  })
 }
 
 /**

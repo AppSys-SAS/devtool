@@ -231,6 +231,24 @@ describe('the comments and merged pull requests of GitHub', () => {
   })
 })
 
+describe('the code suggestions of a merge request', () => {
+  it('applies the suggestions asked for in one commit on GitLab, and refuses them elsewhere', async () => {
+    const calls = answer({ 'PUT suggestions/batch_apply': () => Response.json([]) })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'applySuggestions', ids: ['5', '6'], message: 'Apply the review' })
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'applySuggestions', ids: ['7'], message: null })
+
+    expect(calls).toEqual([
+      { method: 'PUT', url: 'https://gitlab.example.dev/api/v4/suggestions/batch_apply', body: { ids: [5, 6], commit_message: 'Apply the review' } },
+      { method: 'PUT', url: 'https://gitlab.example.dev/api/v4/suggestions/batch_apply', body: { ids: [7] } }
+    ])
+    await expect(gitlabAct(GITLAB, 'token', 'issues', 3, detail(null), { type: 'applySuggestions', ids: ['5'], message: null })).rejects.toThrow('merge request only')
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'applySuggestions', ids: [], message: null })).rejects.toThrow('merge request only')
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'applySuggestions', ids: ['5'], message: null })).rejects.toThrow('from its own page')
+    expect(calls).toHaveLength(2)
+  })
+})
+
 describe('the messages of a merge', () => {
   const merging = (changes: Partial<Extract<ForgeAction, { type: 'merge' }>>): ForgeAction => ({ type: 'merge', method: 'merge', squash: false, deleteBranch: false, auto: false, head: SHA, message: 'Merge it', squashMessage: 'Squash it', ...changes })
 

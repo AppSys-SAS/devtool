@@ -31,18 +31,18 @@ async function mutate (repository: ForgeRepository, token: string | null, name: 
 }
 
 /**
- * Calls the REST API of a project of GitLab.
+ * Calls the REST API of GitLab, about a project or not.
  * @param repository The repository.
  * @param token The access token.
  * @param method The method of the request.
- * @param path The path of the call, under the project.
+ * @param path The path of the call, under the project, or under the API itself when it starts with `/`.
  * @param body What is sent, as JSON, none for nothing.
  * @returns The decoded answer.
  * @throws {ForgeError} When GitLab refuses or fails.
  */
 async function rest<T> (repository: ForgeRepository, token: string | null, method: string, path: string, body?: Record<string, unknown>): Promise<T> {
-  const project = `${new URL(repository.webUrl).origin}/api/v4/projects/${encodeURIComponent(repository.path)}`
-  return requestJson<T>('GitLab', `${project}/${path}`, {
+  const api = `${new URL(repository.webUrl).origin}/api/v4`
+  return requestJson<T>('GitLab', path.startsWith('/') ? `${api}${path}` : `${api}/projects/${encodeURIComponent(repository.path)}/${path}`, {
     method,
     headers: { ...(token ? { 'PRIVATE-TOKEN': token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {})
@@ -312,6 +312,12 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
     }
     case 'draft':
       return mutate(repository, token, 'mergeRequestSetDraft', { ...item, draft: action.draft })
+    case 'applySuggestions':
+      if (!mergeRequests || !action.ids.length) {
+        throw new ForgeError(400, 'GitLab applies the suggestions of a merge request only')
+      }
+      await rest(repository, token, 'PUT', '/suggestions/batch_apply', { ids: action.ids.map(Number), ...(action.message ? { commit_message: action.message } : {}) })
+      return
     case 'state':
       return mergeRequests
         ? mutate(repository, token, 'mergeRequestUpdate', { ...item, state: action.open ? 'OPEN' : 'CLOSED' })

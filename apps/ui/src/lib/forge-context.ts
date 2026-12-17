@@ -28,6 +28,13 @@ export interface ForgeItemContext {
    * @param block The Markdown of the quote.
    */
   quote: (block: string) => Promise<void>
+  /** The identifiers of the code suggestions put aside to be applied together. */
+  suggestionBatch: string[]
+  /**
+   * Puts a code suggestion aside to be applied with the others, or takes it back.
+   * @param id The identifier of the suggestion.
+   */
+  toggleSuggestion: (id: string) => void
 }
 
 /** The context the page of an item of a forge gives its parts. */

@@ -68,6 +68,19 @@ async function copyLink (): Promise<void> {
 }
 
 /**
+ * Applies a code suggestion of the note alone, in a commit the forge writes.
+ * @param id The identifier of the suggestion.
+ */
+async function applySuggestion (id: string): Promise<void> {
+  if (!context || busy.value) {
+    return
+  }
+  busy.value = true
+  error.value = await context.act({ type: 'applySuggestions', ids: [id], message: null })
+  busy.value = false
+}
+
+/**
  * Asks to reply quoting the text of the note, each of its lines marked as quoted.
  */
 function quote (): void {
@@ -249,7 +262,54 @@ async function save (body: string): Promise<string | null> {
         :html="note.html"
         :base-url="baseUrl"
         :media="media"
+        :suggestions="note.suggestions"
       />
+      <ul
+        v-if="context && note.suggestions.length"
+        class="mt-1 space-y-1"
+      >
+        <li
+          v-for="(suggestion, index) in note.suggestions"
+          :key="suggestion.id"
+          class="flex flex-wrap items-center gap-2 text-xs"
+        >
+          <span
+            v-if="note.suggestions.length > 1"
+            class="text-muted-foreground"
+          >Suggestion {{ index + 1 }}</span>
+          <Badge
+            v-if="suggestion.applied"
+            variant="outline"
+            class="border-emerald-600/40 text-emerald-700 dark:text-emerald-400"
+          >
+            Applied
+          </Badge>
+          <template v-else-if="suggestion.appliable">
+            <Button
+              size="sm"
+              variant="outline"
+              class="h-7 gap-1.5"
+              :disabled="busy || context.suggestionBatch.includes(suggestion.id)"
+              @click="applySuggestion(suggestion.id)"
+            >
+              Apply suggestion
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              class="h-7"
+              :disabled="busy"
+              @click="context.toggleSuggestion(suggestion.id)"
+            >
+              {{ context.suggestionBatch.includes(suggestion.id) ? "Remove from batch" : "Add suggestion to batch" }}
+            </Button>
+          </template>
+          <span
+            v-else
+            class="text-muted-foreground"
+          >It cannot be applied anymore.</span>
+        </li>
+      </ul>
       <p
         v-if="error"
         class="mt-1 text-xs text-destructive"

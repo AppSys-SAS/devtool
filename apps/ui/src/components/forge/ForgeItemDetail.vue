@@ -3,7 +3,7 @@ import { computed, nextTick, provide, reactive, ref, useTemplateRef, watch } fro
 import { type RouteLocationRaw, RouterLink, useRoute, useRouter } from 'vue-router'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import { useIntervalFn, useLocalStorage } from '@vueuse/core'
-import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, Lock, Pencil } from '@lucide/vue'
+import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, LoaderCircle, Lock, Pencil } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { ForgeAction, ForgeChangesTarget, ForgeEntry, ForgeItemsPayload, ForgeKind, IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { forgeEntries } from '@appsys-sas/devtool-shared'
@@ -147,8 +147,40 @@ async function quoteInComment (block: string): Promise<void> {
   await mainComposer.value?.append(block)
 }
 
+/** The identifiers of the code suggestions put aside to be applied together. */
+const suggestionBatch = ref<string[]>([])
+const batchMessage = ref('')
+const applyingBatch = ref(false)
+const batchError = ref<string | null>(null)
+
+/**
+ * Puts a code suggestion aside to be applied with the others, or takes it back.
+ * @param id The identifier of the suggestion.
+ */
+function toggleSuggestion (id: string): void {
+  suggestionBatch.value = suggestionBatch.value.includes(id) ? suggestionBatch.value.filter(entry => entry !== id) : [...suggestionBatch.value, id]
+}
+
+/**
+ * Applies the suggestions put aside in one commit, emptying the batch once applied.
+ */
+async function applyBatch (): Promise<void> {
+  if (applyingBatch.value || !suggestionBatch.value.length) {
+    return
+  }
+  applyingBatch.value = true
+  batchError.value = await act({ type: 'applySuggestions', ids: suggestionBatch.value, message: batchMessage.value.trim() || null })
+  applyingBatch.value = false
+  if (batchError.value === null) {
+    suggestionBatch.value = []
+    batchMessage.value = ''
+  }
+}
+
 const context: ForgeItemContext = reactive({
   quote: quoteInComment,
+  suggestionBatch,
+  toggleSuggestion,
   act,
   provider,
   forgeKey: computed(() => props.forgeKey),
@@ -293,19 +325,29 @@ function followLink (event: MouseEvent): void {
 
 watch(
   [() => props.forgeKey, () => props.number],
-  ([integration, number]) => {
+  () => {
     filesTarget.value = null
     editingTitle.value = false
     editingDescription.value = false
     error.value = null
-    wsStore.forgeTimelineRead(integration, number)
+    suggestionBatch.value = []
+    batchError.value = null
   },
   { immediate: true }
 )
 watch(
-  [() => props.forgeKey, () => props.number, () => entry.value?.kind === 'pullRequests'],
-  ([integration, number, isPullRequest]) => {
-    if (isPullRequest) {
+  [() => props.forgeKey, () => props.number, wsStore.ready],
+  ([integration, number, ready]) => {
+    if (ready) {
+      wsStore.forgeTimelineRead(integration, number)
+    }
+  },
+  { immediate: true }
+)
+watch(
+  [() => props.forgeKey, () => props.number, () => entry.value?.kind === 'pullRequests', wsStore.ready],
+  ([integration, number, isPullRequest, ready]) => {
+    if (isPullRequest && ready) {
       wsStore.forgeChangesRead(integration, number, null)
       forgeListsStore.readPipelines(integration, number)
     }
@@ -616,6 +658,47 @@ const closeLabel = computed(() => {
         @click="followLink"
       >
         <div class="space-y-4">
+          <form
+            v-if="suggestionBatch.length"
+            class="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm shadow-sm"
+            @submit.prevent="applyBatch"
+          >
+            <span class="font-medium">{{ suggestionBatch.length }} suggestion{{ suggestionBatch.length === 1 ? "" : "s" }} in the batch</span>
+            <input
+              v-model="batchMessage"
+              class="h-7 min-w-48 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
+              placeholder="Commit message, the forge's own when empty"
+              aria-label="Commit message"
+            >
+            <Button
+              type="submit"
+              size="sm"
+              class="h-7 gap-1.5"
+              :disabled="applyingBatch"
+            >
+              <LoaderCircle
+                v-if="applyingBatch"
+                class="size-3.5 animate-spin"
+              />
+              Apply suggestion{{ suggestionBatch.length === 1 ? "" : "s" }}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              class="h-7"
+              :disabled="applyingBatch"
+              @click="suggestionBatch = []"
+            >
+              Discard batch
+            </Button>
+            <p
+              v-if="batchError"
+              class="w-full text-xs text-destructive"
+            >
+              {{ batchError }}
+            </p>
+          </form>
           <section
             ref="description"
             class="group/description relative rounded-lg border bg-card"

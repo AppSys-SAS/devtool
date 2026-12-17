@@ -682,6 +682,7 @@ export type ForgeAction = (
   | { type: 'sourceBranch', exists: boolean }
   | { type: 'discardReview' }
   | { type: 'draft', draft: boolean }
+  | { type: 'applySuggestions', ids: string[], message: string | null }
   | { type: 'state', open: boolean }
   | { type: 'description', body: string, base: string }
   | { type: 'cancelAutoMerge' }
@@ -984,6 +985,22 @@ export interface ForgeNote {
   role: string | null
   /** Its address on the forge, null when unknown. */
   url: string | null
+  /** The changes of the code it suggests, in the order of its text; none when the forge draws them itself or keeps none. */
+  suggestions: ForgeSuggestion[]
+}
+
+/** A change of the code a comment suggests, which the forge applies to the branch when asked. */
+export interface ForgeSuggestion {
+  /** Its identifier for the forge, given back to apply it. */
+  id: string
+  /** The lines it replaces. */
+  from: string
+  /** The lines it puts in their place. */
+  to: string
+  /** Whether it was applied. */
+  applied: boolean
+  /** Whether the person may apply it now. */
+  appliable: boolean
 }
 
 /** Where a discussion about the code of a pull request is. */

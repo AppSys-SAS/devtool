@@ -1,4 +1,4 @@
-import type { ForgeDiscussion, ForgeEventKind, ForgeKind, ForgeNote, ForgeTimelineEvent, ForgeTimelinePage, ForgeTimelinePart } from '@appsys-sas/devtool-shared'
+import type { ForgeDiscussion, ForgeEventKind, ForgeKind, ForgeNote, ForgeSuggestion, ForgeTimelineEvent, ForgeTimelinePage, ForgeTimelinePart } from '@appsys-sas/devtool-shared'
 import { CHANGE_PAGE_SIZE, escapeHtml, ForgeError, labelColor, readPages, requestJson } from '../forge.js'
 import { AWARD_FIELDS, type GitlabAwarded, type GitlabUserNode, queryGitlab, reactionsOf, userOf } from './items.js'
 import type { ForgeRepository } from '../../repository.js'
@@ -114,9 +114,10 @@ function timelineQuery (kind: ForgeKind): string {
  * @param note The note.
  * @param viewer The username of the token, null without token.
  * @param origin The origin of the instance.
+ * @param suggestions The changes of the code the note suggests.
  * @returns The note.
  */
-function noteOf (note: GitlabNoteNode, viewer: string | null, origin: string): ForgeNote {
+function noteOf (note: GitlabNoteNode, viewer: string | null, origin: string, suggestions: ForgeSuggestion[]): ForgeNote {
   return {
     id: note.id,
     author: note.author ? userOf(note.author, origin) : null,
@@ -129,7 +130,8 @@ function noteOf (note: GitlabNoteNode, viewer: string | null, origin: string): F
     canEdit: note.userPermissions.adminNote,
     canReact: note.userPermissions.awardEmoji,
     role: note.maxAccessLevelOfAuthor ?? (note.authorIsContributor ? 'Contributor' : null),
-    url: note.url
+    url: note.url,
+    suggestions
   }
 }
 
@@ -164,10 +166,10 @@ function diffHunkOf (lines: GitlabDiscussionNode['truncatedDiffLines']): string 
  * @param origin The origin of the instance.
  * @param head The last commit of the merge request, null for an issue or when unknown.
  * @param canReply Whether the person may comment on the item.
- * @param startLine The first line of the code the discussion is about when it spans several, null for one line.
+ * @param rest What only the REST API of GitLab tells of the discussions and their notes.
  * @returns The events.
  */
-function discussionEvents (discussion: GitlabDiscussionNode, viewer: string | null, origin: string, head: string | null, canReply: boolean, startLine: number | null): ForgeTimelineEvent[] {
+function discussionEvents (discussion: GitlabDiscussionNode, viewer: string | null, origin: string, head: string | null, canReply: boolean, rest: GitlabRestNotes): ForgeTimelineEvent[] {
   const notes = discussion.notes.nodes
   const [first] = notes
   if (!first) {
@@ -187,7 +189,7 @@ function discussionEvents (discussion: GitlabDiscussionNode, viewer: string | nu
   const path = position?.newPath ?? position?.oldPath ?? position?.filePath ?? null
   const result: ForgeDiscussion = {
     id: discussion.id,
-    notes: notes.map(note => noteOf(note, viewer, origin)),
+    notes: notes.map(note => noteOf(note, viewer, origin, rest.suggestions.get(note.id) ?? [])),
     resolvable: discussion.resolvable,
     resolved: discussion.resolved,
     resolvedBy: discussion.resolvedBy ? userOf(discussion.resolvedBy, origin) : null,
@@ -197,7 +199,7 @@ function discussionEvents (discussion: GitlabDiscussionNode, viewer: string | nu
       ? {
           path,
           line: position.newLine ?? position.oldLine,
-          startLine,
+          startLine: rest.startLines.get(discussion.id) ?? null,
           side: position.newLine === null && position.oldLine !== null ? 'old' : 'new',
           outdated: head !== null && position.diffRefs !== null && position.diffRefs.headSha !== head,
           diffHunk: diffHunkOf(discussion.truncatedDiffLines)
@@ -213,30 +215,53 @@ interface GitlabRangePoint {
   new_line: number | null
 }
 
-/** A discussion of a merge request, as the REST API of GitLab lists it, which alone tells the lines it spans. */
+/** A discussion of a merge request, as the REST API of GitLab lists it, which alone tells the lines it spans and the suggestions of its notes. */
 interface GitlabRestDiscussion {
   id: string
-  notes: { position?: { new_line: number | null, line_range?: { start: GitlabRangePoint, end: GitlabRangePoint } | null } | null }[]
+  notes: {
+    id: number
+    position?: { new_line: number | null, line_range?: { start: GitlabRangePoint, end: GitlabRangePoint } | null } | null
+    suggestions?: { id: number, from_content: string, to_content: string, applied: boolean, appliable: boolean }[]
+  }[]
 }
 
-/** How many pages of discussions of a merge request are read at most to find the lines they span. */
-const RANGE_PAGES = 10
+/** What only the REST API of GitLab tells of the discussions of a merge request and their notes. */
+interface GitlabRestNotes {
+  /** The first line of each discussion about several lines of code, by the identifier of the discussion in GraphQL. */
+  startLines: Map<string, number>
+  /** The suggestions of each note suggesting changes of the code, by the identifier of the note in GraphQL. */
+  suggestions: Map<string, ForgeSuggestion[]>
+}
+
+/** How many pages of discussions of a merge request are read at most to find what only the REST API tells. */
+const REST_DISCUSSION_PAGES = 10
 
 /**
- * Reads the first line of each discussion of a merge request of GitLab about several lines of code, which its GraphQL API
- * does not tell.
+ * Reads what the GraphQL API of GitLab does not tell of the discussions of a merge request: the first line of those
+ * about several lines of code, and the suggestions of their notes.
  * @param repository The repository.
  * @param token The access token, null to read as an anonymous person.
  * @param number The number of the merge request.
- * @returns The first line, on the side of the line the discussion ends at, by the identifier of the discussion in GraphQL.
+ * @returns The first lines, on the side of the line each discussion ends at, and the suggestions.
  * @throws {ForgeError} When GitLab refuses or fails.
  */
-async function readStartLines (repository: ForgeRepository, token: string | null, number: number): Promise<Map<string, number>> {
+async function readRestNotes (repository: ForgeRepository, token: string | null, number: number): Promise<GitlabRestNotes> {
   const discussions = `${new URL(repository.webUrl).origin}/api/v4/projects/${encodeURIComponent(repository.path)}/merge_requests/${number}/discussions`
   const init = token ? { headers: { 'PRIVATE-TOKEN': token } } : {}
-  const listed = await readPages(async read => requestJson<GitlabRestDiscussion[]>('GitLab', `${discussions}?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), RANGE_PAGES)
-  const starts = new Map<string, number>()
+  const listed = await readPages(async read => requestJson<GitlabRestDiscussion[]>('GitLab', `${discussions}?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), REST_DISCUSSION_PAGES)
+  const rest: GitlabRestNotes = { startLines: new Map(), suggestions: new Map() }
   for (const discussion of listed.entries) {
+    for (const note of discussion.notes) {
+      if (note.suggestions?.length) {
+        rest.suggestions.set(`gid://gitlab/Note/${note.id}`, note.suggestions.map(suggestion => ({
+          id: String(suggestion.id),
+          from: suggestion.from_content,
+          to: suggestion.to_content,
+          applied: suggestion.applied,
+          appliable: suggestion.appliable
+        })))
+      }
+    }
     const position = discussion.notes[0]?.position
     const range = position?.line_range
     if (!position || !range) {
@@ -245,10 +270,10 @@ async function readStartLines (repository: ForgeRepository, token: string | null
     const side: keyof GitlabRangePoint = position.new_line === null ? 'old_line' : 'new_line'
     const start = range.start[side]
     if (start !== null && start !== range.end[side]) {
-      starts.set(`gid://gitlab/Discussion/${discussion.id}`, start)
+      rest.startLines.set(`gid://gitlab/Discussion/${discussion.id}`, start)
     }
   }
-  return starts
+  return rest
 }
 
 /** A person as the REST API of GitLab gives it. */
@@ -366,14 +391,14 @@ function timelinePlace (before: string): { cursor: string, until: number | null 
  */
 export async function readGitlabTimeline (repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number, page: ForgeTimelinePage): Promise<ForgeTimelinePart> {
   const place = 'before' in page ? timelinePlace(page.before) : { cursor: null, until: null }
-  const [answer, startLines, changes] = await Promise.all([
+  const [answer, rest, changes] = await Promise.all([
     queryGitlab<GitlabTimelineAnswer>(repository, token, () => timelineQuery(kind), {
       path: repository.path,
       iid: String(number),
       last: 'last' in page ? page.last : 100,
       before: place.cursor
     }),
-    kind === 'pullRequests' ? readStartLines(repository, token, number) : new Map<string, number>(),
+    kind === 'pullRequests' ? readRestNotes(repository, token, number) : { startLines: new Map<string, number>(), suggestions: new Map<string, ForgeSuggestion[]>() },
     readResourceEvents(repository, token, kind, number)
   ])
   const item = answer.project?.item
@@ -382,7 +407,7 @@ export async function readGitlabTimeline (repository: ForgeRepository, token: st
   }
   const viewer = answer.currentUser?.username ?? null
   const origin = new URL(repository.webUrl).origin
-  const discussions = item.discussions.nodes.flatMap(discussion => discussionEvents(discussion, viewer, origin, item.diffHeadSha ?? null, item.userPermissions.createNote, startLines.get(discussion.id) ?? null))
+  const discussions = item.discussions.nodes.flatMap(discussion => discussionEvents(discussion, viewer, origin, item.diffHeadSha ?? null, item.userPermissions.createNote, rest))
   const { hasPreviousPage, startCursor } = item.discussions.pageInfo
   const from = hasPreviousPage ? Math.min(...item.discussions.nodes.map(discussion => Date.parse(discussion.notes.nodes[0]?.createdAt ?? ''))) : null
   const within = changes.filter(change => {

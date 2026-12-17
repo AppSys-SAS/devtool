@@ -2,10 +2,10 @@
 import { computed } from 'vue'
 import { computedAsync } from '@vueuse/core'
 import MarkdownIt, { type StateCore } from 'markdown-it'
-import { splitFrontMatter } from '@appsys-sas/devtool-shared'
+import { type ForgeSuggestion, splitFrontMatter } from '@appsys-sas/devtool-shared'
 import { replaceEmojiShortcodes } from '@/lib/emoji'
 import type { EditorTheme } from '@/lib/palettes'
-import { adoptForgeHtml, purify } from '@/lib/sanitize'
+import { adoptForgeHtml, purify, showSuggestions } from '@/lib/sanitize'
 import appearanceStore from '@/stores/appearance'
 
 const props = defineProps<{
@@ -19,6 +19,8 @@ const props = defineProps<{
   media?: Record<string, string>
   /** Whether the text sits inside a block that gives its own margins, as a comment. */
   compact?: boolean
+  /** The changes of the code suggestions of the HTML of a forge, drawn in place of their new lines alone. */
+  suggestions?: readonly Pick<ForgeSuggestion, 'from' | 'to'>[]
 }>()
 
 /** The titles of the alerts, by their marker. */
@@ -139,6 +141,7 @@ async function render (source: string, html: string | undefined, theme: EditorTh
   } else {
     template.innerHTML = html
     adoptForgeHtml(template.content, props.baseUrl, props.media)
+    showSuggestions(template.content, props.suggestions ?? [])
   }
   await highlight(template.content, theme)
   return template.innerHTML
@@ -255,6 +258,52 @@ const rendered = computedAsync(
 .markdown-preview :deep(:is(th, td)) {
   border: 1px solid var(--border);
   padding: 0.25em 0.5em;
+}
+.markdown-preview :deep(.js-suggested-changes-blob) {
+  margin: 0.5em 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+.markdown-preview :deep(.js-suggested-changes-blob .border-bottom) {
+  padding: 0.25em 0.75em;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 0.85em;
+}
+.markdown-preview :deep(.js-suggested-changes-blob table) {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.85em;
+}
+.markdown-preview :deep(.js-suggested-changes-blob :is(td, tr)) {
+  border: 0;
+}
+.markdown-preview :deep(.js-suggested-changes-blob .blob-num) {
+  display: none;
+}
+.markdown-preview :deep(.js-suggested-changes-blob .blob-code-inner) {
+  position: relative;
+  padding: 0 0.75em 0 1.5em;
+  white-space: pre-wrap;
+}
+.markdown-preview :deep(.js-suggested-changes-blob .blob-code-deletion) {
+  background: color-mix(in oklab, var(--destructive) 15%, transparent);
+}
+.markdown-preview :deep(.js-suggested-changes-blob .blob-code-addition) {
+  background: color-mix(in oklab, #3fb950 18%, transparent);
+}
+.markdown-preview :deep(.js-suggested-changes-blob .blob-code-deletion)::before {
+  content: '-';
+  margin-left: -1em;
+  position: absolute;
+}
+.markdown-preview :deep(.js-suggested-changes-blob .blob-code-addition)::before {
+  content: '+';
+  margin-left: -1em;
+  position: absolute;
 }
 .markdown-preview :deep(hr) {
   margin: 1em 0;

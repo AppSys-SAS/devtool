@@ -144,7 +144,7 @@ describe('the timeline of a GitLab merge request', () => {
       end: { old_line: end[0], new_line: end[1] }
     })
     answerTimeline(timelineAnswer([thread('a', 3, null), thread('b', null, 9), thread('c', 5, null), thread('d', 6, null)]), [
-      { id: 'a', notes: [{ position: { new_line: 3, line_range: range([null, 1], [null, 3]) } }] },
+      { id: 'a', notes: [{ id: 41, position: { new_line: 3, line_range: range([null, 1], [null, 3]) }, suggestions: [{ id: 5, from_content: 'const a = 1\n', to_content: 'const a = 2\n', applied: false, appliable: true }] }] },
       { id: 'b', notes: [{ position: { new_line: null, line_range: range([7, null], [9, null]) } }] },
       { id: 'c', notes: [{ position: { new_line: 5, line_range: range([null, 5], [null, 5]) } }] },
       { id: 'd', notes: [{ position: { new_line: 6, line_range: null } }] }
@@ -157,6 +157,21 @@ describe('the timeline of a GitLab merge request', () => {
       [7, 9, 'old'],
       [null, 5, 'new'],
       [null, 6, 'new']
+    ])
+  })
+
+  it('gives each note the code suggestions only the REST API of GitLab tells', async () => {
+    const note = (id: string): unknown => ({ id: `gid://gitlab/Discussion/${id}`, resolvable: true, resolved: false, resolvedBy: null, userPermissions: { resolveNote: true }, notes: { nodes: [gitlabNote(`gid://gitlab/Note/${id}`)] } })
+    answerTimeline(timelineAnswer([note('41'), note('42')]), [
+      { id: 'd41', notes: [{ id: 41, position: null, suggestions: [{ id: 5, from_content: 'a\n', to_content: 'b\n', applied: false, appliable: true }, { id: 6, from_content: 'c\n', to_content: '', applied: true, appliable: false }] }] },
+      { id: 'd42', notes: [{ id: 42, position: null }] }
+    ])
+
+    const { events } = await gitlab.timeline(REPOSITORY, 'token', 'pullRequests', 7, { last: 30 })
+
+    expect(events.map(event => (event.type === 'discussion' ? event.discussion.notes[0].suggestions : null))).toEqual([
+      [{ id: '5', from: 'a\n', to: 'b\n', applied: false, appliable: true }, { id: '6', from: 'c\n', to: '', applied: true, appliable: false }],
+      []
     ])
   })
 

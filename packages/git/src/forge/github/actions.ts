@@ -245,6 +245,8 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       return mutate(repository, token, 'requestReviewsByLogin', { pullRequestId: detail.id, userLogins: [action.username], union: true })
     case 'draft':
       return mutate(repository, token, action.draft ? 'convertPullRequestToDraft' : 'markPullRequestReadyForReview', { pullRequestId: detail.id })
+    case 'applySuggestions':
+      throw new ForgeError(400, 'GitHub applies a suggestion only from its own page')
     case 'state':
       return pullRequests
         ? mutate(repository, token, action.open ? 'reopenPullRequest' : 'closePullRequest', { pullRequestId: detail.id })

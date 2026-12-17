@@ -191,7 +191,8 @@ function noteOf (note: GithubNoteNode): ForgeNote {
     canEdit: note.viewerCanUpdate,
     canReact: note.viewerCanReact,
     role: ROLES[note.authorAssociation ?? ''] ?? null,
-    url: note.url ?? null
+    url: note.url ?? null,
+    suggestions: []
   }
 }
 
