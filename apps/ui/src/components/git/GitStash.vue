@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 import { ArchiveRestore, FileDown, Plus, Trash2, Upload } from '@lucide/vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import { type GitFileChange, type GitRepositoryPayload, type GitStashEntry, isStaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import GitActionLine from '@/components/git/GitActionLine.vue'
@@ -254,12 +255,13 @@ function refOf (entry: GitStashEntry): string {
         Stash {{ takenCount }} {{ takenCount === 1 ? 'change' : 'changes' }}
       </Button>
     </form>
-    <p
+    <LoadingRows
       v-if="!list"
-      class="p-2 text-sm text-muted-foreground"
-    >
-      Reading…
-    </p>
+      label="Reading the stashes"
+      :rows="4"
+      icon
+      two-lines
+    />
     <p
       v-else-if="list.error"
       class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
@@ -275,7 +277,7 @@ function refOf (entry: GitStashEntry): string {
     <template v-else>
       <div
         v-bind="containerProps"
-        class="max-h-56 shrink-0 rounded-md border p-1"
+        class="surface max-h-56 shrink-0 rounded-md border p-1"
         role="list"
         aria-label="Stashes"
       >
@@ -352,7 +354,7 @@ function refOf (entry: GitStashEntry): string {
             <FileDown class="size-3.5 shrink-0" />
             <span class="truncate">Restore {{ file ? file.split('/').pop() : 'a file' }}</span>
           </Button>
-          <div class="flex overflow-hidden rounded-md border">
+          <div class="surface flex overflow-hidden rounded-md border">
             <Button
               size="sm"
               variant="ghost"

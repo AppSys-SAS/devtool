@@ -4,6 +4,7 @@ import { useLocalStorage } from '@vueuse/core'
 import { Columns2, FoldVertical, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, UnfoldVertical } from '@lucide/vue'
 import type { GitDiffContent, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
 import { GIT_EXPANDABLE } from '@/components/git/GitExpandable.vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import { Button } from '@/components/ui/button'
 import { useDiffPreferences } from '@/composables/useDiffPreferences'
 import { formatBytes } from '@/lib/format'
@@ -109,7 +110,7 @@ const note = computed(() => {
       >{{ path ?? 'Choose a file' }}</span>
       <div
         v-if="lineActions.length && content?.kind === 'text'"
-        class="flex shrink-0 overflow-hidden rounded-md border"
+        class="surface flex shrink-0 overflow-hidden rounded-md border"
       >
         <Button
           v-for="entry in lineActions"
@@ -206,12 +207,12 @@ const note = computed(() => {
       >
         Choose a file to see its diff.
       </p>
-      <p
+      <LoadingRows
         v-else-if="!content"
-        class="p-3 text-sm text-muted-foreground"
-      >
-        Reading…
-      </p>
+        label="Reading the diff"
+        :rows="14"
+        dense
+      />
       <p
         v-else-if="note"
         class="p-3 text-sm text-muted-foreground"

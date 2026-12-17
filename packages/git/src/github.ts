@@ -252,6 +252,15 @@ export interface GithubCommit {
   parents: { sha: string }[]
 }
 
+/** A commit of a repository with the account of its author, as the REST API of GitHub lists it. */
+interface GithubAuthoredCommit {
+  commit: { author: { email?: string } | null }
+  author: { avatar_url?: string } | null
+}
+
+/** How many pages of commits are read at most to find the pictures of authors. */
+const AVATAR_PAGES = 5
+
 /** The status letter of each status of a file GitHub gives. */
 const FILE_STATUSES: Record<string, string> = { added: 'A', removed: 'D', modified: 'M', renamed: 'R', copied: 'C', changed: 'M', unchanged: 'M' }
 
@@ -383,5 +392,23 @@ export const github: GitForge = {
 
   async protectedBranches (repository, token) {
     return (await readRestList(repository, token, 'branches?protected=true', CHANGE_PAGES.commits, (answer: { name: string }[]) => answer)).entries.map(branch => branch.name)
+  },
+
+  async avatars (repository, token, authors) {
+    const found = new Map<string, string | null>(authors.map(author => [author.email.toLowerCase(), null]))
+    const wanted = new Set(found.keys())
+    for (let page = 1; page <= AVATAR_PAGES && [...wanted].some(email => found.get(email) === null); page += 1) {
+      const commits = await requestJson<GithubAuthoredCommit[]>('GitHub', `${restApi(repository)}/commits?per_page=${CHANGE_PAGE_SIZE}&page=${page}`, restInit(token))
+      for (const entry of commits) {
+        const email = entry.commit.author?.email?.toLowerCase()
+        if (email && !found.get(email)) {
+          found.set(email, entry.author?.avatar_url ?? null)
+        }
+      }
+      if (commits.length < CHANGE_PAGE_SIZE) {
+        break
+      }
+    }
+    return Object.fromEntries(found)
   }
 }

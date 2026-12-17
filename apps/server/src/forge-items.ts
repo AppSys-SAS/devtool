@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import type { ForgeChangesPayload, ForgeDiffPayload, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeTimelinePayload, ForgeKind, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { ForgeChangesPayload, ForgeDiffPayload, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeTimelinePayload, ForgeKind, GitAvatarAuthor, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { gitIntegrationKey, integrationKey, logger } from '@appsys-sas/devtool-shared'
 import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
 import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
@@ -308,6 +308,28 @@ export class DevtoolForgeItems {
     try {
       used = this.token(key, source)
       return await forge.protectedBranches(repository, await used)
+    } catch (error) {
+      throw new Error(this.failure(key, error, used), { cause: error })
+    }
+  }
+
+  /**
+   * Reads the pictures the forge of an integration shows for authors of commits.
+   * @param key The integration.
+   * @param authors The authors, by email and name.
+   * @returns The address of each picture, by email in lower case, null when the forge shows none.
+   * @throws {Error} When no integration has that key, no forge hosts it, or the forge refuses or fails.
+   */
+  async avatars (key: string, authors: readonly GitAvatarAuthor[]): Promise<Record<string, string | null>> {
+    const source = this._sources.get(key)
+    if (!source) {
+      throw new Error(`no integration ${key}`)
+    }
+    const { repository, forge } = this.forgeOf(source)
+    let used: Promise<string | null> | null = null
+    try {
+      used = this.token(key, source)
+      return await forge.avatars(repository, await used, authors)
     } catch (error) {
       throw new Error(this.failure(key, error, used), { cause: error })
     }

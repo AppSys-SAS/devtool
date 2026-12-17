@@ -84,7 +84,7 @@ function setField (field: keyof AgentSkillFields, value: string | number): void 
           :value="skill.description ?? ''"
           :disabled="skill.error !== null"
           rows="3"
-          class="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
+          class="w-full resize-y rounded-md border border-input bg-card px-3 py-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
           @input="setField('description', ($event.target as HTMLTextAreaElement).value)"
         />
       </label>

@@ -175,6 +175,85 @@ test.describe('the Git page', () => {
     }
   })
 
+  test('draws each commit as the initials of its author from the view options, the merges as dots, the picture in the author column', async ({ page }) => {
+    await page.goto('/git/tools/tree')
+    const tree = page.getByTestId('git-tree')
+    await expect(tree.getByText('Merge branch side')).toBeVisible()
+    await expect(tree.locator('[data-graph-avatar]')).toHaveCount(0)
+    const merge = tree.locator('[data-commit]').filter({ hasText: 'Merge branch side' })
+    await expect(merge.locator('span[aria-hidden="true"]').filter({ hasText: /^[A-Z?]{1,2}$/ })).toHaveCount(1)
+
+    await page.getByRole('button', { name: 'View options' }).click()
+    await page.getByRole('menuitemcheckbox', { name: 'Avatar graph' }).click()
+    await page.keyboard.press('Escape')
+    await expect(tree.locator('[data-graph-avatar]').first()).toBeVisible()
+    await expect(merge.locator('[data-graph-avatar]')).toHaveCount(0)
+    const side = tree.locator('[data-commit]').filter({ hasText: 'feat: side work' })
+    await expect(side.locator('[data-graph-avatar] text')).toHaveText(/^[A-Z?]{1,2}$/)
+
+    await page.getByRole('button', { name: 'View options' }).click()
+    await page.getByRole('menuitemcheckbox', { name: 'Avatar graph' }).click()
+    await page.keyboard.press('Escape')
+    await expect(tree.locator('[data-graph-avatar]')).toHaveCount(0)
+  })
+
+  test('hides a branch from the history from its eye in Branches, shows it again from the references menu, then shows it alone from the menu of its commit', async ({ page }) => {
+    const start = git('rev-parse', 'HEAD')
+    git('switch', '-q', '-c', 'e2e-hide')
+    git('commit', '-q', '--allow-empty', '-m', 'e2e hidden tip')
+    git('switch', '-q', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'e2e main only')
+    try {
+      await page.goto('/git/tools/branches')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      await page.locator('[data-branch="e2e-hide"]').getByRole('button', { name: 'Hide e2e-hide in the history' }).click()
+      await expect(page.locator('[data-branch="e2e-hide"]').getByRole('button', { name: 'Show e2e-hide in the history' })).toHaveAttribute('aria-pressed', 'true')
+
+      await page.getByRole('link', { name: 'Tree', exact: true }).click()
+      const tree = page.getByTestId('git-tree')
+      const branches = page.getByRole('button', { name: 'Branches', exact: true })
+      await expect(tree.getByText('Merge branch side')).toBeVisible()
+      await expect(tree.getByText('e2e hidden tip')).toHaveCount(0)
+      await expect(branches).toHaveText('Every branch · 1 hidden')
+      await branches.click()
+      await page.getByRole('tab', { name: /^Hidden/ }).click()
+      await page.getByRole('button', { name: 'Show all' }).click()
+      await expect(tree.getByText('e2e hidden tip')).toBeVisible()
+      await page.keyboard.press('Escape')
+
+      await tree.getByText('e2e hidden tip').click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Show alone' }).click()
+      await page.getByRole('menuitem', { name: 'e2e-hide', exact: true }).click()
+      await expect(tree.getByText('e2e main only')).toHaveCount(0)
+      await expect(tree.getByText('e2e hidden tip')).toBeVisible()
+      await expect(tree.getByText('Merge branch side')).toBeVisible()
+      await expect(branches).toHaveText('e2e-hide')
+
+      await branches.click()
+      const own = page.getByRole('checkbox', { name: /^Only commits not on / })
+      await own.click()
+      await expect(tree.getByText('Merge branch side')).toHaveCount(0)
+      await expect(tree.getByText('e2e hidden tip')).toBeVisible()
+      await own.click()
+      await expect(tree.getByText('Merge branch side')).toBeVisible()
+
+      await page.getByRole('button', { name: 'HEAD (main)', exact: true }).click()
+      await expect(branches).toHaveText('Branch checked out')
+      await expect(tree.getByText('e2e main only')).toBeVisible()
+      await expect(tree.getByText('e2e hidden tip')).toHaveCount(0)
+      await page.getByRole('checkbox', { name: 'Choose e2e-hide', exact: true }).click()
+      await page.getByRole('checkbox', { name: 'Choose main', exact: true }).click()
+      await expect(branches).toHaveText('2 branches')
+      await expect(tree.getByText('e2e main only')).toBeVisible()
+      await expect(tree.getByText('e2e hidden tip')).toBeVisible()
+      await page.getByRole('button', { name: 'Show every branch', exact: true }).click()
+      await expect(branches).toHaveText('Every branch')
+    } finally {
+      git('reset', '-q', '--hard', start)
+      git('branch', '-q', '-D', 'e2e-hide')
+    }
+  })
+
   test('resizes a column of the history from its edge, kept on reload, and scrolls the labels of a commit by dragging them, the commit left unpicked', async ({ page }) => {
     const tags = Array.from({ length: 30 }, (_, index) => `e2e-label-${index}`)
     for (const tag of tags) {
@@ -673,7 +752,7 @@ test.describe('the Git page', () => {
     }
   })
 
-  test('filters the history by message, then shows it all again', async ({ page }) => {
+  test('filters the history by message, author, a period or an interval to the minute, then shows it all again', async ({ page }) => {
     git('commit', '-q', '--allow-empty', '-m', 'e2e filtered commit')
     try {
       await page.goto('/git/tools/tree')
@@ -683,14 +762,28 @@ test.describe('the Git page', () => {
       await page.getByRole('textbox', { name: 'Text the message of a commit holds' }).fill('E2E FILTERED')
       await expect(tree.locator('[data-commit]')).toHaveCount(1)
       await expect(tree.locator('[data-commit]')).toContainText('e2e filtered commit')
-      await page.getByRole('combobox', { name: 'Period' }).click()
-      await page.getByRole('option', { name: 'Last 24 hours' }).click()
-      await page.getByRole('combobox', { name: 'Author' }).click()
-      await page.getByRole('option', { name: 'Every author' }).click()
+      const period = page.getByRole('button', { name: 'Period', exact: true })
+      const author = page.getByRole('button', { name: 'Author', exact: true })
+      await period.click()
+      await page.getByRole('button', { name: 'Last 24 hours' }).click()
+      await expect(period).toHaveText('Last 24 hours')
       await expect(tree.locator('[data-commit]')).toHaveCount(1)
+      await author.click()
+      await page.getByRole('group', { name: 'Authors' }).getByRole('checkbox').first().click()
+      await page.keyboard.press('Escape')
+      await expect(author).not.toHaveText('Every author')
+      await expect(tree.locator('[data-commit]')).toHaveCount(1)
+
+      await period.click()
+      await page.getByLabel('From', { exact: true }).fill('2000-01-01T08:00')
+      await page.getByLabel('To', { exact: true }).fill('2000-01-01T09:30')
+      await page.getByRole('form', { name: 'Interval' }).getByRole('button', { name: 'Apply' }).click()
+      await expect(period).not.toHaveText('Last 24 hours')
+      await expect(tree.locator('[data-commit]')).toHaveCount(0)
       await page.getByRole('button', { name: 'Clear' }).click()
       await expect(tree.locator('[data-commit]').nth(1)).toBeVisible()
-      await expect(page.getByRole('combobox', { name: 'Period' })).toContainText('Any time')
+      await expect(period).toHaveText('Any time')
+      await expect(author).toHaveText('Every author')
     } finally {
       git('reset', '-q', '--hard', 'HEAD~1')
     }

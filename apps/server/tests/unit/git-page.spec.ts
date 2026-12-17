@@ -3,8 +3,8 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { GitActionState, GitLineChange, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
-import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
+import type { GitActionState, GitAvatarAuthor, GitLineChange, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { DevtoolGitPage } from '../../src/git-page.js'
 
 let folder: string
@@ -55,9 +55,15 @@ async function createRepository (name: string): Promise<string> {
 /**
  * Creates the Git page over repositories of `adt.git.repositories`, keeping what it sends to the pages.
  * @param repositories The repositories.
+ * @param forgeProtected The branches the forge protects.
+ * @param forgeAvatars Reads the pictures of authors from the forge.
  * @returns The page and what it sent.
  */
-function createPage (repositories: Partial<GitRepositorySetting>[], forgeProtected: string[] = []): { page: DevtoolGitPage, published: GitRepositoriesPayload[] } {
+function createPage (
+  repositories: Partial<GitRepositorySetting>[],
+  forgeProtected: string[] = [],
+  forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, string | null>> = async () => ({})
+): { page: DevtoolGitPage, published: GitRepositoriesPayload[] } {
   const config = {
     adt: { git: { repositories: repositories.map(entry => ({ integrations: [], restore: null, path: '', ...entry })), ignore: [], conflictPrompt: 'Fix the %{ADT:OPERATION} on %{ADT:BRANCH}:\n%{ADT:FILES}' } },
     projects: {}
@@ -68,7 +74,8 @@ function createPage (repositories: Partial<GitRepositorySetting>[], forgeProtect
     publish: async payload => {
       published.push(payload)
     },
-    forgeProtected: async () => forgeProtected
+    forgeProtected: async () => forgeProtected,
+    forgeAvatars
   })
   return { page, published }
 }
@@ -1010,7 +1017,7 @@ describe('stashes', () => {
     })
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/shop', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 }
     const config = { adt: { git: { repositories: [{ path: shop, integrations: [pulls], restore: null }], ignore: [], conflictPrompt: '' } }, projects: {} } as unknown as RuntimeConfig
-    const page = new DevtoolGitPage({ config: () => config, publish: async () => undefined, forgeProtected: async () => checked.then(() => []) })
+    const page = new DevtoolGitPage({ config: () => config, publish: async () => undefined, forgeProtected: async () => checked.then(() => []), forgeAvatars: async () => ({}) })
     await page.repositories()
 
     const started = page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'feat/old', lost: 0 }] })
@@ -1346,6 +1353,64 @@ describe('commits of the history', () => {
   })
 })
 
+describe('pictures of the authors', () => {
+  /**
+   * Names authors by their emails, each named after the part before its `@`.
+   * @param emails The emails.
+   * @returns The authors.
+   */
+  const authors = (...emails: string[]): GitAvatarAuthor[] => emails.map(email => ({ email, name: email.split('@')[0] }))
+
+  it('reads each email once from the forge of the repository, leaves out pictures from Gravatar or not over HTTPS, and none without a forge', async () => {
+    const shop = await createRepository('shop')
+    const asked: GitAvatarAuthor[][] = []
+    const integration = { type: 'pullRequests', slug: 'pulls', name: 'Pull requests' } as unknown as GitRepositorySetting['integrations'][number]
+    const { page } = createPage([{ path: shop, integrations: [integration] }], [], async (_key, wanted) => {
+      asked.push([...wanted])
+      return { 'ada@example.dev': 'https://avatars.example.dev/ada', 'bob@example.dev': 'https://secure.gravatar.com/avatar/1', 'eve@example.dev': 'http://avatars.example.dev/eve' }
+    })
+
+    expect(await page.avatars('shop', authors('Ada@example.dev', 'bob@example.dev', 'eve@example.dev', 'joe@example.dev'))).toEqual({
+      repository: 'shop',
+      avatars: { 'ada@example.dev': 'https://avatars.example.dev/ada', 'bob@example.dev': null, 'eve@example.dev': null, 'joe@example.dev': null }
+    })
+    expect(await page.avatars('shop', authors('ada@example.dev', 'kim@example.dev'))).toMatchObject({ avatars: { 'ada@example.dev': 'https://avatars.example.dev/ada', 'kim@example.dev': null } })
+    expect(asked).toEqual([
+      [{ email: 'ada@example.dev', name: 'Ada' }, { email: 'bob@example.dev', name: 'bob' }, { email: 'eve@example.dev', name: 'eve' }, { email: 'joe@example.dev', name: 'joe' }],
+      [{ email: 'kim@example.dev', name: 'kim' }]
+    ])
+    expect(await page.avatars('shop', authors('a b@example.dev', 'ada@example.dev'))).toEqual({ repository: 'shop', avatars: { 'a b@example.dev': null, 'ada@example.dev': 'https://avatars.example.dev/ada' } })
+    expect(await page.avatars('shop', ['ada@example.dev'])).toEqual({ repository: 'shop', avatars: {} })
+    expect(await page.avatars('gone', authors('ada@example.dev'))).toEqual({ repository: 'gone', avatars: {} })
+    expect(asked).toHaveLength(2)
+
+    const { page: bare } = createPage([{ path: shop }], [], async () => {
+      throw new Error('never asked')
+    })
+    expect(await bare.avatars('shop', authors('ada@example.dev'))).toEqual({ repository: 'shop', avatars: { 'ada@example.dev': null } })
+  })
+
+  it('leaves out the authors a failing forge could not read, to be asked again, and keeps the other authors it gave', async () => {
+    const shop = await createRepository('shop')
+    const asked: string[][] = []
+    let failing = true
+    const integration = { type: 'pullRequests', slug: 'pulls', name: 'Pull requests' } as unknown as GitRepositorySetting['integrations'][number]
+    const { page } = createPage([{ path: shop, integrations: [integration] }], [], async (_key, wanted) => {
+      asked.push(wanted.map(author => author.email))
+      if (failing) {
+        throw new Error('rate limit')
+      }
+      return { 'ada@example.dev': 'https://avatars.example.dev/ada', 'bob@example.dev': 'https://avatars.example.dev/bob' }
+    })
+
+    expect(await page.avatars('shop', authors('ada@example.dev'))).toEqual({ repository: 'shop', avatars: {} })
+    failing = false
+    expect(await page.avatars('shop', authors('ada@example.dev'))).toEqual({ repository: 'shop', avatars: { 'ada@example.dev': 'https://avatars.example.dev/ada' } })
+    expect(await page.avatars('shop', authors('bob@example.dev'))).toEqual({ repository: 'shop', avatars: { 'bob@example.dev': 'https://avatars.example.dev/bob' } })
+    expect(asked).toEqual([['ada@example.dev'], ['ada@example.dev']])
+  })
+})
+
 describe('history and ranges', () => {
   it('reads a commit by its hash only and the files of a range found among those it changes', async () => {
     const shop = await createRepository('shop')
@@ -1363,5 +1428,24 @@ describe('history and ranges', () => {
     expect(await page.tree('shop', 2, 0, null)).toMatchObject({ request: 2, commits: [{ subject: 'second' }, { subject: 'first' }] })
     expect((await page.tree('shop', 3, 0, null, { ...NO_TREE_FILTER, order: 'random' as 'date' })).error).toMatch(/not a filter/)
     expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, firstParent: 'yes' as unknown as boolean })).error).toMatch(/not a filter/)
+    expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, branches: { branch: 'main' } as unknown as 'all' })).error).toMatch(/not a filter/)
+    for (const date of ['--all', 'yesterday', '2026-13-45', '0.days.ago', '2026-12-31 08:00']) {
+      expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, since: date })).error).toMatch(/not a filter/)
+      expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, until: date })).error).toMatch(/not a filter/)
+    }
+    expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, authors: ['a@b.c>'] })).error).toMatch(/not a filter/)
+    expect((await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, soloOwn: 'yes' as unknown as boolean })).error).toMatch(/not a filter/)
+    expect(await page.tree('shop', 4, 0, null, { ...NO_TREE_FILTER, authors: ['nobody@example.dev'], since: '2.weeks.ago', until: '2099-12-31T23:59:00.000Z' })).toMatchObject({ commits: [], error: null })
+    for (const [hidden, solo] of [
+      [{ local: ['--all'], remote: [], tag: [] }, NO_REF_NAMES],
+      [{ local: ['feat/*'], remote: [], tag: [] }, NO_REF_NAMES],
+      [{ local: [], remote: ['*/main'], tag: [] }, NO_REF_NAMES],
+      [{ local: [] }, NO_REF_NAMES],
+      [NO_REF_NAMES, { local: ['*'], remote: [], tag: [] }],
+      [NO_REF_NAMES, { local: [], remote: ['origin/*'], tag: [] }]
+    ]) {
+      expect((await page.tree('shop', 5, 0, null, { ...NO_TREE_FILTER, hidden: hidden as GitRefNames, solo: solo as GitRefNames })).error).toMatch(/not a filter/)
+    }
+    expect(await page.tree('shop', 6, 0, null, { ...NO_TREE_FILTER, hidden: { local: ['main'], remote: ['origin/*'], tag: ['*'] } })).toMatchObject({ commits: [], error: null })
   })
 })

@@ -321,7 +321,7 @@ const discardTitle = computed(() => {
         :key="expanded ? 'expanded' : 'inline'"
         direction="horizontal"
         :auto-save-id="expanded ? 'devtool-git-checkout-expanded' : 'devtool-git-checkout'"
-        class="min-h-0 flex-1 rounded-md border"
+        class="surface min-h-0 flex-1 rounded-md border"
       >
         <template v-if="!(expanded && sideHidden)">
           <ResizablePanel

@@ -144,6 +144,86 @@ describe('the changes of a GitLab merge request', () => {
   })
 })
 
+describe('the pictures of the authors', () => {
+  it('finds them among the commits GitHub lists, by email whatever its case, until each is found', async () => {
+    const page = (from: number): unknown[] => Array.from({ length: 100 }, (_, index) => ({ commit: { author: { email: `dev${from + index}@example.dev` } }, author: index % 2 ? null : { avatar_url: `https://avatars.example.dev/${from + index}` } }))
+    const requests = answer({
+      [`${GITHUB_API}/commits?per_page=100&page=1`]: page(0),
+      [`${GITHUB_API}/commits?per_page=100&page=2`]: [{ commit: { author: { email: 'Ada@Example.dev' } }, author: { avatar_url: 'https://avatars.example.dev/ada' } }]
+    })
+    const found = await github.avatars(GITHUB, 'token', ['ada@example.dev', 'DEV2@example.dev', 'dev1@example.dev', 'nobody@example.dev'].map(email => ({ email, name: '' })))
+    expect(found).toMatchObject({
+      'ada@example.dev': 'https://avatars.example.dev/ada',
+      'dev2@example.dev': 'https://avatars.example.dev/2',
+      'dev1@example.dev': null,
+      'nobody@example.dev': null,
+      'dev98@example.dev': 'https://avatars.example.dev/98'
+    })
+    expect(Object.keys(found)).toHaveLength(102)
+    expect(requests).toHaveLength(2)
+    const once = answer({ [`${GITHUB_API}/commits?per_page=100&page=1`]: page(0) })
+    expect(await github.avatars(GITHUB, 'token', [{ email: 'dev0@example.dev', name: '' }])).toMatchObject({ 'dev0@example.dev': 'https://avatars.example.dev/0' })
+    expect(once).toHaveLength(1)
+  })
+
+  it('finds them among the members of the GitLab project, by the username of an email of its host or of GitLab, else by a name no two members share, whatever its accents and case', async () => {
+    answer({
+      [`${GITLAB_API}/members/all?per_page=100&page=1`]: [
+        { username: 'ada.lovelace', name: 'Ada L.', avatar_url: 'https://gitlab.example.dev/uploads/ada.png' },
+        { username: 'bmartin', name: 'Bérénice Martin', avatar_url: 'https://gitlab.example.dev/uploads/bm.png' },
+        { username: 'noimage', name: 'No Image', avatar_url: null },
+        { username: 'john', name: 'John Doe', avatar_url: 'https://gitlab.example.dev/uploads/john.png' },
+        { username: 'jean1', name: 'Jean Martin', avatar_url: 'https://gitlab.example.dev/uploads/jean1.png' },
+        { username: 'jean2', name: 'Jean Martin', avatar_url: 'https://gitlab.example.dev/uploads/jean2.png' },
+        { username: 'blank', name: ' ', avatar_url: 'https://gitlab.example.dev/uploads/blank.png' },
+        { username: 'francois-frederic.lang', name: 'François-Frédéric Lang', avatar_url: 'https://gitlab.example.dev/uploads/ffl.png' }
+      ]
+    })
+    expect(await gitlab.avatars(GITLAB, 'token', [
+      { email: 'francois-frederic.lang@example.dev', name: 'francois lang' },
+      { email: 'john@example.dev', name: 'Johnny' },
+      { email: '7-outsider@users.noreply.gitlab.example.dev', name: 'Bérénice Martin' }
+    ])).toEqual({ 'francois-frederic.lang@example.dev': 'https://gitlab.example.dev/uploads/ffl.png', 'john@example.dev': null, '7-outsider@users.noreply.gitlab.example.dev': null })
+    expect(await gitlab.avatars(GITLAB, 'token', [
+      { email: 'ada.lovelace@mail.gitlab.example.dev', name: '' },
+      { email: 'ada.lovelace@example.dev', name: '' },
+      { email: '12-john@users.noreply.github.com', name: '' },
+      { email: 'someone@gmail.com', name: '' }
+    ])).toEqual({
+      'ada.lovelace@mail.gitlab.example.dev': 'https://gitlab.example.dev/uploads/ada.png',
+      'ada.lovelace@example.dev': null,
+      '12-john@users.noreply.github.com': null,
+      'someone@gmail.com': null
+    })
+    expect(await gitlab.avatars(GITLAB, 'token', [
+      { email: 'Ada.Lovelace@gitlab.example.dev', name: 'Ada' },
+      { email: 'berenice@example.dev', name: 'berenice  MARTIN' },
+      { email: 'noimage@example.dev', name: 'No Image' },
+      { email: 'nobody@example.dev', name: 'Nobody' },
+      { email: 'john@gmail.com', name: 'Johnny' },
+      { email: '12-john@users.noreply.gitlab.example.dev', name: 'Johnny' },
+      { email: 'jm@gmail.com', name: 'Jean Martin' }
+    ])).toEqual({
+      'ada.lovelace@gitlab.example.dev': 'https://gitlab.example.dev/uploads/ada.png',
+      'berenice@example.dev': 'https://gitlab.example.dev/uploads/bm.png',
+      'noimage@example.dev': null,
+      'nobody@example.dev': null,
+      'john@gmail.com': null,
+      '12-john@users.noreply.gitlab.example.dev': 'https://gitlab.example.dev/uploads/john.png',
+      'jm@gmail.com': null
+    })
+    const british: ForgeRepository = { host: 'gitlab.example.co.uk', path: 'acme/shop', webUrl: 'https://gitlab.example.co.uk/acme/shop' }
+    answer({ 'https://gitlab.example.co.uk/api/v4/projects/acme%2Fshop/members/all?per_page=100&page=1': [{ username: 'john', name: 'John Doe', avatar_url: 'https://gitlab.example.co.uk/uploads/john.png' }] })
+    expect(await gitlab.avatars(british, 'token', [{ email: 'john@other.co.uk', name: '' }, { email: 'john@example.co.uk', name: '' }, { email: 'john@gitlab.example.co.uk', name: '' }])).toEqual({
+      'john@other.co.uk': null,
+      'john@example.co.uk': null,
+      'john@gitlab.example.co.uk': 'https://gitlab.example.co.uk/uploads/john.png'
+    })
+    answer({ [`${GITLAB_API}/members/all?per_page=100&page=1`]: new Response('{"message":"refused"}', { status: 429 }) })
+    await expect(gitlab.avatars(GITLAB, 'token', [{ email: 'ada@example.dev', name: 'Ada' }])).rejects.toMatchObject({ status: 429 })
+  })
+})
+
 describe('the branches a forge protects', () => {
   it('reads the protected branches of GitHub and the rules of GitLab, patterns included', async () => {
     const requests = answer({

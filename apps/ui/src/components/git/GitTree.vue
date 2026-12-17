@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue'
 import { useElementSize, useLocalStorage, watchDebounced } from '@vueuse/core'
 import { useRoute } from 'vue-router'
-import { Copy, FolderGit2, GitBranchPlus, GitCommitHorizontal, GitCompare, History, LoaderCircle, Search, Tag, Undo2, X } from '@lucide/vue'
-import type { GitRef, GitReflogEntry, GitRepositoryPayload, GitResetMode, GitTreeCommit, GitTreeFilter, GitTreePeriod } from '@appsys-sas/devtool-shared'
+import { Copy, EyeOff, Focus, FolderGit2, GitBranchPlus, GitCommitHorizontal, GitCompare, History, LoaderCircle, Search, Tag, Undo2, X } from '@lucide/vue'
+import type { GitRef, GitReflogEntry, GitRepositoryPayload, GitResetMode, GitTreeCommit, GitTreeFilter } from '@appsys-sas/devtool-shared'
 import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
@@ -13,18 +13,23 @@ import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
 import GitReflogDialog from '@/components/git/GitReflogDialog.vue'
 import GitRefusal from '@/components/git/GitRefusal.vue'
 import GitTagDialog from '@/components/git/GitTagDialog.vue'
+import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
+import GitAuthorFilter from '@/components/git/GitAuthorFilter.vue'
+import GitPeriodFilter from '@/components/git/GitPeriodFilter.vue'
+import GitRefVisibilityMenu from '@/components/git/GitRefVisibilityMenu.vue'
 import GitTreeViewMenu from '@/components/git/GitTreeViewMenu.vue'
 import PromptDialog from '@/components/PromptDialog.vue'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { useGitAvatars } from '@/composables/useGitAvatars'
+import { useGitRefVisibility } from '@/composables/useGitRefVisibility'
 import { useGitTreeView } from '@/composables/useGitTreeView'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { collapseLinearBranches, foldCommits, type LinearFragment } from '@/lib/git-collapse'
 import { layoutLanes, recommendedWidth, SHORT_LONG_EDGES, SHOWN_LONG_EDGES } from '@/lib/git-lanes'
 import { GitTreeLoader } from '@/lib/git-tree'
-import { commitDate, shortHash } from '@/lib/git'
+import { authorHue, authorInitials, commitDate, shortHash } from '@/lib/git'
 import { cn } from '@/lib/utils'
 import gitStore, { commitFilesKey, diffKey } from '@/stores/git'
 import wsStore from '@/stores/ws'
@@ -32,8 +37,13 @@ import wsStore from '@/stores/ws'
 /** The key held while clicking a commit to compare it with the one selected; Ctrl-click is a right click on macOS. */
 const COMPARE_KEY = navigator.userAgent.includes('Mac') ? 'Cmd' : 'Ctrl'
 const ROW_HEIGHT = 30
-const LANE_WIDTH = 14
-const LANE_MARGIN = 8
+/** The width of a lane of the graph and the margin around it, in pixels: classic, or wide enough for pictures of authors. */
+const LANE_SIZES = { classic: { width: 14, margin: 8 }, avatars: { width: 24, margin: 12 } }
+const LANE_MARGIN = LANE_SIZES.classic.margin
+/** The radius of the picture of the author drawn on a commit of the graph, in pixels. */
+const NODE_AVATAR_RADIUS = 10
+/** The width and height of the picture of the author before the name of the author, in pixels. */
+const AVATAR_SIZE = 18
 /** The most lanes the narrowest row of the graph is drawn on, as JetBrains IDEs bound it. */
 const MIN_GRAPH_LANES = 6
 /** The share of the width of the history the graph takes at most until its edge is dragged, scrolled sideways beyond. */
@@ -48,13 +58,15 @@ const COLUMN_WIDTH_BOUNDS = [40, 400] as const
 const PAN_THRESHOLD = 4
 /** The colors of the lanes, by index of lane. */
 const LANE_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#a855f7', '#ef4444', '#06b6d4']
+/** The look of a branch of a remote, and of the count of the references a compact row leaves out. */
+const REMOTE_REF_CLASS = 'border-slate-500/40 bg-slate-500/10 text-slate-700 dark:text-slate-300'
 /** The look of each kind of reference. */
 const REF_CLASSES: Record<GitRef['kind'] | 'current', string> = {
-  current: 'border-primary/50 bg-primary/15 text-primary',
+  current: 'border-blue-500/50 bg-blue-500/15 font-medium text-blue-700 dark:text-blue-300',
   local: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
-  remote: 'border-border text-muted-foreground',
+  remote: REMOTE_REF_CLASS,
   tag: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300',
-  head: 'border-primary/50 bg-primary/15 text-primary'
+  head: 'border-blue-500/50 bg-blue-500/15 font-medium text-blue-700 dark:text-blue-300'
 }
 
 /** A row of the graph: a commit, or the state of the loading at its end. */
@@ -77,7 +89,6 @@ const props = defineProps<{
 const route = useRoute()
 const loader = new GitTreeLoader(props.repository.id, (request, skip, after, filter) => wsStore.gitTreeRead(props.repository.id, request, skip, after, filter))
 gitStore.treeLoader = loader
-loader.start()
 onActivated(() => {
   if (gitStore.treeLoader !== loader) {
     gitStore.treeLoader = loader
@@ -98,6 +109,14 @@ onDeactivated(() => stopFollowingPointer())
 let stopFollowingPointer = (): void => undefined
 
 const view = useGitTreeView()
+/** The width of a lane of the graph and the margin around it, as the graph is drawn. */
+const sizes = computed(() => LANE_SIZES[view.value.avatarGraph ? 'avatars' : 'classic'])
+/** The pictures of the authors the forge shows. */
+const authorAvatars = useGitAvatars(() => props.repository.id)
+/** The pictures of authors the graph could not load, drawn as initials instead. */
+const brokenAvatars = ref(new Set<string>())
+/** Sets the ids of the graph of this history apart from those of another one shown at once. */
+const graphId = useId()
 /**
  * The linear branches folded, as JetBrains IDEs fold them: those of the commits loaded when folding was asked, the
  * commits loaded since left unfolded, a part leaving once unfolded.
@@ -105,8 +124,8 @@ const view = useGitTreeView()
 const folded = ref<LinearFragment[]>([])
 /** Whether the linear branches may be folded: on the whole graph only, no search leaving commits out. */
 const foldable = computed(() => {
-  const { text, author, since, noMerges, path, firstParent } = loader.filtered.value
-  return !text.trim() && !author.trim() && since === null && !noMerges && !path.trim() && !firstParent
+  const { text, authors, since, until, noMerges, path, firstParent } = loader.filtered.value
+  return !text.trim() && !authors.length && since === null && until === null && !noMerges && !path.trim() && !firstParent
 })
 /**
  * The commits the graph joins: as git gives them, or, once a filter leaves out commits without rewriting the parents
@@ -115,9 +134,9 @@ const foldable = computed(() => {
  */
 const joined = computed(() => {
   const commits = loader.commits.value
-  const { text, author, since, noMerges, firstParent } = loader.filtered.value
+  const { text, authors, since, until, noMerges, firstParent } = loader.filtered.value
   const followed = firstParent ? commits.map(commit => ({ hash: commit.hash, parents: commit.parents.slice(0, 1) })) : commits
-  if (!text.trim() && !author.trim() && since === null && !noMerges) {
+  if (!text.trim() && !authors.length && since === null && until === null && !noMerges) {
     return followed
   }
   const shown = new Set(commits.map(commit => commit.hash))
@@ -144,16 +163,22 @@ const rows = computed<TreeRow[]>(() => {
 })
 const { list, containerProps, wrapperProps, scrollTo } = useVirtualRows(rows, { itemHeight: ROW_HEIGHT })
 const { width: treeWidth } = useElementSize(containerProps.ref)
+watch(
+  () => ((view.value.avatar || view.value.avatarGraph) && view.value.forgeAvatars ? list.value.flatMap(({ data }) => (data.kind === 'commit' ? [{ email: data.commit.email, name: data.commit.author }] : [])) : []),
+  authors => authorAvatars.want(authors)
+)
 /** The width the graph was dragged to, in pixels, 0 for its default share of the history. */
 const graphWidthSetting = useLocalStorage('devtool-git-graph-width', 0)
 /** The widths of the columns after the message, in pixels, as their edges were dragged. */
 const columnWidths = useLocalStorage('devtool-git-tree-columns', { ...DEFAULT_COLUMN_WIDTHS }, { mergeDefaults: true })
 /** The columns after the message the history shows, in order. */
-const visibleColumns = computed(() => ([{ key: 'author', label: 'Author' }, { key: 'date', label: 'Date' }, { key: 'hash', label: 'Hash' }] as const).filter(column => view.value[column.key]))
+const visibleColumns = computed(() => ([{ key: 'author', label: 'Author' }, { key: 'date', label: 'Date' }, { key: 'hash', label: 'Hash' }] as const)
+  .filter(column => view.value[column.key] || (column.key === 'author' && view.value.avatar))
+  .map(column => ({ ...column, width: column.key === 'author' && !view.value.author ? AVATAR_SIZE : columnWidths.value[column.key], resizable: column.key !== 'author' || view.value.author })))
 /** The widest the graph is shown, in pixels: a share of the history, never fewer than {@link MIN_GRAPH_LANES} lanes. */
 const graphCap = computed(() => clampGraphWidth(graphWidthSetting.value || Math.floor(treeWidth.value * GRAPH_SHARE)))
 /** The width of the widest row of the graph, in pixels. */
-const fullGraphWidth = computed(() => LANE_MARGIN * 2 + (Math.max(layout.value.width, graphFloor.value) - 1) * LANE_WIDTH)
+const fullGraphWidth = computed(() => sizes.value.margin * 2 + (Math.max(layout.value.width, graphFloor.value) - 1) * sizes.value.width)
 const graphOverflows = computed(() => fullGraphWidth.value > graphCap.value)
 /** How far the graph of every row is scrolled to the left, in pixels. */
 const graphScroll = ref(0)
@@ -198,70 +223,58 @@ const files = computed(() => (selected.value ? gitStore.commitFiles.value[commit
 const target = computed(() => (selected.value && file.value ? { repository: props.repository.id, base: compareBase.value, tip: selected.value, path: file.value } : null))
 const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.value)] ?? null : null))
 
-/**
- * The filters of the history, as chosen: the author as `all` or `author:<email>`, the branches as `all`, `head`,
- * `local` or `branch:<name>`, the period as `any` or a period.
- */
+/** The filters of the history, as chosen. */
 const searchText = ref('')
-const searchAuthor = ref('all')
-const searchBranches = ref('all')
-const searchSince = ref('any')
+const searchAuthors = ref<string[]>([])
+/** Whether the history is of the branch checked out only. */
+const headOnly = ref(false)
+const searchSince = ref<string | null>(null)
+const searchUntil = ref<string | null>(null)
 const searchPath = ref('')
 const hideMerges = ref(false)
 /** The commit an arrow of the graph leads to, until it is loaded and shown. */
 const jumping = ref<string | null>(null)
+/** The references the history hides or shows alone. */
+const refVisibility = useGitRefVisibility(() => props.repository.id)
+/** The remotes of the repository, from its branches. */
+const remotes = computed(() => [...new Set((gitStore.branchLists.value[props.repository.id]?.remote ?? []).flatMap(branch => (branch.remote ? [branch.remote] : [])))].sort())
 const filter = computed<GitTreeFilter>(() => ({
   text: searchText.value,
-  author: searchAuthor.value.startsWith('author:') ? searchAuthor.value.slice('author:'.length) : '',
-  branches: searchBranches.value.startsWith('branch:') ? { branch: searchBranches.value.slice('branch:'.length) } : searchBranches.value as 'all' | 'head' | 'local',
-  since: searchSince.value === 'any' ? null : searchSince.value as GitTreePeriod,
+  authors: searchAuthors.value,
+  branches: headOnly.value ? 'head' : 'all',
+  since: searchSince.value,
+  until: searchUntil.value,
   noMerges: hideMerges.value,
   path: searchPath.value,
   firstParent: view.value.firstParent,
-  order: view.value.dateOrder ? 'date' : 'topo'
+  order: view.value.dateOrder ? 'date' : 'topo',
+  hidden: refVisibility.visibility.value.hidden,
+  solo: refVisibility.visibility.value.solo,
+  soloOwn: refVisibility.visibility.value.own
 }))
-/** Whether a search limits the history, the order and the parents followed being view options. */
-const filtered = computed(() => JSON.stringify({ ...filter.value, firstParent: false, order: 'topo' }) !== JSON.stringify(NO_TREE_FILTER))
+/** Whether a search limits the history, the order, the parents followed and the references shown being kept apart. */
+const filtered = computed(() => JSON.stringify({ ...filter.value, firstParent: false, order: 'topo', hidden: NO_TREE_FILTER.hidden, solo: NO_TREE_FILTER.solo, soloOwn: false }) !== JSON.stringify(NO_TREE_FILTER))
 const authors = computed(() => gitStore.authors.value[props.repository.id] ?? null)
-const authorOptions = computed(() => [
-  { label: 'Every author', value: 'all' },
-  ...(authors.value?.me ? [{ label: `Me · ${authors.value.me}`, value: `author:${authors.value.me}` }] : []),
-  ...(authors.value?.authors ?? []).filter(entry => entry.email !== authors.value?.me).map(entry => ({ label: `${entry.name} · ${entry.commits}`, value: `author:${entry.email}` }))
-])
-const branchOptions = computed(() => {
-  const list = gitStore.branchLists.value[props.repository.id]
-  return [
-    { label: 'Every branch', value: 'all' },
-    { label: 'Branch checked out', value: 'head' },
-    { label: 'Local branches', value: 'local' },
-    ...[...(list?.local ?? []), ...(list?.remote ?? [])].map(branch => ({ label: branch.name, value: `branch:${branch.name}` }))
-  ]
-})
-const SINCE_OPTIONS = [
-  { label: 'Any time', value: 'any' },
-  { label: 'Last 24 hours', value: 'day' },
-  { label: 'Last 7 days', value: 'week' },
-  { label: 'Last 30 days', value: 'month' },
-  { label: 'Last year', value: 'year' }
-]
 
 wsStore.gitAuthorsRead(props.repository.id)
 wsStore.gitBranchListRead(props.repository.id)
-watchDebounced(filter, value => loader.filter(value), { debounce: 300, deep: true })
 watch(() => route.query.path, value => {
   if (typeof value === 'string' && value && route.params.repository === props.repository.id) {
     searchPath.value = value
   }
 }, { immediate: true })
+loader.filter(filter.value)
+watchDebounced(filter, value => loader.filter(value), { debounce: 300, deep: true })
 
 /**
  * Shows the whole history again, every filter emptied.
  */
 function clearFilters (): void {
   searchText.value = ''
-  searchAuthor.value = 'all'
-  searchBranches.value = 'all'
-  searchSince.value = 'any'
+  searchAuthors.value = []
+  headOnly.value = false
+  searchSince.value = null
+  searchUntil.value = null
   searchPath.value = ''
   hideMerges.value = false
 }
@@ -374,7 +387,7 @@ function compare (one: string, other: string): void {
  * @param entry The position of HEAD.
  */
 function fromReflog (kind: 'branch' | 'reset', entry: GitReflogEntry): void {
-  const found: GitTreeCommit = loader.commits.value.find(candidate => candidate.hash === entry.hash) ?? { hash: entry.hash, parents: [], subject: entry.subject, author: '', date: entry.date, refs: [] }
+  const found: GitTreeCommit = loader.commits.value.find(candidate => candidate.hash === entry.hash) ?? { hash: entry.hash, parents: [], subject: entry.subject, author: '', email: '', date: entry.date, refs: [] }
   if (kind === 'branch') {
     branchFrom.value = found
     branchName.value = ''
@@ -454,8 +467,37 @@ function menuOf (entry: GitTreeCommit): ContextMenuEntry[] {
       ? { label: `Compare with ${shortHash(marked.value)}`, icon: GitCompare, run: () => compare(marked.value!, entry.hash) }
       : { label: 'Mark for comparison', icon: GitCompare, run: () => { marked.value = entry.hash } },
     'separator',
+    ...refEntries(entry),
     { label: 'Copy the hash', icon: Copy, run: () => void navigator.clipboard.writeText(entry.hash) },
     { label: 'Copy the message', icon: Copy, run: () => void navigator.clipboard.writeText(entry.subject) }
+  ]
+}
+
+/**
+ * Gives the entries of the menu of a commit hiding its references from the history or showing them alone.
+ * @param entry The commit.
+ * @returns The entries, followed by a separator, none when no branch or tag points at it.
+ */
+function refEntries (entry: GitTreeCommit): ContextMenuEntry[] {
+  const named = entry.refs.flatMap(label => (label.kind === 'head' ? [] : [{ kind: label.kind, name: label.name }]))
+  if (!named.length) {
+    return []
+  }
+  return [
+    {
+      label: 'Hide in the graph',
+      icon: EyeOff,
+      entries: named.map(({ kind, name }) => ({ label: name, disabled: refVisibility.isHidden(kind, name), run: () => refVisibility.setHidden(kind, name, true) }))
+    },
+    {
+      label: 'Show alone',
+      icon: Focus,
+      entries: named.map(({ kind, name }) => {
+        const solo = refVisibility.isSolo(kind, name)
+        return { label: solo ? `${name} (stop)` : name, run: () => refVisibility.setSolo(kind, name, !solo) }
+      })
+    },
+    'separator'
   ]
 }
 
@@ -525,7 +567,7 @@ function graphWidth (index: number): number {
   const row = layout.value.rows[index]
   const last = Math.max(row?.lane ?? 0, ...(row?.segments ?? []).flatMap(segment => [segment.fromLane, segment.toLane]))
   const lanes = Math.max(last + 1, graphFloor.value)
-  return LANE_MARGIN * 2 + (lanes - 1) * LANE_WIDTH
+  return sizes.value.margin * 2 + (lanes - 1) * sizes.value.width
 }
 
 /**
@@ -638,7 +680,7 @@ function hiddenRefs (entry: GitTreeCommit): GitRef[] {
  * @returns The width bounded, in pixels.
  */
 function clampGraphWidth (width: number): number {
-  const narrowest = LANE_MARGIN * 2 + (MIN_GRAPH_LANES - 1) * LANE_WIDTH
+  const narrowest = sizes.value.margin * 2 + (MIN_GRAPH_LANES - 1) * sizes.value.width
   return Math.round(Math.max(narrowest, Math.min(width, treeWidth.value * MAX_GRAPH_SHARE)))
 }
 
@@ -765,7 +807,7 @@ function arrowPath (x: number, direction: 1 | -1): string {
  * @returns The position, in pixels.
  */
 function laneX (lane: number): number {
-  return LANE_MARGIN + lane * LANE_WIDTH
+  return sizes.value.margin + lane * sizes.value.width
 }
 
 /**
@@ -778,12 +820,47 @@ function laneColor (lane: number): string {
 }
 
 /**
- * Gives the class of a reference label.
+ * Gives the address of the picture of the author of a commit, null to draw the initials.
+ * @param entry The commit.
+ * @returns The address, null when the forge shows none, failed to load or is not asked.
+ */
+function avatarUrl (entry: GitTreeCommit): string | null {
+  const url = view.value.forgeAvatars ? authorAvatars.avatars.value[entry.email.toLowerCase()] ?? null : null
+  return url && !brokenAvatars.value.has(url) ? url : null
+}
+
+/**
+ * Keeps a picture of an author the graph could not load out of it, its initials drawn instead.
+ * @param url The address of the picture.
+ */
+function avatarFailed (url: string | null): void {
+  if (url) {
+    brokenAvatars.value = new Set(brokenAvatars.value).add(url)
+  }
+}
+
+/**
+ * Gives the path of a line of the graph within a row: straight along a lane, a smooth curve from one lane to another.
+ * @param segment The line.
+ * @param segment.fromLane The lane it starts on.
+ * @param segment.fromY Where it starts, as a share of the height of the row.
+ * @param segment.toLane The lane it ends on.
+ * @param segment.toY Where it ends, as a share of the height of the row.
+ * @returns The path.
+ */
+function segmentPath (segment: { fromLane: number, fromY: number, toLane: number, toY: number }): string {
+  const [x1, y1, x2, y2] = [laneX(segment.fromLane), segment.fromY * ROW_HEIGHT, laneX(segment.toLane), segment.toY * ROW_HEIGHT]
+  const middle = (y1 + y2) / 2
+  return x1 === x2 ? `M ${x1} ${y1} L ${x2} ${y2}` : `M ${x1} ${y1} C ${x1} ${middle}, ${x2} ${middle}, ${x2} ${y2}`
+}
+
+/**
+ * Gives the class of a reference label, faded when the history hides the reference.
  * @param label The reference.
  * @returns The class.
  */
 function refClass (label: GitRef): string {
-  return cn('max-w-40 min-w-14 shrink-[4] truncate rounded-full border px-1.5 text-[11px] leading-4 whitespace-nowrap', REF_CLASSES[label.current ? 'current' : label.kind])
+  return cn('max-w-40 min-w-14 shrink-[4] truncate rounded-full border px-1.5 text-[11px] leading-4 whitespace-nowrap', REF_CLASSES[label.current ? 'current' : label.kind], label.kind !== 'head' && refVisibility.isHidden(label.kind, label.name) && 'opacity-40')
 }
 </script>
 
@@ -824,23 +901,20 @@ function refClass (label: GitRef): string {
           aria-label="Text the message of a commit holds"
         />
       </div>
-      <Select
-        v-model="searchAuthor"
-        :options="authorOptions"
-        class="h-8 max-w-52 min-w-28 flex-1 basis-28"
-        aria-label="Author"
+      <GitAuthorFilter
+        v-model="searchAuthors"
+        :repository="repository.id"
       />
-      <Select
-        v-model="searchBranches"
-        :options="branchOptions"
-        class="h-8 max-w-52 min-w-28 flex-1 basis-28"
-        aria-label="Branches"
+      <GitRefVisibilityMenu
+        v-model:head-only="headOnly"
+        v-model:no-merges="hideMerges"
+        :repository="repository.id"
+        :remotes="remotes"
+        :head="mainCheckout?.branch ?? ''"
       />
-      <Select
-        v-model="searchSince"
-        :options="SINCE_OPTIONS"
-        class="h-8 max-w-36 min-w-24 flex-1 basis-24"
-        aria-label="Period"
+      <GitPeriodFilter
+        v-model:since="searchSince"
+        v-model:until="searchUntil"
       />
       <Input
         v-model="searchPath"
@@ -849,13 +923,6 @@ function refClass (label: GitRef): string {
         aria-label="A file or folder the commits change"
       />
       <div class="ml-auto flex shrink-0 items-center gap-2">
-        <label class="flex items-center gap-1.5 text-xs">
-          <Checkbox
-            :model-value="hideMerges"
-            @update:model-value="value => hideMerges = value === true"
-          />
-          No merges
-        </label>
         <Button
           v-if="filtered"
           size="sm"
@@ -918,10 +985,11 @@ function refClass (label: GitRef): string {
       <span
         v-for="column in visibleColumns"
         :key="column.key"
-        :class="cn('relative shrink-0', column.key !== 'author' && 'text-right', column.key === 'author' && 'hidden sm:block', column.key === 'date' && 'hidden md:block')"
-        :style="{ width: `${columnWidths[column.key]}px` }"
+        :class="cn('relative shrink-0', column.key === 'author' && view.author && 'hidden sm:block', column.key === 'date' && 'hidden md:block')"
+        :style="{ width: `${column.width}px` }"
       >
         <span
+          v-if="column.resizable"
           class="group absolute inset-y-0 -left-[9px] flex w-2.5 cursor-col-resize touch-none justify-center"
           role="separator"
           aria-orientation="vertical"
@@ -932,12 +1000,12 @@ function refClass (label: GitRef): string {
         >
           <span class="w-0.5 rounded bg-border group-hover:bg-primary/60" />
         </span>
-        <span class="block truncate">{{ column.label }}</span>
+        <span class="block truncate">{{ column.key === 'author' && !view.author ? '' : column.label }}</span>
       </span>
     </div>
     <div
       v-if="firstLoading"
-      class="h-2/5 min-h-40 shrink-0 overflow-hidden rounded-md border"
+      class="surface h-2/5 min-h-40 shrink-0 overflow-hidden rounded-md border"
       role="status"
       aria-label="Reading the history"
     >
@@ -949,7 +1017,7 @@ function refClass (label: GitRef): string {
         <svg
           :width="LANE_MARGIN * 2"
           :height="ROW_HEIGHT"
-          class="shrink-0 text-muted"
+          class="shrink-0 text-foreground/10"
           aria-hidden="true"
         >
           <line
@@ -970,7 +1038,7 @@ function refClass (label: GitRef): string {
           />
         </svg>
         <span
-          class="h-3 animate-pulse rounded bg-muted"
+          class="h-3 animate-pulse rounded bg-foreground/10"
           :style="{ width: `${width}%`, animationDelay: `${position * 90}ms` }"
         />
         <span class="flex-1" />
@@ -987,7 +1055,7 @@ function refClass (label: GitRef): string {
     <div
       v-else
       v-bind="containerProps"
-      class="h-2/5 min-h-40 shrink-0 rounded-md border [scrollbar-gutter:stable]"
+      class="surface h-2/5 min-h-40 shrink-0 rounded-md border [scrollbar-gutter:stable]"
       data-testid="git-tree"
     >
       <div v-bind="wrapperProps">
@@ -1001,7 +1069,8 @@ function refClass (label: GitRef): string {
           >
             <button
               type="button"
-              :class="cn('flex h-[30px] w-full items-center gap-2 pr-3 text-left hover:bg-accent/50', view.currentBranch && onCurrentBranch.has(row.commit.hash) && 'bg-blue-500/5', (selected === row.commit.hash || compareBase === row.commit.hash) && 'bg-accent', marked === row.commit.hash && 'ring-1 ring-primary/60 ring-inset')"
+              :class="cn('flex h-[30px] w-full items-center gap-2 pr-3 text-left hover:bg-accent/50', selected === row.commit.hash || compareBase === row.commit.hash ? 'bg-accent' : view.currentBranch && onCurrentBranch.has(row.commit.hash) && 'bg-blue-500/[0.035] dark:bg-blue-500/5', marked === row.commit.hash && 'ring-1 ring-primary/60 ring-inset')"
+              :style="view.avatarGraph && (selected === row.commit.hash || compareBase === row.commit.hash) ? { backgroundColor: `color-mix(in oklab, ${laneColor(layout.rows[index]?.lane ?? 0)} 18%, transparent)` } : undefined"
               :data-commit="row.commit.hash"
               :data-compared="compareBase === row.commit.hash || undefined"
               @click="pick(row.commit.hash, $event)"
@@ -1019,15 +1088,13 @@ function refClass (label: GitRef): string {
                   class="shrink-0"
                   :style="{ marginLeft: `-${graphScroll}px` }"
                 >
-                  <line
+                  <path
                     v-for="(segment, position) in layout.rows[index]?.segments ?? []"
                     :key="position"
-                    :x1="laneX(segment.fromLane)"
-                    :y1="segment.fromY * ROW_HEIGHT"
-                    :x2="laneX(segment.toLane)"
-                    :y2="segment.toY * ROW_HEIGHT"
+                    :d="view.avatarGraph ? segmentPath(segment) : `M ${laneX(segment.fromLane)} ${segment.fromY * ROW_HEIGHT} L ${laneX(segment.toLane)} ${segment.toY * ROW_HEIGHT}`"
+                    fill="none"
                     :stroke="laneColor(segment.color)"
-                    stroke-width="2"
+                    :stroke-width="view.avatarGraph ? 2.5 : 2"
                     stroke-linecap="round"
                     :stroke-dasharray="segment.folded ? '0.5 4' : undefined"
                   />
@@ -1072,11 +1139,61 @@ function refClass (label: GitRef): string {
                       stroke-linejoin="round"
                     />
                   </g>
+                  <g
+                    v-if="view.avatarGraph && row.commit.parents.length < 2"
+                    data-graph-avatar
+                  >
+                    <clipPath :id="`${graphId}-avatar-${row.commit.hash}`">
+                      <circle
+                        :cx="laneX(layout.rows[index]?.lane ?? 0)"
+                        :cy="ROW_HEIGHT / 2"
+                        :r="NODE_AVATAR_RADIUS"
+                      />
+                    </clipPath>
+                    <circle
+                      :cx="laneX(layout.rows[index]?.lane ?? 0)"
+                      :cy="ROW_HEIGHT / 2"
+                      :r="NODE_AVATAR_RADIUS + 1.5"
+                      :fill="laneColor(layout.rows[index]?.lane ?? 0)"
+                    />
+                    <image
+                      v-if="avatarUrl(row.commit)"
+                      :href="avatarUrl(row.commit) ?? undefined"
+                      :x="laneX(layout.rows[index]?.lane ?? 0) - NODE_AVATAR_RADIUS"
+                      :y="ROW_HEIGHT / 2 - NODE_AVATAR_RADIUS"
+                      :width="NODE_AVATAR_RADIUS * 2"
+                      :height="NODE_AVATAR_RADIUS * 2"
+                      preserveAspectRatio="xMidYMid slice"
+                      :clip-path="`url(#${graphId}-avatar-${row.commit.hash})`"
+                      @error="avatarFailed(avatarUrl(row.commit))"
+                    />
+                    <template v-else>
+                      <circle
+                        :cx="laneX(layout.rows[index]?.lane ?? 0)"
+                        :cy="ROW_HEIGHT / 2"
+                        :r="NODE_AVATAR_RADIUS"
+                        :fill="`hsl(${authorHue(row.commit.email)} 50% 42%)`"
+                      />
+                      <text
+                        :x="laneX(layout.rows[index]?.lane ?? 0)"
+                        :y="ROW_HEIGHT / 2"
+                        text-anchor="middle"
+                        dominant-baseline="central"
+                        fill="white"
+                        font-size="8.5"
+                        font-weight="600"
+                        class="select-none"
+                      >{{ authorInitials(row.commit.author, row.commit.email) }}</text>
+                    </template>
+                    <title>{{ row.commit.author }}</title>
+                  </g>
                   <circle
+                    v-else
                     :cx="laneX(layout.rows[index]?.lane ?? 0)"
                     :cy="ROW_HEIGHT / 2"
                     r="4"
-                    class="fill-background"
+                    :class="view.avatarGraph ? undefined : 'fill-background'"
+                    :fill="view.avatarGraph ? laneColor(layout.rows[index]?.lane ?? 0) : undefined"
                     :stroke="laneColor(layout.rows[index]?.lane ?? 0)"
                     stroke-width="2"
                   />
@@ -1114,25 +1231,37 @@ function refClass (label: GitRef): string {
                   </template>
                   <span
                     v-if="hiddenRefs(row.commit).length"
-                    class="shrink-0 rounded-full border px-1.5 text-[11px] leading-4 text-muted-foreground"
+                    :class="cn('shrink-0 rounded-full border px-1.5 text-[11px] leading-4', REMOTE_REF_CLASS)"
                     :title="hiddenRefs(row.commit).map(label => label.name).join('\n')"
                   >+{{ hiddenRefs(row.commit).length }}</span>
                 </span>
               </span>
               <span
-                v-if="view.author"
-                class="hidden shrink-0 truncate text-xs text-muted-foreground sm:inline"
-                :style="{ width: `${columnWidths.author}px` }"
+                v-if="view.author || view.avatar"
+                :class="cn('shrink-0 items-center gap-1.5 text-xs text-muted-foreground', view.author ? 'hidden sm:flex' : 'flex')"
+                :style="{ width: `${view.author ? columnWidths.author : AVATAR_SIZE}px` }"
                 :title="row.commit.author"
-              >{{ row.commit.author }}</span>
+              >
+                <GitAuthorAvatar
+                  v-if="view.avatar"
+                  :name="row.commit.author"
+                  :email="row.commit.email"
+                  :url="avatarUrl(row.commit)"
+                  :size="AVATAR_SIZE"
+                />
+                <span
+                  v-if="view.author"
+                  class="min-w-0 truncate"
+                >{{ row.commit.author }}</span>
+              </span>
               <span
                 v-if="view.date"
-                class="hidden shrink-0 truncate text-right text-xs text-muted-foreground md:inline"
+                class="hidden shrink-0 truncate text-xs text-muted-foreground md:inline"
                 :style="{ width: `${columnWidths.date}px` }"
               >{{ commitDate(row.commit) }}</span>
               <span
                 v-if="view.hash"
-                class="shrink-0 truncate text-right font-mono text-xs text-primary"
+                class="shrink-0 truncate font-mono text-xs text-primary"
                 :style="{ width: `${columnWidths.hash}px` }"
               >{{ shortHash(row.commit.hash) }}</span>
             </button>
@@ -1186,7 +1315,7 @@ function refClass (label: GitRef): string {
     <template v-if="commit">
       <div
         v-if="!compareBase"
-        class="shrink-0 rounded-md border px-3 py-2"
+        class="surface shrink-0 rounded-md border px-3 py-2"
       >
         <p
           class="truncate text-sm font-medium"

@@ -4,6 +4,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import { useEventListener } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
 import { ArrowDown, ArrowUp, ExternalLink, FolderX, GitBranch, RefreshCw, RotateCw } from '@lucide/vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import type { ForgeKind, GitCheckoutPayload, GitRepositoryIntegration, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
 import { forgeEntries } from '@appsys-sas/devtool-shared'
 import ForgeItemDetail from '@/components/forge/ForgeItemDetail.vue'
@@ -177,12 +178,12 @@ watch([repositories, () => props.repository], ([list, id]) => {
     </div>
     <div class="flex min-h-0 flex-1">
       <nav class="flex w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r p-2">
-        <p
+        <LoadingRows
           v-if="!gitStore.repositories.value"
-          class="p-2 text-sm text-muted-foreground"
-        >
-          Reading…
-        </p>
+          label="Reading the repositories"
+          :rows="4"
+          two-lines
+        />
         <p
           v-else-if="!repositories.length"
           class="p-2 text-sm text-muted-foreground"

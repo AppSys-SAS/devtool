@@ -2,6 +2,7 @@
 import { computed, shallowRef } from 'vue'
 import { Icon } from '@iconify/vue'
 import { FilePlus, FolderPlus, RefreshCw, Sparkles, TriangleAlert } from '@lucide/vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import type { DirectoryExtra, FileEntryPayload, FileTreePayload } from '@appsys-sas/devtool-shared'
 import FileTree from '@/components/files/FileTree.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
@@ -142,12 +143,12 @@ function commandIcon (command: DirectoryExtra): string {
     </div>
 
     <ScrollArea class="min-h-0 flex-1">
-      <p
+      <LoadingRows
         v-if="!tree"
-        class="p-3 text-sm text-muted-foreground"
-      >
-        Loading…
-      </p>
+        label="Reading the files"
+        :rows="8"
+        icon
+      />
       <div
         v-else-if="!tree.exists"
         class="space-y-3 p-3"

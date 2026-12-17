@@ -60,6 +60,8 @@ useEventListener(document, 'keydown', event => {
       as-child
       :trapped="expanded"
       :loop="expanded"
+      @mount-auto-focus="event => expanded || event.preventDefault()"
+      @unmount-auto-focus="event => expanded || event.preventDefault()"
     >
       <div
         v-bind="expanded ? {} : $attrs"

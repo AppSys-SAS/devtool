@@ -37,10 +37,19 @@ A repository has six tabs:
   checkout aside, with or without its untracked files, or only what is staged; **Keep the index** leaves what is
   staged in the index as well; **Apply**, **Pop** and **Drop** act on a stash; a file
   or a folder of a stash can be brought back alone, after a confirmation when it would lose changes.
-- **Tree**: the history of every branch, drawn as a graph. Filter it by a text of the message, an author (you, as
-  `user.email` of the repository, or anyone who committed), the branches walked (every branch, the one checked
-  out, the local ones, or one branch), a period, a file or folder the commits change, and leave merges out; **Clear**
-  shows it all again. Click a commit to see its files and their diff. Right-click
+- **Tree**: the history of every branch, drawn as a graph. Filter it by a text of the message, authors (you, as
+  `user.email` of the repository, or anyone who committed, several at once), a period (the last hours, days, weeks,
+  months or years, or an interval to the minute), a file or folder the commits change; **Clear** shows it all again.
+  The view options show the picture of the author of each commit, from the forge of the repository when it has an
+  integration of pull requests (its initials otherwise), and the **Avatar graph** draws each commit as that picture
+  on wider, rounded lines. The **Branches** filter leaves merges out, and shows the history of the branch checked out, or
+  of every branch, remote branch and tag but those hidden: hide the local branches, the branches of a remote or the
+  tags at once, or one branch or tag from its eye (in the filter, the Branches and Tags tabs) or the menu of its
+  commit; tick branches, or **Show alone** a reference from the menu of its commit, to show only their history, or
+  only the commits the default branch does not hold yet with **Only commits not on**. The
+  commits only hidden references lead to are left out, the references hidden and shown alone are kept for each
+  repository, and the **Alone** and **Hidden** tabs of the filter list them to show them again. Click a commit to see
+  its files and their diff. Right-click
   it to cherry-pick it or revert it in the checkout chosen above the history, create a branch, a worktree or a tag
   (annotated when given a message) from it, check it out
   alone (detached HEAD), reset the branch of that checkout to it (soft keeps the changes staged, mixed keeps them

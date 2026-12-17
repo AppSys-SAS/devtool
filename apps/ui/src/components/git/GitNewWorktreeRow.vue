@@ -82,7 +82,7 @@ function create (): void {
       >
         <button
           type="button"
-          class="flex h-8 w-full min-w-0 items-center gap-2 rounded-md border bg-transparent px-3 text-left text-sm text-foreground hover:bg-accent/50"
+          class="surface flex h-8 w-full min-w-0 items-center gap-2 rounded-md border border-input px-3 text-left text-sm text-foreground hover:bg-accent/50"
           aria-label="Starting point"
         >
           <span class="min-w-0 flex-1 truncate">{{ base === HEAD ? `HEAD (${checkout.branch || 'detached'})` : base }}</span>

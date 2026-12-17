@@ -11,9 +11,15 @@ export interface GitTreeView {
   tagNames: boolean
   /** Whether the references come before the message, else after it. */
   referencesLeft: boolean
+  /** Whether the picture of the author of each commit shows in the author column, before the name. */
+  avatar: boolean
   author: boolean
   date: boolean
   hash: boolean
+  /** Whether the pictures of the authors come from the forge of the repository, else the initials are drawn. */
+  forgeAvatars: boolean
+  /** Whether the graph draws each commit as the picture of its author on wider, rounded lines. */
+  avatarGraph: boolean
   /** Whether the commits of the user are in bold. */
   myCommits: boolean
   /** Whether merge commits are greyed. */
@@ -32,9 +38,12 @@ export const DEFAULT_TREE_VIEW: GitTreeView = {
   compactReferences: false,
   tagNames: true,
   referencesLeft: true,
+  avatar: true,
   author: true,
   date: true,
   hash: true,
+  forgeAvatars: true,
+  avatarGraph: false,
   myCommits: true,
   mergeCommits: true,
   currentBranch: true,

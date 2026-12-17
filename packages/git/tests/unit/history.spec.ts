@@ -3,8 +3,8 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { GitTreeFilter } from '@appsys-sas/devtool-shared'
-import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
+import type { GitRefNames, GitTreeFilter } from '@appsys-sas/devtool-shared'
+import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { baseOf, countParents, emptyTree, listAuthors, listCommitFiles, listUntracked, parseFileChanges, parseRefs, readCommitDiff, readPullRange, readPushRange, readTreePage, resolveBase, resolveCommit } from '../../src/history.js'
 import { readCommits } from '../../src/status.js'
 
@@ -103,7 +103,7 @@ describe('readTreePage', () => {
     const all = await readTreePage(clone, 0, null)
     expect(all.end).toBe(true)
     expect(new Set(all.commits.map(entry => entry.hash))).toEqual(new Set([merge, side, second, first]))
-    expect(all.commits[0]).toMatchObject({ hash: merge, parents: [second, side], subject: 'Merge branch \'side\'', refs: [{ name: 'main', kind: 'local', current: true }] })
+    expect(all.commits[0]).toMatchObject({ hash: merge, parents: [second, side], subject: 'Merge branch \'side\'', email: 'test@example.dev', refs: [{ name: 'main', kind: 'local', current: true }] })
     expect(all.commits.at(-1)).toMatchObject({ hash: first, parents: [], refs: expect.arrayContaining([{ name: 'origin/main', kind: 'remote', current: false }, { name: 'v1', kind: 'tag', current: false }]) as unknown })
 
     const page = await readTreePage(clone, 0, null, NO_TREE_FILTER, 2)
@@ -153,6 +153,12 @@ describe('filters of the history', () => {
 
     expect(await subjects('topo')).toEqual(['merge side', 'side two', 'side one', 'main one', 'root'])
     expect(await subjects('date')).toEqual(['merge side', 'side two', 'main one', 'side one', 'root'])
+    const between = async (since: string | null, until: string | null): Promise<string[]> => (await readTreePage(repository, 0, null, { ...NO_TREE_FILTER, since, until })).commits.map(entry => entry.subject)
+    expect(await between('2020-01-03', '2020-01-04')).toEqual(['side two', 'main one'])
+    expect(await between(null, '2020-01-02')).toEqual(['side one', 'root'])
+    expect(await between('2020-01-05', null)).toEqual(['merge side'])
+    expect(await between('2020-01-03T11:59:00.000Z', '2020-01-04T12:01:00.000Z')).toEqual(['side two', 'main one'])
+    expect(await between('2020-01-03T12:01:00.000Z', '2020-01-04T11:59:00Z')).toEqual([])
   })
 
   it('keeps the commits of a message, an author, a path along its rewritten parents, a branch, a period, merges left out', async () => {
@@ -167,16 +173,46 @@ describe('filters of the history', () => {
     git(clone, 'merge', '-q', '--no-ff', '--no-edit', 'side')
 
     expect(await subjects({ text: 'docs (B.MD)' })).toEqual(['Docs (b.md)'])
-    expect(await subjects({ author: 'BOB@example' })).toEqual(['change a'])
+    expect(await subjects({ authors: ['BOB@example.dev'] })).toEqual(['change a'])
+    expect(await subjects({ authors: ['bob@example'] })).toEqual([])
+    expect(await subjects({ authors: ['bob@example.dev', 'test@example.dev'], noMerges: true })).toEqual(['Docs (b.md)', 'change a', 'first'])
     expect(await subjects({ noMerges: true })).toEqual(['Docs (b.md)', 'change a', 'first'])
     expect(await subjects({ firstParent: true, branches: 'head' })).toEqual([expect.stringMatching(/^Merge/), 'change a', 'first'])
     expect(await subjects({ firstParent: true })).toEqual([expect.stringMatching(/^Merge/), 'Docs (b.md)', 'change a', 'first'])
-    expect(await subjects({ branches: { branch: 'side' } })).toEqual(['Docs (b.md)', 'first'])
-    expect(await subjects({ branches: 'local', since: 'day' })).toHaveLength(4)
+    expect(await subjects({ solo: { ...NO_REF_NAMES, local: ['side'] } })).toEqual(['Docs (b.md)', 'first'])
+    expect(await subjects({ since: '1.day.ago' })).toHaveLength(4)
     const page = await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, path: 'a.txt' })
     expect(page.commits.map(entry => entry.subject)).toEqual(['change a', 'first'])
     expect(page.commits[0].parents).toEqual([first])
-    await expect(readTreePage(clone, 0, null, { ...NO_TREE_FILTER, branches: { branch: '--all' } })).rejects.toThrow(/not a branch/)
+  })
+
+  it('leaves out the commits only hidden references lead to, HEAD with its hidden branch, and shows only the references in solo', async () => {
+    const { clone } = await createClone()
+    const subjects = async (filter: Partial<GitTreeFilter>): Promise<string[]> => (await readTreePage(clone, 0, null, { ...NO_TREE_FILTER, ...filter })).commits.map(entry => entry.subject).sort()
+    const names = (names: Partial<GitRefNames>): GitRefNames => ({ ...NO_REF_NAMES, ...names })
+    git(clone, 'switch', '-q', '-c', 'side')
+    await commit(clone, 'docs/b.md', 'b\n', 'Docs')
+    git(clone, 'tag', 'v1')
+    git(clone, 'switch', '-q', '-c', 'other', 'main')
+    await commit(clone, 'c.txt', 'c\n', 'Other')
+
+    expect(await subjects({})).toEqual(['Docs', 'Other', 'first'])
+    expect(await subjects({ hidden: names({ local: ['side'] }) })).toEqual(['Docs', 'Other', 'first'])
+    expect(await subjects({ hidden: names({ local: ['side'], tag: ['*'] }) })).toEqual(['Other', 'first'])
+    expect(await subjects({ hidden: names({ local: ['other'] }) })).toEqual(['Docs', 'first'])
+    expect(await subjects({ hidden: names({ local: ['*'], tag: ['v1'] }) })).toEqual(['first'])
+    expect(await subjects({ solo: names({ local: ['side', 'gone'] }) })).toEqual(['Docs', 'first'])
+    expect(await subjects({ branches: 'head', solo: names({ tag: ['v1'] }) })).toEqual(['Docs', 'first'])
+    expect(await subjects({ solo: names({ local: ['gone'] }) })).toEqual(['Docs', 'Other', 'first'])
+    expect(await subjects({ solo: names({ local: ['side', 'other'] }), soloOwn: true })).toEqual(['Docs', 'Other'])
+    expect(await subjects({ solo: names({ local: ['main'] }), soloOwn: true })).toEqual([])
+    expect(await subjects({ branches: 'head', hidden: names({ local: ['other'] }) })).toEqual(['Other', 'first'])
+
+    git(clone, 'push', '-q', 'origin', 'other')
+    expect(await subjects({ hidden: names({ local: ['other'] }) })).toEqual(['Docs', 'Other', 'first'])
+    expect(await subjects({ hidden: names({ local: ['other'], remote: ['origin/*'] }) })).toEqual(['Docs', 'first'])
+    git(clone, 'switch', '-q', '--detach', 'other')
+    expect(await subjects({ hidden: names({ local: ['*'], remote: ['*'], tag: ['*'] }) })).toEqual(['Other', 'first'])
   })
 
   it('lists the authors, the most frequent first, and the email the repository commits as', async () => {

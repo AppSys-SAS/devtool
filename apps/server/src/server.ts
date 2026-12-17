@@ -180,7 +180,8 @@ export class DevtoolServer implements McpServerHost {
       publish: async payload => {
         await this.http.sendToWsConnections('gitRepositories', payload)
       },
-      forgeProtected: async key => this.forgeItems.protectedBranches(key)
+      forgeProtected: async key => this.forgeItems.protectedBranches(key),
+      forgeAvatars: async (key, authors) => this.forgeItems.avatars(key, authors)
     })
     this.mcp = new DevtoolMcp(this)
   }
@@ -637,6 +638,8 @@ export class DevtoolServer implements McpServerHost {
         return send('gitTree', await git.tree(message.data.repository, message.data.request, message.data.skip, message.data.after, message.data.filter))
       case 'gitAuthorsRead':
         return send('gitAuthors', await git.authors(message.data.repository))
+      case 'gitAvatarsRead':
+        return send('gitAvatars', await git.avatars(message.data.repository, message.data.authors))
       case 'gitReflogRead':
         return send('gitReflog', await git.reflog(message.data.repository, message.data.checkout))
       case 'gitStage':

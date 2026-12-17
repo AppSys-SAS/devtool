@@ -6,6 +6,7 @@ import type {
   GitBranchListPayload,
   GitBranchLostPayload,
   GitAuthorsPayload,
+  GitAvatarsPayload,
   GitConflictPayload,
   GitConflictPromptPayload,
   GitReflogPayload,
@@ -97,6 +98,8 @@ class GitStore {
   conflicts = shallowRef<Record<string, GitConflictPayload>>({})
   /** The authors of the commits of each repository read, by identifier of the repository. */
   authors = shallowRef<Record<string, GitAuthorsPayload>>({})
+  /** The pictures of the authors of each repository read, by identifier of the repository then email in lower case. */
+  avatars = shallowRef<Record<string, Record<string, string | null>>>({})
   /** The positions HEAD of each checkout held, as last read, by folder. */
   reflogs = shallowRef<Record<string, GitReflogPayload>>({})
   /** The prompt read last of an agent resolving the conflicts of each checkout, by folder. */
@@ -150,6 +153,14 @@ class GitStore {
    */
   loadAuthors (payload: GitAuthorsPayload): void {
     this.authors.value = { ...this.authors.value, [payload.repository]: payload }
+  }
+
+  /**
+   * Takes pictures of authors of a repository, those read before kept.
+   * @param payload The pictures.
+   */
+  loadAvatars (payload: GitAvatarsPayload): void {
+    this.avatars.value = { ...this.avatars.value, [payload.repository]: { ...this.avatars.value[payload.repository], ...payload.avatars } }
   }
 
   /**

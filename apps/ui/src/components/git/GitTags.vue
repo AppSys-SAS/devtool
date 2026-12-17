@@ -4,7 +4,9 @@ import { CloudOff, Copy, Tag, Trash2, Upload } from '@lucide/vue'
 import type { GitRepositoryPayload, GitTagInfo } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
+import GitRefVisibilityToggle from '@/components/git/GitRefVisibilityToggle.vue'
 import { Button } from '@/components/ui/button'
+import { refVisibilityEntries, useGitRefVisibility } from '@/composables/useGitRefVisibility'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { formatRelativeDate } from '@/lib/format'
 import { shortHash } from '@/lib/git'
@@ -27,6 +29,8 @@ const deleteOpen = ref(false)
 
 const main = computed(() => props.repository.checkouts.find(checkout => checkout.main) ?? null)
 const list = computed(() => gitStore.branchLists.value[props.repository.id] ?? null)
+/** The references the history hides or shows alone. */
+const refVisibility = useGitRefVisibility(() => props.repository.id)
 const tags = computed(() => {
   const search = props.filter.trim().toLowerCase()
   return (list.value?.tags ?? []).filter(tag => !search || tag.name.toLowerCase().includes(search))
@@ -69,6 +73,7 @@ function menuOf (tag: GitTagInfo): ContextMenuEntry[] {
   return [
     { label: remote.value ? `Push to ${remote.value}` : 'Push (no single remote)', icon: Upload, disabled: busy.value || !remote.value, run: () => run({ action: 'tagPush', tag: tag.name }) },
     'separator',
+    ...refVisibilityEntries(refVisibility, 'tag', tag.name),
     { label: 'Copy the name', icon: Copy, run: () => void navigator.clipboard.writeText(tag.name) },
     { label: 'Copy the commit hash', icon: Copy, run: () => void navigator.clipboard.writeText(tag.commit) },
     'separator',
@@ -88,7 +93,7 @@ function menuOf (tag: GitTagInfo): ContextMenuEntry[] {
   <div
     v-else
     v-bind="containerProps"
-    class="min-h-0 flex-1 rounded-md border p-1"
+    class="surface min-h-0 flex-1 rounded-md border p-1"
     role="list"
     aria-label="Tags"
   >
@@ -114,6 +119,11 @@ function menuOf (tag: GitTagInfo): ContextMenuEntry[] {
           >{{ tag.message ?? 'lightweight' }}</span>
           <span class="shrink-0 font-mono text-xs text-muted-foreground">{{ shortHash(tag.commit) }}</span>
           <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(tag.date).toISOString()) }}</span>
+          <GitRefVisibilityToggle
+            :state="refVisibility"
+            kind="tag"
+            :name="tag.name"
+          />
           <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
             <Button
               size="icon"

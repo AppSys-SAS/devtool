@@ -25,12 +25,14 @@ const GROUPS: { label: string, options: { key: keyof GitTreeView, label: string 
       { key: 'longEdges', label: 'Long edges' },
       { key: 'compactReferences', label: 'Compact references' },
       { key: 'tagNames', label: 'Tag names' },
-      { key: 'referencesLeft', label: 'References on the left' }
+      { key: 'referencesLeft', label: 'References on the left' },
+      { key: 'forgeAvatars', label: 'Pictures from the forge' }
     ]
   },
   {
     label: 'Columns',
     options: [
+      { key: 'avatar', label: 'Author avatar' },
       { key: 'author', label: 'Author' },
       { key: 'date', label: 'Date' },
       { key: 'hash', label: 'Hash' }
@@ -39,6 +41,7 @@ const GROUPS: { label: string, options: { key: keyof GitTreeView, label: string 
   {
     label: 'Graph',
     options: [
+      { key: 'avatarGraph', label: 'Avatar graph' },
       { key: 'dateOrder', label: 'Sort by commit date' },
       { key: 'firstParent', label: 'First parent only' }
     ]

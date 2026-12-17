@@ -97,7 +97,7 @@ export const DEFAULT_UI_COLORS: Record<PaletteModeName, UiColors> = {
     secondary: 'oklch(0.97 0 0)',
     secondaryForeground: 'oklch(0.205 0 0)',
     muted: 'oklch(0.97 0 0)',
-    mutedForeground: 'oklch(0.556 0 0)',
+    mutedForeground: 'oklch(0.5 0 0)',
     accent: 'oklch(0.935 0 0)',
     accentForeground: 'oklch(0.205 0 0)',
     destructive: 'oklch(0.577 0.245 27.325)',
@@ -105,7 +105,7 @@ export const DEFAULT_UI_COLORS: Record<PaletteModeName, UiColors> = {
     valid: 'oklch(0.627 0.194 149.214)',
     validForeground: 'oklch(0.985 0 0)',
     border: 'oklch(0.885 0 0)',
-    input: 'oklch(0.885 0 0)',
+    input: 'oklch(0.82 0 0)',
     ring: 'oklch(0.708 0 0)',
     sidebar: 'oklch(0.985 0 0)',
     sidebarForeground: 'oklch(0.145 0 0)',
@@ -154,7 +154,7 @@ export const DEFAULT_UI_COLORS: Record<PaletteModeName, UiColors> = {
  * close to the default palette in each mode.
  */
 const SURFACE_SHARES: Record<PaletteModeName, Record<'muted' | 'accent' | 'border' | 'input' | 'mutedForeground', number>> = {
-  light: { muted: 4, accent: 8, border: 13, input: 13, mutedForeground: 52 },
+  light: { muted: 4, accent: 8, border: 13, input: 21, mutedForeground: 60 },
   dark: { muted: 8, accent: 14, border: 12, input: 18, mutedForeground: 65 }
 }
 

@@ -34,6 +34,8 @@ export interface GitRef {
 
 /** A commit of the history of a repository, with the references pointing at it. */
 export interface GitTreeCommit extends GitCommit {
+  /** The email of its author. */
+  email: string
   refs: GitRef[]
 }
 
@@ -423,22 +425,33 @@ export interface GitTreePayload {
   error: string | null
 }
 
-/** How far back the history shown goes. */
-export type GitTreePeriod = 'day' | 'week' | 'month' | 'year'
+/**
+ * Tells whether a text is a date a history may start or end at: an instant in UTC as `2026-12-31T08:30:00.000Z`, a
+ * day as `2026-12-31`, or a time before now as `3.weeks.ago`.
+ * @param value The text.
+ * @returns Whether it is.
+ */
+export function isGitTreeDate (value: unknown): value is string {
+  return typeof value === 'string'
+    && (/^[1-9]\d{0,3}\.(hour|day|week|month|year)s?\.ago$/.test(value)
+      || (/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{3})?)?Z)?$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value.slice(0, 10)))
+}
 
 /** Which commits of the history are shown; every field left empty shows them all. */
 export interface GitTreeFilter {
   /** Text the message holds, whatever its case. */
   text: string
-  /** Text the name or the email of the author holds, whatever its case, empty for every author. */
-  author: string
+  /** The emails of the authors whose commits are shown, none for every author. */
+  authors: string[]
   /**
-   * The branches whose history is shown: every branch, remote branch and tag (`all`), the branch checked out in the
-   * main folder (`head`), the local branches (`local`), or one branch, local or of a remote, by name.
+   * The history shown: of every branch, remote branch and tag but the hidden ones (`all`), or of the branch checked
+   * out in the main folder (`head`).
    */
-  branches: 'all' | 'head' | 'local' | { branch: string }
-  /** How far back it goes, null for the whole history. */
-  since: GitTreePeriod | null
+  branches: 'all' | 'head'
+  /** The date it starts at, as {@link isGitTreeDate} reads it, null from the first commit. */
+  since: string | null
+  /** The date it ends at, the day given included, null up to now. */
+  until: string | null
   /** Whether merge commits are left out. */
   noMerges: boolean
   /** A file or folder the commits change, from the root of the repository, empty for any. */
@@ -450,10 +463,45 @@ export interface GitTreeFilter {
    * they were committed (`date`).
    */
   order: 'topo' | 'date'
+  /**
+   * The references left out of the history of every branch, by short name: `*` for a whole group, `<remote>/*` for
+   * every branch of a remote. The commits only they lead to are left out with them.
+   */
+  hidden: GitRefNames
+  /** The only references whose history is shown, by short name, whatever the branches chosen; none for every one. */
+  solo: GitRefNames
+  /** Whether the references shown alone show only the commits the default branch of the repository does not hold. */
+  soloOwn: boolean
+}
+
+/** Names of references of a repository, by kind, short as git shows them: `main`, `origin/main`, `v1.0`. */
+export interface GitRefNames {
+  local: string[]
+  remote: string[]
+  tag: string[]
+}
+
+/** No reference. */
+export const NO_REF_NAMES: GitRefNames = { local: [], remote: [], tag: [] }
+
+/**
+ * Tells whether a text names a reference of a kind as git may name one, never taken for an option nor a pattern; or,
+ * with patterns, also `*` for the whole kind and `<remote>/*` for the branches of a remote.
+ * @param kind The kind of the reference.
+ * @param name The text.
+ * @param patterns Whether patterns are allowed.
+ * @returns Whether it does.
+ */
+export function isGitRefName (kind: keyof GitRefNames, name: unknown, patterns: boolean): name is string {
+  const plain = (text: string): boolean => text !== '' && !text.startsWith('-') && !/[*?[\\\s\0]/.test(text)
+  if (typeof name !== 'string') {
+    return false
+  }
+  return plain(name) || (patterns && (name === '*' || (kind === 'remote' && name.endsWith('/*') && plain(name.slice(0, -2)))))
 }
 
 /** The history shown when nothing is filtered. */
-export const NO_TREE_FILTER: GitTreeFilter = { text: '', author: '', branches: 'all', since: null, noMerges: false, path: '', firstParent: false, order: 'topo' }
+export const NO_TREE_FILTER: GitTreeFilter = { text: '', authors: [], branches: 'all', since: null, until: null, noMerges: false, path: '', firstParent: false, order: 'topo', hidden: NO_REF_NAMES, solo: NO_REF_NAMES, soloOwn: false }
 
 /** The authors of the commits of a repository, the most frequent first, and the author the repository commits as. */
 export interface GitAuthorsPayload {
@@ -462,6 +510,23 @@ export interface GitAuthorsPayload {
   /** The email of `user.email`, null when none is set. */
   me: string | null
   error: string | null
+}
+
+/** The pictures of authors of a repository as its forge shows them, by email in lower case. */
+export interface GitAvatarsPayload {
+  repository: string
+  /** The address of each picture, null for an author the forge shows none of, an author it failed to read left out. */
+  avatars: Record<string, string | null>
+}
+
+/** How many authors a request for their pictures names at most. */
+export const AVATARS_PER_REQUEST = 50
+
+/** An author of commits whose picture is asked for. */
+export interface GitAvatarAuthor {
+  email: string
+  /** The name the commits give. */
+  name: string
 }
 
 /**

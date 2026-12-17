@@ -82,14 +82,17 @@ import type {
   GitRepositoryPayload,
   GitRepositorySetting,
   GitResultPayload,
+  GitRefNames,
   GitSyncPayload,
   GitTreeFilter,
   GitTreePayload,
   GitAuthorsPayload,
+  GitAvatarAuthor,
+  GitAvatarsPayload,
   IntegrationDefinition,
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
-import { gitIntegrationKey, integrationKey, isConflict, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
+import { AVATARS_PER_REQUEST, gitIntegrationKey, integrationKey, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
 import { isInFolder, realPathOf } from './utils.js'
 
 /** What a worktree may be named: one folder of `.worktrees`, never a path. */
@@ -115,10 +118,44 @@ export interface GitPageHost {
    * @returns The branch names, or patterns where `*` stands for any characters.
    */
   forgeProtected: (key: string) => Promise<string[]>
+  /**
+   * Reads the pictures the forge of an integration shows for authors of commits.
+   * @param key The integration.
+   * @param authors The authors, by email and name.
+   * @returns The address of each picture, by email in lower case, null when the forge shows none.
+   */
+  forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, string | null>>
 }
 
 /** How long the branches a forge protects are kept before they are read again. */
 const FORGE_PROTECTED_TTL_MS = 5 * 60 * 1000
+/** How long the pictures of authors a forge shows are kept before they are read again. */
+const FORGE_AVATARS_TTL_MS = 60 * 60 * 1000
+/** How many pictures of authors are kept for each integration before those read too long ago are forgotten, and beyond which those a forge gave without being asked are not kept. */
+const FORGE_AVATARS_KEPT = 5000
+/** How many characters of the name of an author are given to the forge to find its picture. */
+const AVATAR_NAME_LENGTH = 200
+
+/** The picture of an author asked of a forge: when, and its address once read, undefined when the read failed. */
+interface ForgeAvatar {
+  at: number
+  url: Promise<string | null | undefined>
+}
+
+/**
+ * Keeps the address of a picture of an author only when the page may load it: over HTTPS, from the forge rather
+ * than from Gravatar, which would learn the email of the author.
+ * @param url The address the forge gave, null for none.
+ * @returns The address, null when it is not kept.
+ */
+function safeAvatar (url: string | null): string | null {
+  try {
+    const parsed = url ? new URL(url) : null
+    return parsed?.protocol === 'https:' && !/(^|\.)gravatar\.com$/i.test(parsed.hostname) ? parsed.href : null
+  } catch {
+    return null
+  }
+}
 
 /** The commands changing the branches, tags and their remotes, run from the main working tree one at a time. */
 type BranchAction = Extract<GitActionRequest, { action: 'branchCreate' | 'branchRename' | 'branchDelete' | 'branchDeleteRemote' | 'tagCreate' | 'tagDelete' | 'tagPush' | 'tagDeleteRemote' | 'upstreamSet' }>
@@ -279,11 +316,26 @@ function isTreeFilter (value: unknown): value is GitTreeFilter {
   const filter = value as Partial<GitTreeFilter> | null
   const branches = filter?.branches
   return typeof filter === 'object' && filter !== null
-    && typeof filter.text === 'string' && typeof filter.author === 'string' && typeof filter.path === 'string'
+    && typeof filter.text === 'string' && typeof filter.path === 'string'
+    && Array.isArray(filter.authors) && filter.authors.every(email => typeof email === 'string' && email !== '' && !/[<>\n\0]/.test(email))
     && typeof filter.noMerges === 'boolean' && typeof filter.firstParent === 'boolean'
     && (filter.order === 'topo' || filter.order === 'date')
-    && (filter.since === null || ['day', 'week', 'month', 'year'].includes(filter.since as string))
-    && (branches === 'all' || branches === 'head' || branches === 'local' || (typeof branches === 'object' && branches !== null && typeof branches.branch === 'string'))
+    && (filter.since === null || isGitTreeDate(filter.since)) && (filter.until === null || isGitTreeDate(filter.until))
+    && (branches === 'all' || branches === 'head')
+    && isRefNames(filter.hidden, true) && isRefNames(filter.solo, false) && typeof filter.soloOwn === 'boolean'
+}
+
+/**
+ * Tells whether a value names references by kind, each a name git may give a reference and never taken for an option:
+ * with patterns, also `*` for a whole kind and `<remote>/*` for the branches of a remote.
+ * @param value The value.
+ * @param patterns Whether patterns are allowed.
+ * @returns Whether it does.
+ */
+function isRefNames (value: unknown, patterns: boolean): value is GitRefNames {
+  const names = value as Partial<GitRefNames> | null
+  return typeof names === 'object' && names !== null
+    && (['local', 'remote', 'tag'] as const).every(kind => Array.isArray(names[kind]) && names[kind].every(name => isGitRefName(kind, name, patterns)))
 }
 
 /**
@@ -335,6 +387,8 @@ export class DevtoolGitPage {
   private _reads: Promise<unknown> = Promise.resolve()
   /** The branches the forge of each integration protects, with when they were read, by integration. */
   private readonly _forgeProtected = new Map<string, { at: number, names: Promise<string[]> }>()
+  /** The pictures of authors read from each forge integration, by email in lower case. */
+  private readonly _forgeAvatars = new Map<string, Map<string, ForgeAvatar>>()
 
   /**
    * @param _host What the Git page needs from the server.
@@ -790,6 +844,71 @@ export class DevtoolGitPage {
     } catch (error) {
       return { ...empty, error: messageOf(error) }
     }
+  }
+
+  /**
+   * Gives the pictures the forge of a repository shows for authors of its commits, each read once an hour at most:
+   * none for a repository without a forge or a picture the page could not load, those a failing forge could not read
+   * left out to be asked again.
+   * @param id The identifier of the repository.
+   * @param authors The authors, by email and name, {@link AVATARS_PER_REQUEST} at most.
+   * @returns The address of each picture, by email in lower case, null for none.
+   */
+  async avatars (id: string, authors: unknown): Promise<GitAvatarsPayload> {
+    const listed = Array.isArray(authors) && authors.length <= AVATARS_PER_REQUEST
+      ? authors.filter((author): author is GitAvatarAuthor => typeof (author as Partial<GitAvatarAuthor> | null)?.email === 'string' && typeof (author as Partial<GitAvatarAuthor>).name === 'string')
+      : []
+    const names = new Map(listed.map(author => [author.email.toLowerCase(), author.name.slice(0, AVATAR_NAME_LENGTH)]))
+    const invalid = new Set([...names.keys()].filter(email => !/^[^\s<>\0]+$/.test(email)))
+    const wanted = [...names.keys()].filter(email => !invalid.has(email))
+    const none = (asked: Iterable<string>): GitAvatarsPayload => ({ repository: id, avatars: Object.fromEntries([...asked].map(email => [email, null])) })
+    let key: string | undefined
+    try {
+      key = (await this.repository(id)).integrations[0]?.key
+    } catch {
+      return none(invalid)
+    }
+    if (!key || !wanted.length) {
+      return none([...invalid, ...wanted])
+    }
+    const kept = this._forgeAvatars.get(key) ?? new Map<string, ForgeAvatar>()
+    this._forgeAvatars.set(key, kept)
+    const now = Date.now()
+    if (kept.size >= FORGE_AVATARS_KEPT) {
+      for (const [email, entry] of kept) {
+        if (now - entry.at >= FORGE_AVATARS_TTL_MS) {
+          kept.delete(email)
+        }
+      }
+    }
+    const missing = wanted.filter(email => now - (kept.get(email)?.at ?? -Infinity) >= FORGE_AVATARS_TTL_MS)
+    if (missing.length) {
+      const read = this._host.forgeAvatars(key, missing.map(email => ({ email, name: names.get(email) ?? '' }))).then(
+        found => new Map(Object.entries(found)),
+        (error: unknown) => {
+          logger.warn('Server', 'Git', `Pictures of authors of ${key} not read: ${messageOf(error)}`)
+          return null
+        }
+      )
+      const asked = new Map(missing.map(email => [email, { at: now, url: read.then(found => (found ? safeAvatar(found.get(email) ?? null) : undefined)) }]))
+      for (const [email, entry] of asked) {
+        kept.set(email, entry)
+      }
+      void read.then(found => {
+        for (const [email, entry] of asked) {
+          if (!found && kept.get(email) === entry) {
+            kept.delete(email)
+          }
+        }
+        for (const [email, url] of found ?? []) {
+          if (!kept.has(email) && kept.size < FORGE_AVATARS_KEPT) {
+            kept.set(email, { at: now, url: Promise.resolve(safeAvatar(url)) })
+          }
+        }
+      })
+    }
+    const answered = await Promise.all(wanted.map(async email => [email, await kept.get(email)?.url] as const))
+    return { repository: id, avatars: { ...none(invalid).avatars, ...Object.fromEntries(answered.filter((entry): entry is readonly [string, string | null] => entry[1] !== undefined)) } }
   }
 
   /**

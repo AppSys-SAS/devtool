@@ -5,6 +5,7 @@ import { useEventListener } from '@vueuse/core'
 import { AGENT_SKILL_FILE, agentSkillFolderOf, type DirectoryExtra, type FileEntryPayload } from '@appsys-sas/devtool-shared'
 import CodeEditor from '@/components/CodeEditor.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import AgentSkillEditor from '@/components/files/AgentSkillEditor.vue'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
 import FileExplorer from '@/components/files/FileExplorer.vue'
@@ -248,8 +249,18 @@ useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
       v-else
       class="flex min-w-0 flex-1 items-start justify-between gap-2 p-4"
     >
-      <p class="p-2 text-sm text-muted-foreground">
-        {{ path ? "Loading…" : "Choose a file." }}
+      <LoadingRows
+        v-if="path"
+        class="flex-1"
+        label="Reading the file"
+        :rows="14"
+        dense
+      />
+      <p
+        v-else
+        class="p-2 text-sm text-muted-foreground"
+      >
+        Choose a file.
       </p>
       <SidebarToggle side="right" />
     </div>

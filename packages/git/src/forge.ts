@@ -1,4 +1,4 @@
-import type { ForgeItemBase, ForgeItemState, ForgeKind, ForgeTimelinePage, ForgeTimelinePart, GitCommit, GitFileChange, IssuePayload, PullRequestPayload } from '@appsys-sas/devtool-shared'
+import type { ForgeItemBase, ForgeItemState, ForgeKind, ForgeTimelinePage, ForgeTimelinePart, GitAvatarAuthor, GitCommit, GitFileChange, IssuePayload, PullRequestPayload } from '@appsys-sas/devtool-shared'
 import type { ForgeRepository } from './repository.js'
 import { type ChangeSide, MAX_CHANGE_BYTES } from './status.js'
 
@@ -88,6 +88,16 @@ export interface GitForge {
    * @throws {ForgeError} When the forge refuses or fails.
    */
   protectedBranches(repository: ForgeRepository, token: string | null): Promise<string[]>
+  /**
+   * Reads the pictures the forge shows for authors of commits.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param authors The authors, by email and name.
+   * @returns The address of the picture of each author, by email in lower case, null when the forge shows none; and of
+   * other authors the forge gave on the way.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  avatars(repository: ForgeRepository, token: string | null, authors: readonly GitAvatarAuthor[]): Promise<Record<string, string | null>>
 }
 
 /** The commits of a pull request and the files it, or one of its commits, changes. */

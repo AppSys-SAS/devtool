@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, GitActionRequest, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
 import type { WsConfigPayload } from '@/types'
 import configStore from './config'
@@ -182,6 +182,9 @@ class WsStore {
             break
           case 'gitAuthors':
             gitStore.loadAuthors(payload.data as never)
+            break
+          case 'gitAvatars':
+            gitStore.loadAvatars(payload.data as never)
             break
           case 'gitReflog':
             gitStore.loadReflog(payload.data as never)
@@ -551,6 +554,15 @@ class WsStore {
    */
   gitAuthorsRead (repository: string): void {
     this.send('gitAuthorsRead', { repository })
+  }
+
+  /**
+   * Asks the server for the pictures the forge of a repository shows for authors.
+   * @param repository The identifier of the repository.
+   * @param authors The authors, by email and name.
+   */
+  gitAvatarsRead (repository: string, authors: GitAvatarAuthor[]): void {
+    this.send('gitAvatarsRead', { repository, authors })
   }
 
   /**

@@ -10,7 +10,7 @@ import { GitTreeLoader, TREE_PREFETCH_ROWS } from '@/lib/git-tree'
  * @returns The commits.
  */
 function commits (from: number, count: number): GitTreeCommit[] {
-  return Array.from({ length: count }, (_, index) => ({ hash: `c${from + index}`, parents: [], subject: '', author: '', date: 0, refs: [] }))
+  return Array.from({ length: count }, (_, index) => ({ hash: `c${from + index}`, parents: [], subject: '', author: '', email: '', date: 0, refs: [] }))
 }
 
 /** The number of the last page a loader asked for. */
@@ -44,7 +44,7 @@ describe('GitTreeLoader', () => {
   it('reads the history again from the top once filtered, a page read with another filter ignored', () => {
     const { loader, asked } = createLoader()
     loader.start()
-    const mine = { ...NO_TREE_FILTER, author: 'ada' }
+    const mine = { ...NO_TREE_FILTER, authors: ['ada@example.dev'] }
     loader.filter(mine)
     loader.receive(page(0, 200, { request: lastRequest - 1 }))
     expect(loader.commits.value).toEqual([])

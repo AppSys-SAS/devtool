@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { ChevronDown, ChevronRight, Folder, Sigma } from '@lucide/vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import type { GitCommit, GitDiffContent, GitFileChange } from '@appsys-sas/devtool-shared'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
 import GitDiffView from '@/components/git/GitDiffView.vue'
@@ -82,7 +83,7 @@ function toggleFolder (key: string): void {
       :key="expanded ? 'expanded' : 'inline'"
       direction="horizontal"
       :auto-save-id="expanded ? `${autoSaveId}-expanded` : autoSaveId"
-      class="min-h-0 flex-1 rounded-md border"
+      class="surface min-h-0 flex-1 rounded-md border"
     >
       <template v-if="commits && side">
         <ResizablePanel
@@ -147,12 +148,12 @@ function toggleFolder (key: string): void {
           >
             {{ filesError }}
           </p>
-          <p
+          <LoadingRows
             v-else-if="!files"
-            class="p-3 text-sm text-muted-foreground"
-          >
-            Reading…
-          </p>
+            label="Reading the files"
+            :rows="6"
+            icon
+          />
           <p
             v-else-if="!files.length"
             class="p-3 text-sm text-muted-foreground"

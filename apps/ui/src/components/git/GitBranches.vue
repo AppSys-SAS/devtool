@@ -4,11 +4,13 @@ import { ArrowDown, ArrowRightLeft, ArrowUp, ChevronDown, ChevronRight, Copy, Fo
 import type { GitBranchInfo, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import GitActionLine from '@/components/git/GitActionLine.vue'
 import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
 import GitRefusal from '@/components/git/GitRefusal.vue'
 import GitBranchPicker from '@/components/git/GitBranchPicker.vue'
 import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
+import GitRefVisibilityToggle from '@/components/git/GitRefVisibilityToggle.vue'
 import GitTagDialog from '@/components/git/GitTagDialog.vue'
 import GitTags from '@/components/git/GitTags.vue'
 import PromptDialog from '@/components/PromptDialog.vue'
@@ -16,6 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { refVisibilityEntries, useGitRefVisibility } from '@/composables/useGitRefVisibility'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { type BranchNode, branchFolderKeys, branchTree, HEAD } from '@/lib/git'
 import { formatRelativeDate } from '@/lib/format'
@@ -72,6 +75,8 @@ const conflictsOpen = ref(false)
 
 const main = computed(() => props.repository.checkouts.find(checkout => checkout.main) ?? null)
 const list = computed(() => gitStore.branchLists.value[props.repository.id] ?? null)
+/** The references the history hides or shows alone. */
+const refVisibility = useGitRefVisibility(() => props.repository.id)
 const branches = computed(() => (tab.value === 'local' ? list.value?.local : tab.value === 'remote' ? list.value?.remote : []) ?? [])
 const remoteOptions = computed(() => (list.value?.remote ?? []).map(branch => ({ label: branch.name, value: branch.name })))
 const byName = computed(() => new Map(branches.value.map(branch => [branch.name, branch])))
@@ -243,6 +248,7 @@ function menuOf (branch: GitBranchInfo): ContextMenuEntry[] {
         ]
       : []),
     'separator',
+    ...refVisibilityEntries(refVisibility, branch.remote === null ? 'local' : 'remote', branch.name),
     { label: 'Copy the name', icon: Copy, run: () => void navigator.clipboard.writeText(branch.name) },
     ...(branch.protected
       ? []
@@ -339,7 +345,7 @@ function confirmDelete (): void {
     />
     <div class="flex flex-wrap items-center gap-2">
       <div
-        class="flex h-8 items-center gap-0.5 rounded-md border p-0.5"
+        class="surface flex h-8 items-center gap-0.5 rounded-md border p-0.5"
         role="tablist"
         aria-label="Kind of branches"
       >
@@ -367,7 +373,7 @@ function confirmDelete (): void {
       />
       <div
         v-if="!filter.trim() && tab !== 'tags'"
-        class="flex h-8 items-center rounded-md border p-0.5"
+        class="surface flex h-8 items-center rounded-md border p-0.5"
       >
         <GitFoldButtons
           @expand="closed = new Set()"
@@ -467,7 +473,7 @@ function confirmDelete (): void {
         >
           <button
             type="button"
-            class="flex h-8 w-full min-w-0 items-center gap-2 rounded-md border bg-transparent px-3 text-left text-sm text-foreground hover:bg-accent/50"
+            class="surface flex h-8 w-full min-w-0 items-center gap-2 rounded-md border border-input px-3 text-left text-sm text-foreground hover:bg-accent/50"
             aria-label="Starting point"
           >
             <span class="min-w-0 flex-1 truncate">{{ newBase === HEAD ? `HEAD (${main.branch || 'detached'})` : newBase }}</span>
@@ -493,12 +499,12 @@ function confirmDelete (): void {
         </Button>
       </div>
     </form>
-    <p
+    <LoadingRows
       v-if="!list"
-      class="p-2 text-sm text-muted-foreground"
-    >
-      Reading…
-    </p>
+      label="Reading the branches"
+      :rows="10"
+      icon
+    />
     <p
       v-else-if="list.error"
       class="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
@@ -520,7 +526,7 @@ function confirmDelete (): void {
       v-else
       :key="tab"
       v-bind="containerProps"
-      class="min-h-0 flex-1 rounded-md border p-1"
+      class="surface min-h-0 flex-1 rounded-md border p-1"
       role="list"
       :aria-label="tab === 'local' ? 'Local branches' : 'Remote branches'"
     >
@@ -623,6 +629,11 @@ function confirmDelete (): void {
               >{{ row.branch.lastCommit.subject }}</span>
               <span class="hidden shrink-0 text-xs text-muted-foreground md:inline">{{ row.branch.lastCommit.author }}</span>
               <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(row.branch.lastCommit.date).toISOString()) }}</span>
+              <GitRefVisibilityToggle
+                :state="refVisibility"
+                :kind="row.branch.remote === null ? 'local' : 'remote'"
+                :name="row.branch.name"
+              />
               <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
                 <Button
                   size="icon"
