@@ -57,7 +57,7 @@ interface GitlabNoteNode extends GitlabAwarded {
   url: string | null
   maxAccessLevelOfAuthor: string | null
   authorIsContributor: boolean | null
-  userPermissions: { adminNote: boolean }
+  userPermissions: { adminNote: boolean, awardEmoji: boolean }
   position: { filePath: string | null, newPath: string | null, oldPath: string | null, newLine: number | null, oldLine: number | null, diffRefs: { headSha: string } | null } | null
 }
 
@@ -106,7 +106,7 @@ function timelineQuery (kind: ForgeKind): string {
             nodes {
               id body bodyHtml system systemNoteIconName internal createdAt lastEditedAt author { ${USER_FIELDS} } url maxAccessLevelOfAuthor authorIsContributor
               ${AWARD_FIELDS}
-              userPermissions { adminNote }
+              userPermissions { adminNote awardEmoji }
               position { filePath newPath oldPath newLine oldLine diffRefs { headSha } }
             }
           }
@@ -145,6 +145,7 @@ function noteOf (note: GitlabNoteNode, viewer: string | null, origin: string): F
     internal: note.internal === true,
     reactions: reactionsOf(note, viewer),
     canEdit: note.userPermissions.adminNote,
+    canReact: note.userPermissions.awardEmoji,
     role: note.maxAccessLevelOfAuthor ?? (note.authorIsContributor ? 'Contributor' : null),
     url: note.url
   }

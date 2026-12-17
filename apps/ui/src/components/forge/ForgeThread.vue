@@ -63,11 +63,18 @@ const reviewLabel = computed(() => {
   return context.pendingComments ? 'Add to review' : 'Start a review'
 })
 
+/** Whether its notes may be quoted: in a reply to it, or in a comment on the item when it takes no reply. */
+const quotable = computed(() => context !== null && (props.discussion.canReply || context.permissions?.comment === true))
+
 /**
- * Opens the reply, adding a quote of a note to what is already written.
+ * Adds a quote of a note to the reply, opened for it, or to the comment on the item when the discussion takes no reply.
  * @param block The Markdown of the quote.
  */
 async function quote (block: string): Promise<void> {
+  if (!props.discussion.canReply) {
+    await context?.quote(block)
+    return
+  }
   replying.value = true
   await nextTick()
   await composer.value?.append(block)
@@ -173,6 +180,7 @@ const colored = computedAsync(async () => {
       :base-url="baseUrl"
       :media="media"
       :replyable="context !== null && discussion.canReply"
+      :quotable="quotable"
       @reply="replying = true"
       @quote="quote"
     />
@@ -267,6 +275,7 @@ const colored = computedAsync(async () => {
         :base-url="baseUrl"
         :media="media"
         :replyable="context !== null && discussion.canReply"
+        :quotable="quotable"
         @reply="replying = true"
         @quote="quote"
       />

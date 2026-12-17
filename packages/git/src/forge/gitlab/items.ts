@@ -658,6 +658,8 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
     permissions: {
       update: (permissions.updateMergeRequest ?? permissions.updateIssue) === true,
       comment: permissions.createNote,
+      // GitLab takes award_emoji away exactly where it takes create_note away (IssuablePolicy, locked discussions).
+      react: permissions.createNote,
       close: (permissions.updateMergeRequest ?? permissions.updateIssue ?? permissions.reopenIssue) === true,
       approve: permissions.canApprove === true,
       merge: permissions.canMerge === true

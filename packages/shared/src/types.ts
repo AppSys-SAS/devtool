@@ -633,6 +633,8 @@ export interface ForgePermissions {
   update: boolean
   /** Comment on it. */
   comment: boolean
+  /** Give a reaction to it, or take one back. */
+  react: boolean
   /** Close or reopen it. */
   close: boolean
   /** Approve a pull request. */
@@ -968,6 +970,8 @@ export interface ForgeNote {
   reactions: ForgeReaction[]
   /** Whether the person may change or delete it. */
   canEdit: boolean
+  /** Whether the person may give a reaction to it, or take one back. */
+  canReact: boolean
   /** What its author is to the project, such as Owner or Maintainer, null when the forge does not tell. */
   role: string | null
   /** Its address on the forge, null when unknown. */

@@ -130,7 +130,18 @@ function act (action: ForgeAction): Promise<string | null> {
   return forgeListsStore.act(props.forgeKey, props.number, action)
 }
 
+const mainComposer = useTemplateRef<InstanceType<typeof ForgeComposer>>('mainComposer')
+
+/**
+ * Adds a quote to the comment of the item being written, and moves to it.
+ * @param block The Markdown of the quote.
+ */
+async function quoteInComment (block: string): Promise<void> {
+  await mainComposer.value?.append(block)
+}
+
 const context: ForgeItemContext = reactive({
+  quote: quoteInComment,
   act,
   provider,
   forgeKey: computed(() => props.forgeKey),
@@ -617,6 +628,7 @@ const closeLabel = computed(() => {
               class="border-t px-6 py-3"
               :reactions="detail.reactions"
               :subject-id="detail.id"
+              :allowed="detail.permissions.react"
               full
             />
           </section>
@@ -676,6 +688,7 @@ const closeLabel = computed(() => {
             </p>
             <ForgeComposer
               v-if="detail?.permissions.comment"
+              ref="mainComposer"
               :class="!newestFirst && 'order-last'"
               submit-label="Comment"
               :internal="provider === 'gitlab'"

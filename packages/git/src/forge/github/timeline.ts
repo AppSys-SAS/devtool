@@ -5,7 +5,7 @@ const USER_FIELDS = 'login avatarUrl url ... on User { name }'
 
 export const REACTION_FIELDS = 'reactionGroups { content viewerHasReacted reactors { totalCount } }'
 
-const NOTE_FIELDS = `id author { ${USER_FIELDS} } body bodyHTML createdAt lastEditedAt viewerCanUpdate url authorAssociation ${REACTION_FIELDS}`
+const NOTE_FIELDS = `id author { ${USER_FIELDS} } body bodyHTML createdAt lastEditedAt viewerCanUpdate viewerCanReact url authorAssociation ${REACTION_FIELDS}`
 
 /** What the author of a comment is to the repository, in words, by the association GitHub gives. */
 const ROLES: Record<string, string> = {
@@ -118,6 +118,7 @@ export interface GithubNoteNode {
   createdAt: string
   lastEditedAt: string | null
   viewerCanUpdate: boolean
+  viewerCanReact: boolean
   url?: string | null
   authorAssociation?: string | null
   reactionGroups: { content: string, viewerHasReacted: boolean, reactors: { totalCount: number } }[] | null
@@ -197,6 +198,7 @@ function noteOf (note: GithubNoteNode): ForgeNote {
     internal: false,
     reactions: reactionsOf(note.reactionGroups),
     canEdit: note.viewerCanUpdate,
+    canReact: note.viewerCanReact,
     role: ROLES[note.authorAssociation ?? ''] ?? null,
     url: note.url ?? null
   }

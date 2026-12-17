@@ -228,7 +228,7 @@ export function githubList<T, R extends object> (answer: GithubListAnswer<R>, re
 
 const PARTICIPANT_FIELDS = 'participants(first: 30) { nodes { login avatarUrl url name } }'
 
-const PULL_REQUEST_DETAIL = `id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS} viewerSubscription viewerCanSubscribe headRefOid locked mergeable mergeStateStatus viewerCanUpdate viewerCanClose viewerCanReopen viewerDidAuthor
+const PULL_REQUEST_DETAIL = `id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS} viewerSubscription viewerCanSubscribe headRefOid locked mergeable mergeStateStatus viewerCanUpdate viewerCanReact viewerCanClose viewerCanReopen viewerDidAuthor
   reviewDecision baseRefName viewerCanUpdateBranch viewerCanEnableAutoMerge commitCount: commits { totalCount }
   mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE) mergeBody: viewerMergeBodyText(mergeType: MERGE)
   squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH) squashBody: viewerMergeBodyText(mergeType: SQUASH)
@@ -251,7 +251,7 @@ export function githubDetailQuery (pullRequests: boolean): string {
   viewer { login }
   repository(owner: $owner, name: $name) {
     viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed deleteBranchOnMerge viewerDefaultMergeMethod autoMergeAllowed
-    item: ${pullRequests ? `pullRequest(number: $number) { ${PULL_REQUEST_DETAIL} }` : `issue(number: $number) { id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS} viewerSubscription viewerCanSubscribe locked viewerCanUpdate viewerCanClose viewerCanReopen }`}
+    item: ${pullRequests ? `pullRequest(number: $number) { ${PULL_REQUEST_DETAIL} }` : `issue(number: $number) { id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS} viewerSubscription viewerCanSubscribe locked viewerCanUpdate viewerCanReact viewerCanClose viewerCanReopen }`}
   }
 }`
 }
@@ -290,6 +290,7 @@ export interface GithubDetailAnswer {
       participants: { nodes: GithubActor[] }
       locked: boolean
       viewerCanUpdate: boolean
+      viewerCanReact: boolean
       viewerCanClose: boolean
       viewerCanReopen: boolean
       headRefOid?: string
@@ -441,6 +442,7 @@ export function githubDetail (answer: GithubDetailAnswer, pullRequests: boolean)
     permissions: {
       update: item.viewerCanUpdate,
       comment: !item.locked || ['TRIAGE', 'WRITE', 'MAINTAIN', 'ADMIN'].includes(repository.viewerPermission ?? ''),
+      react: item.viewerCanReact,
       close: item.viewerCanClose || item.viewerCanReopen,
       approve: pullRequests && item.viewerDidAuthor === false,
       merge: ['WRITE', 'MAINTAIN', 'ADMIN'].includes(repository.viewerPermission ?? '')

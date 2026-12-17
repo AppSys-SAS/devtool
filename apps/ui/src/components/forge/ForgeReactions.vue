@@ -9,6 +9,8 @@ const props = defineProps<{
   reactions: ForgeReaction[]
   /** What the reactions are given to: a comment or the item, as the forge identifies it. */
   subjectId: string
+  /** Whether the person may give a reaction or take one back. */
+  allowed: boolean
   /** Whether thumbs up and down are shown even when nobody gave them, with the picker, as under a description. */
   full?: boolean
 }>()
@@ -40,7 +42,7 @@ const shown = computed(() => {
  * @param add Whether the reaction is given rather than taken back.
  */
 async function react (name: string, add: boolean): Promise<void> {
-  if (!context || busy.value) {
+  if (!context || busy.value || !props.allowed) {
     return
   }
   busy.value = true
@@ -63,13 +65,13 @@ defineExpose({ react })
       class="flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs tabular-nums transition-colors hover:bg-accent disabled:opacity-60"
       :class="reaction.mine && 'border-primary/50 bg-primary/10'"
       :title="reaction.mine ? `Take back ${reaction.name}` : `React with ${reaction.name}`"
-      :disabled="!context || busy"
+      :disabled="!context || busy || !allowed"
       @click="react(reaction.name, !reaction.mine)"
     >
       {{ reaction.emoji }} {{ reaction.count }}
     </button>
     <ForgeReactionPicker
-      v-if="full && context"
+      v-if="full && context && allowed"
       :reactions="reactions"
       button-class="size-6 rounded-full border"
       @pick="react"

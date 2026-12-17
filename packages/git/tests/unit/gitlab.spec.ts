@@ -38,7 +38,7 @@ function gitlabNote (id: string, fields: Record<string, unknown> = {}): Record<s
     lastEditedAt: null,
     author: { username: 'ada', name: 'Ada', avatarUrl: '/uploads/ada.png', webUrl: 'https://gitlab.example.dev/ada' },
     awardEmoji: { nodes: [] },
-    userPermissions: { adminNote: false },
+    userPermissions: { adminNote: false, awardEmoji: false },
     position: null,
     ...fields
   }
@@ -93,7 +93,7 @@ describe('the timeline of a GitLab merge request', () => {
       truncatedDiffLines: [{ text: '@@ -1,2 +1,3 @@' }, { text: ' import a' }, { text: '+const y = 3' }],
       notes: {
         nodes: [
-          gitlabNote('n1', { position, userPermissions: { adminNote: true }, awardEmoji: { nodes: [{ name: 'thumbsup', emoji: 'x', user: { username: 'grace' } }, { name: 'thumbsup', emoji: 'x', user: { username: 'bob' } }] } }),
+          gitlabNote('n1', { position, userPermissions: { adminNote: true, awardEmoji: true }, awardEmoji: { nodes: [{ name: 'thumbsup', emoji: 'x', user: { username: 'grace' } }, { name: 'thumbsup', emoji: 'x', user: { username: 'bob' } }] } }),
           gitlabNote('n2', { internal: true, lastEditedAt: '2026-12-02T10:00:00Z', position })
         ]
       }
@@ -112,8 +112,8 @@ describe('the timeline of a GitLab merge request', () => {
         canResolve: true,
         position: { path: 'src/app.ts', line: 3, startLine: null, side: 'new', outdated: true, diffHunk: '@@ -1,2 +1,3 @@\n import a\n+const y = 3' },
         notes: [
-          { id: 'n1', canEdit: true, internal: false, edited: false, reactions: [{ name: 'thumbsup', count: 2, mine: true }] },
-          { id: 'n2', canEdit: false, internal: true, edited: true, reactions: [] }
+          { id: 'n1', canEdit: true, canReact: true, internal: false, edited: false, reactions: [{ name: 'thumbsup', count: 2, mine: true }] },
+          { id: 'n2', canEdit: false, canReact: false, internal: true, edited: true, reactions: [] }
         ]
       }
     }])
@@ -458,6 +458,7 @@ describe('the detail of a GitLab issue', () => {
     const queries = answerInTurn([{ data: { currentUser: { username: 'grace' }, project: { item: issue, workItems: { nodes: [{ widgets: [{}, { awardEmoji: thumbs }, {}] }] } } } }])
     const detail = await readGitlabDetail({ ...REPOSITORY, webUrl: 'https://work-items.example.dev/team/api' }, 'token', 'issues', 7)
     expect(detail?.reactions).toEqual([{ name: 'thumbsup', emoji: '👍', count: 2, mine: true }])
+    expect(detail?.permissions).toMatchObject({ comment: true, react: true })
     expect(queries).toHaveLength(1)
     expect(queries[0]).toMatch(/workItems\(iid: \$iid, first: 1\)/)
     expect(/issue\(iid: \$iid\) \{[^}]*awardEmoji/.exec(queries[0])).toBeNull()

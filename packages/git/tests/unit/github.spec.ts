@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ForgeListQuery } from '@appsys-sas/devtool-shared'
 import { github } from '../../src/forge/github/github.js'
 import { githubSearch } from '../../src/forge/github/items.js'
+import { githubTimelineEvent } from '../../src/forge/github/timeline.js'
 import type { ForgeRepository } from '../../src/repository.js'
 
 const REPOSITORY: ForgeRepository = { host: 'github.com', path: 'example/api', webUrl: 'https://github.com/example/api' }
@@ -231,5 +232,17 @@ describe('a page of a list of a GitHub repository', () => {
     expect(await github.options(REPOSITORY, 'token', 'branches', 'feat', null)).toEqual({ field: 'branches', next: 'Mw', options: ['feature/login'] })
     expect(calls[0].query).toMatch(/refs\(refPrefix: "refs\/heads\/", query: \$search, first: 30, after: \$after, orderBy: \{ field: TAG_COMMIT_DATE, direction: DESC \}\) \{ nodes \{ title: name \}/)
     expect(calls[0].variables).toEqual({ owner: 'example', name: 'api', search: 'feat', after: null })
+  })
+})
+
+describe('a comment of the timeline of GitHub', () => {
+  it('tells whether the person may react to it, as a discussion that takes no reply', () => {
+    const comment = { id: 'IC_1', author: null, body: 'Why?', bodyHTML: '<p>Why?</p>', createdAt: '2026-12-01T10:00:00Z', lastEditedAt: null, viewerCanUpdate: false, reactionGroups: [] }
+
+    const locked = githubTimelineEvent({ __typename: 'IssueComment', ...comment, viewerCanReact: false }, new Map())
+    const open = githubTimelineEvent({ __typename: 'IssueComment', ...comment, viewerCanReact: true }, new Map())
+
+    expect(locked).toMatchObject({ type: 'discussion', discussion: { canReply: false, notes: [{ id: 'IC_1', canReact: false }] } })
+    expect(open).toMatchObject({ discussion: { notes: [{ canReact: true }] } })
   })
 })

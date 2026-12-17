@@ -22,12 +22,14 @@ const props = defineProps<{
   media: Record<string, string>
   /** Whether the note offers to reply to it. */
   replyable?: boolean
+  /** Whether the note offers to quote it in a reply or a comment. */
+  quotable?: boolean
 }>()
 
 const emit = defineEmits<{
   /** Asks to reply to the note. */
   reply: []
-  /** Asks to reply to the note quoting it, with the Markdown of the quote. */
+  /** Asks to quote the note in a reply or a comment, with the Markdown of the quote. */
   quote: [block: string]
 }>()
 
@@ -156,6 +158,7 @@ async function save (body: string): Promise<string | null> {
             <Reply class="size-3.5" />
           </Button>
           <ForgeReactionPicker
+            v-if="note.canReact"
             :reactions="note.reactions"
             @pick="(name, add) => reactions?.react(name, add)"
           />
@@ -208,7 +211,7 @@ async function save (body: string): Promise<string | null> {
                   Copy link
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  v-if="replyable && note.body.trim()"
+                  v-if="quotable && note.body.trim()"
                   class="cursor-default rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
                   @select="quote"
                 >
@@ -258,6 +261,7 @@ async function save (body: string): Promise<string | null> {
         class="mt-1"
         :reactions="note.reactions"
         :subject-id="note.id"
+        :allowed="note.canReact"
       />
     </div>
   </div>

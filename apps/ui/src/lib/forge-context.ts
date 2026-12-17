@@ -23,6 +23,11 @@ export interface ForgeItemContext {
   pendingComments: number
   /** The username of the author of the item, null when unknown. */
   author: string | null
+  /**
+   * Adds a quote to the comment of the item being written, and moves to it.
+   * @param block The Markdown of the quote.
+   */
+  quote: (block: string) => Promise<void>
 }
 
 /** The context the page of an item of a forge gives its parts. */
