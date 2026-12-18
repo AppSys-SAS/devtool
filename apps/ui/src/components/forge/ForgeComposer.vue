@@ -44,8 +44,8 @@ const props = defineProps<{
   modelValue?: string
   /** The repository written for, in place of the item of the page. */
   repository?: ForgeComposerRepository
-  /** Whether it sits in a dialog, where it takes the height given instead of filling the window. */
-  inDialog?: boolean
+  /** Whether it takes the whole height given, its text scrolling inside it, as a field of a form in a dialog. */
+  fill?: boolean
   /** What the empty field invites to write. */
   placeholder?: string
   /** The text the field starts with. */
@@ -193,7 +193,7 @@ function keepNow (text: string): void {
 /** Whether the composer fills the window. */
 const expanded = ref(false)
 /** Whether the composer takes the whole height given, its text scrolling inside it. */
-const filling = computed(() => expanded.value || props.inDialog === true)
+const filling = computed(() => expanded.value || props.fill === true)
 /** How the person writes, the last way chosen kept for the next composers. */
 const mode = useLocalStorage<ComposerMode>('devtool-forge-composer-mode', 'text')
 const richEditor = useTemplateRef<InstanceType<typeof ForgeRichEditor>>('richEditor')
@@ -845,10 +845,7 @@ onBeforeUnmount(() => {
               >
             </template>
           </div>
-          <div
-            v-if="!inDialog"
-            class="absolute inset-y-0 right-0 rounded-tr-lg bg-card"
-          >
+          <div class="absolute inset-y-0 right-0 rounded-tr-lg bg-card">
             <div class="flex h-full items-center rounded-tr-lg bg-muted/40 px-1.5 pb-0.5">
               <Hint :label="expanded ? 'Back to the page' : 'Full screen'">
                 <button

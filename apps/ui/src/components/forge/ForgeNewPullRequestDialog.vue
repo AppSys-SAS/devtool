@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, provide, ref, useTemplateRef, watch } from 'vue'
 import { ArrowLeft, ArrowRight, ExternalLink, LoaderCircle } from '@lucide/vue'
 import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import type { ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
@@ -8,6 +8,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ForgeComposer from '@/components/forge/ForgeComposer.vue'
 import ForgeFilterMenu from '@/components/forge/ForgeFilterMenu.vue'
 import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
+import { GIT_EXPANDABLE_LAYER } from '@/components/git/GitExpandable.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { DialogPortal } from '@/components/ui/dialog'
@@ -37,6 +38,8 @@ const emit = defineEmits<{
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
+
+provide(GIT_EXPANDABLE_LAYER, useTemplateRef<HTMLElement>('layer'))
 
 /** The value of the template menu standing for no template. */
 const NO_TEMPLATE = '\u0000none'
@@ -277,9 +280,13 @@ function show (pullRequest: { number: number, url: string }): void {
       <DialogContent
         class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-hidden rounded-lg border p-6 shadow-lg sm:max-w-6xl"
         :class="compared && !created && 'sm:h-[calc(100dvh-2rem)]'"
-        @escape-key-down="event => { event.preventDefault(); if (!creating) leave(() => (open = false)) }"
+        @escape-key-down="event => { const handled = event.defaultPrevented; event.preventDefault(); if (!handled && !creating) leave(() => (open = false)) }"
         @interact-outside.prevent
       >
+        <div
+          ref="layer"
+          class="contents"
+        />
         <DialogTitle class="flex items-center gap-2 text-lg font-semibold">
           <template v-if="created">
             {{ provider === "gitlab" ? "Merge request" : "Pull request" }} {{ forgeItemReference(provider, "pullRequests", created.number) }} opened
@@ -490,7 +497,7 @@ function show (pullRequest: { number: number, url: string }): void {
               v-if="tab === 'description'"
               v-model="body"
               class="min-h-64 flex-1"
-              in-dialog
+              fill
               :placeholder="`Describe the ${noun}`"
               :repository="{ forgeKey: pullsKey, provider, kind: 'pullRequests', baseUrl }"
             />
@@ -525,7 +532,6 @@ function show (pullRequest: { number: number, url: string }): void {
               v-model:file="file"
               class="min-h-0 flex-1"
               auto-save-id="devtool-forge-new-pull-request"
-              fixed
               :commits="null"
               :files="comparison?.files ?? []"
               :truncated="comparison?.truncated"

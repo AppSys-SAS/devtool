@@ -37,7 +37,7 @@ const props = defineProps<{
   diffError?: string | null
   /** Names the sizes of the columns kept between visits. */
   autoSaveId: string
-  /** Whether the columns stay where they are, as inside a dialog, instead of offering to fill the window. */
+  /** Whether the columns stay where they are, as inside a dialog already filling the window, instead of offering to fill it. */
   fixed?: boolean
   /** Gives the entries of the menu a right click on a file opens, none by default. */
   fileMenu?: (file: GitFileChange) => ContextMenuEntry[]
