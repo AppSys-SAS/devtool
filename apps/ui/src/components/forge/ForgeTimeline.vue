@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { type Component, computed } from 'vue'
-import { CheckCheck, Circle, CircleX, Eye, FilePen, FileText, GitCommitHorizontal, GitMerge, Link, LoaderCircle, Milestone, Pencil, RotateCcw, Tag, Upload, UserPlus } from '@lucide/vue'
+import { CheckCheck, Circle, CircleX, Eye, FilePen, FileText, GitCommitHorizontal, GitMerge, Link, Milestone, Pencil, RotateCcw, Tag, Upload, UserPlus } from '@lucide/vue'
 import type { ForgeEventKind, ForgeReviewState, ForgeTimelineEvent } from '@appsys-sas/devtool-shared'
+import LoadMore from '@/components/LoadMore.vue'
 import ForgeLabelBadge from '@/components/forge/ForgeLabelBadge.vue'
 import ForgeNoteView from '@/components/forge/ForgeNoteView.vue'
 import ForgeThread from '@/components/forge/ForgeThread.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import type { ForgeActivityFilter } from '@/lib/forge'
 import { formatRelativeDate } from '@/lib/format'
 import { forgeHtml } from '@/lib/sanitize'
@@ -196,22 +196,17 @@ const entries = computed(() => {
         </div>
       </li>
     </ol>
-    <Button
-      v-if="remaining"
-      variant="outline"
-      size="sm"
-      class="gap-2"
+    <LoadMore
+      v-if="remaining > 0"
+      class="w-full"
       :class="!newestFirst && '-order-1'"
-      :disabled="loading"
-      @click="emit('loadPrevious')"
-    >
-      <LoaderCircle
-        v-if="loading"
-        class="size-3.5 animate-spin"
-      />
-      Load previous events
-      <span class="rounded-full bg-muted px-1.5 text-[11px] tabular-nums text-muted-foreground">{{ remaining }}</span>
-    </Button>
+      :loading="loading"
+      :available="remaining > 0"
+      :count="events.length"
+      :root="null"
+      margin="300px"
+      @more="emit('loadPrevious')"
+    />
   </div>
 </template>
 
