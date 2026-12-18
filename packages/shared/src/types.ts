@@ -1062,6 +1062,20 @@ export type ForgeHideReason = 'spam' | 'abuse' | 'offTopic' | 'outdated' | 'dupl
 /** Every reason to hide a comment, in the order they are offered. */
 export const FORGE_HIDE_REASONS: readonly ForgeHideReason[] = ['spam', 'abuse', 'offTopic', 'outdated', 'duplicate', 'resolved', 'lowQuality']
 
+/** The pull requests holding a commit, read when asked for. */
+export interface ForgeCommitRequestsPayload {
+  /** The integration of the pull requests, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the read. */
+  id: number
+  /** The hash of the commit, whole or its start. */
+  sha: string
+  /** The numbers of the pull requests holding it, the open ones first, then the merged ones. */
+  numbers: number[]
+  /** Why they could not be read, null when they were. */
+  error: string | null
+}
+
 /** The end of the creation of an issue. */
 export interface ForgeIssueCreatedPayload {
   /** The integration of the issues, `<section>[/<project>]/<slug>`. */

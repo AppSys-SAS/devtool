@@ -154,6 +154,9 @@ class WsStore {
           case 'forgeIssueCreated':
             forgeListsStore.loadIssueCreated(payload.data as never)
             break
+          case 'forgeCommitRequests':
+            forgeListsStore.loadCommitRequests(payload.data as never)
+            break
           case 'forgeAction':
             forgeListsStore.loadAction(payload.data as never)
             break

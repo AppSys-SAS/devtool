@@ -1,6 +1,6 @@
 import type { ForgeCommit, ForgeItemBase, ForgePendingComment, ForgeItemState, ForgeKind, ForgeUser, GitFileChange } from '@appsys-sas/devtool-shared'
 import { DEFAULT_FORGE_LIST_QUERY } from '@appsys-sas/devtool-shared'
-import { absoluteUrl, BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, countPatchLines, ForgeError, forgeFile, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
+import { absoluteUrl, BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, countPatchLines, ForgeError, forgeFile, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, REQUEST_STATE_RANK, requestFile, requestJson } from '../forge.js'
 import { checkState, countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, type GitlabUserNode, queryGitlab, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions, userOf } from './items.js'
 import { gitlabAct } from './actions.js'
 import { readGitlabJobLog, readGitlabPipelines } from './pipelines.js'
@@ -452,6 +452,14 @@ export const gitlab: GitForge = {
       pronouns: user.pronouns || null,
       status: user.status?.message || null
     }
+  },
+
+  async commitRequests (repository, token, sha) {
+    const { project, init } = projectApi(repository, token)
+    const requests = await requestJson<{ iid: number, state: string }[]>('GitLab', `${project}/repository/commits/${encodeURIComponent(sha)}/merge_requests`, init)
+    return requests
+      .sort((first, second) => (REQUEST_STATE_RANK[first.state.toLowerCase()] ?? 3) - (REQUEST_STATE_RANK[second.state.toLowerCase()] ?? 3) || second.iid - first.iid)
+      .map(request => request.iid)
   },
 
   noteVersions () {

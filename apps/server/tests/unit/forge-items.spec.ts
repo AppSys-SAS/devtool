@@ -769,6 +769,28 @@ describe('an issue opened from the devtool', () => {
   })
 })
 
+describe('the pull requests holding a commit', () => {
+  it('asks the forge for a hash, and refuses anything else or an unknown integration without asking it', async () => {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
+    items.configure(config, {}, { 'main/pulls': 'token' })
+    const asked: string[] = []
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: { commitRequests: async (_repository: unknown, _token: unknown, sha: string) => (asked.push(sha), sha === 'dead' ? Promise.reject(new ForgeError(502, 'unavailable')) : [6, 5]) }
+    })
+
+    expect(await items.commitRequests('main/pulls', 1, '4b2ffcb4')).toEqual({ key: 'main/pulls', id: 1, sha: '4b2ffcb4', numbers: [6, 5], error: null })
+    const failed = await items.commitRequests('main/pulls', 2, 'dead')
+    expect(failed.numbers).toEqual([])
+    expect(failed.error).toContain('unavailable')
+    expect(await items.commitRequests('main/pulls', 3, 'HEAD~1')).toMatchObject({ numbers: [], error: 'HEAD~1 is not the hash of a commit' })
+    expect(await items.commitRequests('main/other', 4, '4b2ffcb4')).toMatchObject({ error: 'no integration main/other' })
+    expect(asked).toEqual(['4b2ffcb4', 'dead'])
+  })
+})
+
 describe('the versions of a comment', () => {
   it('reads them each time, and tells why they could not be read', async () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition

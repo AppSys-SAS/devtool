@@ -1,5 +1,5 @@
 import type { ForgeCommit, ForgeFileChange, ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeTimelinePage, ForgeUser, GitFileChange } from '@appsys-sas/devtool-shared'
-import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, ForgeError, forgeFile, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
+import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, ForgeError, forgeFile, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, readBodySide, readPages, REQUEST_STATE_RANK, requestFile, requestJson } from '../forge.js'
 import { type ChangeSide, MAX_CHANGE_BYTES } from '../../status.js'
 import {
   GITHUB_ISSUE_FIELDS,
@@ -214,6 +214,9 @@ export interface GithubDiffEntry {
   previous_filename?: string
   patch?: string
 }
+
+/** The query reading the pull requests holding a commit, the commit named by its hash or its start. */
+const COMMIT_REQUESTS_QUERY = 'query ($owner: String!, $name: String!, $sha: String!) { repository(owner: $owner, name: $name) { object(expression: $sha) { ... on Commit { associatedPullRequests(first: 10) { nodes { number state } } } } } }'
 
 /** The query reading the versions GitHub keeps of a comment. */
 const NOTE_VERSIONS_QUERY = 'query ($id: ID!) { node(id: $id) { ... on Comment { userContentEdits(first: 100) { nodes { editedAt deletedAt diff editor { login avatarUrl url ... on User { name } } } } } } }'
@@ -528,6 +531,13 @@ export const github: GitForge = {
 
   async protectedBranches (repository, token) {
     return (await readRestList(repository, token, 'branches?protected=true', CHANGE_PAGES.commits, (answer: { name: string }[]) => answer)).entries.map(branch => branch.name)
+  },
+
+  async commitRequests (repository, token, sha) {
+    const answer = await queryGithub<{ repository: { object: { associatedPullRequests?: { nodes: { number: number, state: string }[] } } | null } | null }>(repository, token, COMMIT_REQUESTS_QUERY, { sha }, true)
+    return (answer.repository?.object?.associatedPullRequests?.nodes ?? [])
+      .sort((first, second) => (REQUEST_STATE_RANK[first.state.toLowerCase()] ?? 3) - (REQUEST_STATE_RANK[second.state.toLowerCase()] ?? 3) || second.number - first.number)
+      .map(request => request.number)
   },
 
   async noteVersions (repository, token, noteId) {

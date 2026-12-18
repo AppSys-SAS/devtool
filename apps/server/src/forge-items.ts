@@ -14,6 +14,7 @@ import type {
   ForgeJobLogPayload,
   ForgeMarkdownPayload,
   ForgeUploadPayload,
+  ForgeCommitRequestsPayload,
   ForgeIssueCreatedPayload,
   ForgeNoteVersionsPayload,
   ForgePipelinesPayload,
@@ -56,6 +57,8 @@ const KEPT_READS = 100
 const KEPT_USERS = 200
 /** How long a person read stays kept before it is read again, in milliseconds. */
 const USER_KEPT_MS = 60 * MINUTE_MS
+/** The hash of a commit, whole or its start. */
+const COMMIT_START = /^[\da-f]{4,64}$/
 /** A username GitLab or GitHub accepts. */
 const USERNAME = /^[\w.-]{1,255}$/
 /** A link of a text of GitLab to a file uploaded to its project: the secret of its folder, then its name. */
@@ -887,6 +890,30 @@ export class DevtoolForgeItems {
       const { repository, forge } = this.forgeOf(source)
       used = this.token(key, source)
       return { ...answer, versions: await forge.noteVersions(repository, await used, id), error: null }
+    } catch (error) {
+      return { ...answer, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
+   * Finds the pull requests of the repository of an integration holding a commit.
+   * @param key The integration.
+   * @param id The number the interface gave the read.
+   * @param sha The hash of the commit, whole or its start.
+   * @returns Their numbers, or why they could not be read.
+   */
+  async commitRequests (key: string, id: number, sha: unknown): Promise<ForgeCommitRequestsPayload> {
+    const hash = typeof sha === 'string' ? sha : ''
+    const answer = { key, id, sha: hash, numbers: [] }
+    const source = this._sources.get(key)
+    if (!COMMIT_START.test(hash) || !source) {
+      return { ...answer, error: source ? `${hash} is not the hash of a commit` : `no integration ${key}` }
+    }
+    let used: Promise<string | null> | null = null
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      return { ...answer, numbers: await forge.commitRequests(repository, await used, hash), error: null }
     } catch (error) {
       return { ...answer, error: this.failure(key, error, used) }
     }

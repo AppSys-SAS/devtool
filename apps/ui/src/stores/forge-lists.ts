@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload } from '@appsys-sas/devtool-shared'
 import { MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
 import wsStore from './ws'
 
@@ -120,6 +120,35 @@ class ForgeListsStore {
   loadAction (payload: ForgeActionPayload): void {
     this._actions.get(payload.id)?.(payload.error)
     this._actions.delete(payload.id)
+  }
+
+  private readonly _commitReads = new Map<number, (payload: ForgeCommitRequestsPayload) => void>()
+
+  /**
+   * Finds the pull requests of the repository of an integration holding a commit.
+   * @param key The integration.
+   * @param sha The hash of the commit, whole or its start.
+   * @returns Their numbers, or why they could not be read.
+   */
+  commitRequests (key: string, sha: string): Promise<ForgeCommitRequestsPayload> {
+    this._lastId += 1
+    const id = this._lastId
+    if (!wsStore.ready.value) {
+      return Promise.resolve({ key, id, sha, numbers: [], error: 'The devtool is not connected' })
+    }
+    return new Promise(resolve => {
+      this._commitReads.set(id, resolve)
+      wsStore.send('forgeCommitRequestsRead', { key, id, sha })
+    })
+  }
+
+  /**
+   * Takes the pull requests holding a commit sent by the server.
+   * @param payload Their numbers, or why they could not be read.
+   */
+  loadCommitRequests (payload: ForgeCommitRequestsPayload): void {
+    this._commitReads.get(payload.id)?.(payload)
+    this._commitReads.delete(payload.id)
   }
 
   private readonly _creations = new Map<number, (payload: ForgeIssueCreatedPayload) => void>()
@@ -584,6 +613,8 @@ class ForgeListsStore {
     this._actions.clear()
     this._creations.forEach((resolve, id) => resolve({ key: '', id, issue: null, error: 'The connection to the devtool closed before the forge answered' }))
     this._creations.clear()
+    this._commitReads.forEach((resolve, id) => resolve({ key: '', id, sha: '', numbers: [], error: 'The connection to the devtool closed before the forge answered' }))
+    this._commitReads.clear()
     this.noteVersions.value = Object.fromEntries(Object.entries(this.noteVersions.value).map(([name, payload]) => {
       const [key, noteId] = name.split('\0')
       return [name, payload ?? { key, noteId, versions: [], error: 'The connection to the devtool closed before the forge answered' }]

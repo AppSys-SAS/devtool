@@ -182,6 +182,10 @@ export type ConnectionMessage
     data: { key: string, noteId: string }
   }
   | {
+    type: 'forgeCommitRequestsRead'
+    data: { key: string, id: number, sha: string }
+  }
+  | {
     type: 'forgeIssueCreate'
     data: { key: string, id: number, title: string, body: string }
   }

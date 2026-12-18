@@ -769,6 +769,19 @@ describe('the detail of a GitLab issue', () => {
   })
 })
 
+describe('the merge requests holding a commit on GitLab', () => {
+  it('gives the open ones first, then the merged ones, then the closed ones', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      urls.push(url)
+      return Response.json([{ iid: 4, state: 'closed' }, { iid: 5, state: 'merged' }, { iid: 6, state: 'opened' }, { iid: 7, state: 'merged' }])
+    }))
+
+    expect(await gitlab.commitRequests(REPOSITORY, 'token', '4b2ffcb4')).toEqual([6, 7, 5, 4])
+    expect(urls).toEqual(['https://gitlab.example.dev/api/v4/projects/team%2Fapi/repository/commits/4b2ffcb4/merge_requests'])
+  })
+})
+
 describe('an issue opened on GitLab', () => {
   it('opens the issue with its title and description, and gives its number and address', async () => {
     const sent: { url: string, method: string | undefined, body: unknown }[] = []

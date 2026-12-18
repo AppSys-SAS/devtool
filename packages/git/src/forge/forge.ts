@@ -341,7 +341,19 @@ export interface GitForge {
    * @throws {ForgeError} When the forge refuses or fails.
    */
   createIssue(repository: ForgeRepository, token: string | null, title: string, body: string): Promise<{ number: number, url: string }>
+  /**
+   * Finds the pull requests holding a commit.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param sha The hash of the commit, whole or its start.
+   * @returns Their numbers, the open ones first, then the merged ones, then the closed ones.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  commitRequests(repository: ForgeRepository, token: string | null, sha: string): Promise<number[]>
 }
+
+/** How early a pull request comes when several hold a commit, by its state; the lowest first. */
+export const REQUEST_STATE_RANK: Record<string, number> = { open: 0, opened: 0, merged: 1, closed: 2 }
 
 /**
  * Gives a file a pull request changes its fingerprint and whether the person viewed it.

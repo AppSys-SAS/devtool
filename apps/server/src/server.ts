@@ -448,6 +448,11 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'forgeCommitRequestsRead') {
+      await this.http.sendToWsConnections('forgeCommitRequests', await this.forgeItems.commitRequests(message.data.key, Number(message.data.id), message.data.sha), ws)
+      return
+    }
+
     if (message.type === 'forgeIssueCreate') {
       await this.http.sendToWsConnections('forgeIssueCreated', await this.forgeItems.createIssue(message.data.key, Number(message.data.id), message.data.title, message.data.body), ws)
       return

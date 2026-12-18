@@ -141,6 +141,14 @@ useIntervalFn(() => {
 }, RUNNING_CHECKS_EVERY)
 /** Which changes of the pull request the Files tab shows, null for the whole pull request. */
 const filesTarget = ref<ForgeChangesTarget | null>(null)
+/** The commit of the pull request the address asks the Files tab to show, opened once the commits are read. */
+const shownCommit = useRouteQuery('commit')
+watch([shownCommit, wholeChanges], ([sha, changes]) => {
+  if (sha && changes) {
+    openCommit(sha)
+    shownCommit.value = null
+  }
+}, { immediate: true })
 /** The pipeline and the job the Pipelines tab shows, null for the last pipeline and for its jobs. */
 const shownPipeline = useRouteQuery('pipeline')
 const shownJob = useRouteQuery('job')
@@ -391,7 +399,15 @@ function showLink (href: string): boolean {
     return false
   }
   if (link.type === 'commit') {
-    return Boolean(pullRequest.value) && openCommit(link.sha)
+    if (pullRequest.value && openCommit(link.sha)) {
+      return true
+    }
+    const key = route.name === 'git' ? gitStore.integrationBeside(props.forgeKey, 'pullRequests', props.integration.type === 'issues' ? 'issues' : 'pullRequests') : null
+    if (!key) {
+      return false
+    }
+    void showCommitRequest(key, link.sha, href)
+    return true
   }
   if (link.type === 'changes') {
     if (!pullRequest.value || (link.number !== null && link.number !== props.number)) {
@@ -418,6 +434,24 @@ function showLink (href: string): boolean {
     return true
   }
   return false
+}
+
+/**
+ * Shows a commit in the Files tab of the pull request holding it, found on the forge; on the forge when none does.
+ * @param key The integration listing the pull requests of the repository.
+ * @param sha The hash of the commit, whole or its start.
+ * @param href The address of the commit on the forge.
+ */
+async function showCommitRequest (key: string, sha: string, href: string): Promise<void> {
+  const found = await forgeListsStore.commitRequests(key, sha)
+  const number = found.numbers[0]
+  if (number === undefined) {
+    if (!window.open(href, '_blank', 'noopener,noreferrer')) {
+      error.value = found.error ?? `No pull request holds the commit ${sha}`
+    }
+    return
+  }
+  void router.push({ name: 'git', params: { ...route.params, tab: 'pulls', number: String(number) }, query: { show: 'files', commit: sha } })
 }
 
 /**

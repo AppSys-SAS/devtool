@@ -38,6 +38,23 @@ describe('an issue opened from a comment', () => {
   })
 })
 
+describe('the pull requests holding a commit', () => {
+  it('waits for the answer of its own read, and tells why when the connection closes before it', async () => {
+    const read = forgeListsStore.commitRequests('main/pulls', '4b2ffcb4')
+    const [[type, data]] = sent as [[string, { id: number }]]
+    expect(type).toBe('forgeCommitRequestsRead')
+    forgeListsStore.loadCommitRequests({ key: 'main/pulls', id: data.id, sha: '4b2ffcb4', numbers: [3543], error: null })
+    expect(await read).toMatchObject({ numbers: [3543] })
+
+    const closed = forgeListsStore.commitRequests('main/pulls', '4b2ffcb4')
+    forgeListsStore.disconnected()
+    expect(await closed).toMatchObject({ numbers: [], error: 'The connection to the devtool closed before the forge answered' })
+
+    ready.value = false
+    expect(await forgeListsStore.commitRequests('main/pulls', '4b2ffcb4')).toMatchObject({ error: 'The devtool is not connected' })
+  })
+})
+
 describe('the versions of a comment', () => {
   it('reads them again each time, waiting until the answer', () => {
     forgeListsStore.readNoteVersions('main/pulls', 'IC_1')

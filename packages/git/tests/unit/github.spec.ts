@@ -519,6 +519,22 @@ describe('the versions of a comment of GitHub', () => {
   })
 })
 
+describe('the pull requests holding a commit on GitHub', () => {
+  it('gives the open ones first, then the merged ones, and none for a commit GitHub does not know', async () => {
+    const variables: unknown[] = []
+    let object: unknown = { associatedPullRequests: { nodes: [{ number: 4, state: 'CLOSED' }, { number: 5, state: 'MERGED' }, { number: 6, state: 'OPEN' }] } }
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      variables.push((JSON.parse(init.body as string) as { variables: unknown }).variables)
+      return Response.json({ data: { repository: { object } } })
+    }))
+
+    expect(await github.commitRequests(REPOSITORY, 'token', '4b2ffcb4')).toEqual([6, 5, 4])
+    object = null
+    expect(await github.commitRequests(REPOSITORY, 'token', 'abcdef')).toEqual([])
+    expect(variables[0]).toEqual({ owner: 'example', name: 'api', sha: '4b2ffcb4' })
+  })
+})
+
 describe('an issue opened on GitHub', () => {
   it('opens the issue in the repository read first, and gives its number and address', async () => {
     const bodies: { query: string, variables: Record<string, unknown> }[] = []
