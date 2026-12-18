@@ -84,6 +84,7 @@ useEventListener(() => props.root, 'pointerover', (event: PointerEvent) => {
   if (!found) {
     return
   }
+  found.element.removeAttribute('title')
   clearTimeout(closeTimer)
   if (open.value && found.element === anchor.value) {
     return
