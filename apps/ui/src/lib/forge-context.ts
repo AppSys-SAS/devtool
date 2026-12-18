@@ -1,4 +1,5 @@
 import type { InjectionKey } from 'vue'
+import type { Confirmation } from '@/composables/useConfirm'
 import type { ForgeAction, ForgeKind, ForgePendingComment, ForgePermissions } from '@appsys-sas/devtool-shared'
 
 /** What the parts of the page of an item of a forge need to act on it. */
@@ -47,6 +48,12 @@ export interface ForgeItemContext {
    * @param text The text, null or blank to forget it.
    */
   keepDraft: (slot: string, text: string | null) => void
+  /**
+   * Asks the person to confirm an action before it reaches the forge.
+   * @param confirmation What is asked.
+   * @returns Whether the person confirmed.
+   */
+  confirm: (confirmation: Confirmation) => Promise<boolean>
   /** The identifiers of the code suggestions put aside to be applied together. */
   suggestionBatch: string[]
   /**

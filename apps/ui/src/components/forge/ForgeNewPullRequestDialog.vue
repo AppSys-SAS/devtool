@@ -5,6 +5,7 @@ import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogRoo
 import type { ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
 import { FORGE_COMPARED_BRANCHES, forgeComparisonTarget } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import { useConfirm } from '@/composables/useConfirm'
 import ForgeComposer from '@/components/forge/ForgeComposer.vue'
 import ForgeFilterMenu from '@/components/forge/ForgeFilterMenu.vue'
 import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
@@ -73,10 +74,7 @@ const error = ref<string | null>(null)
 const created = ref<{ number: number, url: string, failures: string[] } | null>(null)
 /** What the pull request was to be opened with once the form was filled, null before; the person changed it when it differs. */
 const pristine = ref<string | null>(null)
-/** Whether the person is asked to confirm leaving what they wrote. */
-const discarding = ref(false)
-/** What is done once the person confirms leaving what they wrote. */
-let afterDiscard = (): void => undefined
+const { asked: confirmAsked, open: confirmOpen, confirm, accept: confirmAccept } = useConfirm()
 /** The number of the last read of the form, an older answer then left aside. */
 let reading = 0
 
@@ -217,10 +215,9 @@ function input (): ForgePullRequestInput {
  * Does something that leaves what the person wrote, asking first when they changed it.
  * @param then What is done.
  */
-function leave (then: () => void): void {
-  if (compared.value && !created.value && pristine.value !== null && JSON.stringify(input()) !== pristine.value) {
-    afterDiscard = then
-    discarding.value = true
+async function leave (then: () => void): Promise<void> {
+  const changed = compared.value && !created.value && pristine.value !== null && JSON.stringify(input()) !== pristine.value
+  if (changed && !await confirm({ title: `Discard this ${noun.value}?`, body: `What was written and chosen for the ${noun.value} is lost.`, confirmLabel: 'Discard changes', cancelLabel: 'Keep editing' })) {
     return
   }
   then()
@@ -239,16 +236,28 @@ function compare (): void {
  * Goes back to the choice of the branches.
  */
 function changeBranches (): void {
-  leave(() => {
+  void leave(() => {
     compared.value = false
     pristine.value = null
   })
 }
 
 /**
- * Opens the pull request, or sets again the fields the forge refused once it was opened, telling why it refuses.
+ * Opens the pull request once the person confirms it, or sets again the fields the forge refused once it was opened,
+ * telling why it refuses.
  */
 async function create (): Promise<void> {
+  if (creating.value || (!created.value && blocked.value)) {
+    return
+  }
+  if (!created.value && !await confirm({
+    title: `Open this ${noun.value}?`,
+    body: `“${title.value.trim()}”, from ${source.value[0]} into ${target.value[0]}${draft.value ? ', as a draft' : ''}.`,
+    confirmLabel: draft.value ? 'Open as draft' : `Open the ${noun.value}`,
+    safe: true
+  })) {
+    return
+  }
   if (creating.value || (!created.value && blocked.value)) {
     return
   }
@@ -680,13 +689,14 @@ function show (pullRequest: { number: number, url: string }): void {
       </DialogContent>
     </DialogPortal>
     <ConfirmDialog
-      v-model:open="discarding"
-      :title="`Discard this ${noun}?`"
-      cancel-label="Keep editing"
-      confirm-label="Discard changes"
-      @confirm="afterDiscard()"
+      v-model:open="confirmOpen"
+      :title="confirmAsked?.title ?? ''"
+      :confirm-label="confirmAsked?.confirmLabel ?? ''"
+      :cancel-label="confirmAsked?.cancelLabel"
+      :safe="confirmAsked?.safe"
+      @confirm="confirmAccept"
     >
-      What was written and chosen for the {{ noun }} is lost.
+      {{ confirmAsked?.body }}
     </ConfirmDialog>
   </DialogRoot>
 </template>

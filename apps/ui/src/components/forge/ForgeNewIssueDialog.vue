@@ -4,6 +4,7 @@ import { ExternalLink, LoaderCircle } from '@lucide/vue'
 import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import type { ForgeChoiceField, ForgeCustomField, ForgeCustomFieldValue, ForgeIssueInput, ForgeIssueTemplate, ForgeLinkType } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import { useConfirm } from '@/composables/useConfirm'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
 import ForgeComposer from '@/components/forge/ForgeComposer.vue'
 import ForgeFilterMenu from '@/components/forge/ForgeFilterMenu.vue'
@@ -76,8 +77,7 @@ const error = ref<string | null>(null)
 const created = ref<{ number: number, url: string } | null>(null)
 /** What the issue was to be opened with once the form was read, null before; the person changed it when it differs. */
 const pristine = ref<string | null>(null)
-/** Whether the person is asked to confirm closing the window without opening the issue. */
-const discarding = ref(false)
+const { asked: confirmAsked, open: confirmOpen, confirm, accept: confirmAccept } = useConfirm()
 /** Whether the form read is being applied, the issue then starting from its template. */
 let applying = false
 
@@ -148,9 +148,9 @@ watch(form, async read => {
 /**
  * Closes the window, asking first when the person changed what the issue was to be opened with.
  */
-function cancel (): void {
-  if (pristine.value !== null && JSON.stringify(input()) !== pristine.value) {
-    discarding.value = true
+async function cancel (): Promise<void> {
+  const changed = pristine.value !== null && JSON.stringify(input()) !== pristine.value
+  if (changed && !await confirm({ title: 'Discard this issue?', body: 'What was written and chosen for the issue is lost.', confirmLabel: 'Discard changes', cancelLabel: 'Keep editing' })) {
     return
   }
   open.value = false
@@ -237,6 +237,12 @@ function input (): ForgeIssueInput {
  * Opens the issue on the forge, telling why when the forge refuses it.
  */
 async function create (): Promise<void> {
+  if (creating.value || blocked.value) {
+    return
+  }
+  if (!await confirm({ title: 'Open this issue?', body: `“${title.value.trim()}” is opened on the forge.`, confirmLabel: 'Open the issue', safe: true })) {
+    return
+  }
   if (creating.value || blocked.value) {
     return
   }
@@ -774,13 +780,14 @@ function choiceLabel (field: ForgeChoiceField, chosen: string[], none: string): 
       </DialogContent>
     </DialogPortal>
     <ConfirmDialog
-      v-model:open="discarding"
-      title="Discard this issue?"
-      cancel-label="Keep editing"
-      confirm-label="Discard changes"
-      @confirm="open = false"
+      v-model:open="confirmOpen"
+      :title="confirmAsked?.title ?? ''"
+      :confirm-label="confirmAsked?.confirmLabel ?? ''"
+      :cancel-label="confirmAsked?.cancelLabel"
+      :safe="confirmAsked?.safe"
+      @confirm="confirmAccept"
     >
-      What was written and chosen for the issue is lost.
+      {{ confirmAsked?.body }}
     </ConfirmDialog>
   </DialogRoot>
 </template>

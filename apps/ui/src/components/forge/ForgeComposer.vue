@@ -72,7 +72,7 @@ const props = defineProps<{
    * Sends the text; none for a composer that is a field of a form, which shows no buttons to send it.
    * @param body The text, in Markdown.
    * @param options What is sent with it.
-   * @returns Why it was refused, null once sent.
+   * @returns Why it was refused, empty when the person took it back, null once sent.
    */
   send?: (body: string, options: ForgeComposerOptions) => Promise<string | null>
 }>()

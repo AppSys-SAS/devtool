@@ -53,6 +53,19 @@ function act (action: ForgeAction): Promise<string | null> {
   return context ? context.act(action) : Promise.resolve('Nothing can be done here')
 }
 
+/**
+ * Locks the discussion of the item once the person confirms it.
+ * @returns Why the forge refused it, null once done or when the person did not confirm.
+ */
+async function lock (): Promise<string | null> {
+  const confirmed = await context?.confirm({
+    title: 'Lock the discussion?',
+    body: 'Only the people allowed to manage the item can comment on it then; it can be unlocked.',
+    confirmLabel: 'Lock the discussion'
+  })
+  return confirmed ? act({ type: 'lock', locked: true }) : null
+}
+
 /** The entries of the menu, by group. */
 const groups = computed((): Entry[][] => {
   const { entry, detail } = props
@@ -80,7 +93,7 @@ const groups = computed((): Entry[][] => {
   if (detail?.permissions.lock) {
     follow.push(detail.locked
       ? { label: 'Unlock the discussion', icon: LockOpen, run: () => act({ type: 'lock', locked: false }) }
-      : { label: 'Lock the discussion', icon: Lock, run: () => act({ type: 'lock', locked: true }) })
+      : { label: 'Lock the discussion', icon: Lock, run: lock })
   }
   return [copies, follow].filter(group => group.length)
 })

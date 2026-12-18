@@ -24,7 +24,9 @@ import ForgeReactions from '@/components/forge/ForgeReactions.vue'
 import ForgeTimeline from '@/components/forge/ForgeTimeline.vue'
 import Hint from '@/components/Hint.vue'
 import { Button } from '@/components/ui/button'
+import { useConfirm } from '@/composables/useConfirm'
 import { useRouteQuery } from '@/composables/useRouteQuery'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import type { AgentPlace } from '@/lib/agents'
 import { FORGE_CHECK_STATES, type ForgeActivityFilter, forgeItemIcon, forgeItemReference, forgeLink, startForgeAction, toggleTask, withListQuery } from '@/lib/forge'
 import { pendingDiscussion } from '@/lib/forge-pending'
@@ -266,8 +268,11 @@ async function applyBatch (): Promise<void> {
   }
 }
 
+const { asked: confirmAsked, open: confirmOpen, confirm, accept: confirmAccept } = useConfirm()
+
 const context: ForgeItemContext = reactive({
   quote: quoteInComment,
+  confirm,
   draftOf: (slot: string) => forgeListsStore.localOf(props.forgeKey, props.number)?.drafts[slot] ?? null,
   keepDraft: (slot: string, text: string | null) => forgeListsStore.keepDraft(props.forgeKey, props.number, slot, text),
   suggestionBatch,
@@ -286,11 +291,20 @@ const context: ForgeItemContext = reactive({
 provide(FORGE_ITEM_CONTEXT, context)
 
 /**
+ * Asks the person to confirm closing the item.
+ * @returns Whether they confirmed.
+ */
+function confirmClosing (): Promise<boolean> {
+  const noun = pullRequest.value ? (provider.value === 'gitlab' ? 'merge request' : 'pull request') : 'issue'
+  return confirm({ title: `Close ${noun} ${reference.value}?`, body: `The ${noun} is closed on the forge; it can be reopened.`, confirmLabel: `Close ${noun}` })
+}
+
+/**
  * Does something to the item from its header, telling why the forge refused it.
  * @param action What is done.
  */
 async function headerAct (action: ForgeAction): Promise<void> {
-  if (busy.value) {
+  if (busy.value || (action.type === 'state' && !action.open && !await confirmClosing())) {
     return
   }
   busy.value = true
@@ -536,9 +550,12 @@ function saveDescription (body: string): Promise<string | null> {
  * @param body The comment.
  * @param options Whether only the members of the project see it, whether it starts a thread or waits in the review,
  * and whether the item is closed or reopened with it.
- * @returns Why the forge refused the comment, null once sent.
+ * @returns Why the forge refused the comment, empty when the person did not confirm closing the item, null once sent.
  */
 async function comment (body: string, options: ForgeComposerOptions): Promise<string | null> {
+  if (options.close && entry.value?.item.state === 'open' && !await confirmClosing()) {
+    return ''
+  }
   const failed = await act({ type: 'comment', body, internal: options.internal, discussionId: null, thread: options.thread, pending: options.pending, resolve: null })
   if (failed === null && options.close) {
     error.value = await act({ type: 'state', open: entry.value?.item.state !== 'open' })
@@ -1088,5 +1105,14 @@ const closeLabel = computed(() => {
         :detail="detail"
       />
     </div>
+    <ConfirmDialog
+      v-model:open="confirmOpen"
+      :title="confirmAsked?.title ?? ''"
+      :confirm-label="confirmAsked?.confirmLabel ?? ''"
+      :safe="confirmAsked?.safe"
+      @confirm="confirmAccept"
+    >
+      {{ confirmAsked?.body }}
+    </ConfirmDialog>
   </div>
 </template>
