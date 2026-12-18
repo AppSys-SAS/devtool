@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, useId, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { applyLineChanges, type GitLineChange, invertLineChange } from '@appsys-sas/devtool-shared'
 import * as monaco from '@/lib/monaco'
 import { chooseChanges, type DiffChoice, type LineRange, NO_CHOICE } from '@/lib/staging'
@@ -104,6 +104,10 @@ const props = defineProps<{
 
 /** The key of the place to bring into view once it is placed, set back to null when it is shown. */
 const revealed = defineModel<string | null>('revealed', { default: null })
+/** Whether one side of the file shown holds no text. */
+const oneSided = ref(false)
+/** Whether the two sides are shown side by side, never for a file with one side holding no text. */
+const sideBySideShown = computed(() => (props.sideBySide ?? false) && !oneSided.value)
 
 const emit = defineEmits<{
   /** Tells what the selections and the cursor of the version after choose of the changes. */
@@ -152,8 +156,8 @@ function edited (): boolean {
 }
 
 /**
- * Hides, when one side holds no text, the line numbers of that side, and the number of the empty last line of the
- * other, which matches the single empty line of the empty side and is no line of the file.
+ * Shows, when one side holds no text, the file in one column, without the line numbers of that side nor the number of
+ * the empty last line of the other, which matches the single empty line of the empty side and is no line of the file.
  */
 function numberEmptySides (): void {
   const model = editor?.getModel()
@@ -161,6 +165,7 @@ function numberEmptySides (): void {
     return
   }
   const oneEmpty = (model.original.getValueLength() === 0) !== (model.modified.getValueLength() === 0)
+  oneSided.value = oneEmpty
   for (const side of [editor.getOriginalEditor(), editor.getModifiedEditor()]) {
     const empty = side.getModel()?.getValueLength() === 0
     side.updateOptions({
@@ -408,7 +413,7 @@ function placeZone (zone: DiffZone): void {
   if (!editor) {
     return
   }
-  const sideBySide = props.sideBySide ?? false
+  const sideBySide = sideBySideShown.value
   const old = zone.anchor.side === 'old'
   const side = old && sideBySide ? editor.getOriginalEditor() : editor.getModifiedEditor()
   const space = document.createElement('div')
@@ -766,7 +771,7 @@ function alignFoldIcons (): void {
  * @param refold.lines The lines, joined.
  */
 function showRefolds (side: monaco.editor.ICodeEditor, refold: { icons: monaco.editor.IEditorDecorationsCollection, lines: string }): void {
-  const shown = (props.sideBySide ?? false) || side === editor?.getModifiedEditor()
+  const shown = sideBySideShown.value || side === editor?.getModifiedEditor()
   const lines = shown
     ? (side.getModel()?.getAllDecorations() ?? [])
         .filter(decoration => decoration.options.glyphMarginClassName?.includes('fold-unchanged'))
@@ -958,7 +963,7 @@ onMounted(() => {
     experimental: { showEmptyDecorations: false },
     minimap: { enabled: false },
     links: false,
-    renderSideBySide: props.sideBySide ?? false,
+    renderSideBySide: sideBySideShown.value,
     useInlineViewWhenSpaceIsLimited: false,
     ignoreTrimWhitespace: props.ignoreWhitespace ?? false,
     scrollBeyondLastLine: false,
@@ -980,7 +985,7 @@ onMounted(() => {
     plainLines.push(side.createDecorationsCollection())
   }
   deletedLinesWatcher = new MutationObserver(records => {
-    if (!props.sideBySide && records.some(record => [...record.addedNodes].some(node => node instanceof HTMLElement && (node.matches('.view-lines.line-delete') || node.querySelector('.view-lines.line-delete') !== null)))) {
+    if (!sideBySideShown.value && records.some(record => [...record.addedNodes].some(node => node instanceof HTMLElement && (node.matches('.view-lines.line-delete') || node.querySelector('.view-lines.line-delete') !== null)))) {
       markPlainDeletedLines()
     }
   })
@@ -1026,8 +1031,8 @@ onMounted(() => {
 })
 
 watch(() => [props.path, props.before, props.after, props.draft, props.draftKey], showModels)
-watch(() => props.sideBySide, sideBySide => {
-  editor?.updateOptions({ renderSideBySide: sideBySide ?? false })
+watch(sideBySideShown, sideBySide => {
+  editor?.updateOptions({ renderSideBySide: sideBySide })
   refolds.forEach(refold => refold())
   void nextTick(placeZones)
 })
