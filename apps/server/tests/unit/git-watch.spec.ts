@@ -8,9 +8,14 @@ const watched = new Map<string, (error: Error | null, events: Event[]) => void>(
 const ignored = new Map<string, readonly string[]>()
 /** The folders whose watching stopped. */
 const unsubscribed: string[] = []
+/** The folders the watcher of the system cannot watch, as a folder gone. */
+const failing = new Set<string>()
 
 vi.mock('@parcel/watcher', () => ({
   subscribe: async (folder: string, callback: (error: Error | null, events: Event[]) => void, options: { ignore: string[] }) => {
+    if (failing.has(folder)) {
+      throw new Error(`${folder} does not exist`)
+    }
     watched.set(folder, callback)
     ignored.set(folder, options.ignore)
     return {
@@ -42,6 +47,7 @@ beforeEach(() => {
   watched.clear()
   ignored.clear()
   unsubscribed.length = 0
+  failing.clear()
 })
 
 afterEach(() => {
@@ -100,6 +106,33 @@ describe('GitWatchers', () => {
     await vi.waitFor(() => expect([...watched.keys()].sort()).toEqual([root, nested].sort()))
     expect(ignored.get(root)).toContain(nested)
     expect(ignored.get(nested)).not.toContain(root)
+  })
+
+  it('watches again a folder removed and put back, the repository read again, its watching following the folder gone', async () => {
+    const changed = vi.fn()
+    const watchers = new GitWatchers(changed)
+    watchers.watch([{ id: 'shop', gitFolder, folders: [root] }])
+    await vi.waitFor(() => expect(watched.has(root)).toBe(true))
+
+    watched.get(root)?.(null, [{ type: 'delete', path: root }, { type: 'delete', path: path.join(root, 'a.txt') }])
+    await vi.waitFor(() => expect(unsubscribed).toEqual([root]))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(changed).toHaveBeenCalledTimes(1)
+
+    watchers.watch([{ id: 'shop', gitFolder, folders: [root] }])
+    await vi.waitFor(() => expect(watched.has(root)).toBe(true))
+  })
+
+  it('tries again a folder that could not be watched once the repositories are watched again', async () => {
+    failing.add(root)
+    const watchers = new GitWatchers(vi.fn())
+    watchers.watch([{ id: 'shop', gitFolder, folders: [root] }])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(watched.has(root)).toBe(false)
+
+    failing.delete(root)
+    watchers.watch([{ id: 'shop', gitFolder, folders: [root] }])
+    await vi.waitFor(() => expect(watched.has(root)).toBe(true))
   })
 
   it('stops watching the folders no longer listed, and everything for good once closed, nothing told after', async () => {

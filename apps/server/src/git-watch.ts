@@ -35,7 +35,8 @@ function isInside (folder: string, other: string): boolean {
  * its folder before putting them in place (`*.lock`, as the watcher of VS Code leaves `index.lock` out), the paths of
  * {@link IGNORED} and the folders of the other repositories lying inside, tells that the repository changed once its
  * changes stop for {@link GATHER_MS}; a failure of a watching, whose changes may be lost, tells it too. A folder that
- * cannot be watched is told in the log and left unwatched.
+ * cannot be watched is told in the log and watched again by the next {@link GitWatchers.watch}, and so is a folder
+ * removed, whose watching follows the folder gone on some systems rather than a folder put at its place.
  */
 export class GitWatchers {
   /** The watching of each folder, null once it failed, by folder. */
@@ -80,7 +81,13 @@ export class GitWatchers {
     for (const folder of owners.keys()) {
       if (!this._subscriptions.has(folder)) {
         const nested = [...owners].filter(([other, id]) => id !== owners.get(folder) && isInside(other, folder)).map(([other]) => other)
-        this._subscriptions.set(folder, this.subscribe(folder, nested))
+        const subscription = this.subscribe(folder, nested)
+        this._subscriptions.set(folder, subscription)
+        void subscription.then(watching => {
+          if (watching === null && this._subscriptions.get(folder) === subscription) {
+            this._subscriptions.delete(folder)
+          }
+        })
       }
     }
   }
@@ -141,6 +148,11 @@ export class GitWatchers {
     }
     const gitFolder = id === undefined ? undefined : this._gitFolders.get(id)
     const isGitLock = (file: string): boolean => file.endsWith('.lock') && gitFolder !== undefined && isInside(file, gitFolder)
+    const subscription = this._subscriptions.get(folder)
+    if (subscription && events.some(event => event.type === 'delete' && event.path === folder)) {
+      this._subscriptions.delete(folder)
+      void this.unsubscribe(subscription)
+    }
     if (this._closed || id === undefined || (error === null && !events.some(event => !isGitLock(event.path)))) {
       return
     }
