@@ -683,7 +683,7 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
             commits: item.commitCount ?? null,
             messages: { merge: item.defaultMergeCommitMessage ?? null, squash: item.defaultSquashCommitMessage ?? null },
             update: item.shouldBeRebased || item.rebaseInProgress ? { rebase: true, merge: false, inProgress: item.rebaseInProgress === true } : null,
-            autoMergeAvailable: (item.availableAutoMergeStrategies ?? []).includes('MERGE_WHEN_CHECKS_PASS'),
+            autoMergeAvailable: (item.availableAutoMergeStrategies ?? []).some(strategy => strategy.toLowerCase() === 'merge_when_checks_pass'),
             methods: ['merge'],
             fastForward: false,
             squash: { value: item.squashOnMerge ?? item.squash === true, editable: item.squashReadOnly !== true },

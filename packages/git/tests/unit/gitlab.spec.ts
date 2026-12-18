@@ -584,6 +584,19 @@ describe('the detail of a GitLab merge request', () => {
     expect((await gitlab.detail({ ...REPOSITORY, webUrl: 'https://semi.example.dev/team/api' }, 'token', 'pullRequests', 7))?.pullRequest?.merge).toMatchObject({ fastForward: false })
   })
 
+  it('offers to merge once the checks pass when GitLab lists that strategy, in the lower case it gives', async () => {
+    const answerWith = (strategies: string[]): void => {
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => (url.endsWith('/graphql')
+        ? Response.json({ data: { currentUser: { username: 'ada' }, project: { item: { id: 'gid://gitlab/MergeRequest/7', descriptionHtml: '', targetBranch: 'main', commitCount: 1, subscribed: false, discussionLocked: false, timeEstimate: 0, totalTimeSpent: 0, userPermissions: { updateMergeRequest: true, createNote: true }, headPipeline: null, availableAutoMergeStrategies: strategies } } } })
+        : Response.json(url.includes('/draft_notes') ? [] : { merge_method: 'merge' }))))
+    }
+
+    answerWith(['merge_when_checks_pass'])
+    expect((await gitlab.detail(REPOSITORY, 'token', 'pullRequests', 7))?.pullRequest?.merge).toMatchObject({ autoMergeAvailable: true })
+    answerWith([])
+    expect((await gitlab.detail(REPOSITORY, 'token', 'pullRequests', 7))?.pullRequest?.merge).toMatchObject({ autoMergeAvailable: false })
+  })
+
   /**
    * Answers the reads of the detail of a merge request with the draft notes given, and keeps the addresses read.
    * @param drafts The draft notes of the person.
