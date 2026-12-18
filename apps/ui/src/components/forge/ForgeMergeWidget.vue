@@ -32,6 +32,10 @@ const emit = defineEmits<{
   threads: []
   /** Asks for the reviewers to be chosen. */
   reviewers: []
+  /** Asks for the conflicts of the pull request with the branch it merges into to be resolved locally. */
+  conflicts: []
+  /** Asks for a commit to be shown in the history of the repository. */
+  commit: [hash: string]
   /** Asks for a report of the last pipeline to be shown. */
   reports: [report: 'tests' | 'codeQuality' | 'security']
 }>()
@@ -64,7 +68,8 @@ const FIXES: Record<NonNullable<ForgeMergeCheck['fix']>, string> = {
   threads: 'Go to the first open thread',
   reviewers: 'Assign reviewers',
   update: 'Update the branch',
-  ready: 'Mark as ready'
+  ready: 'Mark as ready',
+  conflicts: 'Resolve conflicts'
 }
 
 const context = inject(FORGE_ITEM_CONTEXT, null)
@@ -331,6 +336,9 @@ function fixAllowed (fix: NonNullable<ForgeMergeCheck['fix']>): boolean {
   if (fix === 'reviewers') {
     return props.permissions.triage
   }
+  if (fix === 'conflicts') {
+    return true
+  }
   return fix === 'threads' || props.permissions.update
 }
 
@@ -345,6 +353,8 @@ function fixCheck (fix: NonNullable<ForgeMergeCheck['fix']>): void {
     emit('reviewers')
   } else if (fix === 'update') {
     updateBranch(!merge.value.update?.merge)
+  } else if (fix === 'conflicts') {
+    emit('conflicts')
   } else {
     void run('ready', { type: 'draft', draft: false })
   }
@@ -1016,7 +1026,14 @@ async function requestChanges (body: string): Promise<string | null> {
           <p class="text-muted-foreground">
             Changes merged into <code class="text-foreground">{{ merge.target }}</code>
             <template v-if="detail.merged.commit">
-              with <code class="text-foreground">{{ shortHash(detail.merged.commit) }}</code>
+              with <button
+                type="button"
+                class="font-mono text-foreground hover:underline"
+                :title="`Show ${detail.merged.commit} in the Tree`"
+                @click="emit('commit', detail.merged.commit)"
+              >
+                {{ shortHash(detail.merged.commit) }}
+              </button>
             </template>
             <template v-if="detail.merged.squashed">
               (commits were squashed)

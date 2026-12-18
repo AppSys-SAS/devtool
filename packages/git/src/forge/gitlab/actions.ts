@@ -302,6 +302,11 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
       return
     case 'title':
       return mutate(repository, token, mergeRequests ? 'mergeRequestUpdate' : 'updateIssue', { ...item, title: action.title })
+    case 'base':
+      if (!mergeRequests) {
+        throw new ForgeError(400, 'GitLab: only a merge request has a target branch')
+      }
+      return mutate(repository, token, 'mergeRequestUpdate', { ...item, targetBranch: action.branch })
     case 'labels':
       await rest(repository, token, 'PUT', `${mergeRequests ? 'merge_requests' : 'issues'}/${number}`, { labels: action.labels.join(',') })
       return

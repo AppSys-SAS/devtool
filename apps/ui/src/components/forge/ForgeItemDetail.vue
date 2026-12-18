@@ -136,16 +136,18 @@ const pipelineCount = computed(() => {
 })
 const checks = computed(() => detail.value?.pullRequest?.checks ?? null)
 
-/** How many reports the last pipeline made, `-` while it runs or when none ran, as the forge counts them. */
+/** Whether the last pipeline of the pull request runs, its reports then still to come. */
+const reportsRunning = computed(() => forgeListsStore.reportsOf(props.forgeKey, props.number)?.reports?.pipeline?.running === true)
+
+/** How many reports the last pipeline made, null while it runs, when none ran or when it made none. */
 const reportCount = computed(() => {
   const read = forgeListsStore.reportsOf(props.forgeKey, props.number)?.reports
-  if (!read) {
+  if (!read || !read.pipeline || read.pipeline.running) {
     return null
   }
-  if (!read.pipeline || read.pipeline.running) {
-    return read.statusChecks ? '1' : '-'
-  }
-  return String([read.security ?? (read.securityPending ? [] : null), read.codeQuality, read.tests, read.statusChecks].filter(report => report !== null).length)
+  const tests = read.tests && (read.tests.total || read.tests.suites.length) ? read.tests : null
+  const count = [read.security ?? (read.securityPending ? [] : null), read.codeQuality, tests, read.statusChecks].filter(report => report !== null).length
+  return count ? String(count) : null
 })
 
 const tabList = useTemplateRef<{ $el: HTMLElement }>('tabList')
@@ -298,6 +300,7 @@ async function goToThread (which: 'first' | 'next' | 'previous'): Promise<void> 
 const description = useTemplateRef<HTMLElement>('description')
 const page = useTemplateRef<HTMLElement>('page')
 const sidebar = useTemplateRef<InstanceType<typeof ForgeItemSidebar>>('sidebar')
+const codeMenu = useTemplateRef<InstanceType<typeof ForgeCodeMenu>>('codeMenu')
 const editingTitle = ref(false)
 const editingDescription = ref(false)
 const title = ref('')
@@ -451,6 +454,29 @@ async function saveTitle (): Promise<void> {
   await headerAct({ type: 'title', title: value })
   if (error.value === null) {
     editingTitle.value = false
+  }
+}
+
+/**
+ * Makes the pull request merge into another branch once the person confirms it, then reads its changes again, which
+ * are compared with that branch.
+ * @param branch The branch.
+ */
+async function changeBase (branch: string): Promise<void> {
+  const current = pullRequest.value?.base
+  const confirmed = await confirm({
+    title: `Merge ${reference.value} into ${branch}?`,
+    body: `The ${requestNoun.value} merges into ${branch} instead of ${current ?? 'its target branch'}; its commits and changes are compared with ${branch}.`,
+    confirmLabel: 'Change target branch',
+    safe: true
+  })
+  if (!confirmed) {
+    return
+  }
+  await headerAct({ type: 'base', branch })
+  if (error.value === null && wsStore.ready.value) {
+    wsStore.forgeChangesRead(props.forgeKey, props.number, null)
+    forgeListsStore.readPipelines(props.forgeKey, props.number)
   }
 }
 
@@ -805,6 +831,7 @@ const closeLabel = computed(() => {
           </template>
           <ForgeCodeMenu
             v-if="pullRequest"
+            ref="codeMenu"
             :forge-key="forgeKey"
             :provider="provider"
             :number="number"
@@ -902,6 +929,8 @@ const closeLabel = computed(() => {
             :provider="provider"
             :locked="detail?.locked === true"
             :commits="detail?.pullRequest?.merge.commits ?? null"
+            :base-choices="pullRequest && entry.item.state === 'open' && detail?.permissions.update ? forgeKey : null"
+            @base="changeBase"
           />
           <p
             v-if="error"
@@ -930,6 +959,12 @@ const closeLabel = computed(() => {
             :class="TAB_CLASS"
           >
             Conversation
+            <Hint
+              v-if="openThreads?.open"
+              :label="`${openThreads.open} unresolved thread${openThreads.open === 1 ? '' : 's'}`"
+            >
+              <span class="rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground tabular-nums">{{ openThreads.open }}</span>
+            </Hint>
           </TabsTrigger>
           <TabsTrigger
             value="commits"
@@ -973,8 +1008,14 @@ const closeLabel = computed(() => {
             :class="TAB_CLASS"
           >
             Reports
+            <Hint
+              v-if="reportsRunning"
+              label="The pipeline runs: its reports come once it ends"
+            >
+              <LoaderCircle class="size-3.5 animate-spin text-muted-foreground" />
+            </Hint>
             <span
-              v-if="reportCount !== null"
+              v-else-if="reportCount !== null"
               class="rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground tabular-nums"
             >{{ reportCount }}</span>
           </TabsTrigger>
@@ -1096,6 +1137,8 @@ const closeLabel = computed(() => {
             @pipelines="tab = 'pipelines'"
             @job="showJob"
             @reports="showReport"
+            @conflicts="codeMenu?.resolveConflicts(pullRequest.base)"
+            @commit="hash => router.push({ name: 'git', params: { repository: route.params.repository, tab: 'tree' }, query: { commit: hash } })"
             @threads="goToThread('first')"
             @reviewers="sidebar?.edit('Reviewers')"
           />

@@ -405,7 +405,7 @@ function mergeChecksOf (item: NonNullable<NonNullable<GithubDetailAnswer['reposi
     checks.push({ id: 'checks', label, state: rollup === 'success' ? 'success' : rollup === 'failure' ? 'failure' : 'pending', fix: null })
   }
   if (item.mergeable === 'CONFLICTING') {
-    checks.push({ id: 'conflicts', label: 'This branch has conflicts that must be resolved', state: 'failure', fix: null })
+    checks.push({ id: 'conflicts', label: 'This branch has conflicts that must be resolved', state: 'failure', fix: 'conflicts' })
   } else if (item.mergeable === 'MERGEABLE') {
     checks.push({ id: 'conflicts', label: 'No conflicts with the base branch', state: 'success', fix: null })
   } else {

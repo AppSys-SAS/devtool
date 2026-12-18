@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Check, Copy, ListChecks, Lock, MessageSquare } from '@lucide/vue'
+import { Check, ChevronDown, Copy, ListChecks, Lock, MessageSquare } from '@lucide/vue'
 import type { ForgeEntry } from '@appsys-sas/devtool-shared'
 import Hint from '@/components/Hint.vue'
+import ForgeFilterMenu from '@/components/forge/ForgeFilterMenu.vue'
 import { Badge } from '@/components/ui/badge'
 import { forgeItemReference, PULL_REQUEST_CHECKS, PULL_REQUEST_REVIEWS } from '@/lib/forge'
 import { formatRelativeDate } from '@/lib/format'
@@ -15,6 +16,13 @@ const props = defineProps<{
   locked?: boolean
   /** How many commits a pull request holds, null when unknown. */
   commits?: number | null
+  /** The integration whose branches the branch a pull request merges into is chosen among, none when it cannot change. */
+  baseChoices?: string | null
+}>()
+
+const emit = defineEmits<{
+  /** Asks for the pull request to merge into another branch. */
+  base: [branch: string]
 }>()
 
 const WAITING_CLASS = 'border-transparent bg-sky-500/15 text-sky-700 dark:text-sky-400'
@@ -26,6 +34,16 @@ const pullRequest = computed(() => (props.entry.kind === 'pullRequests' ? props.
 const issue = computed(() => (props.entry.kind === 'issues' ? props.entry.item : null))
 const checks = computed(() => (pullRequest.value?.checks ? PULL_REQUEST_CHECKS[pullRequest.value.checks] : null))
 const review = computed(() => (pullRequest.value?.review ? PULL_REQUEST_REVIEWS[pullRequest.value.review] : null))
+
+/** The branch the pull request merges into, as the list of branches reads it; choosing another asks for it. */
+const chosenBase = computed({
+  get: () => (pullRequest.value ? [pullRequest.value.base] : []),
+  set: (values: string[]) => {
+    if (values[0] && values[0] !== pullRequest.value?.base) {
+      emit('base', values[0])
+    }
+  }
+})
 
 /** The words and colors of the state of the item, as the forges write it. */
 const state = computed((): { label: string, class: string } => {
@@ -124,7 +142,28 @@ async function copyBranch (): Promise<void> {
       >{{ entry.item.author.name }}</span>&#32;{{ action }}
     </template>
     <template v-if="pullRequest">
-      into&#32;<code class="rounded-sm bg-muted px-1 text-foreground">{{ pullRequest.base }}</code>&#32;from&#32;<span class="inline-flex max-w-full items-center gap-1 align-bottom">
+      into&#32;<ForgeFilterMenu
+        v-if="baseChoices"
+        v-model="chosenBase"
+        :integration="baseChoices"
+        field="branches"
+        name="Target branch"
+        :label="pullRequest.base"
+      >
+        <template #trigger>
+          <button
+            type="button"
+            class="inline-flex items-center gap-0.5 rounded-sm bg-muted px-1 font-mono text-foreground hover:bg-accent"
+            aria-label="Change the target branch"
+          >
+            {{ pullRequest.base }}
+            <ChevronDown class="size-3 opacity-60" />
+          </button>
+        </template>
+      </ForgeFilterMenu><code
+        v-else
+        class="rounded-sm bg-muted px-1 text-foreground"
+      >{{ pullRequest.base }}</code>&#32;from&#32;<span class="inline-flex max-w-full items-center gap-1 align-bottom">
         <code
           class="truncate rounded-sm bg-muted px-1 text-foreground"
           :title="pullRequest.branch"

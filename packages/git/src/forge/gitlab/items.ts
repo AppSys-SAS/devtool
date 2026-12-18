@@ -483,7 +483,7 @@ const MERGE_CHECKS: Record<string, { label: string, fix: ForgeMergeCheck['fix'] 
   DRAFT_STATUS: { label: 'It must not be a draft', fix: 'ready' },
   NOT_APPROVED: { label: 'All required approvals must be given', fix: 'reviewers' },
   REQUESTED_CHANGES: { label: 'Change requests must be approved by the person who asked for them', fix: null },
-  CONFLICT: { label: 'Merge conflicts must be resolved', fix: null },
+  CONFLICT: { label: 'Merge conflicts must be resolved', fix: 'conflicts' },
   NEED_REBASE: { label: 'It must be rebased, a fast-forward merge being impossible', fix: 'update' },
   BLOCKED_STATUS: { label: 'The merge requests it depends on must be merged', fix: null },
   MERGE_REQUEST_BLOCKED: { label: 'The merge requests it depends on must be merged', fix: null },

@@ -333,6 +333,21 @@ describe('the comments waiting in the review of the person', () => {
     ])
   })
 
+  it('changes the branch a pull request merges into, and refuses it for an issue', async () => {
+    const calls = answer({ 'POST mergeRequestUpdate': gitlabDone, 'POST updatePullRequest': githubDone })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'base', branch: 'release' })
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'base', branch: 'release' })
+
+    expect(calls.map(call => call.body?.variables)).toEqual([
+      { input: { projectPath: 'team/api', iid: '3', targetBranch: 'release' } },
+      { input: { pullRequestId: detail().id, baseRefName: 'release' } }
+    ])
+    await expect(gitlabAct(GITLAB, 'token', 'issues', 3, detail(null), { type: 'base', branch: 'release' })).rejects.toThrow('only a merge request')
+    await expect(githubAct(GITHUB, 'token', 'issues', 3, detail(null), { type: 'base', branch: 'release' })).rejects.toThrow('only a pull request')
+    expect(calls).toHaveLength(2)
+  })
+
   it('runs a new pipeline for a merge request on GitLab, and refuses it for an issue or on GitHub', async () => {
     const calls = answer({ 'POST /merge_requests/3/pipelines': () => Response.json({ id: 9 }, { status: 201 }) })
 

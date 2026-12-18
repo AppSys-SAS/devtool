@@ -363,6 +363,17 @@ class GitStore {
   }
 
   /**
+   * Forgets the files read of a commit, so that only the answer to the next read gives them.
+   * @param repository The repository.
+   * @param base The commit the range starts after, null for the first parent of the tip.
+   * @param tip The commit.
+   */
+  forgetCommitFiles (repository: string, base: string | null, tip: string): void {
+    const key = commitFilesKey(repository, base, tip)
+    this.commitFiles.value = Object.fromEntries(Object.entries(this.commitFiles.value).filter(([kept]) => kept !== key))
+  }
+
+  /**
    * Takes what a push or a pull would send or bring.
    * @param payload The commits.
    */

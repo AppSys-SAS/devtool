@@ -33,6 +33,18 @@ const emit = defineEmits<{
 const ITEM = 'flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-highlighted:bg-accent data-disabled:opacity-50'
 
 const checkingOut = ref(false)
+/** The branch the pull request merges into while the checkout is opened to resolve their conflicts, null otherwise. */
+const resolvingInto = ref<string | null>(null)
+
+/**
+ * Opens the checkout of the pull request, which then merges the branch it merges into and opens their conflicts.
+ * @param base The branch the pull request merges into.
+ */
+function resolveConflicts (base: string): void {
+  resolvingInto.value = base
+  checkingOut.value = true
+}
+
 const trigger = useTemplateRef<{ $el: HTMLElement }>('trigger')
 /** The button opening the menu, which the menu is placed against, the hint around it holding the anchor otherwise. */
 const triggerElement = computed(() => trigger.value?.$el)
@@ -94,6 +106,8 @@ watch(() => (waiting.value ? given(waiting.value) : undefined), answer => {
     emit('error', answer.error ?? `The ${format} could not be made`)
   }
 })
+
+defineExpose({ resolveConflicts })
 </script>
 
 <template>
@@ -128,7 +142,7 @@ watch(() => (waiting.value ? given(waiting.value) : undefined), answer => {
       >
         <DropdownMenuItem
           :class="ITEM"
-          @select="checkingOut = true"
+          @select="resolvingInto = null; checkingOut = true"
         >
           <GitBranch class="size-4 text-muted-foreground" />
           Check out in the devtool…
@@ -161,5 +175,6 @@ watch(() => (waiting.value ? given(waiting.value) : undefined), answer => {
     :branch="branch"
     :head="head"
     :fork="fork"
+    :merge="resolvingInto"
   />
 </template>

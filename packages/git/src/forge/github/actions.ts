@@ -266,6 +266,11 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       return mutate(repository, token, 'dequeuePullRequest', { id: detail.id })
     case 'title':
       return patchIssue(repository, token, number, { title: action.title })
+    case 'base':
+      if (!pullRequests) {
+        throw new ForgeError(400, 'GitHub: only a pull request has a base branch')
+      }
+      return mutate(repository, token, 'updatePullRequest', { pullRequestId: detail.id, baseRefName: action.branch })
     case 'labels':
       return patchIssue(repository, token, number, { labels: action.labels })
     case 'assignees':

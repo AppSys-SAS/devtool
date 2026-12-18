@@ -619,7 +619,7 @@ export interface ForgeMergeCheck {
   label: string
   state: ForgeMergeCheckState
   /** What the person may do to meet it from the page, null when nothing. */
-  fix: 'threads' | 'reviewers' | 'update' | 'ready' | null
+  fix: 'threads' | 'reviewers' | 'update' | 'ready' | 'conflicts' | null
 }
 
 /** A rule of the approvals a pull request needs. */
@@ -768,6 +768,7 @@ export type ForgeAction = (
   | { type: 'description', body: string, base: string }
   | { type: 'cancelAutoMerge' }
   | { type: 'title', title: string }
+  | { type: 'base', branch: string }
   | { type: 'labels', labels: string[] }
   | { type: 'assignees', usernames: string[] }
   | { type: 'reviewers', add: string[], remove: string[] }

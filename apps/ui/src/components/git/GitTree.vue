@@ -293,23 +293,50 @@ watch(() => route.query.path, value => {
  * The file the address asks to show, with the commit to show it in: selected once the history of the file is read,
  * the latest commit of that history when it does not hold the commit asked for.
  */
-const asked = ref<{ path: string, commit: string | null } | null>(null)
+const asked = ref<{ path: string | null, commit: string | null } | null>(null)
 /** Whether the history of the file was asked for since {@link asked} was set, the commits loaded before being stale. */
 let readSinceAsked = false
+/** The commit asked for alone, looked for through the whole history. */
+let askedJump: string | null = null
+/** The commit asked for that the repository does not hold, until it is fetched. */
+const missing = ref<string | null>(null)
+/** The commit asked for that the history loaded does not hold, while the repository is asked whether it holds it. */
+const checking = ref<string | null>(null)
+watch(() => (checking.value ? gitStore.commitFiles.value[commitFilesKey(props.repository.id, null, checking.value)] ?? null : null), read => {
+  const hash = checking.value
+  if (!read || !hash) {
+    return
+  }
+  checking.value = null
+  if (read.error) {
+    missing.value = hash
+  } else {
+    jumpTo(hash)
+  }
+})
 /** The file to open once the files of the commit selected for {@link asked} are read, with that commit. */
 let askedFile: { commit: string, path: string } | null = null
 watch([() => route.query.path, () => route.query.commit], ([path, commit]) => {
-  if (typeof path === 'string' && path && route.params.repository === props.repository.id) {
-    asked.value = { path, commit: typeof commit === 'string' && commit ? commit : null }
-    askedFile = null
-    readSinceAsked = loader.filtered.value.path === path
-    if (readSinceAsked) {
-      loader.start()
-    }
+  if (route.params.repository !== props.repository.id) {
+    return
+  }
+  const wanted = typeof path === 'string' && path ? path : null
+  const hash = typeof commit === 'string' && commit ? commit : null
+  if (wanted === null && hash === null) {
+    return
+  }
+  if (wanted === null && filtered.value) {
+    clearFilters()
+  }
+  asked.value = { path: wanted, commit: hash }
+  askedFile = null
+  readSinceAsked = loader.filtered.value.path === (wanted ?? '') && (wanted !== null || !filtered.value)
+  if (readSinceAsked) {
+    loader.start()
   }
 }, { immediate: true })
-watch(loader.filtered, filtered => {
-  if (asked.value && filtered.path === asked.value.path) {
+watch(loader.filtered, value => {
+  if (asked.value && value.path === (asked.value.path ?? '')) {
     readSinceAsked = true
   }
 })
@@ -319,10 +346,25 @@ watch(selected, hash => {
   }
 })
 watch([asked, loader.filtered, loader.loading, loader.commits], ([wanted, filtered, loading, commits]) => {
-  if (!wanted || loading || !readSinceAsked || filtered.path !== wanted.path) {
+  if (!wanted || loading || !readSinceAsked || filtered.path !== (wanted.path ?? '')) {
     return
   }
   asked.value = null
+  if (wanted.path === null) {
+    if (wanted.commit !== null) {
+      missing.value = null
+      const loaded = commits.find(entry => entry.hash.startsWith(wanted.commit ?? ''))?.hash
+      askedJump = loaded ?? wanted.commit
+      if (loaded) {
+        jumpTo(loaded)
+      } else {
+        gitStore.forgetCommitFiles(props.repository.id, null, wanted.commit)
+        checking.value = wanted.commit
+        wsStore.gitCommitFilesRead(props.repository.id, null, wanted.commit)
+      }
+    }
+    return
+  }
   const hash = commits.find(entry => wanted.commit !== null && entry.hash.startsWith(wanted.commit))?.hash ?? commits[0]?.hash ?? null
   if (!hash) {
     return
@@ -424,6 +466,25 @@ watch(() => refVisibility.soloCount.value, (count, before) => {
   }
 })
 watch(heads, () => loader.show(loader.filtered.value))
+watch(() => mainCheckout.value?.action, action => {
+  const hash = missing.value
+  if (hash && action?.action === 'fetch' && action.status === 'succeeded') {
+    missing.value = null
+    askedJump = hash
+    loader.start()
+    jumpTo(hash)
+  }
+})
+
+/**
+ * Fetches the commits of the remotes of the repository, the commit asked for and missing being looked for again once
+ * its references change.
+ */
+function fetchMissing (): void {
+  if (mainCheckout.value) {
+    wsStore.gitRun({ repository: props.repository.id, checkout: mainCheckout.value.path, action: 'fetch' })
+  }
+}
 
 watch([selected, compareBase], ([hash, base]) => {
   file.value = null
@@ -701,24 +762,29 @@ function jumpTo (hash: string): void {
 }
 
 /**
- * Selects the commit an arrow leads to and scrolls to it once it is loaded, else asks for the next page.
+ * Selects the commit an arrow or a link leads to, named by its hash or the start of it, and scrolls to it once it is
+ * loaded, else asks for the next page.
  */
 function reveal (): void {
   const hash = jumping.value
   if (hash === null) {
     return
   }
-  if (rows.value.some(row => row.kind === 'commit' && row.commit.hash === hash) || loader.commits.value.some(entry => entry.hash === hash)) {
+  const found = loader.commits.value.find(entry => entry.hash.startsWith(hash))?.hash
+  if (found) {
     jumping.value = null
-    selected.value = hash
+    selected.value = found
     compareBase.value = null
     void nextTick(() => {
-      const position = rows.value.findIndex(row => row.kind === 'commit' && row.commit.hash === hash)
+      const position = rows.value.findIndex(row => row.kind === 'commit' && row.commit.hash === found)
       if (position !== -1) {
         scrollTo(position)
       }
     })
   } else if (!loader.next() && !loader.loading.value) {
+    if (hash === askedJump) {
+      missing.value = hash
+    }
     jumping.value = null
   }
 }
@@ -1017,6 +1083,27 @@ function refClass (label: GitRef): string {
         Reflog
       </Button>
       <span class="text-xs text-muted-foreground">Right-click a commit to cherry-pick, revert, tag, branch from it or reset to it; {{ COMPARE_KEY }}-click a second one to compare them.</span>
+    </div>
+    <div
+      v-if="missing"
+      class="flex shrink-0 flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+    >
+      <span class="min-w-0 flex-1">
+        The commit <code>{{ missing.slice(0, 8) }}</code> is not in this repository yet: fetch it from the remotes to show it.
+      </span>
+      <Button
+        size="sm"
+        variant="outline"
+        class="h-7 gap-1.5"
+        :disabled="!mainCheckout || mainCheckout.action?.status === 'running'"
+        @click="fetchMissing"
+      >
+        <LoaderCircle
+          v-if="mainCheckout?.action?.action === 'fetch' && mainCheckout.action.status === 'running'"
+          class="size-3.5 animate-spin"
+        />
+        Fetch
+      </Button>
     </div>
     <div
       class="flex shrink-0 flex-wrap items-center gap-2"
