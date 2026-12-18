@@ -367,7 +367,48 @@ describe('the comments waiting in the review of the person', () => {
 })
 
 describe('the messages of a merge', () => {
-  const merging = (changes: Partial<Extract<ForgeAction, { type: 'merge' }>>): ForgeAction => ({ type: 'merge', method: 'merge', squash: false, deleteBranch: false, auto: false, head: SHA, message: 'Merge it', squashMessage: 'Squash it', ...changes })
+  const merging = (changes: Partial<Extract<ForgeAction, { type: 'merge' }>>): ForgeAction => ({ type: 'merge', method: 'merge', squash: false, deleteBranch: false, auto: false, queue: false, head: SHA, message: 'Merge it', squashMessage: 'Squash it', ...changes })
+
+  it('merges a GitLab merge request now, once its checks pass, through the merge train, or into it once its checks pass', async () => {
+    const calls = answer({ 'POST mergeRequestAccept': gitlabDone })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({}))
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({ auto: true }))
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({ queue: true }))
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({ auto: true, queue: true }))
+
+    expect(calls.map(call => (call.body?.variables as { input: Record<string, unknown> }).input.strategy)).toEqual([undefined, 'MERGE_WHEN_CHECKS_PASS', 'MERGE_TRAIN', 'ADD_TO_MERGE_TRAIN_WHEN_CHECKS_PASS'])
+  })
+
+  it('takes a GitLab merge request out of its merge train by its car, and tells when it is no longer in it', async () => {
+    let car: { id: string } | null = { id: 'gid://gitlab/MergeTrains::Car/9' }
+    const calls = answer({
+      'POST mergeTrainsDeleteCar': gitlabDone,
+      'POST graphql': () => Response.json({ data: { project: { mergeRequest: { mergeTrainCar: car } } } })
+    })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'dequeue' })
+    car = null
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'dequeue' })).rejects.toThrow('no longer in the merge train')
+
+    expect(calls.map(call => (call.body?.variables as Record<string, unknown>))).toEqual([
+      { path: 'team/api', iid: '3' },
+      { input: { carId: 'gid://gitlab/MergeTrains::Car/9' } },
+      { path: 'team/api', iid: '3' }
+    ])
+  })
+
+  it('adds a GitHub pull request to the merge queue, and takes it out', async () => {
+    const calls = answer({ 'POST graphql': githubDone })
+
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), merging({ queue: true }))
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'dequeue' })
+
+    expect(calls.map(call => [/result: (\w+)/.exec(String(call.body?.query))?.[1], call.body?.variables])).toEqual([
+      ['enqueuePullRequest', { input: { pullRequestId: 'gid://gitlab/MergeRequest/1', expectedHeadOid: SHA } }],
+      ['dequeuePullRequest', { input: { id: 'gid://gitlab/MergeRequest/1' } }]
+    ])
+  })
 
   it('gives GitLab the merge commit message, and the squash commit message only when it squashes', async () => {
     const calls = answer({ 'POST mergeRequestAccept': gitlabDone })

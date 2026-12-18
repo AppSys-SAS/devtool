@@ -230,7 +230,7 @@ export function githubList<T, R extends object> (answer: GithubListAnswer<R>, re
 const PARTICIPANT_FIELDS = 'participants(first: 30) { nodes { login avatarUrl url name } }'
 
 const PULL_REQUEST_DETAIL = `id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS} viewerSubscription viewerCanSubscribe headRefOid locked mergeable mergeStateStatus viewerCanUpdate viewerCanReact viewerCanClose viewerCanReopen viewerDidAuthor
-  reviewDecision baseRefName viewerCanUpdateBranch viewerCanEnableAutoMerge commitCount: commits { totalCount }
+  reviewDecision baseRefName viewerCanUpdateBranch viewerCanEnableAutoMerge viewerCanMergeAsAdmin commitCount: commits { totalCount }
   mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE) mergeBody: viewerMergeBodyText(mergeType: MERGE)
   squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH) squashBody: viewerMergeBodyText(mergeType: SQUASH)
   autoMergeRequest { mergeMethod } viewerLatestReview { state }
@@ -243,17 +243,24 @@ const PULL_REQUEST_DETAIL = `id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS
     ... on CheckRun { databaseId name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber: $number) checkSuite { workflowRun { workflow { name } } } }
     ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) } } } } } } }`
 
+/** The fields of the merge queue of a pull request, which some tokens and some versions of GitHub refuse. */
+const QUEUE_FIELDS = 'isMergeQueueEnabled mergeQueueEntry { position } mergeQueue { entries(first: 1) { totalCount } }'
+
+/** The refusal of GitHub naming a field of {@link QUEUE_FIELDS}. */
+export const REFUSED_QUEUE_FIELD = /Field '(?:isMergeQueueEnabled|mergeQueueEntry|mergeQueue)' doesn't exist/
+
 /**
  * Writes the query reading what the page of a pull request or an issue of GitHub shows besides its row.
  * @param pullRequests Whether the item is a pull request rather than an issue.
+ * @param queue Whether it reads the merge queue of a pull request.
  * @returns The query, taking `$owner`, `$name` and `$number`.
  */
-export function githubDetailQuery (pullRequests: boolean): string {
+export function githubDetailQuery (pullRequests: boolean, queue: boolean): string {
   return `query ($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed deleteBranchOnMerge viewerDefaultMergeMethod autoMergeAllowed
-    item: ${pullRequests ? `pullRequest(number: $number) { ${PULL_REQUEST_DETAIL} }` : `issue(number: $number) { id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS} viewerSubscription viewerCanSubscribe locked viewerCanUpdate viewerCanReact viewerCanClose viewerCanReopen }`}
+    item: ${pullRequests ? `pullRequest(number: $number) { ${PULL_REQUEST_DETAIL} ${queue ? QUEUE_FIELDS : ''} }` : `issue(number: $number) { id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS} viewerSubscription viewerCanSubscribe locked viewerCanUpdate viewerCanReact viewerCanClose viewerCanReopen }`}
   }
 }`
 }
@@ -316,6 +323,10 @@ export interface GithubDetailAnswer {
       baseRefName?: string
       viewerCanUpdateBranch?: boolean
       viewerCanEnableAutoMerge?: boolean
+      viewerCanMergeAsAdmin?: boolean
+      isMergeQueueEnabled?: boolean
+      mergeQueueEntry?: { position: number } | null
+      mergeQueue?: { entries: { totalCount: number } } | null
       commitCount?: { totalCount: number }
       mergeHeadline?: string
       mergeBody?: string
@@ -490,6 +501,8 @@ export function githubDetail (answer: GithubDetailAnswer, pullRequests: boolean)
             messages: { merge: messageOf(item.mergeHeadline, item.mergeBody), squash: messageOf(item.squashHeadline, item.squashBody) },
             update: mergeState === 'BEHIND' && item.viewerCanUpdateBranch ? { rebase: true, merge: true, inProgress: false } : null,
             autoMergeAvailable: repository.autoMergeAllowed === true && item.viewerCanEnableAutoMerge === true,
+            immediate: item.viewerCanMergeAsAdmin === true && item.mergeable === 'MERGEABLE' && !mergeable && item.isMergeQueueEnabled !== true,
+            queue: item.isMergeQueueEnabled ? { name: 'queue', position: item.mergeQueueEntry?.position ?? null, size: item.mergeQueue?.entries.totalCount ?? null } : null,
             methods,
             fastForward: false,
             squash: null,

@@ -35,6 +35,9 @@ const OPTIONAL_FIELDS: Record<string, string> = {
   approvalState: `approvalState { rules { name approvalsRequired approved approvedBy { nodes { ${USER_FIELDS} } } } }`,
   mergeabilityChecks: 'mergeabilityChecks { identifier status }',
   availableAutoMergeStrategies: 'availableAutoMergeStrategies',
+  mergeTrainCar: 'mergeTrainCar { id index }',
+  mergeTrains: 'mergeTrains(first: 20) { nodes { targetBranch cars { count } } }',
+  autoMergeStrategy: 'autoMergeStrategy',
   codeQualityReportSummary: 'codeQualityReportSummary { count }',
   securityReportSummary: `securityReportSummary { ${['sast', 'dast', 'dependencyScanning', 'containerScanning', 'secretDetection', 'coverageFuzzing', 'apiFuzzing', 'clusterImageScanning'].map(scanner => `${scanner} { vulnerabilitiesCount }`).join(' ')} }`
 }
@@ -49,6 +52,10 @@ const MISSING_NAMES: Record<string, string> = {
   rules: 'approvalState',
   mergeabilityChecks: 'mergeabilityChecks',
   availableAutoMergeStrategies: 'availableAutoMergeStrategies',
+  mergeTrainCar: 'mergeTrainCar',
+  mergeTrains: 'mergeTrains',
+  cars: 'mergeTrains',
+  autoMergeStrategy: 'autoMergeStrategy',
   codeQualityReportSummary: 'codeQualityReportSummary',
   securityReportSummary: 'securityReportSummary',
   workItems: 'workItems',
@@ -548,6 +555,8 @@ interface GitlabDetailNode extends GitlabAwarded {
   sourceProjectId?: number | null
   targetProjectId?: number | null
   availableAutoMergeStrategies?: string[] | null
+  mergeTrainCar?: { id: string, index: number | null } | null
+  autoMergeStrategy?: string | null
   headPipeline?: {
     id: string
     iid: string
@@ -594,17 +603,18 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
     ? `id descriptionHtml ${AWARD_FIELDS} diffHeadSha detailedMergeStatus conflicts squash squashOnMerge squashReadOnly shouldRemoveSourceBranch forceRemoveSourceBranch autoMergeEnabled
        resolvableDiscussionsCount resolvedDiscussionsCount defaultMergeCommitMessage defaultSquashCommitMessage commitCount targetBranch shouldBeRebased rebaseInProgress
        mergedAt mergeUser { ${USER_FIELDS} } mergeCommitSha sourceBranchExists state closedAt sourceProjectId targetProjectId
-       ${optionalField(refused, 'approvedBy')} ${optionalField(refused, 'approvalState')} ${optionalField(refused, 'mergeabilityChecks')} ${optionalField(refused, 'availableAutoMergeStrategies')}
+       ${optionalField(refused, 'approvedBy')} ${optionalField(refused, 'approvalState')} ${optionalField(refused, 'mergeabilityChecks')} ${optionalField(refused, 'availableAutoMergeStrategies')} ${optionalField(refused, 'mergeTrainCar')} ${optionalField(refused, 'autoMergeStrategy')}
        headPipeline { id iid sha createdAt warnings status path stages { nodes { name jobs { nodes { id name status duration allowFailure detailedStatus { detailsPath } } } } }
          testReportSummary { total { count failed skipped error } } ${optionalField(refused, 'codeQualityReportSummary')} ${optionalField(refused, 'securityReportSummary')} }
        ${FOLLOW_FIELDS} userPermissions { updateMergeRequest createNote canMerge canApprove }`
     : `id descriptionHtml ${refused.has('workItems') ? AWARD_FIELDS : ''} ${FOLLOW_FIELDS} userPermissions { updateIssue createNote reopenIssue }`)
-  const answer = await queryGitlab<{ currentUser: { username: string } | null, project: { item: GitlabDetailNode | null, workItems?: { nodes: { widgets: Partial<GitlabAwarded>[] }[] } | null } | null }>(
+  const answer = await queryGitlab<{ currentUser: { username: string } | null, project: { onlyAllowMergeIfPipelineSucceeds?: boolean | null, mergeTrains?: { nodes: { targetBranch: string, cars: { count: number } | null }[] } | null, item: GitlabDetailNode | null, workItems?: { nodes: { widgets: Partial<GitlabAwarded>[] }[] } | null } | null }>(
     repository,
     token,
     refused => `query ($path: ID!, $iid: String!) {
   currentUser { username }
   project(fullPath: $path) {
+    ${mergeRequest ? `onlyAllowMergeIfPipelineSucceeds ${optionalField(refused, 'mergeTrains')}` : ''}
     item: ${mergeRequest ? 'mergeRequest' : 'issue'}(iid: $iid) { ${fields(refused)} }
     ${mergeRequest || refused.has('workItems') ? '' : `workItems(iid: $iid, first: 1) { nodes { widgets { ... on WorkItemWidgetAwardEmoji { ${AWARD_FIELDS} } } } }`}
   }
@@ -621,6 +631,9 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
   const permissions = item.userPermissions
   const viewer = answer.currentUser?.username ?? null
   const status = item.detailedMergeStatus ?? ''
+  const strategies = new Set((item.availableAutoMergeStrategies ?? []).map(strategy => strategy.toLowerCase()))
+  const train = strategies.has('merge_train') || strategies.has('add_to_merge_train_when_checks_pass') || Boolean(item.autoMergeStrategy?.toLowerCase().includes('merge_train')) || Boolean(item.mergeTrainCar)
+  const trainSize = answer.project.mergeTrains?.nodes.find(node => node.targetBranch === item.targetBranch)?.cars?.count ?? null
   const origin = new URL(repository.webUrl).origin
   const approvedBy = (item.approvedBy?.nodes ?? []).map(user => userOf(user, origin))
   const pipeline = item.headPipeline
@@ -683,7 +696,9 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
             commits: item.commitCount ?? null,
             messages: { merge: item.defaultMergeCommitMessage ?? null, squash: item.defaultSquashCommitMessage ?? null },
             update: item.shouldBeRebased || item.rebaseInProgress ? { rebase: true, merge: false, inProgress: item.rebaseInProgress === true } : null,
-            autoMergeAvailable: (item.availableAutoMergeStrategies ?? []).some(strategy => strategy.toLowerCase() === 'merge_when_checks_pass'),
+            autoMergeAvailable: strategies.has('merge_when_checks_pass') || strategies.has('add_to_merge_train_when_checks_pass'),
+            immediate: permissions.canMerge === true && ((train && status === 'MERGEABLE') || (status === 'CI_STILL_RUNNING' && answer.project.onlyAllowMergeIfPipelineSucceeds === false)),
+            queue: train ? { name: 'train', position: typeof item.mergeTrainCar?.index === 'number' ? item.mergeTrainCar.index + 1 : null, size: trainSize } : null,
             methods: ['merge'],
             fastForward: false,
             squash: { value: item.squashOnMerge ?? item.squash === true, editable: item.squashReadOnly !== true },

@@ -597,6 +597,29 @@ describe('the detail of a GitLab merge request', () => {
     expect((await gitlab.detail(REPOSITORY, 'token', 'pullRequests', 7))?.pullRequest?.merge).toMatchObject({ autoMergeAvailable: false })
   })
 
+  it('tells the place of the merge request in the merge train, and when it may be merged immediately', async () => {
+    const answerWith = (item: Record<string, unknown>, required: boolean, method = 'merge'): void => {
+      const trains = { nodes: [{ targetBranch: 'other', cars: { count: 9 } }, { targetBranch: 'main', cars: { count: 3 } }] }
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => (url.endsWith('/graphql')
+        ? Response.json({ data: { currentUser: { username: 'ada' }, project: { onlyAllowMergeIfPipelineSucceeds: required, mergeTrains: trains, item: { id: 'gid://gitlab/MergeRequest/7', descriptionHtml: '', targetBranch: 'main', commitCount: 1, subscribed: false, discussionLocked: false, timeEstimate: 0, totalTimeSpent: 0, userPermissions: { updateMergeRequest: true, createNote: true, canMerge: true }, headPipeline: null, ...item } } } })
+        : Response.json(url.includes('/draft_notes') ? [] : { merge_method: method }))))
+    }
+    const mergeOf = async (): Promise<unknown> => (await gitlab.detail(REPOSITORY, 'token', 'pullRequests', 7))?.pullRequest?.merge
+
+    answerWith({ detailedMergeStatus: 'MERGEABLE', availableAutoMergeStrategies: ['merge_train', 'add_to_merge_train_when_checks_pass'], mergeTrainCar: null }, true)
+    expect(await mergeOf()).toMatchObject({ autoMergeAvailable: true, immediate: true, queue: { name: 'train', position: null, size: 3 } })
+    answerWith({ detailedMergeStatus: 'MERGEABLE', availableAutoMergeStrategies: ['merge_train'], mergeTrainCar: null }, true, 'rebase_merge')
+    expect(await mergeOf()).toMatchObject({ immediate: false, queue: { name: 'train' } })
+    answerWith({ detailedMergeStatus: 'MERGEABLE', availableAutoMergeStrategies: [], mergeTrainCar: { id: 'car', index: 0 } }, true)
+    expect(await mergeOf()).toMatchObject({ queue: { name: 'train', position: 1, size: 3 } })
+    answerWith({ detailedMergeStatus: 'CI_STILL_RUNNING', availableAutoMergeStrategies: [], autoMergeEnabled: true, autoMergeStrategy: 'add_to_merge_train_when_checks_pass', mergeTrainCar: null }, true)
+    expect(await mergeOf()).toMatchObject({ autoMerge: true, queue: { name: 'train', position: null } })
+    answerWith({ detailedMergeStatus: 'CI_STILL_RUNNING', availableAutoMergeStrategies: ['merge_when_checks_pass'] }, false)
+    expect(await mergeOf()).toMatchObject({ immediate: true, queue: null })
+    answerWith({ detailedMergeStatus: 'CI_STILL_RUNNING', availableAutoMergeStrategies: ['merge_when_checks_pass'] }, true)
+    expect(await mergeOf()).toMatchObject({ immediate: false })
+  })
+
   /**
    * Answers the reads of the detail of a merge request with the draft notes given, and keeps the addresses read.
    * @param drafts The draft notes of the person.

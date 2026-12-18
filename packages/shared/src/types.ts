@@ -626,6 +626,16 @@ export interface ForgeApprovalRule {
 /** How a pull request may be merged. */
 export type ForgeMergeMethod = 'merge' | 'squash' | 'rebase'
 
+/** The queue the pull requests of a branch merge through one after the other, each tested on top of those before. */
+export interface ForgeMergeQueue {
+  /** What the forge calls it: a merge queue on GitHub, a merge train on GitLab. */
+  name: 'queue' | 'train'
+  /** The place of the pull request in it, counted from 1, null when the pull request is not in it. */
+  position: number | null
+  /** How many pull requests it holds, null when unknown. */
+  size: number | null
+}
+
 /** Where the merge of a pull request stands. */
 export interface ForgeMergeStatus {
   /** Whether the forge would merge it now. */
@@ -644,6 +654,13 @@ export interface ForgeMergeStatus {
   update: { rebase: boolean, merge: boolean, inProgress: boolean } | null
   /** Whether it may be set to merge by itself once its checks pass. */
   autoMergeAvailable: boolean
+  /**
+   * Whether the person may merge it now without waiting for what is left, such as a pipeline still running, required
+   * checks, or the queue its target merges through.
+   */
+  immediate: boolean
+  /** The queue its target merges through, null when it merges directly. */
+  queue: ForgeMergeQueue | null
   /** The ways the repository allows merging it. */
   methods: ForgeMergeMethod[]
   /** Whether merging it moves its target onto its commits rather than adding a merge commit, whatever the way. */
@@ -696,7 +713,8 @@ export type ForgeAction = (
   | { type: 'react', subjectId: string, name: string, add: boolean }
   | { type: 'approve', approved: boolean }
   | { type: 'requestChanges', body: string }
-  | { type: 'merge', method: ForgeMergeMethod, squash: boolean, deleteBranch: boolean, auto: boolean, head: string | null, message: string | null, squashMessage: string | null }
+  | { type: 'merge', method: ForgeMergeMethod, squash: boolean, deleteBranch: boolean, auto: boolean, queue: boolean, head: string | null, message: string | null, squashMessage: string | null }
+  | { type: 'dequeue' }
   | { type: 'updateBranch', rebase: boolean }
   | { type: 'subscribe', subscribed: boolean }
   | { type: 'lock', locked: boolean }

@@ -3,6 +3,7 @@ import { computed, inject, ref, watch } from 'vue'
 import { Ban, ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleMinus, CircleX, FlaskConical, GitMerge, GitPullRequestClosed, LoaderCircle, MessagesSquare, RotateCw, ShieldAlert, ShieldCheck, Sparkles, TriangleAlert } from '@lucide/vue'
 import type { ForgeAction, ForgeCheck, ForgeCheckState, ForgeItemDetail, ForgeMergeCheck, ForgeMergeCheckState, ForgeMergeMethod, PullRequestPayload } from '@appsys-sas/devtool-shared'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ForgeAvatars from '@/components/forge/ForgeAvatars.vue'
 import ForgeComposer from '@/components/forge/ForgeComposer.vue'
 import ForgePickDialog from '@/components/forge/ForgePickDialog.vue'
@@ -77,9 +78,19 @@ watch(() => context?.draftOf('request-changes') ?? null, draft => {
 const method = ref<ForgeMergeMethod>('merge')
 const squash = ref(false)
 const deleteBranch = ref(false)
-const editMessage = ref(false)
 const message = ref('')
 const squashMessage = ref('')
+
+/** How a pull request merges: once its checks pass or now, through the queue of its target or directly. */
+interface MergeWay {
+  auto: boolean
+  queue: boolean
+}
+
+/** The merge waiting for the person to confirm it, null while none does. */
+const confirming = ref<MergeWay | null>(null)
+/** Whether the warning before merging immediately shows. */
+const immediateOpen = ref(false)
 const checksOpen = ref(false)
 const allChecks = ref(false)
 
@@ -136,12 +147,21 @@ watch(merge, value => {
   squash.value = value.squash?.value ?? false
   deleteBranch.value = value.deleteBranch ?? false
 }, { immediate: true })
-watch(editMessage, editing => {
-  if (editing) {
-    message.value = merge.value.messages.merge ?? ''
-    squashMessage.value = merge.value.messages.squash ?? ''
+watch(() => [props.detail.head, merge.value.autoMerge, merge.value.queue?.position ?? null], () => {
+  confirming.value = null
+})
+
+/** Whether the pull request waits in the queue of its target. */
+const queued = computed(() => merge.value.queue?.position !== null && merge.value.queue?.position !== undefined)
+
+/** The words of the button confirming the merge waiting for the person. */
+const confirmLabel = computed(() => {
+  const way = confirming.value
+  if (way?.queue) {
+    return way.auto ? `Confirm joining the merge ${merge.value.queue?.name ?? 'queue'} once checks pass` : `Confirm adding to the merge ${merge.value.queue?.name ?? 'queue'}`
   }
-}, { immediate: true })
+  return way?.auto ? 'Confirm auto-merge' : 'Confirm merge'
+})
 
 /** The checks by group, the groups in the order the forge gives them, with the state of each group. */
 const groups = computed(() => {
@@ -207,20 +227,36 @@ async function pick (action: Extract<ForgeAction, { type: 'revert' | 'cherryPick
 }
 
 /**
- * Merges the pull request now, or once its checks pass, as it was last read.
- * @param auto Whether it merges once its checks pass.
+ * Asks the person to confirm a merge, the commit messages the forge would write shown to be changed.
+ * @param asked How it merges.
  */
-function mergeNow (auto: boolean): void {
-  void run(auto ? 'auto' : 'merge', {
+function confirm (asked: MergeWay): void {
+  error.value = null
+  message.value = merge.value.messages.merge ?? ''
+  squashMessage.value = merge.value.messages.squash ?? ''
+  confirming.value = asked
+}
+
+/**
+ * Merges the pull request, as it was last read, with the commit messages written when it was confirmed.
+ * @param way How it merges.
+ */
+async function mergeNow (way: MergeWay): Promise<void> {
+  const written = confirming.value !== null && !way.queue
+  const done = await run('merge', {
     type: 'merge',
     method: method.value,
     squash: squash.value,
     deleteBranch: deleteBranch.value,
-    auto,
+    auto: way.auto,
+    queue: way.queue,
     head: props.detail.head,
-    message: editMessage.value && mergeCommit.value && message.value.trim() ? message.value : null,
-    squashMessage: editMessage.value && squashing.value && squashMessage.value.trim() ? squashMessage.value : null
+    message: written && mergeCommit.value && message.value.trim() ? message.value : null,
+    squashMessage: written && squashing.value && squashMessage.value.trim() ? squashMessage.value : null
   })
+  if (done === null) {
+    confirming.value = null
+  }
 }
 
 /**
@@ -278,6 +314,16 @@ async function requestChanges (body: string): Promise<string | null> {
 
 <template>
   <section class="divide-y overflow-hidden rounded-lg border bg-card shadow-xs">
+    <ConfirmDialog
+      v-model:open="immediateOpen"
+      title="Merge immediately?"
+      confirm-label="Merge immediately"
+      @confirm="mergeNow({ auto: false, queue: false })"
+    >
+      {{ merge.queue
+        ? `It skips the merge ${merge.queue.name}: the pull requests in it are tested again on top of it.`
+        : "It merges before every condition is met, such as its pipeline or its required checks, which may then fail on the target branch." }}
+    </ConfirmDialog>
     <div
       v-if="checks"
       class="flex flex-wrap items-center gap-3 px-4 py-3"
@@ -578,12 +624,15 @@ async function requestChanges (body: string): Promise<string | null> {
         @click="checksOpen = !checksOpen"
       >
         <component
-          :is="merge.autoMerge ? GitMerge : failing.length ? CircleX : merge.mergeable ? GitMerge : CircleDashed"
+          :is="queued || merge.autoMerge ? GitMerge : failing.length ? CircleX : merge.mergeable ? GitMerge : CircleDashed"
           class="size-5 shrink-0"
-          :class="merge.autoMerge ? 'text-sky-600 dark:text-sky-400' : failing.length ? 'text-destructive' : merge.mergeable ? 'text-emerald-600 dark:text-emerald-500' : 'text-muted-foreground'"
+          :class="queued || merge.autoMerge ? 'text-sky-600 dark:text-sky-400' : failing.length ? 'text-destructive' : merge.mergeable ? 'text-emerald-600 dark:text-emerald-500' : 'text-muted-foreground'"
         />
         <span class="flex-1 text-sm">
-          <strong v-if="merge.autoMerge">Set to merge once its checks pass</strong>
+          <template v-if="queued && merge.queue">
+            <strong>In the merge {{ merge.queue.name }}</strong>, position {{ merge.queue.position }}{{ merge.queue.size ? ` of ${merge.queue.size}` : "" }}
+          </template>
+          <strong v-else-if="merge.autoMerge">{{ merge.queue ? `Set to join the merge ${merge.queue.name} once its checks pass` : "Set to merge once its checks pass" }}</strong>
           <template v-else-if="failing.length">
             <strong>Merge blocked:</strong> {{ failing.length }} check{{ failing.length === 1 ? "" : "s" }} failed
           </template>
@@ -708,15 +757,8 @@ async function requestChanges (body: string): Promise<string | null> {
             />
             Squash commits
           </label>
-          <label
-            v-if="squashing || mergeCommit"
-            class="flex items-center gap-1.5 text-xs"
-          >
-            <Checkbox v-model="editMessage" />
-            Edit the commit message{{ squashing && mergeCommit ? "s" : "" }}
-          </label>
         </div>
-        <template v-if="editMessage">
+        <template v-if="confirming && !confirming.queue">
           <label
             v-if="squashing"
             class="block space-y-1 text-xs"
@@ -746,7 +788,21 @@ async function requestChanges (body: string): Promise<string | null> {
         </p>
         <div class="flex flex-wrap items-center gap-2">
           <Button
-            v-if="merge.autoMerge"
+            v-if="queued"
+            size="sm"
+            variant="outline"
+            class="h-8 gap-1.5"
+            :disabled="busy !== null"
+            @click="run('dequeue', { type: 'dequeue' })"
+          >
+            <LoaderCircle
+              v-if="busy === 'dequeue'"
+              class="size-3.5 animate-spin"
+            />
+            Remove from the merge {{ merge.queue?.name }}
+          </Button>
+          <Button
+            v-else-if="merge.autoMerge"
             size="sm"
             variant="outline"
             class="h-8"
@@ -755,35 +811,60 @@ async function requestChanges (body: string): Promise<string | null> {
           >
             Cancel auto-merge
           </Button>
+          <template v-else-if="confirming">
+            <Button
+              size="sm"
+              class="h-8 gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700"
+              :disabled="busy !== null"
+              @click="mergeNow(confirming)"
+            >
+              <LoaderCircle
+                v-if="busy !== null"
+                class="size-3.5 animate-spin"
+              />
+              {{ confirmLabel }}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              class="h-8"
+              :disabled="busy !== null"
+              @click="confirming = null"
+            >
+              Cancel
+            </Button>
+          </template>
           <template v-else>
             <Button
               v-if="!merge.mergeable && merge.autoMergeAvailable"
               size="sm"
-              class="h-8 gap-1.5"
+              class="h-8"
               :disabled="busy !== null"
-              @click="mergeNow(true)"
+              @click="confirm({ auto: true, queue: merge.queue !== null })"
             >
-              <LoaderCircle
-                v-if="busy === 'auto'"
-                class="size-3.5 animate-spin"
-              />
-              Set to auto-merge
+              {{ merge.queue ? `Join the merge ${merge.queue.name} once checks pass` : "Set to auto-merge" }}
             </Button>
             <Button
               size="sm"
-              class="h-8 gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700"
+              class="h-8 bg-emerald-600 text-white hover:bg-emerald-700"
               :disabled="busy !== null || !merge.mergeable"
-              @click="mergeNow(false)"
+              @click="confirm({ auto: false, queue: merge.queue !== null })"
             >
-              <LoaderCircle
-                v-if="busy === 'merge'"
-                class="size-3.5 animate-spin"
-              />
-              {{ method === "merge" ? "Merge" : METHODS[method] }}
+              {{ merge.queue ? `Add to the merge ${merge.queue.name}` : method === "merge" ? "Merge" : METHODS[method] }}
+            </Button>
+            <Button
+              v-if="merge.immediate"
+              size="sm"
+              variant="outline"
+              class="h-8"
+              :disabled="busy !== null"
+              @click="immediateOpen = true"
+            >
+              Merge immediately
             </Button>
           </template>
           <span
-            v-if="!merge.mergeable && merge.autoMergeAvailable && !merge.autoMerge"
+            v-if="!merge.mergeable && merge.autoMergeAvailable && !merge.autoMerge && !queued && !confirming"
             class="text-xs text-muted-foreground"
           >Merges once every condition is met</span>
         </div>

@@ -285,6 +285,58 @@ describe('the checks of a pull request of GitHub', () => {
   })
 })
 
+describe('the merge of a pull request of GitHub', () => {
+  /**
+   * Reads the merge of a pull request of a repository the person administers.
+   * @param fields What the pull request holds besides its base.
+   * @returns The merge.
+   */
+  const mergeOf = (fields: Record<string, unknown>): unknown => githubDetail({
+    viewer: { login: 'ada' },
+    repository: {
+      viewerPermission: 'ADMIN',
+      mergeCommitAllowed: true,
+      squashMergeAllowed: false,
+      rebaseMergeAllowed: false,
+      deleteBranchOnMerge: false,
+      item: { id: 'PR_1', bodyHTML: '', reactionGroups: [], viewerSubscription: null, viewerCanSubscribe: true, participants: { nodes: [] }, locked: false, viewerCanUpdate: true, viewerCanReact: true, viewerCanClose: true, viewerCanReopen: false, viewerCanMergeAsAdmin: true, ...fields }
+    }
+  }, true)?.pullRequest?.merge
+
+  it('lets an administrator merge immediately what waits for its requirements, never what holds conflicts', () => {
+    expect(mergeOf({ mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED' })).toMatchObject({ mergeable: false, immediate: true, queue: null })
+    expect(mergeOf({ mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' })).toMatchObject({ mergeable: true, immediate: false })
+    expect(mergeOf({ mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' })).toMatchObject({ immediate: false })
+    expect(mergeOf({ mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', viewerCanMergeAsAdmin: false })).toMatchObject({ immediate: false })
+  })
+
+  it('tells the place of the pull request in the merge queue of its target, which even an administrator does not skip', () => {
+    expect(mergeOf({ mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', isMergeQueueEnabled: true, mergeQueueEntry: { position: 2 }, mergeQueue: { entries: { totalCount: 6 } } }))
+      .toMatchObject({ immediate: false, queue: { name: 'queue', position: 2, size: 6 } })
+    expect(mergeOf({ mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', isMergeQueueEnabled: true, mergeQueueEntry: null, mergeQueue: { entries: { totalCount: 0 } } }))
+      .toMatchObject({ queue: { name: 'queue', position: null, size: 0 } })
+  })
+})
+
+describe('the page of a pull request of GitHub', () => {
+  it('is read again without its merge queue when GitHub refuses its fields, and fails on any other refusal', async () => {
+    const queries: string[] = []
+    let refusal = 'Field \'isMergeQueueEnabled\' doesn\'t exist on type \'PullRequest\''
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      const query = (JSON.parse(init.body as string) as { query: string }).query
+      queries.push(query)
+      return Response.json(query.includes('isMergeQueueEnabled')
+        ? { errors: [{ message: refusal }] }
+        : { data: { viewer: { login: 'ada' }, repository: { viewerPermission: 'WRITE', item: { id: 'PR_1', bodyHTML: '', reactionGroups: [], participants: { nodes: [] }, locked: false, viewerCanUpdate: true, viewerCanReact: true, viewerCanClose: true, viewerCanReopen: false } } } })
+    }))
+
+    expect(await github.detail(REPOSITORY, 'token', 'pullRequests', 3)).toMatchObject({ id: 'PR_1', pullRequest: { merge: { queue: null } } })
+    expect(queries.map(query => query.includes('isMergeQueueEnabled'))).toEqual([true, false])
+    refusal = 'Something went wrong'
+    await expect(github.detail(REPOSITORY, 'token', 'pullRequests', 3)).rejects.toThrow('Something went wrong')
+  })
+})
+
 describe('a review thread of GitHub', () => {
   it('tells a thread about a whole file from one about lines', () => {
     const thread = (subjectType: string, line: number | null): GithubReviewThreadNode => ({

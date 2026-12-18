@@ -198,6 +198,9 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       if (action.auto) {
         return mutate(repository, token, 'enablePullRequestAutoMerge', { pullRequestId: detail.id, mergeMethod: MERGE_METHODS[action.method], expectedHeadOid: head, ...message })
       }
+      if (action.queue) {
+        return mutate(repository, token, 'enqueuePullRequest', { pullRequestId: detail.id, expectedHeadOid: head })
+      }
       const { headRef, deletedOnMerge } = await currentItem(repository, token, kind, number)
       await mutate(repository, token, 'mergePullRequest', { pullRequestId: detail.id, mergeMethod: MERGE_METHODS[action.method], expectedHeadOid: head, ...message })
       if (action.deleteBranch && headRef && !deletedOnMerge) {
@@ -256,6 +259,8 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       return mutate(repository, token, 'updatePullRequestBranch', { pullRequestId: detail.id, expectedHeadOid: detail.pullRequest?.head ?? undefined, updateMethod: action.rebase ? 'REBASE' : 'MERGE' })
     case 'cancelAutoMerge':
       return mutate(repository, token, 'disablePullRequestAutoMerge', { pullRequestId: detail.id })
+    case 'dequeue':
+      return mutate(repository, token, 'dequeuePullRequest', { id: detail.id })
     case 'title':
       return patchIssue(repository, token, number, { title: action.title })
     case 'labels':

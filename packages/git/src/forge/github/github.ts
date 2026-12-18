@@ -7,6 +7,7 @@ import {
   githubDetail,
   type GithubDetailAnswer,
   githubDetailQuery,
+  REFUSED_QUEUE_FIELD,
   githubIssue,
   type GithubItemNode,
   githubList,
@@ -399,7 +400,14 @@ export const github: GitForge = {
 
   async detail (repository, token, kind, number) {
     const pullRequests = kind === 'pullRequests'
-    return githubDetail(await queryGithub<GithubDetailAnswer>(repository, token, githubDetailQuery(pullRequests), { number }, true), pullRequests)
+    const read = async (queue: boolean): Promise<GithubDetailAnswer> => queryGithub<GithubDetailAnswer>(repository, token, githubDetailQuery(pullRequests, queue), { number }, true)
+    const answer = await read(pullRequests).catch(async (error: unknown) => {
+      if (!pullRequests || !(error instanceof ForgeError) || !REFUSED_QUEUE_FIELD.test(error.message)) {
+        throw error
+      }
+      return read(false)
+    })
+    return githubDetail(answer, pullRequests)
   },
 
   upload () {

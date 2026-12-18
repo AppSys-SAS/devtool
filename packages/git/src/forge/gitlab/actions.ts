@@ -4,6 +4,20 @@ import { ForgeError, requestJson } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 import { DRAFT_TITLE, queryGitlab } from './items.js'
 
+/**
+ * Gives the strategy GitLab merges a merge request with: through the merge train, once the checks pass, or both.
+ * @param action The merge.
+ * @param action.auto Whether it waits for the checks to pass.
+ * @param action.queue Whether it goes through the merge train.
+ * @returns The strategy, null to merge now.
+ */
+function mergeStrategy (action: { auto: boolean, queue: boolean }): string | null {
+  if (action.queue) {
+    return action.auto ? 'ADD_TO_MERGE_TRAIN_WHEN_CHECKS_PASS' : 'MERGE_TRAIN'
+  }
+  return action.auto ? 'MERGE_WHEN_CHECKS_PASS' : null
+}
+
 /** The quick action of GitLab ending a review asking for changes, run when written in a note. */
 const REQUEST_CHANGES = '/submit_review requested_changes'
 
@@ -327,8 +341,21 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
         ...(action.squash && action.squashMessage ? { squashCommitMessage: action.squashMessage } : {}),
         squash: action.squash,
         shouldRemoveSourceBranch: action.deleteBranch,
-        ...(action.auto ? { strategy: 'MERGE_WHEN_CHECKS_PASS' } : {})
+        ...(mergeStrategy(action) ? { strategy: mergeStrategy(action) } : {})
       })
+    }
+    case 'dequeue': {
+      const answer = await queryGitlab<{ project: { mergeRequest: { mergeTrainCar: { id: string } | null } | null } | null }>(
+        repository,
+        token,
+        () => 'query ($path: ID!, $iid: String!) { project(fullPath: $path) { mergeRequest(iid: $iid) { mergeTrainCar { id } } } }',
+        { path: repository.path, iid: String(number) }
+      )
+      const car = answer.project?.mergeRequest?.mergeTrainCar?.id
+      if (!car) {
+        throw new ForgeError(409, 'GitLab: the merge request is no longer in the merge train')
+      }
+      return mutate(repository, token, 'mergeTrainsDeleteCar', { carId: car })
     }
     case 'draft':
       return mutate(repository, token, 'mergeRequestSetDraft', { ...item, draft: action.draft })

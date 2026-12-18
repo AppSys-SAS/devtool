@@ -332,7 +332,10 @@ export const gitlab: GitForge = {
       return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, pending, closed: { ...ended, by: request?.closed_by ? restUserOf(request.closed_by) : null } } }
     }
     if (!merged) {
-      return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, pending, merge: { ...detail.pullRequest.merge, fastForward: found?.merge_method === 'ff' } } }
+      const merge = detail.pullRequest.merge
+      // GitLab lets a merge skip its merge train only with merge commits.
+      const immediate = merge.immediate && (merge.queue === null || found?.merge_method === 'merge')
+      return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, pending, merge: { ...merge, fastForward: found?.merge_method === 'ff', immediate } } }
     }
     const [request, closed] = await Promise.all([
       requestJson<{ merge_commit_sha: string | null, squash_commit_sha: string | null }>('GitLab', `${project}/merge_requests/${number}`, init),
