@@ -145,6 +145,10 @@ let cleanVersion = 0
 let cleanWritten: string | null = null
 /** The name of the edits of the models shown. */
 let modelKey: string | null = null
+/** The path of the file the models shown hold. */
+let modelPath: string | null = null
+/** How many pairs of models were made, each pair named apart from the others in the URIs of its models. */
+let modelsMade = 0
 /** The edits told last for the models shown, null for none. */
 let told: string | null = null
 let editTimer: ReturnType<typeof setTimeout> | undefined
@@ -810,10 +814,8 @@ function showModels (): void {
   pending = null
   hideBar()
   const key = props.draftKey ?? props.path
-  const before = monaco.Uri.file(`/${instance}/${encodeURIComponent(key)}/before/${props.path}`)
-  const after = monaco.Uri.file(`/${instance}/${encodeURIComponent(key)}/after/${props.path}`)
   const previous = editor.getModel()
-  if (previous && previous.original.uri.toString() === before.toString() && previous.modified.uri.toString() === after.toString() && (previous.original.getValue() === props.before || edited())) {
+  if (previous && modelKey === key && modelPath === props.path && (previous.original.getValue() === props.before || edited())) {
     if (swapped) {
       setSwapping(false)
     }
@@ -843,7 +845,12 @@ function showModels (): void {
   }
   tellEdits()
   const asked = showing
-  const models = { original: monaco.editor.createModel(props.before, undefined, before), modified: monaco.editor.createModel(props.after, undefined, after) }
+  modelsMade += 1
+  const folder = `/${instance}/${modelsMade}/${encodeURIComponent(key)}`
+  const models = {
+    original: monaco.editor.createModel(props.before, undefined, monaco.Uri.file(`${folder}/before/${props.path}`)),
+    modified: monaco.editor.createModel(props.after, undefined, monaco.Uri.file(`${folder}/after/${props.path}`))
+  }
   pending = models
   setSwapping(true)
   void Promise.all([monaco.colorAhead(models.original), monaco.colorAhead(models.modified)])
@@ -870,6 +877,7 @@ function showModels (): void {
       editor.setModel(models)
       numberEmptySides()
       modelKey = key
+      modelPath = props.path
       markClean()
       told = null
       applyDraft(models.modified)
