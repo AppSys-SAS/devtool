@@ -86,6 +86,8 @@ function entriesOf (found: NonNullable<typeof suggestions.value>): Entry[] {
     case 'milestones':
     case 'branches':
       return found.options.map(title => ({ value: title, user: null, label: null, choice: null }))
+    case 'savedReplies':
+      return []
     default:
       return found.options.map(choice => ({ value: choice.id, user: null, label: null, choice }))
   }

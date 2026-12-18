@@ -24,11 +24,15 @@ export interface ForgeCompletion {
   color?: string | null
   /** The pull request or issue it refers to, drawn with its kind and state. */
   reference?: ForgeReference
+  /** Whether {@link text} is a block of Markdown, `{}` standing for where the caret goes. */
+  block?: boolean
+  /** What it opens in place of writing a text. */
+  action?: 'savedReplies'
 }
 
 /** The characters starting a suggestion on each forge, with what they suggest. */
 const TRIGGERS: Record<string, Record<string, ForgeCompletionKind>> = {
-  github: { '@': 'users', '#': 'references', ':': 'emoji' },
+  github: { '@': 'users', '#': 'references', ':': 'emoji', '/': 'commands' },
   gitlab: { '@': 'users', '#': 'issues', '!': 'pullRequests', '~': 'labels', '%': 'milestones', ':': 'emoji', '/': 'commands' }
 }
 
@@ -72,6 +76,14 @@ export const GITLAB_COMMANDS: { name: string, detail: string, kinds: ForgeKind[]
   { name: 'react :', detail: 'React with an emoji', kinds: ['pullRequests', 'issues'] },
   { name: 'cc @', detail: 'Mention people', kinds: ['pullRequests', 'issues'] },
   { name: 'shrug', detail: 'Append ¯\\_(ツ)_/¯', kinds: ['pullRequests', 'issues'] }
+]
+
+/** The slash commands of GitHub, writing a block of Markdown or opening the saved replies. */
+const GITHUB_COMMANDS: { name: string, detail: string, block?: string, action?: 'savedReplies' }[] = [
+  { name: 'code', detail: 'Insert a code block', block: '```\n{}\n```' },
+  { name: 'details', detail: 'Insert a collapsible section', block: '<details>\n<summary>Details</summary>\n\n{}\n\n</details>' },
+  { name: 'saved-replies', detail: 'Insert a saved reply', action: 'savedReplies' },
+  { name: 'table', detail: 'Insert a table', block: '| Header | Header |\n| ------ | ------ |\n| {} | Cell |' }
 ]
 
 /** Emojis both forges know by name, with their code points. */
@@ -132,12 +144,19 @@ export function emojiCompletions (search: string): ForgeCompletion[] {
 }
 
 /**
- * Gives the quick actions of GitLab for a kind of item whose name starts with the words typed.
+ * Gives the slash commands of a forge whose name starts with the words typed: the quick actions of GitLab for a kind of
+ * item, the blocks and saved replies of GitHub.
  * @param search The words typed.
  * @param kind What the item is.
+ * @param provider The name of the forge.
  * @returns The suggestions.
  */
-export function commandCompletions (search: string, kind: ForgeKind): ForgeCompletion[] {
+export function commandCompletions (search: string, kind: ForgeKind, provider: string | null): ForgeCompletion[] {
+  if (provider !== 'gitlab') {
+    return GITHUB_COMMANDS
+      .filter(command => command.name.startsWith(search.toLowerCase()))
+      .map(command => ({ text: command.block ?? '', label: `/${command.name}`, detail: command.detail, block: command.block !== undefined, action: command.action }))
+  }
   return GITLAB_COMMANDS
     .filter(command => command.kinds.includes(kind) && command.name.startsWith(search.toLowerCase()))
     .slice(0, COMPLETIONS)

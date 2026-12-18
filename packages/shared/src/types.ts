@@ -521,7 +521,18 @@ export type ForgeListPayload = {
 } & ({ kind: 'pullRequests', items: PullRequestPayload[] } | { kind: 'issues', items: IssuePayload[] })
 
 /** What the filters of a list can suggest: people, labels or milestones. */
-export type ForgeOptionField = 'users' | 'labels' | 'milestones' | 'branches' | 'references' | ForgeChoiceField
+export type ForgeOptionField = 'users' | 'labels' | 'milestones' | 'branches' | 'references' | 'savedReplies' | ForgeChoiceField
+
+/** A text kept on the forge to write again in a comment. */
+export interface ForgeSavedReply {
+  /** Its identifier for the forge. */
+  id: string
+  name: string
+  /** Its text, in Markdown. */
+  content: string
+  /** Who it is kept for: the person, the project or the group of the project. */
+  scope: 'personal' | 'project' | 'group'
+}
 
 /**
  * What a forge lists as choices kept by their identifier: iterations, epics, the open issues of the repository,
@@ -555,6 +566,7 @@ export type ForgeOptionsPayload = {
   | { field: 'milestones', options: string[] }
   | { field: 'branches', options: string[] }
   | { field: 'references', options: ForgeReference[] }
+  | { field: 'savedReplies', options: ForgeSavedReply[] }
   | { field: ForgeChoiceField, options: ForgeChoice[] }
 )
 

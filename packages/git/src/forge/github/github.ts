@@ -1,5 +1,5 @@
-import type { ForgeCommit, ForgeFileChange, ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeTimelinePage, ForgeUser, GitFileChange } from '@appsys-sas/devtool-shared'
-import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, ForgeError, forgeFile, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, readBodySide, readPages, REQUEST_STATE_RANK, requestFile, requestJson } from '../forge.js'
+import type { ForgeCommit, ForgeFileChange, ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeSavedReply, ForgeTimelinePage, ForgeUser, GitFileChange } from '@appsys-sas/devtool-shared'
+import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, ForgeError, forgeFile, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, readBodySide, readPages, REQUEST_STATE_RANK, requestFile, requestJson, SAVED_REPLIES, savedRepliesMatching } from '../forge.js'
 import { type ChangeSide, MAX_CHANGE_BYTES } from '../../status.js'
 import {
   GITHUB_ISSUE_FIELDS,
@@ -482,6 +482,11 @@ export const github: GitForge = {
   async options (repository, token, field, search, after) {
     if (field === 'iterations' || field === 'epics' || field === 'issues' || field === 'contacts' || field === 'projects') {
       return { field, ...(await readGithubChoices(repository, token, field, search, after)) }
+    }
+    if (field === 'savedReplies') {
+      const { viewer } = await queryGithub<{ viewer: { savedReplies: { nodes: { id: string, title: string, body: string }[] } | null } }>(repository, token, `query { viewer { savedReplies(first: ${SAVED_REPLIES}) { nodes { id title body } } } }`)
+      const replies = (viewer.savedReplies?.nodes ?? []).map((node): ForgeSavedReply => ({ id: node.id, name: node.title, content: node.body, scope: 'personal' }))
+      return { field, next: null, options: savedRepliesMatching(replies, search) }
     }
     const query = `query ($owner: String!, $name: String!, $search: String, $after: String) { viewer { login } repository(owner: $owner, name: $name) { ${OPTION_QUERIES[field]} } }`
     const { repository: found } = await queryRepository<{ found: { nodes: GithubOption[], pageInfo: { hasNextPage: boolean, endCursor: string | null } } }>(repository, token, query, { search: search || null, after })

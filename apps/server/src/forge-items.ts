@@ -71,7 +71,7 @@ const KEPT_USERS = 200
 /** How long a person read stays kept before it is read again, in milliseconds. */
 const USER_KEPT_MS = 60 * MINUTE_MS
 /** Every kind of suggestion a forge reads. */
-const OPTION_FIELDS: readonly ForgeOptionField[] = ['users', 'labels', 'milestones', 'branches', 'references', 'iterations', 'epics', 'issues', 'contacts', 'projects']
+const OPTION_FIELDS: readonly ForgeOptionField[] = ['users', 'labels', 'milestones', 'branches', 'references', 'savedReplies', 'iterations', 'epics', 'issues', 'contacts', 'projects']
 /** The hash of a commit, whole or its start. */
 const COMMIT_START = /^[\da-f]{4,64}$/
 /** A username GitLab or GitHub accepts. */

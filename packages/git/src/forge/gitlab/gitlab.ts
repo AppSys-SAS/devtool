@@ -1,7 +1,7 @@
 import type { ForgeCommit, ForgeItemBase, ForgePendingComment, ForgeItemState, ForgeKind, ForgeUser, GitFileChange } from '@appsys-sas/devtool-shared'
 import { DEFAULT_FORGE_LIST_QUERY } from '@appsys-sas/devtool-shared'
 import { absoluteUrl, BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, countPatchLines, ForgeError, forgeFile, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, REQUEST_STATE_RANK, requestFile, requestJson } from '../forge.js'
-import { checkState, countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, type GitlabUserNode, queryGitlab, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions, userOf } from './items.js'
+import { checkState, countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, type GitlabUserNode, queryGitlab, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions, readGitlabSavedReplies, userOf } from './items.js'
 import { gitlabAct } from './actions.js'
 import { createGitlabIssue, readGitlabChoices, readGitlabIssueForm } from './creation.js'
 import { createGitlabIssueBranch, createGitlabMergeRequest, readGitlabPullRequestForm } from './merge-request-creation.js'
@@ -276,6 +276,9 @@ export const gitlab: GitForge = {
   async options (repository, token, field, search, after) {
     if (field === 'iterations' || field === 'epics' || field === 'issues' || field === 'contacts' || field === 'projects') {
       return { field, ...(await readGitlabChoices(repository, token, field, search, after)) }
+    }
+    if (field === 'savedReplies') {
+      return readGitlabSavedReplies(repository, token, search)
     }
     if (field !== 'branches') {
       return readGitlabOptions(repository, token, field, search, after)

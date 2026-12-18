@@ -221,7 +221,7 @@ function insertMarkdown (markdown: string): void {
 /**
  * Writes a suggestion in place of the characters typed for it before the caret: a reference as one piece of the text.
  * @param length How many characters before the caret were typed for it.
- * @param text The suggestion, as it is written in Markdown.
+ * @param text The suggestion, as it is written in Markdown, empty to only remove what was typed.
  */
 function replaceTyped (length: number, text: string): void {
   const current = editor.value
@@ -232,7 +232,7 @@ function replaceTyped (length: number, text: string): void {
   const reference = text.trim()
   const content = isForgeReference(reference)
     ? [{ type: 'forgeReference', attrs: { text: reference } }, { type: 'text', text: ' ' }]
-    : [{ type: 'text', text }]
+    : text ? [{ type: 'text', text }] : []
   current.chain().focus().deleteRange({ from: end - length, to: end }).insertContent(content).run()
 }
 

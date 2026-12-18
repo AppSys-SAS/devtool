@@ -513,6 +513,29 @@ describe('the merge requests and issues of a GitLab project', () => {
     expect(calls.map(call => [call.variables.search, call.variables.after])).toEqual([['gr', null], [null, 'page-2'], [null, null]])
   })
 
+  it('lists the saved replies of the person, the project and its group by name, those of the project left out when refused', async () => {
+    let shared = true
+    const replies = (...names: string[]): { nodes: { id: string, name: string, content: string }[] } => ({ nodes: names.map(name => ({ id: `gid://${name}`, name, content: `Text of ${name}` })) })
+    answerGraphql(({ query }) => (query.includes('currentUser')
+      ? { data: { currentUser: { savedReplies: replies('Thanks', 'Ask logs') } } }
+      : query.includes('group')
+        ? { data: { project: { group: { savedReplies: replies('Ask screenshot') } } } }
+        : shared
+          ? { data: { project: { savedReplies: replies('Release notes') } } }
+          : { errors: [{ message: 'Field \'savedReplies\' doesn\'t exist on type \'Project\'' }] }))
+
+    expect(await gitlab.options(REPOSITORY, 'token', 'savedReplies', 'ask', null)).toEqual({
+      field: 'savedReplies',
+      next: null,
+      options: [
+        { id: 'gid://Ask logs', name: 'Ask logs', content: 'Text of Ask logs', scope: 'personal' },
+        { id: 'gid://Ask screenshot', name: 'Ask screenshot', content: 'Text of Ask screenshot', scope: 'group' }
+      ]
+    })
+    shared = false
+    expect(await gitlab.options(REPOSITORY, 'token', 'savedReplies', '', null)).toMatchObject({ options: [{ name: 'Ask logs' }, { name: 'Ask screenshot' }, { name: 'Thanks' }] })
+  })
+
   it('suggests the branches of the project, the last updated first, page by page', async () => {
     const urls: string[] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {

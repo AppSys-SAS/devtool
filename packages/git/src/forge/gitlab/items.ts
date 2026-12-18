@@ -1,5 +1,5 @@
-import type { ForgeCheck, ForgeChecks, ForgeCheckState, ForgeItemDetail, ForgeLinkedItem, ForgeMergeCheck, ForgeMergeCheckState, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeListState, ForgeReaction, ForgeReviewer, ForgeReviewerState, ForgeUser, IssuePayload, PullRequestChecks, PullRequestPayload } from '@appsys-sas/devtool-shared'
-import { absoluteUrl, ForgeError, type ForgeList, type ForgeOptions, labelColor, LIST_PAGE_SIZE, requestJson } from '../forge.js'
+import type { ForgeCheck, ForgeChecks, ForgeCheckState, ForgeItemDetail, ForgeLinkedItem, ForgeMergeCheck, ForgeMergeCheckState, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeListState, ForgeReaction, ForgeReviewer, ForgeReviewerState, ForgeSavedReply, ForgeUser, IssuePayload, PullRequestChecks, PullRequestPayload } from '@appsys-sas/devtool-shared'
+import { absoluteUrl, ForgeError, type ForgeList, type ForgeOptions, labelColor, LIST_PAGE_SIZE, requestJson, SAVED_REPLIES, savedRepliesMatching } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 
 export const USER_FIELDS = 'username name avatarUrl webUrl'
@@ -859,4 +859,33 @@ export async function readGitlabOptions (repository: ForgeRepository, token: str
     return { field, next, options: nodes.flatMap((node): ForgeLabel[] => (node.title ? [{ name: node.title, color: labelColor(node.color) }] : [])) }
   }
   return { field, next, options: nodes.flatMap(node => (node.title ? [node.title] : [])) }
+}
+
+/** The saved replies of a place of GitLab. */
+interface GitlabSavedReplies {
+  nodes: { id: string, name: string, content: string }[]
+}
+
+/**
+ * Reads the saved replies of the owner of a token, then those of the project and of its group, which only some
+ * editions of GitLab keep and which are left out when GitLab refuses them.
+ * @param repository The repository.
+ * @param token The token.
+ * @param search The words their name holds, empty for all.
+ * @returns The saved replies, by name.
+ */
+export async function readGitlabSavedReplies (repository: ForgeRepository, token: string | null, search: string): Promise<ForgeOptions> {
+  const list = `savedReplies(first: ${SAVED_REPLIES}) { nodes { id name content } }`
+  const [personal, project, group] = await Promise.all([
+    queryGitlab<{ currentUser: { savedReplies: GitlabSavedReplies | null } | null }>(repository, token, () => `query { currentUser { ${list} } }`, {}),
+    queryGitlab<{ project: { savedReplies: GitlabSavedReplies | null } | null }>(repository, token, () => `query ($path: ID!) { project(fullPath: $path) { ${list} } }`, { path: repository.path }).catch(() => null),
+    queryGitlab<{ project: { group: { savedReplies: GitlabSavedReplies | null } | null } | null }>(repository, token, () => `query ($path: ID!) { project(fullPath: $path) { group { ${list} } } }`, { path: repository.path }).catch(() => null)
+  ])
+  const scoped = (found: GitlabSavedReplies | null | undefined, scope: ForgeSavedReply['scope']): ForgeSavedReply[] => (found?.nodes ?? []).map(node => ({ id: node.id, name: node.name, content: node.content, scope }))
+  const replies = [
+    ...scoped(personal.currentUser?.savedReplies, 'personal'),
+    ...scoped(project?.project?.savedReplies, 'project'),
+    ...scoped(group?.project?.group?.savedReplies, 'group')
+  ]
+  return { field: 'savedReplies', next: null, options: savedRepliesMatching(replies, search) }
 }

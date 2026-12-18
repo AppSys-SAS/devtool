@@ -29,8 +29,11 @@ const HTML_WRAPPERS = new Set(['blockquote', 'p', 'div'])
 /** Where a block kept as it was written may start: at the start of a line. */
 const RAW_BLOCK_START = /(^|\n)(?:<(?:!--|\/?[a-zA-Z])|>>>|\[\[_TOC_\]\]|\[TOC\]|\$\$)/
 
-/** A piece of a line kept as it was written: an HTML comment or tag, or math (`` $`x`$ `` of GitLab, `$x$` of GitHub). */
-const RAW_INLINE = /^(?:<!--[\s\S]*?-->|<\/?[a-zA-Z][^>\n]*>|\$`[^`\n]+`\$|\$(?![\s$])[^$\n]*[^\s$\\]\$|\$[^\s$]\$)/
+/**
+ * A piece of a line kept as it was written: an HTML comment or tag, math (`` $`x`$ `` of GitLab, `$x$` of GitHub), or the
+ * kind of an alert (`[!NOTE]`).
+ */
+const RAW_INLINE = /^(?:<!--[\s\S]*?-->|<\/?[a-zA-Z][^>\n]*>|\$`[^`\n]+`\$|\$(?![\s$])[^$\n]*[^\s$\\]\$|\$[^\s$]\$|\[![a-zA-Z]+\](?![([]))/
 
 /** A block of details: its summary, then its content in Markdown. */
 const DETAILS = /^<details>\s*\n?<summary>([\s\S]*?)<\/summary>\s*\n([\s\S]*?)\n?<\/details>[^\n]*(?:\n|$)/
@@ -205,7 +208,7 @@ export const ForgeRawInline = Node.create({
   markdownTokenizer: {
     name: 'forgeRawInline',
     level: 'inline',
-    start: (source: string) => source.search(/<(?:!--|\/?[a-zA-Z])|\$/),
+    start: (source: string) => source.search(/<(?:!--|\/?[a-zA-Z])|\$|\[!/),
     tokenize: (source: string) => {
       const found = RAW_INLINE.exec(source)
       return found ? { type: 'forgeRawInline', raw: found[0], text: found[0] } : undefined

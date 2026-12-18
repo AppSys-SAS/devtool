@@ -2,7 +2,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useDebounceFn, useEventListener, useLocalStorage } from '@vueuse/core'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
-import { AtSign, Bold, Check, ChevronDown, Code, FileDiff, GitMerge, Hash, Heading, Italic, Link, List, ListCollapse, ListOrdered, ListTodo, LoaderCircle, Maximize2, Minimize2, Paperclip, Strikethrough, Table, TextQuote } from '@lucide/vue'
+import { AtSign, Bold, Check, ChevronDown, Code, FileDiff, GitMerge, Hash, Heading, Italic, Link, List, ListCollapse, ListOrdered, ListTodo, LoaderCircle, Maximize2, Minimize2, Minus, Paperclip, Plus, Shapes, SquareCode, Strikethrough, Table, TableOfContents, TextQuote, TriangleAlert, Workflow } from '@lucide/vue'
 import type { ForgeKind, ForgeOptionField } from '@appsys-sas/devtool-shared'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
 import Hint from '@/components/Hint.vue'
@@ -12,6 +12,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import LoadMore from '@/components/LoadMore.vue'
 import { commandCompletions, completionQuery, emojiCompletions, type ForgeCompletion, type ForgeCompletionKind, type ForgeCompletionQuery, quotedReference } from '@/lib/forge-completion'
 import { caretRect } from '@/lib/caret'
+import { insertTemplate } from '@/lib/forge-insert'
 import { forgeReferenceIcon } from '@/lib/forge'
 import { FORGE_ITEM_CONTEXT, type ForgeItemContext } from '@/lib/forge-context'
 import { forgeUploads } from '@/lib/sanitize'
@@ -19,6 +20,7 @@ import ForgeRichEditor, { type ForgeRichCommand, type ForgeRichTyping } from '@/
 import { HEADING_LEVELS } from '@/lib/forge-rich'
 import forgeListsStore from '@/stores/forge-lists'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
+import ForgeSavedReplies from '@/components/forge/ForgeSavedReplies.vue'
 
 /** What is sent with the text of a composer. */
 export interface ForgeComposerOptions {
@@ -91,13 +93,27 @@ interface Tool {
   around?: [string, string]
   /** Written before each line chosen, `{n}` standing for the number of the line. */
   lines?: string
+  /** Written in place of the text chosen when there is none, then chosen. */
+  placeholder?: string
   /** Written in place of the text chosen, `{}` standing for it. */
   insert?: string
   /** The key giving it with Cmd or Ctrl. */
   key?: string
   /** What it does in the rich editor, none for a button writing its text there as in the Markdown field. */
   rich?: ForgeRichCommand | 'link'
+  /** The forges rendering what it writes, all when none is given. */
+  providers?: string[]
 }
+
+/** The blocks of the menu of more options, as the forges render them. */
+const MORE_TOOLS: Tool[] = [
+  { label: 'Alert', icon: TriangleAlert, insert: '> [!NOTE]\n{}\n', lines: '> ', placeholder: 'Note' },
+  { label: 'Code block', icon: SquareCode, insert: '```\n{}\n```\n' },
+  { label: 'Horizontal rule', icon: Minus, insert: '---\n\n{}' },
+  { label: 'Mermaid diagram', icon: Workflow, insert: '```mermaid\ngraph TD;\n    A-->B;\n```\n{}' },
+  { label: 'PlantUML diagram', icon: Shapes, insert: '```plantuml\nAlice -> Bob: Hello\n```\n{}', providers: ['gitlab'] },
+  { label: 'Table of contents', icon: TableOfContents, insert: '[[_TOC_]]\n{}', providers: ['gitlab'] }
+]
 
 const TOOLS: Tool[][] = [
   [
@@ -156,6 +172,10 @@ const context = inject(FORGE_ITEM_CONTEXT, null)
 const forge = computed((): ForgeComposerRepository | null => props.repository ?? context)
 /** The groups of buttons of the toolbar, those referring to items written as the forge writes them. */
 const tools = computed(() => [...TOOLS, REFERENCE_TOOLS[forge.value?.provider ?? ''] ?? REFERENCE_TOOLS.github])
+/** The blocks of the menu of more options the forge renders. */
+const moreTools = computed(() => MORE_TOOLS.filter(tool => !tool.providers || tool.providers.includes(forge.value?.provider ?? 'github')))
+/** Whether the list of saved replies is open. */
+const savedOpen = ref(false)
 const field = useTemplateRef<HTMLTextAreaElement>('field')
 /** The text the devtool keeps as being written in the place of the composer, null for none. */
 const keptDraft = computed(() => (props.draftSlot && context ? context.draftOf(props.draftSlot) : null))
@@ -256,7 +276,7 @@ const completions = computed((): ForgeCompletion[] => {
     case 'emoji':
       return emojiCompletions(searched.value)
     case 'commands':
-      return commandCompletions(searched.value, repository.kind)
+      return commandCompletions(searched.value, repository.kind, repository.provider)
     case 'users':
       return (forgeListsStore.optionsOf(key, 'users')?.options ?? []).map(user => ({ text: `@${user.username} `, label: user.name, detail: `@${user.username}`, user }))
     case 'labels':
@@ -367,7 +387,8 @@ function track (): void {
 }
 
 /**
- * Writes a suggestion in place of what was typed for it.
+ * Writes a suggestion in place of what was typed for it, the caret where a block marks it, then opens what the
+ * suggestion opens.
  * @param completion The suggestion.
  */
 async function complete (completion: ForgeCompletion): Promise<void> {
@@ -375,17 +396,48 @@ async function complete (completion: ForgeCompletion): Promise<void> {
   if (!typed) {
     return
   }
+  const written = completion.block ? insertTemplate('', 0, 0, completion.text).text : completion.text
+  savedOpen.value = completion.action === 'savedReplies'
   if (mode.value === 'rich') {
-    richEditor.value?.replaceTyped((richTyping.value?.before.length ?? typed.start) - typed.start, completion.text)
+    const length = (richTyping.value?.before.length ?? typed.start) - typed.start
+    richEditor.value?.replaceTyped(length, completion.block ? '' : written)
+    if (completion.block) {
+      richEditor.value?.insertMarkdown(written)
+    }
     return
   }
-  const end = caret.value
-  body.value = `${body.value.slice(0, typed.start)}${completion.text}${body.value.slice(end)}`
-  const place = typed.start + completion.text.length
-  caret.value = place
+  const rest = `${body.value.slice(0, typed.start)}${body.value.slice(caret.value)}`
+  const inserted = completion.block
+    ? insertTemplate(rest, typed.start, typed.start, completion.text)
+    : { text: `${rest.slice(0, typed.start)}${written}${rest.slice(typed.start)}`, selectionStart: typed.start + written.length, selectionEnd: typed.start + written.length }
+  body.value = inserted.text
+  caret.value = inserted.selectionStart
+  await nextTick()
+  if (!savedOpen.value) {
+    field.value?.focus()
+  }
+  field.value?.setSelectionRange(inserted.selectionStart, inserted.selectionEnd)
+}
+
+/**
+ * Writes the text of a saved reply where the caret is, the caret then where the reply marks it with `%cursor%`.
+ * @param content The text of the saved reply.
+ */
+async function insertSaved (content: string): Promise<void> {
+  const marker = content.indexOf('%cursor%')
+  const written = content.replaceAll('%cursor%', '')
+  if (mode.value === 'rich') {
+    richEditor.value?.insertMarkdown(written)
+    return
+  }
+  const start = field.value?.selectionStart ?? body.value.length
+  const end = field.value?.selectionEnd ?? body.value.length
+  body.value = `${body.value.slice(0, start)}${written}${body.value.slice(end)}`
+  const place = start + (marker === -1 ? written.length : marker)
   await nextTick()
   field.value?.focus()
   field.value?.setSelectionRange(place, place)
+  track()
 }
 
 /**
@@ -429,15 +481,20 @@ async function apply (tool: Tool): Promise<void> {
     } else if (tool.rich) {
       richEditor.value?.run(tool.rich)
     } else if (tool.insert?.includes('\n')) {
-      richEditor.value?.insertMarkdown(tool.insert.replace('{}', ''))
+      richEditor.value?.insertMarkdown(insertTemplate('', 0, 0, tool.insert, { lines: tool.lines, placeholder: tool.placeholder }).text)
     } else if (tool.insert) {
-      richEditor.value?.replaceTyped(0, tool.insert.replace('{}', ''))
+      richEditor.value?.replaceTyped(0, insertTemplate('', 0, 0, tool.insert).text)
     }
     return
   }
   const element = field.value
   const start = element?.selectionStart ?? body.value.length
   const end = element?.selectionEnd ?? body.value.length
+  if (tool.insert) {
+    const inserted = insertTemplate(body.value, start, end, tool.insert, { lines: tool.lines, placeholder: tool.placeholder })
+    await write(inserted.text, inserted.selectionStart, inserted.selectionEnd)
+    return
+  }
   const chosen = body.value.slice(start, end)
   let written = chosen
   let offset = 0
@@ -448,15 +505,52 @@ async function apply (tool: Tool): Promise<void> {
     const pattern = tool.lines
     written = (chosen || '').split('\n').map((line, index) => `${pattern.replace('{n}', String(index + 1))}${line}`).join('\n')
     offset = written.length - chosen.length
-  } else if (tool.insert) {
-    offset = tool.insert.indexOf('{}')
-    written = tool.insert.replace('{}', chosen)
   }
-  body.value = `${body.value.slice(0, start)}${written}${body.value.slice(end)}`
+  await write(`${body.value.slice(0, start)}${written}${body.value.slice(end)}`, start + offset, start + offset + chosen.length)
+}
+
+/**
+ * Replaces the text of the Markdown field, then gives it the focus with a part of it chosen.
+ * @param text The text.
+ * @param selectionStart Where the part chosen starts.
+ * @param selectionEnd Where it ends, its start for the caret alone.
+ */
+async function write (text: string, selectionStart: number, selectionEnd: number): Promise<void> {
+  body.value = text
   await nextTick()
-  element?.focus()
-  element?.setSelectionRange(start + offset, start + offset + chosen.length)
+  field.value?.focus()
+  field.value?.setSelectionRange(selectionStart, selectionEnd)
   track()
+}
+
+/** Whether an entry of a menu of the toolbar was chosen, the text taking the focus back once the menu closes. */
+let chosenInMenu = false
+
+/**
+ * Runs an entry chosen in a menu of the toolbar.
+ * @param action What the entry does.
+ */
+function fromMenu (action: () => unknown): void {
+  chosenInMenu = true
+  action()
+}
+
+/**
+ * Gives the focus back to where the text is written, keeping its caret, when a menu of the toolbar closes on an entry
+ * chosen; the focus stays where it went otherwise.
+ * @param event The closing of the menu.
+ */
+function menuClosed (event: Event): void {
+  event.preventDefault()
+  if (!chosenInMenu) {
+    return
+  }
+  chosenInMenu = false
+  if (mode.value === 'rich') {
+    richEditor.value?.focus()
+  } else {
+    field.value?.focus()
+  }
 }
 
 /** Whether the forge takes files attached to a text from its API. */
@@ -751,7 +845,7 @@ onBeforeUnmount(() => {
                     align="start"
                     :side-offset="4"
                     class="z-50 min-w-40 rounded-md border bg-popover p-1 text-popover-foreground shadow-md"
-                    @close-auto-focus.prevent
+                    @close-auto-focus="menuClosed"
                   >
                     <p class="border-b px-2 pt-1 pb-1.5 text-xs font-semibold">
                       Text style
@@ -760,7 +854,7 @@ onBeforeUnmount(() => {
                       v-for="level in [null, ...HEADING_LEVELS]"
                       :key="String(level)"
                       class="flex cursor-default items-center gap-2 rounded-sm px-2 py-1 outline-none data-highlighted:bg-accent"
-                      @select="setLevel(level)"
+                      @select="fromMenu(() => setLevel(level))"
                     >
                       <Check
                         class="size-3.5 shrink-0"
@@ -801,6 +895,51 @@ onBeforeUnmount(() => {
                 </Hint>
               </template>
               <span class="mx-1 h-4 w-px bg-border" />
+              <DropdownMenuRoot>
+                <DropdownMenuTrigger as-child>
+                  <button
+                    type="button"
+                    class="flex items-center gap-0.5 rounded-sm p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                    aria-label="More options"
+                    @mousedown.prevent
+                  >
+                    <Plus class="size-3.5" />
+                    <ChevronDown class="size-3" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuPortal>
+                  <DropdownMenuContent
+                    align="start"
+                    :side-offset="4"
+                    class="z-50 min-w-48 rounded-md border bg-popover p-1 text-popover-foreground shadow-md"
+                    @close-auto-focus="menuClosed"
+                  >
+                    <p class="border-b px-2 pt-1 pb-1.5 text-xs font-semibold">
+                      More options
+                    </p>
+                    <DropdownMenuItem
+                      v-for="tool in moreTools"
+                      :key="tool.label"
+                      class="flex cursor-default items-center gap-2 rounded-sm px-2 py-1 text-sm outline-none data-highlighted:bg-accent"
+                      @select="fromMenu(() => apply(tool))"
+                    >
+                      <component
+                        :is="tool.icon"
+                        class="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                      {{ tool.label }}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenuPortal>
+              </DropdownMenuRoot>
+              <ForgeSavedReplies
+                v-if="forge"
+                v-model:open="savedOpen"
+                :forge-key="forge.forgeKey"
+                :provider="forge.provider"
+                :base-url="forge.baseUrl"
+                @insert="content => insertSaved(content)"
+              />
               <Hint
                 v-if="suggestion !== undefined"
                 label="Suggest a change of the code"

@@ -28,7 +28,11 @@ describe('the Markdown of the rich editor', () => {
     ['math of GitLab inside a line', 'Area $`\\pi r^2`$ here'],
     ['math of GitHub inside a line', 'Area $a_1 * b_2$ here'],
     ['a task list', '- [ ] todo\n- [x] done'],
-    ['a suggestion', '```suggestion:-0+0\nconst a = 1\n```']
+    ['a suggestion', '```suggestion:-0+0\nconst a = 1\n```'],
+    ['an alert', '> [!NOTE]\n> Read this first'],
+    ['a link whose text looks like an alert', 'See [!Note](https://example.dev) here'],
+    ['a diagram', '```mermaid\ngraph TD;\n    A-->B;\n```'],
+    ['a horizontal rule', 'Above\n\n---\n\nBelow']
   ])('keeps %s as written', (_name, text) => {
     expect(roundTrip(text)).toBe(text)
   })

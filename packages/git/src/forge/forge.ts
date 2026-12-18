@@ -2,6 +2,7 @@ import type {
   ForgeAction,
   ForgeArtifact,
   ForgeReports,
+  ForgeSavedReply,
   ForgeSecurityFinding,
   ForgeTestCase,
   ForgeChangesTarget,
@@ -62,7 +63,21 @@ export interface ForgeList<T> extends ForgeItems<T> {
 }
 
 /** A page of what a forge suggests for a filter of a list, with where the next page starts, null after the last. */
-export type ForgeOptions = { next: string | null } & ({ field: 'users', options: ForgeUser[] } | { field: 'labels', options: ForgeLabel[] } | { field: 'milestones', options: string[] } | { field: 'branches', options: string[] } | { field: ForgeChoiceField, options: ForgeChoice[] })
+export type ForgeOptions = { next: string | null } & ({ field: 'users', options: ForgeUser[] } | { field: 'labels', options: ForgeLabel[] } | { field: 'milestones', options: string[] } | { field: 'branches', options: string[] } | { field: 'savedReplies', options: ForgeSavedReply[] } | { field: ForgeChoiceField, options: ForgeChoice[] })
+
+/** How many saved replies are read of each place a forge keeps them. */
+export const SAVED_REPLIES = 100
+
+/**
+ * Keeps the saved replies whose name holds the words searched, case ignored.
+ * @param replies The saved replies.
+ * @param search The words searched, empty for all.
+ * @returns The saved replies kept, by name.
+ */
+export function savedRepliesMatching (replies: ForgeSavedReply[], search: string): ForgeSavedReply[] {
+  const words = search.trim().toLowerCase()
+  return replies.filter(reply => reply.name.toLowerCase().includes(words)).sort((first, second) => first.name.localeCompare(second.name))
+}
 
 /**
  * Reads the color of a label, `#rrggbb` with or without its `#`.

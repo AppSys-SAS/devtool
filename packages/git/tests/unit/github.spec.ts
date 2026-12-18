@@ -370,6 +370,22 @@ describe('the page of a pull request of GitHub', () => {
     await expect(github.detail(REPOSITORY, 'token', 'pullRequests', 3)).rejects.toThrow('Something went wrong')
   })
 
+  it('lists the saved replies of the person by name, and tells why GitHub refuses them', async () => {
+    let answer: unknown = { data: { viewer: { savedReplies: { nodes: [{ id: 'SR_2', title: 'Thanks', body: 'Thanks %cursor%!' }, { id: 'SR_1', title: 'Ask logs', body: 'Logs?' }] } } } }
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(answer)))
+
+    expect(await github.options(REPOSITORY, 'token', 'savedReplies', '', null)).toEqual({
+      field: 'savedReplies',
+      next: null,
+      options: [
+        { id: 'SR_1', name: 'Ask logs', content: 'Logs?', scope: 'personal' },
+        { id: 'SR_2', name: 'Thanks', content: 'Thanks %cursor%!', scope: 'personal' }
+      ]
+    })
+    answer = { errors: [{ type: 'INSUFFICIENT_SCOPES', message: 'The \'savedReplies\' field requires one of the following scopes: [\'read:user\']' }] }
+    await expect(github.options(REPOSITORY, 'token', 'savedReplies', '', null)).rejects.toThrow('read:user')
+  })
+
   it('reads the projects of a pull request apart, none told when the token may not read them', async () => {
     const detail = { data: { viewer: { login: 'ada' }, repository: { viewerPermission: 'WRITE', item: { id: 'PR_1', bodyHTML: '', reactionGroups: [], participants: { nodes: [] }, locked: false, viewerCanUpdate: true, viewerCanReact: true, viewerCanClose: true, viewerCanReopen: false, closingIssuesReferences: { nodes: [{ number: 12, title: 'Login fails', url: 'https://github.com/acme/api/issues/12', state: 'OPEN' }] } } } } }
     let projects: unknown = { data: { repository: { pullRequest: { projectItems: { nodes: [{ project: { title: 'Roadmap', url: 'https://github.com/orgs/acme/projects/1' }, status: { name: 'In progress' } }, { project: null, status: null }] } } } } }
