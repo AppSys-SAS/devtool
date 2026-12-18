@@ -131,6 +131,60 @@ function reasonOf (error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** An issue of GitHub and its repository, as {@link createGithubIssueBranch} reads them. */
+interface GithubIssueBranchAnswer {
+  repository: {
+    id: string
+    defaultBranchRef: { target: { oid: string } | null } | null
+    issue: { id: string, linkedBranches: { nodes: { ref: { name: string } | null }[] } } | null
+  } | null
+}
+
+/**
+ * Gives the branch a pull request resolving an issue is opened from: the first branch still linked to the issue, else one
+ * GitHub creates from the default branch, links to the issue and names itself.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param number The number of the issue.
+ * @returns The name of the branch, and whether it was created now.
+ * @throws {ForgeError} When GitHub holds no such issue, refuses or fails.
+ */
+export async function createGithubIssueBranch (repository: ForgeRepository, token: string | null, number: number): Promise<{ branch: string, created: boolean }> {
+  const answer = await queryGithub<GithubIssueBranchAnswer>(
+    repository,
+    token,
+    `query ($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+  id defaultBranchRef { target { oid } }
+  issue(number: $number) { id linkedBranches(first: 10) { nodes { ref { name } } } }
+} }`,
+    { number },
+    true
+  )
+  const issue = answer.repository?.issue
+  if (!answer.repository || !issue) {
+    throw new ForgeError(404, `GitHub: no issue #${number} in ${repository.path}`)
+  }
+  const linked = issue.linkedBranches.nodes.find(node => node.ref)?.ref?.name
+  if (linked) {
+    return { branch: linked, created: false }
+  }
+  const oid = answer.repository.defaultBranchRef?.target?.oid
+  if (!oid) {
+    throw new ForgeError(404, `GitHub: ${repository.path} has no default branch to start a branch from`)
+  }
+  const created = await queryGithub<{ result: { linkedBranch: { ref: { name: string } | null } | null } | null }>(
+    repository,
+    token,
+    'mutation ($input: CreateLinkedBranchInput!) { result: createLinkedBranch(input: $input) { linkedBranch { ref { name } } } }',
+    { input: { issueId: issue.id, oid, repositoryId: answer.repository.id } }
+  )
+  const branch = created.result?.linkedBranch?.ref?.name
+  if (!branch) {
+    throw new ForgeError(200, `GitHub: no branch created for issue #${number}`)
+  }
+  return { branch, created: true }
+}
+
 /** A pull request of GitHub, as it is opened or found again. */
 interface GithubPullRequestRef {
   id: string

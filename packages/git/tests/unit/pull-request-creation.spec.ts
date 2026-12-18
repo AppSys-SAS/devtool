@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ForgePullRequestInput } from '@appsys-sas/devtool-shared'
 import { branchTitle } from '../../src/forge/forge.js'
-import { createGitlabMergeRequest, fillGitlabTemplate, readGitlabPullRequestForm } from '../../src/forge/gitlab/merge-request-creation.js'
-import { createGithubPullRequest, readGithubPullRequestForm } from '../../src/forge/github/pull-request-creation.js'
+import { createGitlabIssueBranch, createGitlabMergeRequest, fillGitlabTemplate, gitlabIssueBranchName, readGitlabPullRequestForm } from '../../src/forge/gitlab/merge-request-creation.js'
+import { createGithubIssueBranch, createGithubPullRequest, readGithubPullRequestForm } from '../../src/forge/github/pull-request-creation.js'
 import type { ForgeRepository } from '../../src/repository.js'
 
 const GITLAB: ForgeRepository = { host: 'gitlab.example.dev', path: 'team/api', webUrl: 'https://gitlab.example.dev/team/api' }
@@ -292,5 +292,65 @@ describe('a pull request opened on GitHub', () => {
 
     await expect(createGithubPullRequest(GITHUB, 'token', input({ assignees: ['ghost'] }), null)).rejects.toThrow('GitHub: no person ghost')
     expect(calls).toHaveLength(1)
+  })
+})
+
+describe('the branch of an issue on GitLab', () => {
+  it('is named as GitLab names it: number and title in ASCII, a template, a confidential title hidden, 100 characters at most', () => {
+    expect(gitlabIssueBranchName({ number: 12, title: '  Œuvre: l\'été — fix_LOGIN!! ', confidential: false }, '', 'ada')).toBe('12-oeuvre-l-ete-fix_login')
+    expect(gitlabIssueBranchName({ number: 12, title: 'Fix login', confidential: true }, '', 'ada')).toBe('12-confidential-issue')
+    expect(gitlabIssueBranchName({ number: 12, title: 'Fix login', confidential: true }, 'feat/%{id}-%{title}', 'ada')).toBe('12-confidential-issue')
+    expect(gitlabIssueBranchName({ number: 12, title: 'Fix login', confidential: false }, 'feat/%{branch_creator}/%{id}-%{title}', 'Ada.L')).toBe('feat/Ada-L/12-fix-login')
+    expect(gitlabIssueBranchName({ number: 12, title: `${'word '.repeat(30)}end`, confidential: false }, '', 'ada')).toBe(`12${'-word'.repeat(19)}`)
+    expect(gitlabIssueBranchName({ number: 1234, title: 'abc '.repeat(30), confidential: false }, '', 'ada')).toBe(`1234${'-abc'.repeat(23)}`)
+    expect(gitlabIssueBranchName({ number: 1, title: `${'abcd '.repeat(19)}ab`, confidential: false }, '', 'ada')).toBe(`1${'-abcd'.repeat(19)}-ab`)
+  })
+
+  it('takes the branch of the issue when it is there, else creates it from the default branch', async () => {
+    let exists = true
+    const calls = answering(call => {
+      if (call.url.endsWith('/api/v4/user')) {
+        return { username: 'ada' }
+      }
+      if (call.url.endsWith('/issues/12')) {
+        return { iid: 12, title: 'Fix login', confidential: false }
+      }
+      if (call.url.includes('/repository/branches/')) {
+        return exists ? {} : 404
+      }
+      if (call.method === 'POST') {
+        return { name: '12-fix-login' }
+      }
+      return { default_branch: 'main', issue_branch_template: '' }
+    })
+
+    expect(await createGitlabIssueBranch(GITLAB, 'token', 12)).toEqual({ branch: '12-fix-login', created: false })
+    expect(calls.filter(call => call.method === 'POST')).toEqual([])
+
+    exists = false
+    expect(await createGitlabIssueBranch(GITLAB, 'token', 12)).toEqual({ branch: '12-fix-login', created: true })
+    expect(calls.filter(call => call.method === 'POST').map(call => call.url)).toEqual([`${PROJECT}/repository/branches?branch=12-fix-login&ref=main`])
+  })
+})
+
+describe('the branch of an issue on GitHub', () => {
+  it('takes the first branch linked to the issue, else has GitHub create and link one from the default branch', async () => {
+    let linked: { ref: { name: string } | null }[] = [{ ref: null }, { ref: { name: '12-fix-login' } }]
+    const calls = answering(call => (call.body.query?.startsWith('mutation')
+      ? { data: { result: { linkedBranch: { ref: { name: '12-fix-the-login' } } } } }
+      : { data: { repository: { id: 'R_1', defaultBranchRef: { target: { oid: 'abc' } }, issue: { id: 'I_12', linkedBranches: { nodes: linked } } } } }))
+
+    expect(await createGithubIssueBranch(GITHUB, 'token', 12)).toEqual({ branch: '12-fix-login', created: false })
+    expect(calls).toHaveLength(1)
+
+    linked = []
+    expect(await createGithubIssueBranch(GITHUB, 'token', 12)).toEqual({ branch: '12-fix-the-login', created: true })
+    expect(calls.at(-1)?.body.variables).toEqual({ input: { issueId: 'I_12', oid: 'abc', repositoryId: 'R_1' } })
+  })
+
+  it('tells an issue GitHub does not hold', async () => {
+    answering(() => ({ data: { repository: { id: 'R_1', defaultBranchRef: null, issue: null } } }))
+
+    await expect(createGithubIssueBranch(GITHUB, 'token', 99)).rejects.toThrow('GitHub: no issue #99 in acme/api')
   })
 })

@@ -30,7 +30,7 @@ import {
 import type { ForgeRepository } from '../../repository.js'
 import { githubAct } from './actions.js'
 import { createGithubIssue, readGithubChoices, readGithubIssueForm } from './creation.js'
-import { createGithubPullRequest, readGithubPullRequestForm } from './pull-request-creation.js'
+import { createGithubIssueBranch, createGithubPullRequest, readGithubPullRequestForm } from './pull-request-creation.js'
 import { readGithubJobLog, readGithubPipelines } from './pipelines.js'
 import { readGithubReferences } from './references.js'
 import { queryGithub, restApi, restInit } from './api.js'
@@ -564,6 +564,10 @@ export const github: GitForge = {
 
   createPullRequest (repository, token, input, number) {
     return createGithubPullRequest(repository, token, input, number)
+  },
+
+  createIssueBranch (repository, token, number) {
+    return createGithubIssueBranch(repository, token, number)
   },
 
   async user (repository, token, username) {

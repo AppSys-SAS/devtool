@@ -204,6 +204,11 @@ export type ConnectionMessage
     data: { key: string, id: number, input: unknown, number: unknown }
   }
   | {
+    /** `number`: the issue the branch is for. */
+    type: 'forgeIssueBranchCreate'
+    data: { key: string, id: number, number: unknown }
+  }
+  | {
     type: 'forgeUpload'
     /** `data`: the content of the file, in base64. */
     data: { key: string, id: number, name: string, mime: string, data: string }

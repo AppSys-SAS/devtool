@@ -1388,6 +1388,20 @@ export interface ForgePullRequestCreatedPayload {
   error: string | null
 }
 
+/** The branch a pull request resolving an issue is opened from, made or found when asked for. */
+export interface ForgeIssueBranchPayload {
+  /** The integration of the issues, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the request. */
+  id: number
+  /** The name of the branch, null when there is none. */
+  branch: string | null
+  /** Whether the branch was created now rather than found. */
+  created: boolean
+  /** Why there is no branch, null when there is one. */
+  error: string | null
+}
+
 /** A comment of an item of a forge. */
 export interface ForgeNote {
   /** Its identifier for the forge, given back to change it. */

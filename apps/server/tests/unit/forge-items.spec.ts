@@ -913,6 +913,26 @@ describe('a pull request opened from the devtool', () => {
   })
 })
 
+describe('the branch of an issue', () => {
+  it('asks the forge for the branch of an issue, and refuses an issue that is not one or a list of pull requests', async () => {
+    const integration = (slug: string, type: string): IntegrationDefinition => ({ slug, name: slug, type, url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 }) as unknown as IntegrationDefinition
+    const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [integration('pulls', 'pullRequests'), integration('issues', 'issues')], directories: {} } } } as unknown as RuntimeConfig
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
+    items.configure(config, {}, { 'main/pulls': 'token', 'main/issues': 'token' })
+    const asked: unknown[] = []
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: { createIssueBranch: async (_repository: unknown, _token: unknown, number: number) => (asked.push(number), { branch: `${number}-fix`, created: true }) }
+    })
+
+    expect(await items.createIssueBranch('main/issues', 1, 12)).toEqual({ key: 'main/issues', id: 1, branch: '12-fix', created: true, error: null })
+    expect(await items.createIssueBranch('main/issues', 2, 1.5)).toMatchObject({ branch: null, error: 'The issue cannot be read' })
+    expect(await items.createIssueBranch('main/issues', 3, '12')).toMatchObject({ branch: null, error: 'The issue cannot be read' })
+    expect(await items.createIssueBranch('main/pulls', 4, 12)).toMatchObject({ branch: null, error: 'no integration main/pulls listing issues' })
+    expect(asked).toEqual([12])
+  })
+})
+
 describe('the pull requests holding a commit', () => {
   it('asks the forge for a hash, and refuses anything else or an unknown integration without asking it', async () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition

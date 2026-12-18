@@ -16,6 +16,7 @@ import type {
   ForgeUploadPayload,
   ForgeCommitRequestsPayload,
   ForgeIssueCreatedPayload,
+  ForgeIssueBranchPayload,
   ForgeIssueFormPayload,
   ForgeNoteVersionsPayload,
   ForgePipelinesPayload,
@@ -1060,6 +1061,33 @@ export class DevtoolForgeItems {
     }
     void this.refresh(key)
     return created
+  }
+
+  /**
+   * Gives the branch a pull request resolving an issue of an integration listing issues is opened from, created on the
+   * forge when the issue has none yet.
+   * @param key The integration of the issues.
+   * @param id The number the interface gave the request.
+   * @param number The number of the issue, as the interface sent it.
+   * @returns The branch, or why there is none.
+   */
+  async createIssueBranch (key: string, id: number, number: unknown): Promise<ForgeIssueBranchPayload> {
+    const answer = { key, id, branch: null, created: false }
+    const source = this._sources.get(key)
+    if (source?.kind !== 'issues') {
+      return { ...answer, error: `no integration ${key} listing issues` }
+    }
+    if (!(Number.isInteger(number) && (number as number) > 0)) {
+      return { ...answer, error: 'The issue cannot be read' }
+    }
+    let used: Promise<string | null> | null = null
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      return { key, id, ...(await forge.createIssueBranch(repository, await used, number as number)), error: null }
+    } catch (error) {
+      return { ...answer, error: this.failure(key, error, used) }
+    }
   }
 
   /**

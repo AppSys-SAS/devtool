@@ -377,6 +377,16 @@ export interface GitForge {
    */
   createPullRequest(repository: ForgeRepository, token: string | null, input: ForgePullRequestInput, number: number | null): Promise<{ number: number, url: string, failures: string[] }>
   /**
+   * Gives the branch a pull request resolving an issue is opened from: the one already made for the issue, else one
+   * created from the default branch and named as the forge names it.
+   * @param repository The repository.
+   * @param token The access token.
+   * @param number The number of the issue.
+   * @returns The name of the branch, and whether it was created now.
+   * @throws {ForgeError} When the forge holds no such issue, refuses or fails.
+   */
+  createIssueBranch(repository: ForgeRepository, token: string | null, number: number): Promise<{ branch: string, created: boolean }>
+  /**
    * Finds the pull requests holding a commit.
    * @param repository The repository.
    * @param token The access token, null to read as an anonymous person.

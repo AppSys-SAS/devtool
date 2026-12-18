@@ -475,6 +475,12 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'forgeIssueBranchCreate') {
+      const { key, id, number } = message.data
+      await this.http.sendToWsConnections('forgeIssueBranchCreated', await this.forgeItems.createIssueBranch(key, Number(id), number), ws)
+      return
+    }
+
     if (message.type === 'forgeUserRead') {
       await this.http.sendToWsConnections('forgeUser', await this.forgeItems.user(message.data.key, message.data.username), ws)
       return

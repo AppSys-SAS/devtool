@@ -278,6 +278,71 @@ export async function readGitlabPullRequestForm (repository: ForgeRepository, to
   }
 }
 
+/** The letters a text loses its accents into and those written as several letters, as Rails turns a text into ASCII. */
+const LIGATURES: Record<string, string> = { æ: 'ae', Æ: 'AE', œ: 'oe', Œ: 'OE', ß: 'ss', ø: 'o', Ø: 'O', đ: 'd', Đ: 'D', ł: 'l', Ł: 'L', þ: 'th', Þ: 'TH' }
+
+/**
+ * Turns a text into a part of the name of a branch as Rails `parameterize` does: in ASCII, anything else than letters,
+ * digits, dashes and underscores becoming one dash, no dash at either end.
+ * @param text The text.
+ * @param keepCase Whether the case is kept rather than lowered.
+ * @returns The part of the name.
+ */
+function parameterize (text: string, keepCase: boolean): string {
+  const ascii = text.replace(/[æÆœŒßøØđĐłŁþÞ]/g, letter => LIGATURES[letter]).normalize('NFKD').replace(/\p{M}/gu, '')
+  const words = ascii.replace(/[^a-z0-9\-_]+/gi, '-').replace(/-{2,}/g, '-').replace(/^-|-$/g, '')
+  return keepCase ? words : words.toLowerCase()
+}
+
+/**
+ * Names the branch of an issue as GitLab does: from the template of the project, else `<number>-<title>`, a
+ * confidential issue never giving its title; cut to 100 characters at the last dash.
+ * @param issue The number and title of the issue, and whether it is confidential.
+ * @param issue.number The number of the issue.
+ * @param issue.title The title of the issue.
+ * @param issue.confidential Whether the issue is confidential.
+ * @param template The template of branch names of the project, empty for none.
+ * @param creator The username of the person creating the branch.
+ * @returns The name of the branch.
+ */
+export function gitlabIssueBranchName (issue: { number: number, title: string, confidential: boolean }, template: string, creator: string): string {
+  if (issue.confidential) {
+    return `${issue.number}-confidential-issue`
+  }
+  const values: Record<string, string> = { id: parameterize(String(issue.number), true), title: parameterize(issue.title, false), branch_creator: parameterize(creator, true) }
+  const name = template
+    ? template.replace(/%\{(id|title|branch_creator)\}/g, (_, key: string) => values[key])
+    : [values.id, values.title].filter(Boolean).join('-')
+  return name.length > 100 ? name.slice(0, 100).replace(/-[^-]*$/, '') : name
+}
+
+/**
+ * Gives the branch a merge request resolving an issue is opened from: the branch named after the issue when it is
+ * there, else that branch created from the default branch.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param number The number of the issue.
+ * @returns The name of the branch, and whether it was created now.
+ * @throws {ForgeError} When GitLab holds no such issue, refuses or fails.
+ */
+export async function createGitlabIssueBranch (repository: ForgeRepository, token: string | null, number: number): Promise<{ branch: string, created: boolean }> {
+  const { api, project, init } = projectApi(repository, token)
+  const [settings, issue, viewer] = await Promise.all([
+    requestJson<{ default_branch: string | null, issue_branch_template?: string | null }>('GitLab', project, init),
+    requestJson<{ iid: number, title: string, confidential: boolean }>('GitLab', `${project}/issues/${number}`, init),
+    requestJson<{ username: string }>('GitLab', `${api}/user`, init)
+  ])
+  const branch = gitlabIssueBranchName({ number: issue.iid, title: issue.title, confidential: issue.confidential }, settings.issue_branch_template ?? '', viewer.username)
+  if (await requestFile('GitLab', `${project}/repository/branches/${encodeURIComponent(branch)}`, { ...init, method: 'HEAD' })) {
+    return { branch, created: false }
+  }
+  if (!settings.default_branch) {
+    throw new ForgeError(404, `GitLab: ${repository.path} has no default branch to start ${branch} from`)
+  }
+  const created = await requestJson<{ name: string }>('GitLab', `${project}/repository/branches?branch=${encodeURIComponent(branch)}&ref=${encodeURIComponent(settings.default_branch)}`, { ...init, method: 'POST' })
+  return { branch: created.name, created: true }
+}
+
 /**
  * Finds the identifiers GitLab gives the people of usernames.
  * @param api The address of the REST API.

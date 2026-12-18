@@ -4,7 +4,7 @@ import { absoluteUrl, BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, c
 import { checkState, countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, type GitlabUserNode, queryGitlab, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions, userOf } from './items.js'
 import { gitlabAct } from './actions.js'
 import { createGitlabIssue, readGitlabChoices, readGitlabIssueForm } from './creation.js'
-import { createGitlabMergeRequest, readGitlabPullRequestForm } from './merge-request-creation.js'
+import { createGitlabIssueBranch, createGitlabMergeRequest, readGitlabPullRequestForm } from './merge-request-creation.js'
 import { readGitlabJobLog, readGitlabPipelines } from './pipelines.js'
 import { readGitlabReferences } from './references.js'
 import { readGitlabTimeline } from './timeline.js'
@@ -485,6 +485,10 @@ export const gitlab: GitForge = {
 
   createPullRequest (repository, token, input, number) {
     return createGitlabMergeRequest(repository, token, input, number)
+  },
+
+  createIssueBranch (repository, token, number) {
+    return createGitlabIssueBranch(repository, token, number)
   },
 
   async avatars (repository, token, authors) {

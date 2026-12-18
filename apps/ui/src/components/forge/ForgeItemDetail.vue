@@ -3,7 +3,7 @@ import { computed, nextTick, provide, reactive, ref, useTemplateRef, watch } fro
 import { type RouteLocationRaw, RouterLink, useRoute, useRouter } from 'vue-router'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import { useIntervalFn, useLocalStorage } from '@vueuse/core'
-import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, ChevronDown, ChevronUp, CircleCheck, FileCheck, FilePen, GitPullRequest, GitPullRequestClosed, LoaderCircle, Lock, MessagesSquare, Pencil, RotateCcw } from '@lucide/vue'
+import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, ChevronDown, ChevronUp, CircleCheck, FileCheck, FilePen, GitPullRequest, GitPullRequestClosed, GitPullRequestCreate, LoaderCircle, Lock, MessagesSquare, Pencil, RotateCcw } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { ForgeAction, ForgeChangesTarget, ForgeEntry, ForgeItemsPayload, ForgeKind, ForgeTimelineEvent, IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { forgeEntries } from '@appsys-sas/devtool-shared'
@@ -13,6 +13,7 @@ import ForgeCommitsView from '@/components/forge/ForgeCommitsView.vue'
 import ForgeComposer, { type ForgeComposerOptions } from '@/components/forge/ForgeComposer.vue'
 import ForgeImageViewer from '@/components/forge/ForgeImageViewer.vue'
 import ForgeCodeMenu from '@/components/forge/ForgeCodeMenu.vue'
+import ForgeNewPullRequestDialog from '@/components/forge/ForgeNewPullRequestDialog.vue'
 import ForgeHoverCard from '@/components/forge/ForgeHoverCard.vue'
 import ForgeItemActions from '@/components/forge/ForgeItemActions.vue'
 import ForgeItemMenu from '@/components/forge/ForgeItemMenu.vue'
@@ -297,6 +298,48 @@ provide(FORGE_ITEM_CONTEXT, context)
 function confirmClosing (): Promise<boolean> {
   const noun = pullRequest.value ? (provider.value === 'gitlab' ? 'merge request' : 'pull request') : 'issue'
   return confirm({ title: `Close ${noun} ${reference.value}?`, body: `The ${noun} is closed on the forge; it can be reopened.`, confirmLabel: `Close ${noun}` })
+}
+
+/** The integration listing the pull requests of the repository of an issue shown in the Git page, null otherwise. */
+const pullsKey = computed(() => (route.name === 'git' && props.integration.type === 'issues' ? gitStore.integrationBeside(props.forgeKey, 'pullRequests', 'issues') : null))
+/** What a pull request is called on the forge. */
+const requestNoun = computed(() => (provider.value === 'gitlab' ? 'merge request' : 'pull request'))
+/** The branch the pull request resolving the issue is opened from, until its window closes. */
+const requestBranch = ref<string | null>(null)
+const requestOpen = ref(false)
+/** Whether the branch of the issue is being made on the forge. */
+const branching = ref(false)
+
+/**
+ * Opens a pull request resolving the issue once the person confirms it: its branch is made on the forge when the issue
+ * has none, then the window writing the pull request opens from it.
+ */
+async function startRequest (): Promise<void> {
+  const key = pullsKey.value
+  if (!key || branching.value) {
+    return
+  }
+  const confirmed = await confirm({
+    title: `Create a ${requestNoun.value} for ${reference.value}?`,
+    body: `A branch for the issue is created on the forge from the default branch, unless it has one already; the ${requestNoun.value} is then written before it is opened.`,
+    confirmLabel: 'Create the branch',
+    safe: true
+  })
+  if (!confirmed || branching.value) {
+    return
+  }
+  branching.value = true
+  const issue = `${props.forgeKey}\0${props.number}`
+  const answer = await forgeListsStore.createIssueBranch(props.forgeKey, props.number)
+  branching.value = false
+  if (issue !== `${props.forgeKey}\0${props.number}`) {
+    return
+  }
+  error.value = answer.error
+  if (answer.branch !== null) {
+    requestBranch.value = answer.branch
+    requestOpen.value = true
+  }
 }
 
 /**
@@ -614,6 +657,28 @@ const closeLabel = computed(() => {
             @start="(action, agent) => entry && startForgeAction(place, entry, action, agent)"
           />
           <template v-if="detail && entry.item.state !== 'merged'">
+            <Hint
+              v-if="pullsKey && entry.item.state === 'open' && detail.permissions.createBranch"
+              :label="`Create ${requestNoun}`"
+            >
+              <Button
+                size="icon"
+                variant="outline"
+                class="size-8"
+                :aria-label="`Create ${requestNoun}`"
+                :disabled="busy || branching"
+                @click="startRequest"
+              >
+                <LoaderCircle
+                  v-if="branching"
+                  class="size-4 animate-spin"
+                />
+                <GitPullRequestCreate
+                  v-else
+                  class="size-4"
+                />
+              </Button>
+            </Hint>
             <Hint
               v-if="pullRequest && entry.item.state === 'open' && detail.permissions.update"
               :label="pullRequest.draft ? 'Mark as ready' : 'Mark as draft'"
@@ -1105,6 +1170,15 @@ const closeLabel = computed(() => {
         :detail="detail"
       />
     </div>
+    <ForgeNewPullRequestDialog
+      v-if="pullsKey"
+      v-model:open="requestOpen"
+      :pulls-key="pullsKey"
+      :provider="provider"
+      :base-url="integration.url"
+      :initial-source="requestBranch"
+      @open="pullRequest => openLink(pullRequest.url)"
+    />
     <ConfirmDialog
       v-model:open="confirmOpen"
       :title="confirmAsked?.title ?? ''"

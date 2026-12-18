@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeIssueBranchPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
 import { MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
 import wsStore from './ws'
 
@@ -301,6 +301,35 @@ class ForgeListsStore {
       this._pullRequestCreations.set(id, resolve)
       wsStore.send('forgePullRequestCreate', { key, id, input, number })
     })
+  }
+
+  private readonly _issueBranches = new Map<number, (payload: ForgeIssueBranchPayload) => void>()
+
+  /**
+   * Gives the branch a pull request resolving an issue is opened from, created on the forge when the issue has none.
+   * @param key The integration listing the issues.
+   * @param number The number of the issue.
+   * @returns The branch, or why there is none.
+   */
+  createIssueBranch (key: string, number: number): Promise<ForgeIssueBranchPayload> {
+    this._lastId += 1
+    const id = this._lastId
+    if (!wsStore.ready.value) {
+      return Promise.resolve({ key, id, branch: null, created: false, error: 'The devtool is not connected' })
+    }
+    return new Promise(resolve => {
+      this._issueBranches.set(id, resolve)
+      wsStore.send('forgeIssueBranchCreate', { key, id, number })
+    })
+  }
+
+  /**
+   * Takes the branch of an issue sent by the server.
+   * @param payload The branch, or why there is none.
+   */
+  loadIssueBranch (payload: ForgeIssueBranchPayload): void {
+    this._issueBranches.get(payload.id)?.(payload)
+    this._issueBranches.delete(payload.id)
   }
 
   /**
@@ -748,6 +777,8 @@ class ForgeListsStore {
     this._pullRequestFormReads.clear()
     this._pullRequestCreations.forEach((resolve, id) => resolve({ key: '', id, pullRequest: null, failures: [], error: 'The connection to the devtool closed before the forge answered' }))
     this._pullRequestCreations.clear()
+    this._issueBranches.forEach((resolve, id) => resolve({ key: '', id, branch: null, created: false, error: 'The connection to the devtool closed before the forge answered' }))
+    this._issueBranches.clear()
     this._commitReads.forEach((resolve, id) => resolve({ key: '', id, sha: '', numbers: [], error: 'The connection to the devtool closed before the forge answered' }))
     this._commitReads.clear()
     this.issueForms.value = Object.fromEntries(Object.entries(this.issueForms.value).map(([key, form]) => [key, form ?? unreadIssueForm(key, 0, 'The connection to the devtool closed before the forge answered')]))

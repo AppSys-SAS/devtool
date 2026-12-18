@@ -41,6 +41,23 @@ describe('the form of a new pull request', () => {
   })
 })
 
+describe('the branch of an issue', () => {
+  it('waits for the answer of its own request, and tells why when the connection closes before it', async () => {
+    const made = forgeListsStore.createIssueBranch('main/issues', 12)
+    const [[type, data]] = sent as [[string, { id: number }]]
+    expect(type).toBe('forgeIssueBranchCreate')
+    expect(data).toMatchObject({ key: 'main/issues', number: 12 })
+
+    forgeListsStore.loadIssueBranch({ key: 'main/issues', id: data.id + 1, branch: 'other', created: true, error: null })
+    forgeListsStore.loadIssueBranch({ key: 'main/issues', id: data.id, branch: '12-fix', created: false, error: null })
+    expect(await made).toMatchObject({ branch: '12-fix', created: false })
+
+    const lost = forgeListsStore.createIssueBranch('main/issues', 12)
+    forgeListsStore.disconnected()
+    expect(await lost).toMatchObject({ branch: null, error: 'The connection to the devtool closed before the forge answered' })
+  })
+})
+
 describe('a pull request opened from the devtool', () => {
   it('waits for the answer of its own creation, with the pull request opened before when its fields are set again', async () => {
     const created = forgeListsStore.createPullRequest('main/pulls', INPUT, 7)
