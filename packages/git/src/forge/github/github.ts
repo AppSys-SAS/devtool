@@ -30,6 +30,7 @@ import {
 import type { ForgeRepository } from '../../repository.js'
 import { githubAct } from './actions.js'
 import { createGithubIssue, readGithubChoices, readGithubIssueForm } from './creation.js'
+import { createGithubPullRequest, readGithubPullRequestForm } from './pull-request-creation.js'
 import { readGithubJobLog, readGithubPipelines } from './pipelines.js'
 import { readGithubReferences } from './references.js'
 import { queryGithub, restApi, restInit } from './api.js'
@@ -358,7 +359,7 @@ export function githubCommit (entry: GithubCommit): ForgeCommit {
  * @returns The entries, and whether the last page read was full.
  * @throws {ForgeError} When GitHub refuses or fails.
  */
-async function readRestList<A, T> (repository: ForgeRepository, token: string | null, route: string, pages: number, pick: (answer: A) => T[]): Promise<{ entries: T[], full: boolean }> {
+export async function readRestList<A, T> (repository: ForgeRepository, token: string | null, route: string, pages: number, pick: (answer: A) => T[]): Promise<{ entries: T[], full: boolean }> {
   return readPages(async page => pick(await requestJson<A>('GitHub', `${restApi(repository)}/${route}${route.includes('?') ? '&' : '?'}per_page=${CHANGE_PAGE_SIZE}&page=${page}`, restInit(token))), pages)
 }
 
@@ -555,6 +556,14 @@ export const github: GitForge = {
 
   createIssue (repository, token, input) {
     return createGithubIssue(repository, token, input)
+  },
+
+  pullRequestForm (repository, token, source, target) {
+    return readGithubPullRequestForm(repository, token, source, target)
+  },
+
+  createPullRequest (repository, token, input, number) {
+    return createGithubPullRequest(repository, token, input, number)
   },
 
   async user (repository, token, username) {

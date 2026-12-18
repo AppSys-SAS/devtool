@@ -194,6 +194,16 @@ export type ConnectionMessage
     data: { key: string, id: number, input: unknown }
   }
   | {
+    /** `source`: the source branch, null before one is chosen. `target`: the target branch, null for the default one. */
+    type: 'forgePullRequestFormRead'
+    data: { key: string, id: number, source: unknown, target: unknown }
+  }
+  | {
+    /** `number`: the pull request opened before whose fields are set again, null to open one. */
+    type: 'forgePullRequestCreate'
+    data: { key: string, id: number, input: unknown, number: unknown }
+  }
+  | {
     type: 'forgeUpload'
     /** `data`: the content of the file, in base64. */
     data: { key: string, id: number, name: string, mime: string, data: string }

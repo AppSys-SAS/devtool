@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { ForgeError, type MediaChange } from '@appsys-sas/devtool-git'
 import type { ForgeItemPayload, ForgeItemsPayload, ForgeListPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
-import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, DEFAULT_FORGE_LIST_QUERY, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
+import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, DEFAULT_FORGE_LIST_QUERY, FORGE_COMPARED_BRANCHES, forgeComparisonTarget, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommandAutomation } from '../../src/command-automation.js'
 import { integrationAutomationKey } from '../../src/configure.js'
@@ -795,6 +795,120 @@ describe('an issue opened from the devtool', () => {
     const { items, asked } = withForge(async () => ({ number: 1, url: '' }))
 
     expect(await items.createIssue('main/pulls', 3, input())).toMatchObject({ issue: null, error: 'no integration main/pulls listing issues' })
+    expect(asked).toEqual([])
+  })
+})
+
+describe('a pull request opened from the devtool', () => {
+  /**
+   * Builds the items of a repository listing pull requests and issues, whose forge reads the form of pull requests
+   * and opens them with functions.
+   * @param forge What the forge does when asked for the form, and to open a pull request.
+   * @param forge.pullRequestForm Reads the form.
+   * @param forge.createPullRequest Opens a pull request.
+   * @returns The items, and the arguments the forge was asked with.
+   */
+  function withForge (forge: { pullRequestForm?: () => Promise<unknown>, createPullRequest?: () => Promise<unknown> }): { items: DevtoolForgeItems, asked: unknown[][] } {
+    const integration = (slug: string, type: string): IntegrationDefinition => ({ slug, name: slug, type, url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 }) as unknown as IntegrationDefinition
+    const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [integration('pulls', 'pullRequests'), integration('issues', 'issues')], directories: {} } } } as unknown as RuntimeConfig
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
+    items.configure(config, {}, { 'main/pulls': 'token', 'main/issues': 'token' })
+    const asked: unknown[][] = []
+    vi.spyOn(items, 'refresh').mockResolvedValue()
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: {
+        pullRequestForm: async (...args: unknown[]) => (asked.push(args.slice(2)), forge.pullRequestForm?.()),
+        createPullRequest: async (...args: unknown[]) => (asked.push(args.slice(2)), forge.createPullRequest?.()),
+        fileSide: async (_repository: unknown, _token: unknown, commit: string) => ({ kind: 'bytes', bytes: Buffer.from(`at ${commit}\n`) })
+      }
+    })
+    return { items, asked }
+  }
+
+  /**
+   * Writes what a pull request is opened with, from a branch to another with a title.
+   * @param changes What it is opened with besides.
+   * @returns What the pull request is opened with, as the interface sends it.
+   */
+  function input (changes: Record<string, unknown> = {}): Record<string, unknown> {
+    return { source: 'fix-login', target: 'main', title: 'Fix login', body: '', draft: false, assignees: [], reviewers: [], labels: [], milestone: null, removeSourceBranch: false, squash: false, mergeAfter: null, template: null, ...changes }
+  }
+
+  it('reads the form, and keeps the comparison so that the diff of each of its files is read', async () => {
+    const comparison = { base: 'b0', head: 'c2', commits: [], files: [{ status: 'M', path: 'a.ts', from: null, additions: 1, deletions: 1, fingerprint: 'f', viewed: null }], truncated: false }
+    const { items, asked } = withForge({ pullRequestForm: async () => ({ canCreate: true, defaultBranch: 'main', source: 'fix-login', target: 'main', comparison }) })
+
+    expect(await items.pullRequestForm('main/pulls', 2, 'fix-login', null)).toMatchObject({ key: 'main/pulls', id: 2, canCreate: true, error: null })
+    expect(asked).toEqual([['fix-login', null]])
+    const diff = await items.diff('main/pulls', FORGE_COMPARED_BRANCHES, forgeComparisonTarget(comparison), 'a.ts')
+    expect(diff).toMatchObject({ number: FORGE_COMPARED_BRANCHES, path: 'a.ts', error: null })
+    expect(JSON.stringify(diff.content)).toContain('at b0')
+  })
+
+  it('refuses a branch that is not one, or an integration listing no pull requests, without asking the forge', async () => {
+    const { items, asked } = withForge({ pullRequestForm: async () => ({}) })
+
+    expect(await items.pullRequestForm('main/pulls', 1, 'fix login', null)).toMatchObject({ canCreate: false, error: 'The branches of the pull request cannot be read' })
+    expect(await items.pullRequestForm('main/pulls', 1, null, 42)).toMatchObject({ error: 'The branches of the pull request cannot be read' })
+    expect(await items.pullRequestForm('main/issues', 1, null, null)).toMatchObject({ error: 'no integration of pull requests main/issues' })
+    expect(asked).toEqual([])
+  })
+
+  it('opens the pull request, tells what the forge refused to set, then reads the pull requests again', async () => {
+    const { items, asked } = withForge({ createPullRequest: async () => ({ number: 7, url: 'https://github.com/example/api/pull/7', failures: ['Reviewers: refused'] }) })
+
+    expect(await items.createPullRequest('main/pulls', 3, input({ title: ' Fix login ', reviewers: ['ada'] }), null)).toEqual({
+      key: 'main/pulls',
+      id: 3,
+      pullRequest: { number: 7, url: 'https://github.com/example/api/pull/7' },
+      failures: ['Reviewers: refused'],
+      error: null
+    })
+    expect(await items.createPullRequest('main/pulls', 4, input(), 7)).toMatchObject({ pullRequest: { number: 7 } })
+    expect(asked).toEqual([[input({ reviewers: ['ada'] }), null], [input(), 7]])
+    expect(items.refresh).toHaveBeenCalledWith('main/pulls')
+  })
+
+  it('tells why the forge refused the pull request, without reading the pull requests again', async () => {
+    const { items } = withForge({
+      createPullRequest: async () => {
+        throw new ForgeError(422, 'GitLab 422: Another open merge request already exists for this source branch: !40')
+      }
+    })
+
+    const refused = await items.createPullRequest('main/pulls', 3, input(), null)
+    expect(refused).toMatchObject({ pullRequest: null, failures: [] })
+    expect(refused.error).toContain('Another open merge request already exists')
+    expect(items.refresh).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [input({ source: 'main' }), 'The source and target branches are the same'],
+    [input({ source: 'fix login' }), 'The branches of the pull request cannot be read'],
+    [input({ target: '' }), 'The branches of the pull request cannot be read'],
+    [input({ title: '  ' }), 'A pull request needs a title'],
+    [input({ title: 'x'.repeat(256) }), 'The title of a pull request holds at most 255 characters'],
+    [input({ body: null }), 'The description of a pull request is a text of at most 1048576 characters'],
+    [input({ reviewers: [''] }), 'The reviewers of the pull request cannot be read'],
+    [input({ labels: 'bug' }), 'The labels of the pull request cannot be read'],
+    [input({ milestone: '' }), 'The milestone of the pull request cannot be read'],
+    [input({ template: 3 }), 'The template of the pull request cannot be read'],
+    [input({ draft: 'yes' }), 'The options of the pull request cannot be read'],
+    [input({ mergeAfter: '24/12/2026' }), 'The time before which the pull request is not merged cannot be read'],
+    [input({ mergeAfter: '2026-13-45T99:99' }), 'The time before which the pull request is not merged cannot be read'],
+    ['Fix login', 'No pull request to open']
+  ])('refuses %j without asking the forge', async (sent, error) => {
+    const { items, asked } = withForge({ createPullRequest: async () => ({ number: 1, url: '', failures: [] }) })
+
+    expect(await items.createPullRequest('main/pulls', 1, sent, null)).toMatchObject({ pullRequest: null, error })
+    expect(asked).toEqual([])
+  })
+
+  it('refuses to set again the fields of a pull request whose number is not one', async () => {
+    const { items, asked } = withForge({ createPullRequest: async () => ({ number: 1, url: '', failures: [] }) })
+
+    expect(await items.createPullRequest('main/pulls', 1, input(), -2)).toMatchObject({ error: 'The pull request opened before cannot be read' })
     expect(asked).toEqual([])
   })
 })

@@ -124,6 +124,6 @@ function customFieldOf (value: unknown): ForgeCustomFieldValue | null {
  * @param value The value.
  * @returns Whether it is an object, not an array.
  */
-function isRecord (value: unknown): value is Record<string, unknown> {
+export function isRecord (value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

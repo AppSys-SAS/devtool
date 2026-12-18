@@ -4,6 +4,7 @@ import { absoluteUrl, BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, c
 import { checkState, countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, type GitlabUserNode, queryGitlab, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions, userOf } from './items.js'
 import { gitlabAct } from './actions.js'
 import { createGitlabIssue, readGitlabChoices, readGitlabIssueForm } from './creation.js'
+import { createGitlabMergeRequest, readGitlabPullRequestForm } from './merge-request-creation.js'
 import { readGitlabJobLog, readGitlabPipelines } from './pipelines.js'
 import { readGitlabReferences } from './references.js'
 import { readGitlabTimeline } from './timeline.js'
@@ -47,7 +48,7 @@ function plainName (name: string): string {
  * @param token The access token, null to read as an anonymous person.
  * @returns The address of the project in the API and the request options.
  */
-function projectApi (repository: ForgeRepository, token: string | null): { api: string, project: string, init: RequestInit } {
+export function projectApi (repository: ForgeRepository, token: string | null): { api: string, project: string, init: RequestInit } {
   const api = `${new URL(repository.webUrl).origin}/api/v4`
   return { api, project: `${api}/projects/${encodeURIComponent(repository.path)}`, init: token ? { headers: { 'PRIVATE-TOKEN': token } } : {} }
 }
@@ -476,6 +477,14 @@ export const gitlab: GitForge = {
 
   createIssue (repository, token, input) {
     return createGitlabIssue(repository, token, input)
+  },
+
+  pullRequestForm (repository, token, source, target) {
+    return readGitlabPullRequestForm(repository, token, source, target)
+  },
+
+  createPullRequest (repository, token, input, number) {
+    return createGitlabMergeRequest(repository, token, input, number)
   },
 
   async avatars (repository, token, authors) {

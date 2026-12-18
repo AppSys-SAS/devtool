@@ -662,6 +662,21 @@ export function forgeChangesTargetName (target: ForgeChangesTarget | null): stri
   return target.type === 'range' ? `${target.from}..${target.to}` : `version ${target.version}${target.from ? ` from ${target.from}` : ''}`
 }
 
+/** The number standing for two branches compared before a pull request opens between them, their changes kept under it. */
+export const FORGE_COMPARED_BRANCHES = 0
+
+/**
+ * Names the changes of two branches compared before a pull request opens between them, read under
+ * {@link FORGE_COMPARED_BRANCHES}.
+ * @param comparison The common ancestor of the branches, null for none, and the last commit of the source branch.
+ * @param comparison.base The common ancestor, null for none.
+ * @param comparison.head The last commit of the source branch.
+ * @returns Which changes they are.
+ */
+export function forgeComparisonTarget (comparison: { base: string | null, head: string }): ForgeChangesTarget {
+  return { type: 'range', from: comparison.base ?? comparison.head, to: comparison.head }
+}
+
 /** A commit of a pull request, as its forge tells it. */
 export interface ForgeCommit extends GitCommit {
   /** Its message after its first line, without the blank lines around it, empty for none. */

@@ -463,6 +463,18 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'forgePullRequestFormRead') {
+      const { key, id, source, target } = message.data
+      await this.http.sendToWsConnections('forgePullRequestForm', await this.forgeItems.pullRequestForm(key, Number(id), source ?? null, target ?? null), ws)
+      return
+    }
+
+    if (message.type === 'forgePullRequestCreate') {
+      const { key, id, input, number } = message.data
+      await this.http.sendToWsConnections('forgePullRequestCreated', await this.forgeItems.createPullRequest(key, Number(id), input, number ?? null), ws)
+      return
+    }
+
     if (message.type === 'forgeUserRead') {
       await this.http.sendToWsConnections('forgeUser', await this.forgeItems.user(message.data.key, message.data.username), ws)
       return

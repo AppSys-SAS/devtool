@@ -257,31 +257,41 @@ type GithubResolved = {
   repository: ({ id: string, milestones: { nodes: { id: string, title: string }[] } | null } & Record<`label${number}`, { id: string, name: string } | null | undefined>) | null
 } & Record<`user${number}`, { id: string, login: string } | null | undefined>
 
+/** The identifiers GitHub gives names: of the repository, of people, labels and a milestone, null for a name it does not know. */
+export interface GithubNames {
+  repositoryId: string
+  users: (string | null)[]
+  labels: (string | null)[]
+  milestone: string | null
+}
+
 /**
- * Opens an issue in a repository of GitHub with every field given, the people, labels and milestone found by their
- * names first.
+ * Finds the identifiers GitHub gives the repository, and people, labels and a milestone of it by their names.
  * @param repository The repository.
  * @param token The access token.
- * @param input What the issue is opened with.
- * @returns The number of the issue and its address.
- * @throws {ForgeError} When a name given is not found, or when GitHub refuses or fails.
+ * @param names The logins of the people, the names of the labels and the title of the milestone, null for none.
+ * @param names.users The logins of the people.
+ * @param names.labels The names of the labels.
+ * @param names.milestone The title of the milestone, null for none.
+ * @returns The identifiers, in the order of the names.
+ * @throws {ForgeError} When the repository is not found, or when GitHub refuses or fails.
  */
-export async function createGithubIssue (repository: ForgeRepository, token: string | null, input: ForgeIssueInput): Promise<{ number: number, url: string }> {
+export async function resolveGithubNames (repository: ForgeRepository, token: string | null, names: { users: string[], labels: string[], milestone: string | null }): Promise<GithubNames> {
   const variables = {
-    ...Object.fromEntries(input.assignees.map((login, index) => [`user${index}`, login])),
-    ...Object.fromEntries(input.labels.map((label, index) => [`label${index}`, label])),
-    milestone: input.milestone ?? '',
-    milestoned: input.milestone !== null
+    ...Object.fromEntries(names.users.map((login, index) => [`user${index}`, login])),
+    ...Object.fromEntries(names.labels.map((label, index) => [`label${index}`, label])),
+    milestone: names.milestone ?? '',
+    milestoned: names.milestone !== null
   }
-  const declared = [...input.assignees.map((_, index) => `$user${index}: String!`), ...input.labels.map((_, index) => `$label${index}: String!`)].map(entry => `, ${entry}`).join('')
+  const declared = [...names.users.map((_, index) => `$user${index}: String!`), ...names.labels.map((_, index) => `$label${index}: String!`)].map(entry => `, ${entry}`).join('')
   const resolved = await queryGithub<GithubResolved>(
     repository,
     token,
     `query ($owner: String!, $name: String!, $milestone: String, $milestoned: Boolean!${declared}) {
-  ${input.assignees.map((_, index) => `user${index}: user(login: $user${index}) { id login }`).join('\n  ')}
+  ${names.users.map((_, index) => `user${index}: user(login: $user${index}) { id login }`).join('\n  ')}
   repository(owner: $owner, name: $name) {
     id
-    ${input.labels.map((_, index) => `label${index}: label(name: $label${index}) { id name }`).join('\n    ')}
+    ${names.labels.map((_, index) => `label${index}: label(name: $label${index}) { id name }`).join('\n    ')}
     milestones(query: $milestone, first: 100) @include(if: $milestoned) { nodes { id title } }
   }
 }`,
@@ -292,9 +302,28 @@ export async function createGithubIssue (repository: ForgeRepository, token: str
   if (!found) {
     throw new ForgeError(404, `GitHub: no repository ${repository.path}`)
   }
-  const assigneeIds = input.assignees.map((login, index) => resolved[`user${index}`]?.id ?? missing('person', login))
-  const labelIds = input.labels.map((label, index) => found[`label${index}`]?.id ?? missing('label', label))
-  const milestoneId = input.milestone === null ? null : found.milestones?.nodes.find(milestone => milestone.title === input.milestone)?.id ?? missing('milestone', input.milestone)
+  return {
+    repositoryId: found.id,
+    users: names.users.map((_, index) => resolved[`user${index}`]?.id ?? null),
+    labels: names.labels.map((_, index) => found[`label${index}`]?.id ?? null),
+    milestone: names.milestone === null ? null : found.milestones?.nodes.find(milestone => milestone.title === names.milestone)?.id ?? null
+  }
+}
+
+/**
+ * Opens an issue in a repository of GitHub with every field given, the people, labels and milestone found by their
+ * names first.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param input What the issue is opened with.
+ * @returns The number of the issue and its address.
+ * @throws {ForgeError} When a name given is not found, or when GitHub refuses or fails.
+ */
+export async function createGithubIssue (repository: ForgeRepository, token: string | null, input: ForgeIssueInput): Promise<{ number: number, url: string }> {
+  const found = await resolveGithubNames(repository, token, { users: input.assignees, labels: input.labels, milestone: input.milestone })
+  const assigneeIds = input.assignees.map((login, index) => found.users[index] ?? missing('person', login))
+  const labelIds = input.labels.map((label, index) => found.labels[index] ?? missing('label', label))
+  const milestoneId = input.milestone === null ? null : found.milestone ?? missing('milestone', input.milestone)
   const issueFields = input.customFields.map(issueFieldOf)
   const answer = await queryGithub<{ result: { issue: { number: number, url: string } } }>(
     repository,
@@ -302,7 +331,7 @@ export async function createGithubIssue (repository: ForgeRepository, token: str
     'mutation ($input: CreateIssueInput!) { result: createIssue(input: $input) { issue { number url } } }',
     {
       input: {
-        repositoryId: found.id,
+        repositoryId: found.repositoryId,
         title: input.title,
         body: input.body,
         ...(assigneeIds.length ? { assigneeIds } : {}),

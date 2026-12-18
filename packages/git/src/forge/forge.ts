@@ -17,6 +17,8 @@ import type {
   ForgeNoteVersion,
   ForgeOptionField,
   ForgePipeline,
+  ForgePullRequestForm,
+  ForgePullRequestInput,
   ForgeReference,
   ForgeTimelinePage,
   ForgeTimelinePart,
@@ -354,6 +356,27 @@ export interface GitForge {
    */
   createIssue(repository: ForgeRepository, token: string | null, input: ForgeIssueInput): Promise<{ number: number, url: string }>
   /**
+   * Reads what the form opening a pull request offers: the branches compared, the pull request already open between
+   * them, the templates, the title and description the forge starts with, and the fields the person may set.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param source The source branch, null before one is chosen.
+   * @param target The target branch, null for the default branch.
+   * @returns The form.
+   * @throws {ForgeError} When a branch is not on the forge, or when the forge refuses or fails.
+   */
+  pullRequestForm(repository: ForgeRepository, token: string | null, source: string | null, target: string | null): Promise<ForgePullRequestForm>
+  /**
+   * Opens a pull request, or sets the fields of one opened before that the forge refused then.
+   * @param repository The repository.
+   * @param token The access token.
+   * @param input What the pull request is opened with.
+   * @param number The pull request opened before whose fields are set again, null to open one.
+   * @returns The number of the pull request, its address, and the fields the forge refused to set.
+   * @throws {ForgeError} When the forge refuses to open it, or fails.
+   */
+  createPullRequest(repository: ForgeRepository, token: string | null, input: ForgePullRequestInput, number: number | null): Promise<{ number: number, url: string, failures: string[] }>
+  /**
    * Finds the pull requests holding a commit.
    * @param repository The repository.
    * @param token The access token, null to read as an anonymous person.
@@ -640,8 +663,37 @@ export async function requestJson<T> (label: string, url: string, init: RequestI
   const body = (await response.json().catch(() => null)) as { message?: unknown, error?: unknown, errors?: { message?: unknown }[] } | null
   if (!response.ok) {
     const graphql = Array.isArray(body?.errors) ? body.errors[0]?.message : undefined
-    const message = typeof body?.message === 'string' ? body.message : typeof body?.error === 'string' ? body.error : typeof graphql === 'string' ? graphql : response.statusText
+    const message = reasonOf(body?.message) ?? (typeof body?.error === 'string' ? body.error : typeof graphql === 'string' ? graphql : response.statusText)
     throw new ForgeError(response.status, `${label} ${response.status}: ${message}`)
   }
   return body as T
+}
+
+/**
+ * Turns the name of a branch into the title the forges give a pull request from it: dashes and underscores become
+ * spaces, then only the first letter is upper case.
+ * @param branch The name of the branch.
+ * @returns The title.
+ */
+export function branchTitle (branch: string): string {
+  const words = branch.replace(/[-_]/g, ' ').trimStart().toLowerCase()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/**
+ * Reads the reason a forge gives for a refusal: a text, a list of texts, or texts by the field they are about.
+ * @param message The reason as the forge gives it.
+ * @returns The reason as one text, null when the forge gave none.
+ */
+function reasonOf (message: unknown): string | null {
+  if (typeof message === 'string') {
+    return message
+  }
+  if (Array.isArray(message)) {
+    return message.filter(entry => typeof entry === 'string').join(', ') || null
+  }
+  if (message && typeof message === 'object') {
+    return Object.entries(message).map(([field, reasons]) => `${field} ${Array.isArray(reasons) ? reasons.join(', ') : String(reasons)}`).join('; ') || null
+  }
+  return null
 }

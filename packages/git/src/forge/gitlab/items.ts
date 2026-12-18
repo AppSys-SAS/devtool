@@ -38,6 +38,8 @@ const OPTIONAL_FIELDS: Record<string, string> = {
   mergeTrainCar: 'mergeTrainCar { id index }',
   mergeTrains: 'mergeTrains(first: 20) { nodes { targetBranch cars { count } } }',
   autoMergeStrategy: 'autoMergeStrategy',
+  maxAccessLevel: 'maxAccessLevel { integerValue }',
+  mergeAfter: 'mergeRequests(first: 1) { nodes { mergeAfter } }',
   codeQualityReportSummary: 'codeQualityReportSummary { count }',
   securityReportSummary: `securityReportSummary { ${['sast', 'dast', 'dependencyScanning', 'containerScanning', 'secretDetection', 'coverageFuzzing', 'apiFuzzing', 'clusterImageScanning'].map(scanner => `${scanner} { vulnerabilitiesCount }`).join(' ')} }`
 }
@@ -56,6 +58,9 @@ const MISSING_NAMES: Record<string, string> = {
   mergeTrains: 'mergeTrains',
   cars: 'mergeTrains',
   autoMergeStrategy: 'autoMergeStrategy',
+  maxAccessLevel: 'maxAccessLevel',
+  integerValue: 'maxAccessLevel',
+  mergeAfter: 'mergeAfter',
   codeQualityReportSummary: 'codeQualityReportSummary',
   securityReportSummary: 'securityReportSummary',
   workItems: 'workItems',
@@ -146,7 +151,7 @@ export interface GitlabMergeRequestNode extends GitlabItemNode {
  * @param name The field, by the name GitLab gives when it refuses it.
  * @returns Its text, empty when left out.
  */
-function optionalField (refused: ReadonlySet<string>, name: string): string {
+export function optionalField (refused: ReadonlySet<string>, name: string): string {
   return refused.has(name) ? '' : OPTIONAL_FIELDS[name]
 }
 

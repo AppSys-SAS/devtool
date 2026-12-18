@@ -19,6 +19,8 @@ import type {
   ForgeIssueFormPayload,
   ForgeNoteVersionsPayload,
   ForgePipelinesPayload,
+  ForgePullRequestCreatedPayload,
+  ForgePullRequestFormPayload,
   ForgeUserPayload,
   ForgeItemsPayload,
   ForgeItemState,
@@ -33,12 +35,13 @@ import type {
   IntegrationDefinition,
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
-import { forgeChangesTargetName, MAX_FORGE_UPLOAD_BYTES, forgeCriteriaQuery, forgeListQuery, gitIntegrationKey, integrationKey, logger } from '@appsys-sas/devtool-shared'
+import { FORGE_COMPARED_BRANCHES, forgeChangesTargetName, forgeComparisonTarget, MAX_FORGE_UPLOAD_BYTES, forgeCriteriaQuery, forgeListQuery, gitIntegrationKey, integrationKey, logger } from '@appsys-sas/devtool-shared'
 import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, type MediaSource, mediaTypeOf, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
 import type { GitMediaShelf } from './git-media.js'
 import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
 import { integrationAutomationKey } from './configure.js'
 import { issueInputOf } from './forge-issue-input.js'
+import { branchOf, pullRequestInputOf } from './forge-pull-request-input.js'
 
 const execFileAsync = promisify(execFile)
 const MINUTE_MS = 60_000
@@ -969,6 +972,89 @@ export class DevtoolForgeItems {
       const { repository, forge } = this.forgeOf(source)
       used = this.token(key, source)
       created = { ...answer, issue: await forge.createIssue(repository, await used, read), error: null }
+    } catch (error) {
+      return { ...answer, error: this.failure(key, error, used) }
+    }
+    void this.refresh(key)
+    return created
+  }
+
+  /**
+   * Reads what the form opening a pull request in the repository of an integration listing pull requests offers for
+   * a source and a target branch, and keeps their comparison, whose files are then read as the changes of
+   * {@link FORGE_COMPARED_BRANCHES}.
+   * @param key The integration.
+   * @param id The number the interface gave the read.
+   * @param source The source branch, null before one is chosen.
+   * @param target The target branch, null for the default branch.
+   * @returns The form, or why it could not be read.
+   */
+  async pullRequestForm (key: string, id: number, source: unknown, target: unknown): Promise<ForgePullRequestFormPayload> {
+    const empty: ForgePullRequestFormPayload = {
+      key,
+      id,
+      canCreate: false,
+      defaultBranch: '',
+      source: null,
+      target: '',
+      existing: null,
+      comparison: null,
+      templates: [],
+      defaultTemplate: null,
+      title: '',
+      body: '',
+      labels: [],
+      milestone: null,
+      draft: false,
+      fields: { assignees: false, multipleAssignees: false, reviewers: false, labels: false, milestone: false, removeSourceBranch: null, squash: 'never', mergeAfter: false },
+      error: null
+    }
+    const from = source === null ? null : branchOf(source)
+    const into = target === null ? null : branchOf(target)
+    if ((source !== null && !from) || (target !== null && !into)) {
+      return { ...empty, error: 'The branches of the pull request cannot be read' }
+    }
+    let used: Promise<string | null> | null = null
+    try {
+      const integration = this.pullRequestSource(key)
+      const { repository, forge } = this.forgeOf(integration)
+      used = this.token(key, integration)
+      const form = await forge.pullRequestForm(repository, await used, from, into)
+      if (form.comparison) {
+        this._changes.set(changesKey(key, FORGE_COMPARED_BRANCHES, forgeComparisonTarget(form.comparison)), form.comparison)
+      }
+      return { ...form, key, id, error: null }
+    } catch (error) {
+      return { ...empty, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
+   * Opens a pull request in the repository of an integration listing pull requests, or sets again the fields of one
+   * opened before that the forge refused then, then reads its items again.
+   * @param key The integration.
+   * @param id The number the interface gave the creation.
+   * @param input What the pull request is opened with, as the interface sent it.
+   * @param number The pull request opened before whose fields are set again, null to open one.
+   * @returns The pull request, the fields the forge refused, or why it was not opened.
+   */
+  async createPullRequest (key: string, id: number, input: unknown, number: unknown): Promise<ForgePullRequestCreatedPayload> {
+    const answer = { key, id, pullRequest: null, failures: [] }
+    const read = pullRequestInputOf(input)
+    if (typeof read === 'string') {
+      return { ...answer, error: read }
+    }
+    if (number !== null && !(Number.isInteger(number) && (number as number) > 0)) {
+      return { ...answer, error: 'The pull request opened before cannot be read' }
+    }
+    let used: Promise<string | null> | null = null
+    let created: ForgePullRequestCreatedPayload
+    try {
+      const integration = this.pullRequestSource(key)
+      const { repository, forge } = this.forgeOf(integration)
+      used = this.token(key, integration)
+      const opened = await forge.createPullRequest(repository, await used, read, number as number | null)
+      created = { key, id, pullRequest: { number: opened.number, url: opened.url }, failures: opened.failures, error: null }
     } catch (error) {
       return { ...answer, error: this.failure(key, error, used) }
     }

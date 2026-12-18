@@ -1,4 +1,4 @@
-import type { ForgeChangesPayload, ForgeDiffPayload, GitAuthorsPayload, GitAvatarsPayload, GitBranchesPayload, GitBranchListPayload, GitBranchLostPayload, GitCommitFilesPayload, GitConflictPayload, GitConflictPromptPayload, GitReflogPayload, GitStashFilesPayload, GitStashListPayload, GitDiffPayload, GitRepositoriesPayload, GitResultPayload, GitSyncPayload, GitTreePayload } from './git.js'
+import type { ForgeChangesPayload, ForgeCommit, ForgeDiffPayload, ForgeFileChange, GitAuthorsPayload, GitAvatarsPayload, GitBranchesPayload, GitBranchListPayload, GitBranchLostPayload, GitCommitFilesPayload, GitConflictPayload, GitConflictPromptPayload, GitReflogPayload, GitStashFilesPayload, GitStashListPayload, GitDiffPayload, GitRepositoriesPayload, GitResultPayload, GitSyncPayload, GitTreePayload } from './git.js'
 import type { AppearanceSettings, EditorSettings, PaletteColors } from './palettes.js'
 
 /** Who reaches a host through the load balancer: clients of this machine only, or any client. */
@@ -1278,6 +1278,113 @@ export interface ForgeIssueCreatedPayload {
   /** The issue created, null when the forge refused it. */
   issue: { number: number, url: string } | null
   /** Why it was not created, null when it was. */
+  error: string | null
+}
+
+/** A description template of pull requests, with where the forge takes it from. */
+export interface ForgePullRequestTemplate {
+  name: string
+  /** Where it comes from, such as `Project` or `Group Acme`, null when the forge does not tell. */
+  section: string | null
+  /** Its text, its variables replaced for the branches compared. */
+  body: string
+}
+
+/** The fields of a new pull request offered, each when the forge, its settings and the rights of the person allow it. */
+export interface ForgePullRequestFields {
+  assignees: boolean
+  multipleAssignees: boolean
+  reviewers: boolean
+  labels: boolean
+  milestone: boolean
+  /** Whether the source branch is deleted once merged, as offered first; null when it is not offered. */
+  removeSourceBranch: boolean | null
+  /** Whether the commits are squashed when merged: not offered, always, or offered checked or not. */
+  squash: 'never' | 'always' | 'on' | 'off'
+  /** Whether a date before which it is not merged may be set. */
+  mergeAfter: boolean
+}
+
+/** What a source branch brings to a target branch: its commits and the files they change since their common ancestor. */
+export interface ForgeComparison {
+  /** The common ancestor of the branches, null when they have none. */
+  base: string | null
+  /** The last commit of the source branch. */
+  head: string
+  /** The commits, the oldest first. */
+  commits: ForgeCommit[]
+  files: ForgeFileChange[]
+  /** Whether the forge gave only part of the files, from its own limit. */
+  truncated: boolean
+}
+
+/** What the form opening a pull request offers for a source and a target branch. */
+export interface ForgePullRequestForm {
+  /** Whether the person may open a pull request in the repository. */
+  canCreate: boolean
+  /** The branch pull requests target unless another is chosen. */
+  defaultBranch: string
+  /** The source branch, null when none was chosen yet. */
+  source: string | null
+  /** The target branch. */
+  target: string
+  /** The pull request already open from the source branch to the target branch, null for none. */
+  existing: { number: number, url: string } | null
+  /** What the source branch brings, null when no source branch was chosen. */
+  comparison: ForgeComparison | null
+  templates: ForgePullRequestTemplate[]
+  /** The template the description starts from, null for none. */
+  defaultTemplate: string | null
+  /** The title, description, labels and milestone the pull request starts with, as the forge fills them. */
+  title: string
+  body: string
+  labels: string[]
+  milestone: string | null
+  /** Whether it starts as a draft. */
+  draft: boolean
+  fields: ForgePullRequestFields
+}
+
+/** The form opening a pull request, read when asked for. */
+export interface ForgePullRequestFormPayload extends ForgePullRequestForm {
+  key: string
+  /** The number the interface gave the read. */
+  id: number
+  /** Why it could not be read, null when it was. */
+  error: string | null
+}
+
+/** What a pull request is opened with. */
+export interface ForgePullRequestInput {
+  source: string
+  target: string
+  title: string
+  body: string
+  draft: boolean
+  /** The usernames of the people assigned and asked for a review, the names of the labels, the title of the milestone. */
+  assignees: string[]
+  reviewers: string[]
+  labels: string[]
+  milestone: string | null
+  removeSourceBranch: boolean
+  squash: boolean
+  /** The time before which it is not merged, as an ISO date and time, null for none. */
+  mergeAfter: string | null
+  /** The template the description started from, null for none. */
+  template: string | null
+}
+
+/** The end of the creation of a pull request. */
+export interface ForgePullRequestCreatedPayload {
+  /** The integration of the pull requests, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the creation. */
+  id: number
+  /** The pull request opened, null when the forge refused it. */
+  pullRequest: { number: number, url: string } | null
+  /** What the forge refused to set once the pull request was opened, set again by opening it with its number. */
+  failures: string[]
+  /** Why it was not opened, null when it was. */
   error: string | null
 }
 
