@@ -37,6 +37,8 @@ export class GitTreeLoader {
   private _version: string | null = null
   /** Whether a next page asked for was cut short by a first page, then asked for again once that one is read. */
   private _resume = false
+  /** Whether a next page was refused while the top of the history was read, asked for once the commits shown stay. */
+  private _refused = false
   /** The number of the last request of the order of the whole history. */
   private _orderAsked = 0
   /** Names the references the order of the whole history was read with, null when unknown. */
@@ -166,11 +168,16 @@ export class GitTreeLoader {
   }
 
   /**
-   * Asks for the next page unless one is being read, the history is all loaded or the loader was left.
+   * Asks for the next page unless one is being read, the history is all loaded or the loader was left; a next page
+   * refused while the top of the history is read is asked for once the top read keeps the commits shown.
    * @returns Whether a page was asked for.
    */
   next (): boolean {
-    if (this._closed || this.loading.value || this.end.value || this.error.value !== null) {
+    if (this._closed || this.end.value || this.error.value !== null) {
+      return false
+    }
+    if (this.loading.value) {
+      this._refused ||= this._top !== null
       return false
     }
     this.loading.value = true
@@ -202,15 +209,18 @@ export class GitTreeLoader {
     const top = this._top
     if (top !== null) {
       this._top = null
-      if (top === 'replace' || page.error !== null || page.version === null || page.version !== this._version) {
+      const replaced = top === 'replace' || page.error !== null || page.version === null || page.version !== this._version
+      if (replaced) {
         this.error.value = page.error
         this.commits.value = page.commits
         this.end.value = page.end
         this._version = page.version
         this.keep()
       }
-      if (this._resume) {
-        this._resume = false
+      const resume = this._resume || (this._refused && !replaced)
+      this._resume = false
+      this._refused = false
+      if (resume) {
         this.next()
       }
       return
@@ -234,5 +244,6 @@ export class GitTreeLoader {
   close (): void {
     this._closed = true
     this._resume = false
+    this._refused = false
   }
 }

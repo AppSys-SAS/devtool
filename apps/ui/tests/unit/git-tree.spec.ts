@@ -62,6 +62,23 @@ describe('GitTreeLoader', () => {
     expect([...loader.order.value ?? []]).toEqual([['c', 0], ['b', 1], ['a', 2]])
   })
 
+  it('asks for a next page refused while the top is read again once the commits shown stay, never when they are replaced', () => {
+    const { loader, asked } = createLoader()
+    loader.start()
+    loader.receive(page(0, 200))
+    loader.show(NO_TREE_FILTER)
+    expect(loader.next()).toBe(false)
+    loader.receive(page(0, 200))
+    expect(asked).toEqual([[0, null], [0, null], [200, 'c199']])
+
+    loader.receive(page(200, 200))
+    loader.show(NO_TREE_FILTER)
+    expect(loader.next()).toBe(false)
+    loader.receive(page(0, 200, { version: 'refs-2' }))
+    expect(asked).toEqual([[0, null], [0, null], [200, 'c199'], [0, null]])
+    expect(loader.commits.value).toHaveLength(200)
+  })
+
   it('reads the history again from the top once filtered, a page read with another filter ignored', () => {
     const { loader, asked } = createLoader()
     loader.start()
