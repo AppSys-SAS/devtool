@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, inject, onActivated, onDeactivated, ref, watch } from 'vue'
+import { computed, inject, onActivated, onDeactivated, ref, shallowRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ArchiveRestore, FileDown, History, Plus, Trash2, Upload, X } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import { type GitFileChange, type GitRepositoryPayload, type GitStashEntry, isStaged } from '@appsys-sas/devtool-shared'
@@ -16,7 +17,10 @@ import { Select } from '@/components/ui/select'
 import { useArrowKeys } from '@/composables/useArrowKeys'
 import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { useGitDrafts } from '@/composables/useGitDrafts'
+import { isBoolean, isStringList, isText, useKeptState } from '@/composables/useKeptState'
+import { useKeptScroll } from '@/composables/useKeptScroll'
 import { useRangePick } from '@/composables/useRangePick'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { FILE_HISTORY } from '@/lib/file-history'
 import { formatRelativeDate } from '@/lib/format'
@@ -32,14 +36,53 @@ const props = defineProps<{
 /** The height of a row of the list of stashes, in pixels. */
 const ROW_HEIGHT = 32
 
+/** What a new stash takes: every change, every change and the untracked files, or only what is staged. */
+type Taking = 'changes' | 'untracked' | 'staged'
+
+/** The dialogs of the tab the address opens again: dropping stashes, bringing back files, and conflicts. */
+type StashDialog = 'drop' | 'restore' | 'conflicts'
+
+/** A dialog the address asked for and what it acts on: a stash, a file or a folder ending with `/`, or a checkout. */
+interface AskedStashDialog {
+  kind: StashDialog
+  subject: string | null
+}
+
+/**
+ * Tells whether a value read back is what a new stash takes.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isTaking (value: unknown): value is Taking {
+  return value === 'changes' || value === 'untracked' || value === 'staged'
+}
+
+/**
+ * Tells whether a value of the address names a dialog of the tab.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isStashDialog (value: unknown): value is StashDialog {
+  return value === 'drop' || value === 'restore' || value === 'conflicts'
+}
+
+/**
+ * Names a state of the screen of the tab, after the repository.
+ * @param name The state.
+ * @returns The name it is kept under.
+ */
+function stateName (name: string): string {
+  return `git-stash:${props.repository.id}:${name}`
+}
+
 const main = computed(() => props.repository.checkouts.find(checkout => checkout.main) ?? null)
 /** The checkout new stashes come from and stashes are applied in, by folder. */
 const target = ref('')
-const creating = ref(false)
-const message = ref('')
-/** What a new stash takes: every change, every change and the untracked files, or only what is staged. */
-const taking = ref<'changes' | 'untracked' | 'staged'>('untracked')
-const keepIndex = ref(false)
+const creating = useKeptState(() => stateName('creating'), () => false, isBoolean)
+const message = useKeptState(() => stateName('message'), () => '', isText)
+/** What a new stash takes. */
+const taking = useKeptState(() => stateName('taking'), (): Taking => 'untracked', isTaking)
+const keepIndex = useKeptState(() => stateName('keepIndex'), () => false, isBoolean)
 const selected = ref<string | null>(null)
 const file = ref<string | null>(null)
 /** The stash an action asks to confirm, kept until its dialog closes. */
@@ -47,9 +90,18 @@ const confirming = ref<GitStashEntry | null>(null)
 const dropOpen = ref(false)
 /** The stashes asked to be dropped, kept until their confirmation closes. */
 const dropping = ref<GitStashEntry[]>([])
+/** The hashes of the stashes chosen for an action, as kept. */
+const pickedHashes = useKeptState(() => stateName('picked'), (): string[] => [], isStringList)
 /** The hashes of the stashes chosen for an action. */
-const picked = ref(new Set<string>())
+const picked = computed({
+  get: () => new Set(pickedHashes.value),
+  set: (hashes: Set<string>) => {
+    pickedHashes.value = [...hashes]
+  }
+})
 const restoreOpen = ref(false)
+/** The file, or the folder ending with `/`, whose files are asked to be brought back, kept until their confirmation closes. */
+const restoreSubject = ref('')
 /** The files asked to be brought back, kept until their confirmation closes. */
 const restoring = ref<string[]>([])
 /** The files the stash deletes among those asked, left as they are. */
@@ -65,6 +117,11 @@ const savingForStash = ref(false)
 /** The checkout whose conflicts are shown, by folder, kept until its dialog closes. */
 const resolving = ref<string | null>(null)
 const resolvingOpen = ref(false)
+
+/** The stash and its file the address asked for, kept until the stashes and the files of the stash are read. */
+const asked = shallowRef<{ stash: string, file: string | null } | null>(null)
+/** The dialog the address asked for, kept until what it acts on is read. */
+const askedDialog = shallowRef<AskedStashDialog | null>(null)
 
 const checkouts = computed(() => props.repository.checkouts.filter(checkout => !checkout.gone && !checkout.error))
 const resolvingCheckout = computed(() => checkouts.value.find(checkout => checkout.path === resolving.value) ?? null)
@@ -124,19 +181,19 @@ onActivated(() => {
 onDeactivated(() => {
   shown.value = false
 })
+/** The checkout new stashes come from unless another is chosen: the main folder, else the first checkout. */
+const defaultTarget = computed(() => main.value?.path ?? checkouts.value[0]?.path ?? '')
 watch(checkouts, value => {
   if (!value.some(checkout => checkout.path === target.value)) {
-    target.value = main.value?.path ?? value[0]?.path ?? ''
+    target.value = defaultTarget.value
   }
 }, { immediate: true })
-watch(stagedCount, count => {
-  if (!count && taking.value === 'staged') {
-    taking.value = 'untracked'
-  }
-})
 watch(list, value => {
   if (selected.value && !value?.stashes.some(entry => entry.hash === selected.value)) {
     selected.value = null
+  }
+  if (value && !value.error && pickedHashes.value.some(hash => !value.stashes.some(entry => entry.hash === hash))) {
+    pickedHashes.value = pickedHashes.value.filter(hash => value.stashes.some(entry => entry.hash === hash))
   }
 })
 watch(selected, hash => {
@@ -144,9 +201,29 @@ watch(selected, hash => {
   if (hash) {
     wsStore.gitStashFilesRead(props.repository.id, hash)
   }
-})
-watch(files, value => {
-  if (value && file.value === null) {
+}, { flush: 'sync' })
+watch([asked, list], ([pending, value]) => {
+  if (!pending || !value) {
+    return
+  }
+  if (value.stashes.some(entry => entry.hash === pending.stash)) {
+    selected.value = pending.stash
+  } else {
+    asked.value = null
+  }
+}, { immediate: true })
+watch([files, asked, file], ([value, pending]) => {
+  if (!value || (pending && pending.stash !== selected.value)) {
+    return
+  }
+  if (pending) {
+    asked.value = null
+    if (pending.file !== null && value.files.some(entry => entry.path === pending.file)) {
+      file.value = pending.file
+      return
+    }
+  }
+  if (file.value === null) {
     file.value = value.files[0]?.path ?? null
   }
 })
@@ -155,6 +232,96 @@ watch(diffTarget, value => {
     wsStore.gitDiffRead(value)
   }
 })
+
+const route = useRoute()
+/** Whether the address is the one of this tab of the repository, which then keeps what the tab shows. */
+const here = computed(() => route.params.repository === props.repository.id && route.params.tab === 'stash')
+/** The parameters of the address keeping what the tab shows. */
+const query = {
+  stash: useRouteQuery('stash'),
+  stashFile: useRouteQuery('stashFile'),
+  stashCheckout: useRouteQuery('stashCheckout'),
+  stashDialog: useRouteQuery('stashDialog'),
+  stashSubject: useRouteQuery('stashSubject')
+}
+/** The dialog open and what it acts on. */
+const shownDialog = computed<AskedStashDialog | null>(() => {
+  if (dropOpen.value) {
+    return { kind: 'drop', subject: dropping.value.length === 1 ? dropping.value[0].hash : null }
+  }
+  if (restoreOpen.value) {
+    return { kind: 'restore', subject: restoreSubject.value }
+  }
+  return resolvingOpen.value ? { kind: 'conflicts', subject: resolving.value } : null
+})
+/** What the tab shows as the parameters of the address keep it, what they asked for and is not read yet included. */
+const address = computed<Record<keyof typeof query, string | null>>(() => {
+  const dialog = askedDialog.value ?? shownDialog.value
+  return {
+    stash: asked.value?.stash ?? selected.value,
+    stashFile: asked.value ? asked.value.file : file.value,
+    stashCheckout: target.value === defaultTarget.value ? null : target.value || null,
+    stashDialog: dialog?.kind ?? null,
+    stashSubject: dialog?.subject ?? null
+  }
+})
+
+/**
+ * Shows what the parameters of the address ask for: the checkout at once, the stash, its file and the dialog once what
+ * they name is read.
+ */
+function readAddress (): void {
+  const folder = query.stashCheckout.value
+  target.value = folder !== null && checkouts.value.some(checkout => checkout.path === folder) ? folder : defaultTarget.value
+  const hash = query.stash.value
+  asked.value = hash === null ? null : { stash: hash, file: query.stashFile.value }
+  if (hash === null) {
+    selected.value = null
+  }
+  const kind = query.stashDialog.value
+  askedDialog.value = isStashDialog(kind) ? { kind, subject: query.stashSubject.value } : null
+}
+
+watch([here, address, () => Object.values(query).map(entry => entry.value)], ([isHere], [wasHere]) => {
+  if (!isHere) {
+    return
+  }
+  if (!wasHere && Object.values(query).some(entry => entry.value !== null)) {
+    readAddress()
+  }
+  const values = address.value
+  for (const name of Object.keys(query) as (keyof typeof query)[]) {
+    if (query[name].value !== values[name]) {
+      query[name].value = values[name]
+    }
+  }
+}, { immediate: true })
+watch([askedDialog, list, files, asked], ([dialog, stashList, stashFiles, pending]) => {
+  if (!dialog) {
+    return
+  }
+  if (dialog.kind === 'conflicts') {
+    if (dialog.subject !== null && checkouts.value.some(checkout => checkout.path === dialog.subject)) {
+      resolve(dialog.subject)
+    }
+  } else if (!stashList || (dialog.kind === 'restore' && (pending !== null || (stash.value !== null && !stashFiles)))) {
+    return
+  } else if (dialog.kind === 'drop') {
+    const entries = dialog.subject === null ? pickedStashes.value : stashes.value.filter(entry => entry.hash === dialog.subject)
+    if (entries.length) {
+      askDrop(entries)
+    }
+  } else if (stash.value && dialog.subject !== null) {
+    askRestore(stash.value, dialog.subject)
+  }
+  askedDialog.value = null
+}, { immediate: true })
+watch(stagedCount, count => {
+  if (!count && taking.value === 'staged') {
+    taking.value = 'untracked'
+  }
+}, { immediate: true })
+useKeptScroll(() => containerProps.ref.value, () => stateName('list-scroll'))
 
 /**
  * Runs a change of the stashes in the target checkout, its outcome shown above the list.
@@ -248,12 +415,18 @@ function drop (): void {
 }
 
 /**
- * Asks to confirm bringing back files of a stash in the target checkout, those it deletes left out.
+ * Asks to confirm bringing back files of the stash shown in the target checkout, those it deletes left out; nothing is
+ * asked when none of its files is the one given or under the folder given.
  * @param entry The stash.
- * @param changes The files.
+ * @param subject The path of the file, or of the folder ending with `/`.
  */
-function askRestore (entry: GitStashEntry, changes: GitFileChange[]): void {
+function askRestore (entry: GitStashEntry, subject: string): void {
+  const changes = (files.value?.files ?? []).filter(change => (subject.endsWith('/') ? change.path.startsWith(subject) : change.path === subject))
+  if (!changes.length) {
+    return
+  }
   confirming.value = entry
+  restoreSubject.value = subject
   restoring.value = changes.filter(change => change.status !== 'D').map(change => change.path)
   skipped.value = changes.filter(change => change.status === 'D').map(change => change.path)
   restoreOpen.value = true
@@ -271,7 +444,7 @@ const showFileHistory = inject(FILE_HISTORY, null)
  */
 function fileMenu (entry: GitStashEntry, change: GitFileChange): ContextMenuEntry[] {
   return [
-    { label: `Restore in ${targetLabel.value}`, icon: FileDown, disabled: busy.value || !target.value || change.status === 'D', run: () => askRestore(entry, [change]) },
+    { label: `Restore in ${targetLabel.value}`, icon: FileDown, disabled: busy.value || !target.value || change.status === 'D', run: () => askRestore(entry, change.path) },
     ...(showFileHistory && target.value
       ? [{ label: 'Show the history of the file…', icon: History, run: () => showFileHistory({ repository: props.repository.id, path: change.path, start: { checkout: target.value }, checkout: target.value }) }]
       : [])
@@ -507,7 +680,7 @@ function refOf (entry: GitStashEntry): string {
             class="h-7 max-w-72 gap-1 text-xs"
             :disabled="busy || !file || !target"
             :title="file ? `Bring back ${file} from the stash in ${targetLabel}` : 'Choose a file'"
-            @click="askRestore(stash, (files?.files ?? []).filter(change => change.path === file))"
+            @click="file && askRestore(stash, file)"
           >
             <FileDown class="size-3.5 shrink-0" />
             <span class="truncate">Restore {{ file ? file.split('/').pop() : 'a file' }}</span>
@@ -551,13 +724,14 @@ function refOf (entry: GitStashEntry): string {
           v-model:file="file"
           class="min-h-64 flex-1"
           auto-save-id="devtool-git-stash"
+          :state-key="`git-stash:${repository.id}:${stash.hash}`"
           :commits="null"
           :files="files?.files ?? null"
           :files-error="files?.error"
           :content="diff?.content ?? null"
           :diff-error="diff?.error"
           :file-menu="change => fileMenu(stash!, change)"
-          :folder-menu="(_, changes) => [{ label: `Restore the folder in ${targetLabel}`, icon: FileDown, disabled: busy || !target, run: () => askRestore(stash!, changes) }]"
+          :folder-menu="folder => [{ label: `Restore the folder in ${targetLabel}`, icon: FileDown, disabled: busy || !target, run: () => askRestore(stash!, folder) }]"
         />
       </template>
       <p

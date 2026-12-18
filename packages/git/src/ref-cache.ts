@@ -29,6 +29,8 @@ interface RefState {
   revisions: Map<string, string[]>
   /** What reads depending only on the references gave, by the key of each read. */
   values: Map<string, Promise<unknown>>
+  /** The key of the read kept last of each group whose reads replace each other, by the group. */
+  latest: Map<string, string>
 }
 
 /** Where git keeps the references of the repository of each folder and the HEAD of the folder, by folder. */
@@ -156,7 +158,7 @@ async function refStateOf (folder: string): Promise<RefState> {
     return running.state
   }
   const state = (async (): Promise<RefState> => {
-    const read: RefState = { fingerprint, ...await readRefs(folder), revisions: new Map<string, string[]>(), values: new Map<string, Promise<unknown>>() }
+    const read: RefState = { fingerprint, ...await readRefs(folder), revisions: new Map<string, string[]>(), values: new Map<string, Promise<unknown>>(), latest: new Map<string, string>() }
     if (await fingerprintOf(folder) === fingerprint) {
       states.set(folder, read)
     }
@@ -211,17 +213,25 @@ export async function replacementsVersion (folder: string): Promise<string> {
 
 /**
  * Gives what a read depending only on the references of a repository and on its objects gives, read once until a
- * reference changes; a failed read is forgotten.
+ * reference changes; a failed read is forgotten, and a read of a group forgets the read of the same group kept before.
  * @param folder A folder of the repository, whose HEAD is read.
  * @param key What names the read among those of the folder.
  * @param read The read.
+ * @param group Names the reads only the last of which is kept, such as large reads of a whole history; none by default.
  * @returns What it gives.
  * @throws When git cannot be run, refuses otherwise, does not answer in time, or the read fails.
  */
-export async function keptRead<T> (folder: string, key: string, read: () => Promise<T>): Promise<T> {
+export async function keptRead<T> (folder: string, key: string, read: () => Promise<T>, group: string | null = null): Promise<T> {
   const state = await refStateOf(folder)
   let kept = state.values.get(key) as Promise<T> | undefined
   if (!kept) {
+    const before = group === null ? undefined : state.latest.get(group)
+    if (group !== null && before !== key) {
+      if (before !== undefined) {
+        state.values.delete(before)
+      }
+      state.latest.set(group, key)
+    }
     kept = read()
     kept.catch(() => {
       if (state.values.get(key) === kept) {

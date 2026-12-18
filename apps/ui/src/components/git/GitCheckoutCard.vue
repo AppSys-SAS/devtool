@@ -10,6 +10,8 @@ import GitBranchMenu from '@/components/git/GitBranchMenu.vue'
 import GitChangedFiles from '@/components/git/GitChangedFiles.vue'
 import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
 import { Button } from '@/components/ui/button'
+import { isBoolean, useKeptState } from '@/composables/useKeptState'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import WorktreeFilesDialog from '@/components/WorktreeFilesDialog.vue'
 import WorktreeRemoveDialog from '@/components/WorktreeRemoveDialog.vue'
 import { openCheckoutTerminal } from '@/lib/checkout-terminal'
@@ -33,7 +35,8 @@ const emit = defineEmits<{
   openPullRequest: [number: number]
 }>()
 
-const open = ref(false)
+/** Whether the changed files are listed, kept for the session of the browser tab. */
+const open = useKeptState(() => `git-checkout:${JSON.stringify([props.repository.id, props.checkout.path])}:open`, () => false, isBoolean)
 /** The branch asked to switch to, kept until the confirmation closes. */
 const switchTo = ref('')
 const switchOpen = ref(false)
@@ -73,7 +76,18 @@ const pullRequest = computed(() => {
 })
 /** The files in conflict, to resolve before the operation in progress goes on. */
 const conflicted = computed(() => props.checkout.changes.filter(isConflict))
-const conflictsOpen = ref(false)
+const conflictsQuery = useRouteQuery('checkoutConflicts')
+/** Whether the conflicts of the checkout are shown, kept in the address as the folder of the checkout. */
+const conflictsOpen = computed({
+  get: () => conflictsQuery.value === props.checkout.path,
+  set: shown => {
+    if (shown) {
+      conflictsQuery.value = props.checkout.path
+    } else if (conflictsQuery.value === props.checkout.path) {
+      conflictsQuery.value = null
+    }
+  }
+})
 const counts = computed(() => {
   const letters = props.checkout.changes.map(change => (change.status === '??' ? '?' : change.status.replace(' ', '').charAt(0)))
   return {

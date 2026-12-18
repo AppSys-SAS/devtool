@@ -7,6 +7,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import GitConflictPane from '@/components/git/GitConflictPane.vue'
 import { Button } from '@/components/ui/button'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import { type ConflictBlock, type ConflictPick, type ConflictSide, type ConflictSpan, conflictBlocks, isMarker, locateConflictSides, mapLine, pickedLines, togglePick } from '@/lib/git'
 import { formatBytes } from '@/lib/format'
 import * as monaco from '@/lib/monaco'
@@ -98,8 +99,18 @@ const left = computed(() => conflictBlocks(result.value).length)
 const strayLines = computed(() => (left.value ? [] : result.value.split(/\r?\n/).flatMap((line, index) => (MARKER_LINE.test(line) ? [index + 1] : []))))
 const strayOpen = ref(false)
 const deleteOpen = ref(false)
-const current = ref(0)
-const baseShown = ref(false)
+/**
+ * Names a state of the screen of the file in conflict, kept for the session of the browser tab.
+ * @param name The state.
+ * @returns The name it is kept under.
+ */
+function stateName (name: string): string {
+  return `git-conflict:${JSON.stringify([props.conflict.repository, props.conflict.checkout, props.conflict.path])}:${name}`
+}
+
+/** The block in conflict shown. */
+const current = useKeptState(() => stateName('current'), () => 0, (value): value is number => Number.isInteger(value) && Number(value) >= 0)
+const baseShown = useKeptState(() => stateName('baseShown'), () => false, isBoolean)
 /** Whether the result shows under the sides rather than between them. */
 const resultBelow = useLocalStorage('devtool-git-conflict-result-below', false)
 /** Whether one side deleted the file, which can then be deleted. */
@@ -637,7 +648,7 @@ onMounted(() => {
       decorate()
     }
   })
-  go(0)
+  go(current.value < original.length ? current.value : 0)
 })
 
 onBeforeUnmount(() => {

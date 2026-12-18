@@ -205,6 +205,47 @@ async function readTreePageNow (folder: string, skip: number, after: string | nu
 }
 
 /**
+ * Reads the order of the whole history of a repository, as its pages list it, so that its graph is placed from the
+ * first page as it is once every page is read: the hash of every commit, in order, read in one command, the order read
+ * last kept until a reference changes.
+ * @param folder A folder of the repository.
+ * @param filter Which commits are read.
+ * @returns The hashes in order, and the version of the references they were read with, null when it changed meanwhile
+ *   or the history is limited to a period.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+export async function readTreeOrder (folder: string, filter: GitTreeFilter = NO_TREE_FILTER): Promise<{ hashes: string[], version: string | null }> {
+  if (filter.since !== null || filter.until !== null) {
+    return readTreeOrderNow(folder, filter)
+  }
+  return keptRead(folder, JSON.stringify(['tree-order', filter]), async () => readTreeOrderNow(folder, filter), 'tree-order')
+}
+
+/**
+ * Reads the order of the whole history of a repository from git, as {@link readTreeOrder} gives it.
+ * @param folder A folder of the repository.
+ * @param filter Which commits are read.
+ * @returns The hashes in order, and the version of the references they were read with.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+async function readTreeOrderNow (folder: string, filter: GitTreeFilter): Promise<{ hashes: string[], version: string | null }> {
+  const version = filter.since !== null || filter.until !== null ? null : await keptRefsVersion(folder).catch(() => null)
+  const revisions = await keptRevisions(folder, await treeRefArgs(folder, filter))
+  if (!revisions.length) {
+    return { hashes: [], version }
+  }
+  const args = ['--literal-pathspecs', 'log', '--stdin', ...await treeLimitArgs(filter), ...LOG_OPTIONS, '--format=%H', '--', ...(filter.path.trim() ? [filter.path.trim()] : [])]
+  const output = await git(folder, args, { timeout: GIT_SCAN_TIMEOUT_MS, input: `${revisions.join('\n')}\n` }).catch(async (error: unknown) => {
+    if (isGitRefusal(error) && !(await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD']))).trim()) {
+      return ''
+    }
+    throw error
+  })
+  const stable = version !== null && await keptRefsVersion(folder).catch(() => null) === version ? version : null
+  return { hashes: output.split(/[\0\n]/).filter(Boolean), version: stable }
+}
+
+/**
  * Finds a commit of a repository from its hash, whole or shortened, the hash checked before git reads it.
  * @param folder A folder of the repository.
  * @param hash The hash.

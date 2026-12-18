@@ -79,7 +79,7 @@ test.describe('palettes', () => {
   test.afterEach(async ({ page }) => {
     await page.goto('/p/demo/d/app/c/hello')
     const main = page.getByRole('main')
-    const close = main.getByRole('button', { name: 'Close', exact: true })
+    const close = main.getByRole('button', { name: 'Close', exact: true }).and(main.getByTitle('Close', { exact: true }))
     await expect(close.or(main.getByRole('button', { name: /^(Run|Start)$/ })).first()).toBeVisible()
     if (await close.isVisible()) {
       await close.click()

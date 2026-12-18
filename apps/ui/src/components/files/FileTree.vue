@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ChevronRight, FileCog, FileKey, FilePlus, FileText, Folder, FolderOpen, FolderPlus, Pencil, Sparkles, Trash2, TriangleAlert } from '@lucide/vue'
 import { agentSkillFolderOf, type AgentSkillSummary, type FileEntryPayload } from '@appsys-sas/devtool-shared'
 import { useArrowKeys } from '@/composables/useArrowKeys'
+import { isStringList, useKeptState } from '@/composables/useKeptState'
 import { cn } from '@/lib/utils'
 
 interface TreeNode {
@@ -15,6 +16,8 @@ interface TreeNode {
 
 const props = withDefaults(
   defineProps<{
+    /** The file space shown. */
+    space: string
     entries: FileEntryPayload[]
     current: string | null
     dirty: boolean
@@ -33,7 +36,9 @@ const emit = defineEmits<{
   remove: [path: string, kind: FileEntryPayload['kind']]
 }>()
 
-const expanded = shallowRef(new Set<string>())
+/** The paths of the folders open, kept for the session for each file space. */
+const expandedPaths = useKeptState(() => `files:${props.space}:expanded`, (): string[] => [], isStringList)
+const expanded = computed(() => new Set(expandedPaths.value))
 
 /**
  * Lists the folders holding a path.
@@ -101,7 +106,10 @@ watch(
   () => props.current,
   current => {
     if (current) {
-      expanded.value = new Set([...expanded.value, ...ancestorsOf(current)])
+      const missing = ancestorsOf(current).filter(folder => !expanded.value.has(folder))
+      if (missing.length) {
+        expandedPaths.value = [...expandedPaths.value, ...missing]
+      }
     }
   },
   { immediate: true }
@@ -112,11 +120,7 @@ watch(
  * @param path The path of the folder.
  */
 function toggle (path: string): void {
-  const next = new Set(expanded.value)
-  if (!next.delete(path)) {
-    next.add(path)
-  }
-  expanded.value = next
+  expandedPaths.value = expanded.value.has(path) ? expandedPaths.value.filter(entry => entry !== path) : [...expandedPaths.value, path]
 }
 
 /**

@@ -9,6 +9,7 @@ import Hint from '@/components/Hint.vue'
 import GitExpandable from '@/components/git/GitExpandable.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import LoadMore from '@/components/LoadMore.vue'
 import { commandCompletions, completionQuery, emojiCompletions, type ForgeCompletion, type ForgeCompletionKind, type ForgeCompletionQuery, quotedReference } from '@/lib/forge-completion'
 import { caretRect } from '@/lib/caret'
@@ -71,6 +72,8 @@ const props = defineProps<{
   closeLabel?: string
   /** The place the text is written in, under which the devtool keeps it until it is sent or cancelled; none keeps nothing. */
   draftSlot?: string
+  /** Names the composer, whether it fills the window kept for the session under it; kept for the time it is shown when absent. */
+  stateKey?: string
   /**
    * Sends the text; none for a composer that is a field of a form, which shows no buttons to send it.
    * @param body The text, in Markdown.
@@ -215,8 +218,10 @@ function keepNow (text: string): void {
     context.keepDraft(props.draftSlot, text.trim() && text !== (props.initial ?? '') ? text : null)
   }
 }
-/** Whether the composer fills the window. */
-const expanded = ref(false)
+/** Whether the composer fills the window, kept under {@link props.stateKey} when given. */
+const expanded = props.stateKey === undefined
+  ? ref(false)
+  : useKeptState(() => `forge-composer-expanded:${props.stateKey ?? ''}`, () => false, isBoolean)
 /** Whether the composer takes the whole height given, its text scrolling inside it. */
 const filling = computed(() => expanded.value || props.fill === true)
 /** How the person writes, the last way chosen kept for the next composers. */
@@ -821,6 +826,7 @@ onBeforeUnmount(() => {
   if (keeping !== null) {
     keepNow(body.value)
   }
+  expanded.value = false
 })
 </script>
 

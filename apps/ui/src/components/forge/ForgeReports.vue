@@ -1,13 +1,11 @@
 <script lang="ts">
-/** What the tab showed of the reports of a pipeline when the person left it, by `<integration>#<number>#<pipeline>`. */
+/** The pages the tab read of the reports of a pipeline when the person left it, by `<integration>#<number>#<pipeline>`. */
 interface ReportsView {
   findings: unknown
   suites: unknown
-  opened: string[]
-  scroll: number
 }
 
-/** The views of the reports left last, shown again as they were when the person comes back. */
+/** The pages of the views of the reports left last, shown again without reading them when the person comes back. */
 const VIEWS = new Map<string, ReportsView>()
 
 /** The most views of reports kept. */
@@ -15,7 +13,7 @@ const KEPT_VIEWS = 10
 </script>
 
 <script setup lang="ts">
-import { type Component, computed, nextTick, onBeforeUnmount, onDeactivated, ref, useTemplateRef, watch } from 'vue'
+import { type Component, computed, onBeforeUnmount, onDeactivated, ref, useTemplateRef, watch } from 'vue'
 import { useIntervalFn, useTimeoutPoll } from '@vueuse/core'
 import { Check, ChevronDown, ChevronRight, CircleCheck, CircleMinus, CircleSlash, CircleX, Copy, ExternalLink, LoaderCircle, RefreshCw, TriangleAlert } from '@lucide/vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
@@ -26,6 +24,8 @@ import ForgeFindingRow from '@/components/forge/ForgeFindingRow.vue'
 import ForgeLoadMore from '@/components/forge/ForgeLoadMore.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { useKeptScroll } from '@/composables/useKeptScroll'
+import { isStringList, useKeptState } from '@/composables/useKeptState'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import { FORGE_CHECK_STATES, FORGE_SEVERITIES } from '@/lib/forge'
 import { formatDuration, formatRelativeDate } from '@/lib/format'
@@ -218,8 +218,8 @@ const pipelineFindings = ref<Paged<ForgeSecurityFinding> | null>(null)
 
 /** Names the view of the reports shown, to keep it when the person leaves it. */
 const viewKey = (): string => `${props.forgeKey}#${props.number}#${chosenPipeline.value ?? ''}`
-/** The view of these reports the person left last, shown again as it was. */
-let leftView = pipelineQuery.value && !pipelines.value.length ? null : VIEWS.get(viewKey()) ?? null
+/** The pages of these reports read when the person left them last, shown again without reading them. */
+const leftView = pipelineQuery.value && !pipelines.value.length ? null : VIEWS.get(viewKey()) ?? null
 if (leftView) {
   pipelineFindings.value = leftView.findings as Paged<ForgeSecurityFinding> | null
 }
@@ -228,6 +228,62 @@ if (leftView) {
 const suitePages = ref<Record<string, Paged<ForgeTestCase>>>((leftView?.suites as Record<string, Paged<ForgeTestCase>> | undefined) ?? {})
 
 const content = useTemplateRef<HTMLElement>('content')
+
+/** What the person opened in the reports of a pipeline, kept for the session. */
+interface ReportsKept {
+  /** How many tests were read of each suite opened, by the name of the suite. */
+  suites: Record<string, number>
+  /** How many findings of the whole pipeline were read. */
+  findings: number
+  /** The keys of the rows opened. */
+  opened: string[]
+}
+
+/**
+ * Tells whether a value read back is what the person opened in the reports of a pipeline.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isReportsKept (value: unknown): value is ReportsKept {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  const { suites, findings, opened } = value as Record<string, unknown>
+  return typeof suites === 'object' && suites !== null && !Array.isArray(suites)
+    && Object.values(suites).every(count => Number.isInteger(count) && Number(count) >= 0)
+    && Number.isInteger(findings) && Number(findings) >= 0
+    && isStringList(opened)
+}
+
+/** Names the reports of the pipeline shown, what the person opened in them kept under it. */
+const keptKey = (): string => `forge-reports:${props.forgeKey}#${props.number}#${reports.value?.pipeline?.id ?? ''}`
+const kept = useKeptState(keptKey, (): ReportsKept => ({ suites: {}, findings: 0, opened: [] }), isReportsKept)
+useKeptScroll(() => content.value, keptKey)
+
+/**
+ * Follows the person opening or closing a row of the reports.
+ * @param event The toggle of the row.
+ */
+function followToggle (event: Event): void {
+  const row = event.target
+  const key = row instanceof HTMLDetailsElement ? row.dataset.key : undefined
+  if (!(row instanceof HTMLDetailsElement) || !key || row.open === kept.value.opened.includes(key)) {
+    return
+  }
+  kept.value = { ...kept.value, opened: row.open ? [...kept.value.opened, key] : kept.value.opened.filter(entry => entry !== key) }
+}
+
+/**
+ * Opens the rows of the reports the person left opened, once they are shown.
+ */
+function reopenRows (): void {
+  for (const key of kept.value.opened) {
+    const row = content.value?.querySelector<HTMLDetailsElement>(`details[data-key="${CSS.escape(key)}"]`)
+    if (row && !row.open) {
+      row.open = true
+    }
+  }
+}
 
 /**
  * Gives a list read page by page as it stands once no page is being read, a page being read then read again.
@@ -239,17 +295,15 @@ function idle<T> (page: Paged<T>): Paged<T> {
 }
 
 /**
- * Keeps what the tab shows of the reports, the pages read, the rows opened and where it is scrolled, to show it again
- * when the person comes back; a page being read is read again then.
+ * Keeps the pages of the reports read, to show them again without reading them when the person comes back; a page
+ * being read is read again then.
  */
 function keepView (): void {
   const key = viewKey()
   VIEWS.delete(key)
   VIEWS.set(key, {
     findings: pipelineFindings.value && idle(pipelineFindings.value),
-    suites: Object.fromEntries(Object.entries(suitePages.value).map(([name, page]) => [name, idle(page)])),
-    opened: [...content.value?.querySelectorAll<HTMLElement>('details[open][data-key]') ?? []].map(row => row.dataset.key ?? ''),
-    scroll: content.value?.scrollTop ?? 0
+    suites: Object.fromEntries(Object.entries(suitePages.value).map(([name, page]) => [name, idle(page)]))
   })
   for (const oldest of VIEWS.keys()) {
     if (VIEWS.size <= KEPT_VIEWS) {
@@ -301,6 +355,9 @@ async function readPipelineFindings (): Promise<void> {
     return
   }
   pipelineFindings.value = { items: [...page.items, ...answer.findings], next: answer.error ? page.next : answer.next, error: answer.error, loading: false }
+  if (pipelineFindings.value.items.length > kept.value.findings) {
+    kept.value = { ...kept.value, findings: pipelineFindings.value.items.length }
+  }
 }
 
 /**
@@ -320,9 +377,19 @@ async function toggleSuite (suite: ForgeTestSuite): Promise<void> {
   const name = suiteKey(suite)
   if (suitePages.value[name]) {
     suitePages.value = Object.fromEntries(Object.entries(suitePages.value).filter(([opened]) => opened !== name))
+    kept.value = { ...kept.value, suites: Object.fromEntries(Object.entries(kept.value.suites).filter(([opened]) => opened !== name)) }
     return
   }
-  suitePages.value = { ...suitePages.value, [name]: { items: [], next: null, error: null, loading: false } }
+  kept.value = { ...kept.value, suites: { ...kept.value.suites, [name]: 0 } }
+  await openSuite(suite)
+}
+
+/**
+ * Shows a suite of tests opened, reading its first tests.
+ * @param suite The suite.
+ */
+async function openSuite (suite: ForgeTestSuite): Promise<void> {
+  suitePages.value = { ...suitePages.value, [suiteKey(suite)]: { items: [], next: null, error: null, loading: false } }
   await readSuite(suite)
 }
 
@@ -343,7 +410,12 @@ async function readSuite (suite: ForgeTestSuite): Promise<void> {
   if (!current || reports.value?.pipeline?.id !== pipeline.id) {
     return
   }
-  suitePages.value = { ...suitePages.value, [name]: { items: [...current.items, ...answer.cases], next: answer.error ? current.next : answer.next, error: answer.error, loading: false } }
+  const items = [...current.items, ...answer.cases]
+  suitePages.value = { ...suitePages.value, [name]: { items, next: answer.error ? current.next : answer.next, error: answer.error, loading: false } }
+  const wanted = kept.value.suites[name]
+  if (wanted !== undefined && items.length > wanted) {
+    kept.value = { ...kept.value, suites: { ...kept.value.suites, [name]: items.length } }
+  }
 }
 
 /**
@@ -425,23 +497,27 @@ watch([() => props.forgeKey, () => props.number, () => reports.value?.pipeline?.
   pipelineFindings.value = null
   parsingWait.value = PARSING_EVERY
 })
-watch(read, async value => {
-  const view = leftView
-  if (!view || !value) {
-    return
-  }
-  leftView = null
-  await nextTick()
-  for (const key of view.opened) {
-    const row = content.value?.querySelector<HTMLDetailsElement>(`details[data-key="${CSS.escape(key)}"]`)
-    if (row) {
-      row.open = true
+watch([() => reports.value?.tests?.suites, suitePages, kept], ([suites]) => {
+  for (const suite of suites ?? []) {
+    const name = suiteKey(suite)
+    const wanted = kept.value.suites[name]
+    const page = suitePages.value[name]
+    if (wanted === undefined || page?.loading || page?.error) {
+      continue
+    }
+    if (!page) {
+      void openSuite(suite)
+    } else if (page.next !== null && page.items.length < wanted) {
+      void readSuite(suite)
     }
   }
-  if (content.value) {
-    content.value.scrollTop = view.scroll
-  }
 }, { immediate: true })
+watch([pipelineFindings, kept], ([page]) => {
+  if (page && !page.loading && !page.error && page.next !== null && page.items.length < kept.value.findings) {
+    void readPipelineFindings()
+  }
+})
+watch([kept, read, suitePages, pipelineFindings, shownReport, content], reopenRows, { immediate: true, flush: 'post' })
 onDeactivated(keepView)
 onBeforeUnmount(keepView)
 watch([allFindings, shownReport, () => reports.value?.pipeline?.id], () => {
@@ -557,6 +633,7 @@ useIntervalFn(() => {
         <section
           ref="content"
           class="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto"
+          @toggle.capture="followToggle"
         >
           <p
             v-if="read?.error"

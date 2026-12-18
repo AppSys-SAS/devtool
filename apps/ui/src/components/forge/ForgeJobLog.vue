@@ -68,6 +68,18 @@ function onSearchShortcut (event: KeyboardEvent): void {
 /** The width the terminal was laid out for last, in pixels. */
 let laidOutWidth = 0
 
+/** Whether a log is being written, the terminal then laid out once it is written. */
+let writing = false
+
+/** The last log given while another was being written, written once that one is, null when none waits. */
+let waiting: string | null = null
+
+/** Where the person was in the log when the logs being written in a row were given, restored once they are written. */
+let position: { atEnd: boolean, line: number } | null = null
+
+/** Whether the terminal was disposed, a write ending then left alone. */
+let disposed = false
+
 /**
  * Sizes the terminal: to the room it is given, or, when it shows the whole log, to the width it is given and as many
  * rows as the log takes once its long lines wrap.
@@ -91,17 +103,42 @@ function layout (): void {
 }
 
 /**
- * Writes the log again, the terminal following its end when it showed it.
+ * Writes the log again, the terminal following its end when it showed it; a whole log is written on a screen holding
+ * all its lines, so the lines it redraws in place find those above them, its height kept until it shrinks to its rows.
+ * A log given while another is written waits for it, only the last one given being written then.
  * @param log The text of the log.
  */
 function show (log: string): void {
+  if (writing) {
+    waiting = log
+    return
+  }
   const buffer = terminal.buffer.active
-  const atEnd = buffer.viewportY >= buffer.baseY
-  const line = buffer.viewportY
+  position ??= { atEnd: buffer.viewportY >= buffer.baseY, line: buffer.viewportY }
+  if (props.whole && root.value) {
+    root.value.style.height = `${root.value.offsetHeight}px`
+    terminal.resize(terminal.cols, Math.max(1, log.split('\n').length))
+  }
   terminal.reset()
+  writing = true
   terminal.write(`${log}${HIDE_CURSOR}`, () => {
+    writing = false
+    if (disposed) {
+      return
+    }
+    if (waiting !== null) {
+      const next = waiting
+      waiting = null
+      show(next)
+      return
+    }
+    const { atEnd, line } = position ?? { atEnd: true, line: 0 }
+    position = null
     if (props.whole) {
       layout()
+      if (root.value) {
+        root.value.style.height = ''
+      }
     } else if (atEnd) {
       terminal.scrollToBottom()
     } else {
@@ -128,10 +165,14 @@ useResizeObserver(host, () => {
   const width = host.value?.clientWidth ?? 0
   if (host.value?.isConnected && width > 0 && (!props.whole || width !== laidOutWidth)) {
     laidOutWidth = width
-    layout()
+    if (!props.whole || !writing) {
+      layout()
+    }
   }
 })
 onBeforeUnmount(() => {
+  disposed = true
+  waiting = null
   terminal.dispose()
 })
 </script>

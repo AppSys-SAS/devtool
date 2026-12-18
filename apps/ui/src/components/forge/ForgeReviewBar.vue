@@ -6,9 +6,12 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import Hint from '@/components/Hint.vue'
 import ForgeComposer from '@/components/forge/ForgeComposer.vue'
 import { Button } from '@/components/ui/button'
+import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 
 const props = defineProps<{
+  /** Names the pull request, the states of the screen of the bar kept for the session under it. */
+  stateKey: string
   /** How many comments of the review of the person wait to be submitted. */
   pending: number
   /** The comments of the review of the person waiting to be submitted, as many as the forge gives. */
@@ -41,7 +44,7 @@ const discarding = ref(false)
 const event = ref<ForgeReviewEvent>('comment')
 const error = ref<string | null>(null)
 /** Whether the comments of the review are listed. */
-const listing = ref(false)
+const listing = useKeptState(() => `forge-review-listing:${props.stateKey}`, () => false, isBoolean)
 /** The comment the person is asked to confirm the deletion of, null when none. */
 const deleting = ref<ForgePendingComment | null>(null)
 
@@ -151,7 +154,7 @@ async function discard (): Promise<void> {
       </Button>
     </div>
     <ul
-      v-if="listing"
+      v-if="listing && comments.length"
       class="max-h-60 divide-y overflow-y-auto border-t"
       aria-label="Your pending comments"
     >
@@ -211,6 +214,7 @@ async function discard (): Promise<void> {
         submit-label="Submit review"
         placeholder="Leave a summary of your review"
         draft-slot="review"
+        :state-key="`${stateKey}:review`"
         cancellable
         optional
         :send="submit"

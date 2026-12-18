@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import { ChevronRight, CircleAlert, CircleCheck, Hourglass, SquareTerminal } from '@lucide/vue'
@@ -7,6 +7,7 @@ import type { McpGrantPayload, McpHistoryEntry } from '@appsys-sas/devtool-share
 import McpDetailList from '@/components/mcp/McpDetailList.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import { DECISIONS } from '@/lib/mcp'
 import mcpStore from '@/stores/mcp'
 
@@ -28,7 +29,8 @@ const emit = defineEmits<{
   revoke: [grant: McpGrantPayload]
 }>()
 
-const expanded = shallowRef(false)
+/** Whether the call is unfolded, kept for the session. */
+const expanded = useKeptState(() => `mcp-history:unfolded:${props.entry.id}`, () => false, isBoolean)
 const waited = computed(() => ((props.entry.waited ?? 0) >= NOTABLE_WAIT_MS ? props.entry.waited : 0))
 
 /**

@@ -2,11 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, provide, reactive, ref, useTemplateRef, watch } from 'vue'
 import { type RouteLocationRaw, RouterLink, useRoute, useRouter } from 'vue-router'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
-import { useIntervalFn, useLocalStorage } from '@vueuse/core'
+import { useEventListener, useIntervalFn, useLocalStorage, useMutationObserver } from '@vueuse/core'
 import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, ChevronDown, ChevronUp, CircleCheck, FileCheck, FilePen, GitPullRequest, GitPullRequestClosed, GitPullRequestCreate, LoaderCircle, Lock, MessagesSquare, Pencil, RotateCcw } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { ForgeAction, ForgeChangesTarget, ForgeEntry, ForgeItemsPayload, ForgeKind, ForgeTimelineEvent, IntegrationDefinition } from '@appsys-sas/devtool-shared'
-import { forgeEntries } from '@appsys-sas/devtool-shared'
+import { forgeChangesTargetName, forgeChangesTargetOf, forgeEntries } from '@appsys-sas/devtool-shared'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
 import ForgeChangesView from '@/components/forge/ForgeChangesView.vue'
 import ForgeCommitsView from '@/components/forge/ForgeCommitsView.vue'
@@ -27,6 +27,7 @@ import ForgeTimeline from '@/components/forge/ForgeTimeline.vue'
 import Hint from '@/components/Hint.vue'
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/composables/useConfirm'
+import { useKeptScroll } from '@/composables/useKeptScroll'
 import { usePageShortcuts } from '@/composables/usePageShortcuts'
 import ShortcutsDialog from '@/components/ShortcutsDialog.vue'
 import type { PageShortcut } from '@/lib/page-shortcuts'
@@ -135,7 +136,7 @@ const fileCount = computed(() => (wholeChanges.value && !wholeChanges.value.erro
 const commitCount = computed(() => (wholeChanges.value && !wholeChanges.value.error ? wholeChanges.value.commits.length : null))
 const pipelineCount = computed(() => {
   const read = forgeListsStore.pipelinesOf(props.forgeKey, props.number)
-  return read && !read.error ? read.pipelines.length : null
+  return read?.pipelines.length ? `${read.pipelines.length}${read.more ? '+' : ''}` : read && !read.error ? '0' : null
 })
 const checks = computed(() => detail.value?.pullRequest?.checks ?? null)
 
@@ -186,6 +187,20 @@ useIntervalFn(() => {
 }, RUNNING_CHECKS_EVERY)
 /** Which changes of the pull request the Files tab shows, null for the whole pull request. */
 const filesTarget = ref<ForgeChangesTarget | null>(null)
+/** Which changes the Files tab shows, kept in the address so they are shown again once the page loads. */
+const shownChanges = useRouteQuery('changes')
+watch(shownChanges, name => {
+  const target = name ? forgeChangesTargetOf(name) : null
+  if (forgeChangesTargetName(target) !== forgeChangesTargetName(filesTarget.value)) {
+    filesTarget.value = target
+  }
+}, { immediate: true })
+watch(filesTarget, target => {
+  const name = forgeChangesTargetName(target) || null
+  if (shownChanges.value !== name) {
+    shownChanges.value = name
+  }
+})
 /** The commit of the pull request the address asks the Files tab to show, opened once the commits are read. */
 const shownCommit = useRouteQuery('commit')
 watch([shownCommit, wholeChanges], ([sha, changes]) => {
@@ -258,6 +273,61 @@ watch([askedFile, wholeChanges], ([asked, changes]) => {
 const images = ref<{ src: string, alt: string }[]>([])
 const imageIndex = ref<number | null>(null)
 const conversation = useTemplateRef<HTMLElement>('conversation')
+/** The column holding the conversation and the sidebar, which scrolls in place of the conversation on narrow windows. */
+const conversationPane = useTemplateRef<HTMLElement>('conversationPane')
+/** The column of the Commits tab, which scrolls its list. */
+const commitsPane = useTemplateRef<HTMLElement>('commitsPane')
+useKeptScroll(() => conversation.value, () => `forge-conversation:${props.forgeKey}#${props.number}`)
+useKeptScroll(() => conversationPane.value, () => `forge-conversation-pane:${props.forgeKey}#${props.number}`)
+useKeptScroll(() => commitsPane.value, () => `forge-commits:${props.forgeKey}#${props.number}`)
+/** The image the viewer shows, kept in the address so the viewer opens on it again once the page loads. */
+const shownImage = useRouteQuery('image', 'replace')
+
+/**
+ * Lists the images of the conversation, which the viewer goes through.
+ * @returns The images, in the order of the page.
+ */
+function conversationImages (): HTMLImageElement[] {
+  return [...(conversation.value?.querySelectorAll('.markdown-preview img') ?? [])].filter(found => found instanceof HTMLImageElement)
+}
+
+/**
+ * Opens the viewer on an image of the conversation, going through all of them.
+ * @param all The images of the conversation.
+ * @param index The place of the image shown among them.
+ */
+function openImage (all: HTMLImageElement[], index: number): void {
+  images.value = all.map(found => ({ src: found.currentSrc || found.src, alt: found.alt }))
+  imageIndex.value = index
+}
+
+/**
+ * Opens the viewer on the image the address names, once the conversation shows it.
+ */
+function restoreImage (): void {
+  const src = shownImage.value
+  if (src === null || imageIndex.value !== null) {
+    return
+  }
+  const all = conversationImages()
+  const index = all.findIndex(found => found.src === src || found.currentSrc === src)
+  if (index >= 0) {
+    openImage(all, index)
+  }
+}
+
+watch(() => (imageIndex.value === null ? null : images.value[imageIndex.value]?.src ?? null), src => {
+  if (shownImage.value !== src) {
+    shownImage.value = src
+  }
+})
+watch([shownImage, conversation], restoreImage, { immediate: true, flush: 'post' })
+useMutationObserver(conversation, restoreImage, { childList: true, subtree: true })
+useEventListener(conversation, 'pointerdown', () => {
+  if (imageIndex.value === null && shownImage.value !== null) {
+    shownImage.value = null
+  }
+}, { passive: true })
 /** The bar of the activity, which stays at the top of the conversation as it scrolls. */
 const activityBar = useTemplateRef<HTMLElement>('activityBar')
 
@@ -659,9 +729,8 @@ function followLink (event: MouseEvent): void {
   const picture = target?.closest('.markdown-preview img')
   if (picture instanceof HTMLImageElement) {
     event.preventDefault()
-    const all = [...(conversation.value?.querySelectorAll('.markdown-preview img') ?? [])].filter(found => found instanceof HTMLImageElement)
-    images.value = all.map(found => ({ src: found.currentSrc || found.src, alt: found.alt }))
-    imageIndex.value = Math.max(0, all.indexOf(picture))
+    const all = conversationImages()
+    openImage(all, Math.max(0, all.indexOf(picture)))
     return
   }
   const anchor = target?.closest('a')
@@ -747,10 +816,19 @@ function openLink (href: string): void {
   }
 }
 
+/**
+ * Shows a commit of the timeline: its files in the Files tab when the pull request holds it, else as its page on the
+ * forge leads.
+ * @param sha The hash of the commit, whole or its start.
+ */
+function openTimelineCommit (sha: string): void {
+  openLink(`${props.integration.url.replace(/\/+$/, '')}${provider.value === 'gitlab' ? '/-' : ''}/commit/${sha}`)
+}
+
 watch(
   [() => props.forgeKey, () => props.number],
   () => {
-    filesTarget.value = null
+    filesTarget.value = shownChanges.value ? forgeChangesTargetOf(shownChanges.value) : null
     editingTitle.value = false
     editingDescription.value = false
     error.value = null
@@ -1140,6 +1218,7 @@ const closeLabel = computed(() => {
     </div>
     <div
       v-if="entry && pullRequest && tab === 'commits'"
+      ref="commitsPane"
       class="min-h-0 flex-1 overflow-auto p-4"
     >
       <ForgeCommitsView
@@ -1164,7 +1243,7 @@ const closeLabel = computed(() => {
       class="flex min-h-0 flex-1 flex-col p-4"
     >
       <ForgePipelines
-        v-model:pipeline="shownPipeline"
+        v-model:pipeline-id="shownPipeline"
         v-model:job="shownJob"
         :forge-key="forgeKey"
         :number="number"
@@ -1185,6 +1264,7 @@ const closeLabel = computed(() => {
     </div>
     <div
       v-else-if="entry"
+      ref="conversationPane"
       class="flex min-h-0 flex-1 flex-col overflow-auto xl:flex-row xl:overflow-hidden"
     >
       <ForgeImageViewer
@@ -1219,6 +1299,7 @@ const closeLabel = computed(() => {
               placeholder="Describe it, in Markdown"
               :initial="entry.item.body"
               draft-slot="description"
+              :state-key="`${forgeKey}#${number}:description`"
               cancellable
               :send="saveDescription"
               @cancel="editingDescription = false"
@@ -1401,6 +1482,7 @@ const closeLabel = computed(() => {
               :close-label="closeLabel"
               :review-label="provider === 'gitlab' && pullRequest ? (context.pendingComments ? 'Add to review' : 'Start a review') : undefined"
               draft-slot="comment"
+              :state-key="`${forgeKey}#${number}:comment`"
               :send="comment"
             />
             <LoadingRows
@@ -1432,6 +1514,7 @@ const closeLabel = computed(() => {
               :filter="activity"
               :newest-first="newestFirst"
               @load-previous="loadPrevious"
+              @open-commit="openTimelineCommit"
             />
           </section>
         </div>

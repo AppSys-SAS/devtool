@@ -440,8 +440,8 @@ export const github: GitForge = {
     return Promise.reject(new ForgeError(400, 'GitHub takes no attached files from its API: drop the file on its page'))
   },
 
-  pipelines (repository, token, _number, head) {
-    return head ? readGithubPipelines(repository, token, head) : Promise.resolve([])
+  pipelines (repository, token, number, count) {
+    return readGithubPipelines(repository, token, number, count)
   },
 
   pipelineArtifacts (repository, token, pipelineId) {

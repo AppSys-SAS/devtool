@@ -359,8 +359,8 @@ export const gitlab: GitForge = {
     return gitlabAct(repository, token, kind, number, detail, action)
   },
 
-  pipelines (repository, token, number) {
-    return readGitlabPipelines(repository, token, number)
+  pipelines (repository, token, number, count) {
+    return readGitlabPipelines(repository, token, number, count)
   },
 
   pipelineArtifacts (repository, token, pipelineId) {

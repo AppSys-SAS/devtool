@@ -1,4 +1,4 @@
-import type { ForgeChangesPayload, ForgeCommit, ForgeDiffPayload, ForgeFileChange, GitAuthorsPayload, GitAvatarsPayload, GitBlamePayload, GitBranchesPayload, GitBranchListPayload, GitBranchLostPayload, GitCommitFilesPayload, GitConflictPayload, GitFileHistoryPayload, GitConflictPromptPayload, GitReflogPayload, GitStashFilesPayload, GitStashListPayload, GitDiffPayload, GitRepositoriesPayload, GitResultPayload, GitSyncPayload, GitTreePayload } from './git.js'
+import type { ForgeChangesPayload, ForgeCommit, ForgeDiffPayload, ForgeFileChange, GitAuthorsPayload, GitAvatarsPayload, GitBlamePayload, GitBranchesPayload, GitBranchListPayload, GitBranchLostPayload, GitCommitFilesPayload, GitConflictPayload, GitFileHistoryPayload, GitConflictPromptPayload, GitReflogPayload, GitStashFilesPayload, GitStashListPayload, GitDiffPayload, GitRepositoriesPayload, GitResultPayload, GitSyncPayload, GitTreeOrderPayload, GitTreePayload } from './git.js'
 import type { AppearanceSettings, EditorSettings, PaletteColors } from './palettes.js'
 
 /** Who reaches a host through the load balancer: clients of this machine only, or any client. */
@@ -941,6 +941,10 @@ export interface ForgePipelinesPayload {
   /** Why they could not be read. */
   error: string | null
   pipelines: ForgePipeline[]
+  /** How many of the last pipelines were asked for. */
+  count: number
+  /** Whether older pipelines follow those read. */
+  more: boolean
 }
 
 /** The severity of a finding of a security scan or of the analysis of the quality of the code, most severe last. */
@@ -1137,6 +1141,8 @@ export interface ForgeJobLogPayload {
   sections: ForgeJobLogSection[] | null
   /** Whether only its end is kept, the log being too long. */
   truncated: boolean
+  /** Whether the forge gives the log only once the job ends, its steps alone being shown until then. */
+  later: boolean
 }
 
 /** A part of the log of a job: a step of a job of GitHub, a section of a job of GitLab, or the text between them. */
@@ -2525,6 +2531,7 @@ export interface WsPayloadMap {
   gitFileHistory: GitFileHistoryPayload
   gitSync: GitSyncPayload
   gitTree: GitTreePayload
+  gitTreeOrder: GitTreeOrderPayload
   gitResult: GitResultPayload
   environmentTables: EnvironmentTablesPayload
   environmentKeys: EnvironmentKeysPayload

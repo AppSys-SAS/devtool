@@ -227,11 +227,13 @@ test.describe('the Git page', () => {
       await tree.getByRole('button', { name: `Go to the parent ${start.slice(0, 7)}` }).click()
       await expect(tree.locator(`[data-commit="${start}"]`)).toHaveClass(/(^|\s)bg-accent(\s|$)/)
       await expect(tree.getByRole('button', { name: /^Go to the child / })).toHaveCount(1)
+      await expect(tree.locator('[data-graph-arrow="whole"]')).toHaveCount(0)
 
       await page.getByRole('button', { name: 'View options' }).click()
       await page.getByRole('menuitemcheckbox', { name: 'Long edges' }).click()
       await expect(page.getByRole('menuitemcheckbox', { name: 'Long edges' })).toHaveAttribute('aria-checked', 'true')
-      await expect(tree.locator('[data-graph-arrow]')).toHaveCount(0)
+      await expect(tree.locator('[data-graph-arrow="cut"]')).toHaveCount(0)
+      await expect(tree.locator('[data-graph-arrow="whole"][aria-label^="Go to the child "]')).toHaveCount(1)
       await page.getByRole('menuitemcheckbox', { name: 'Long edges' }).click()
       await page.keyboard.press('Escape')
     } finally {

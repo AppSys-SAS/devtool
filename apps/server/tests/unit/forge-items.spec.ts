@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { ForgeError, type MediaChange, type MediaSource } from '@appsys-sas/devtool-git'
+import { ForgeError, LIST_PAGE_SIZE, type MediaChange, type MediaSource } from '@appsys-sas/devtool-git'
 import type { ForgeItemPayload, ForgeItemsPayload, ForgeListPayload, ForgeReportsPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, DEFAULT_FORGE_LIST_QUERY, FORGE_COMPARED_BRANCHES, forgeComparisonTarget, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -416,7 +416,9 @@ describe('the files of a pull request', () => {
 
     expect(items.state().map(state => state.key)).toEqual([key])
     expect((await items.diff(key, 7, null, 'new.ts')).error).toMatch(/not among the files read last/)
+    expect(items.keptChanges(key, 7, null)).toBeNull()
     expect(await items.changes(key, 7, null)).toMatchObject({ key, number: 7, target: null, base: 'b0', head: 'h1', error: null })
+    expect(items.keptChanges(key, 7, null)).toMatchObject({ key, number: 7, target: null, base: 'b0', head: 'h1', files: [{ path: 'new.ts' }], error: null })
     expect((await items.diff(key, 7, null, 'other.ts')).error).toMatch(/not among the files read last/)
     expect((await items.diff(key, 7, null, 'new.ts')).content).toEqual({ kind: 'text', before: 'b0', after: 'h1' })
     expect(sides).toEqual(['b0:old.ts', 'h1:new.ts'])
@@ -439,7 +441,7 @@ describe('the files of a pull request', () => {
     const reports = (id: string): unknown => ({ pipeline: { id, label: '#1', url: null, running: false, latest: id === 'P5' }, tests: { suites: [suite] } })
     const forge = {
       detail: async () => ({ pullRequest: { head: 'h1' } }),
-      pipelines: async () => [{ id: 'P5' }, { id: 'P4' }],
+      pipelines: async () => ({ pipelines: [{ id: 'P5' }, { id: 'P4' }], more: false }),
       pullRequestReports: vi.fn(async (_repository: unknown, _token: unknown, _number: unknown, pipelineId: string | null) => reports(pipelineId ?? 'P5')),
       testCases: vi.fn(async () => ({ cases: [{ name: 'adds' }], next: null })),
       pipelineFindings: vi.fn(async () => ({ findings: [{ id: 'f-1' }], next: 'c2' }))
@@ -473,7 +475,7 @@ describe('the files of a pull request', () => {
     const kept = { id: '51', name: 'coverage', size: 2, job: null, expired: false }
     const forge = {
       detail: async () => ({ pullRequest: { head: 'h1' } }),
-      pipelines: async () => [{ id: '5' }],
+      pipelines: async () => ({ pipelines: [{ id: '5' }], more: false }),
       pipelineArtifacts: vi.fn(async () => [kept, { ...kept, id: '52', expired: true }]),
       artifactFile: vi.fn(async () => new Response('PK'))
     }
@@ -584,7 +586,7 @@ describe('the pages of a list, the items read alone and the suggestions of the f
     expect(issueList).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, { state: 'open', search: '', author: null, assignee: null, reviewer: null, labels: ['bug'], milestone: null, draft: null, sort: 'createdDesc' }, 'cursor-1')
   })
 
-  it('answers a first page read before at once, then the page read again, and forgets the pages on a reload of the configuration', async () => {
+  it('answers a first page read before at once, then the page read again, kept through a reload of the configuration until its integration changes', async () => {
     let read = 0
     const issueList = vi.fn(async () => ({ viewer: 'ada', items: [{ number: (read += 1) }], next: null }))
     const items = issuesOf({ issueList, issues: async () => ({ viewer: 'ada', items: [] }) })
@@ -596,7 +598,11 @@ describe('the pages of a list, the items read alone and the suggestions of the f
 
     const issues = { slug: 'issues', name: 'Issues', type: 'issues', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
     items.configure({ adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [issues], directories: {} } } } as unknown as RuntimeConfig, {}, {})
-    expect((await list(items, 'main/issues', 5, {}, null)).map(page => page.cached)).toEqual([false])
+    expect((await list(items, 'main/issues', 5, {}, null)).map(page => page.cached)).toEqual([true, false])
+
+    const moved: IntegrationDefinition = { ...issues, url: 'https://github.com/example/other' }
+    items.configure({ adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [moved], directories: {} } } } as unknown as RuntimeConfig, {}, {})
+    expect((await list(items, 'main/issues', 6, {}, null)).map(page => page.cached)).toEqual([false])
   })
 
   it('reads the items of the integration again with a first page when they were read long ago', async () => {
@@ -674,7 +680,7 @@ describe('the pages of a list, the items read alone and the suggestions of the f
   it('does an action with the page read last, then reads the item, its timeline and its pipelines read before again', async () => {
     const detail = { id: 'I_4', html: '', permissions: { update: true, comment: true, close: true, approve: false, merge: false }, pullRequest: null }
     const act = vi.fn(async () => undefined)
-    const pipelines = vi.fn(async () => [])
+    const pipelines = vi.fn(async () => ({ pipelines: [], more: false }))
     const issue = vi.fn(async () => ({ viewer: 'ada', item: { number: 4, body: '' } }))
     const items = issuesOf({ issue, detail: async () => detail, act, pipelines, timeline: async () => ({ events: [], before: null, remaining: 0 }) })
     await answers(reply => items.item('main/issues', 4, reply))
@@ -716,26 +722,42 @@ describe('the pages of a list, the items read alone and the suggestions of the f
     expect(sent).toEqual(['action 9 GitHub: not allowed', 'item', 'timeline'])
   })
 
-  it('reads the pipelines with the last commit of the page read last, answering them kept at once the next time', async () => {
-    const pipelines = vi.fn(async () => [{ id: 'P_1' }])
-    const detail = vi.fn(async () => ({ id: 'PR_4', html: '', permissions: {}, pullRequest: { head: 'h4' } }))
+  it('reads the last page of pipelines of a pull request, answering them kept at once the next time', async () => {
+    const pipelines = vi.fn(async () => ({ pipelines: [{ id: 'P_1' }], more: true }))
+    const detail = vi.fn()
     const items = issuesOf({ pipelines, detail })
 
-    expect(await answers(reply => items.pipelines('main/issues', 4, reply))).toEqual([{ key: 'main/issues', number: 4, cached: false, error: null, pipelines: [{ id: 'P_1' }] }])
-    expect(pipelines).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, 4, 'h4')
+    expect(await answers(reply => items.pipelines('main/issues', 4, reply))).toEqual([{ key: 'main/issues', number: 4, cached: false, error: null, pipelines: [{ id: 'P_1' }], count: LIST_PAGE_SIZE, more: true }])
+    expect(pipelines).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, 4, LIST_PAGE_SIZE)
+    expect(detail).not.toHaveBeenCalled()
     expect((await answers<{ cached: boolean }>(reply => items.pipelines('main/issues', 4, reply))).map(payload => payload.cached)).toEqual([true, false])
-    expect(await answers(reply => items.pipelines('main/other', 4, reply))).toEqual([{ key: 'main/other', number: 4, cached: false, error: 'no integration main/other', pipelines: [] }])
+    expect(await answers(reply => items.pipelines('main/other', 4, reply))).toEqual([{ key: 'main/other', number: 4, cached: false, error: 'no integration main/other', pipelines: [], count: LIST_PAGE_SIZE, more: false }])
+  })
+
+  it('reads as many pipelines as asked, by default as many as read last, after an action too', async () => {
+    const pipelines = vi.fn(async () => ({ pipelines: [{ id: 'P_1' }], more: true }))
+    const items = issuesOf({ pipelines, issue: async () => ({ viewer: 'ada', item: { number: 4, body: '' } }), detail: async () => ({ id: 'I_4', html: '', permissions: {}, pullRequest: null }), act: async () => undefined, timeline: async () => ({ events: [], before: null, remaining: 0 }) })
+    const counts = (): unknown[] => pipelines.mock.calls.map(call => (call as unknown[])[3])
+
+    await answers(reply => items.pipelines('main/issues', 4, reply))
+    expect((await answers<{ count: number }>(reply => items.pipelines('main/issues', 4, reply, 60))).map(payload => payload.count)).toEqual([LIST_PAGE_SIZE, 60])
+    await answers(reply => items.pipelines('main/issues', 4, reply))
+    await answers(reply => items.pipelines('main/issues', 4, reply, -1))
+    const done = async (): Promise<void> => undefined
+    await items.act('main/issues', 4, 9, { type: 'state', open: false }, { action: done, item: done, timeline: done, pipelines: done })
+
+    expect(counts()).toEqual([LIST_PAGE_SIZE, 60, 60, 60, 60])
   })
 
   it('reads the log of a job, or tells why it could not', async () => {
     const jobLog = vi.fn()
-      .mockResolvedValueOnce({ sections: [{ title: 'Build', log: 'done', duration: 3, state: 'success' }], truncated: true })
+      .mockResolvedValueOnce({ sections: [{ title: 'Build', log: 'done', duration: 3, state: 'success' }], truncated: true, later: true })
       .mockRejectedValueOnce(new ForgeError(404, 'GitHub 404: Not Found'))
     const items = issuesOf({ jobLog })
 
-    expect(await answers(reply => items.jobLog('main/issues', 4, '51', reply))).toEqual([{ key: 'main/issues', number: 4, job: '51', error: null, sections: [{ title: 'Build', log: 'done', duration: 3, state: 'success' }], truncated: true }])
+    expect(await answers(reply => items.jobLog('main/issues', 4, '51', reply))).toEqual([{ key: 'main/issues', number: 4, job: '51', error: null, sections: [{ title: 'Build', log: 'done', duration: 3, state: 'success' }], truncated: true, later: true }])
     expect(jobLog).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, '51')
-    expect(await answers(reply => items.jobLog('main/issues', 4, '52', reply))).toEqual([{ key: 'main/issues', number: 4, job: '52', error: 'GitHub 404: Not Found', sections: null, truncated: false }])
+    expect(await answers(reply => items.jobLog('main/issues', 4, '52', reply))).toEqual([{ key: 'main/issues', number: 4, job: '52', error: 'GitHub 404: Not Found', sections: null, truncated: false, later: false }])
   })
 })
 

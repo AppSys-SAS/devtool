@@ -8,6 +8,7 @@ import ForgeComposer, { type ForgeComposerOptions } from '@/components/forge/For
 import ForgeNoteView from '@/components/forge/ForgeNoteView.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import { pendingNote } from '@/lib/forge-pending'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import appearanceStore from '@/stores/appearance'
@@ -41,6 +42,22 @@ watch(() => context?.draftOf(replySlot.value) ?? null, draft => {
 }, { immediate: true })
 const resolving = ref(false)
 const error = ref<string | null>(null)
+/** Whether the thread is unfolded, open while it is not resolved unless the person chose otherwise. */
+const unfolded = useKeptState(() => `forge-thread-open:${context?.forgeKey ?? ''}:${props.discussion.id}`, () => !props.discussion.resolved, isBoolean)
+
+/**
+ * Follows the person unfolding or folding the thread.
+ * @param event The toggle of its element.
+ */
+function followToggle (event: Event): void {
+  if (event.currentTarget instanceof HTMLDetailsElement && event.currentTarget.open !== unfolded.value) {
+    unfolded.value = event.currentTarget.open
+  }
+}
+
+watch(() => props.discussion.resolved, resolved => {
+  unfolded.value = !resolved
+})
 
 /** Whether the thread may be resolved by opening an issue about it, as GitLab offers for merge requests. */
 const issueResolvable = computed(() => context?.provider === 'gitlab' && !props.discussion.resolved)
@@ -209,6 +226,7 @@ const colored = computedAsync(async () => {
         :internal="context.provider === 'gitlab' && context.permissions?.internal === true"
         :review-label="reviewLabel"
         :draft-slot="replySlot"
+        :state-key="`${context.forgeKey}:${replySlot}`"
         cancellable
         :send="reply"
         @cancel="replying = false"
@@ -219,8 +237,9 @@ const colored = computedAsync(async () => {
   <details
     v-else
     class="group scroll-mt-4 overflow-hidden rounded-lg border bg-card shadow-xs"
-    :open="!discussion.resolved"
+    :open="unfolded"
     :data-unresolved="discussion.resolvable && !discussion.resolved ? '' : undefined"
+    @toggle="followToggle"
   >
     <summary class="flex cursor-pointer list-none items-center gap-2 border-b bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground group-not-open:border-b-0">
       <ChevronRight class="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
@@ -309,6 +328,7 @@ const colored = computedAsync(async () => {
         :review-label="reviewLabel"
         :resolve-label="discussion.canResolve ? (discussion.resolved ? 'Unresolve thread' : 'Resolve thread') : undefined"
         :draft-slot="replySlot"
+        :state-key="`${context.forgeKey}:${replySlot}`"
         cancellable
         :send="reply"
         @cancel="replying = false"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed } from 'vue'
 import { Icon } from '@iconify/vue'
 import { FilePlus, FolderPlus, RefreshCw, Sparkles, TriangleAlert } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
@@ -9,8 +9,11 @@ import SidebarToggle from '@/components/SidebarToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { isText, useKeptState } from '@/composables/useKeptState'
 
 const props = defineProps<{
+  /** The file space shown. */
+  space: string
   name: string
   tree: FileTreePayload | null
   current: string | null
@@ -28,7 +31,7 @@ const emit = defineEmits<{
   remove: [path: string, kind: FileEntryPayload['kind']]
 }>()
 
-const search = shallowRef('')
+const search = useKeptState(() => `files:${props.space}:search`, () => '', isText)
 
 const entries = computed(() => {
   const query = search.value.trim().toLowerCase()
@@ -172,6 +175,7 @@ function commandIcon (command: DirectoryExtra): string {
       <FileTree
         v-else
         class="p-2"
+        :space="space"
         :entries="entries"
         :current="current"
         :dirty="dirty"

@@ -223,7 +223,8 @@ export type ConnectionMessage
   }
   | {
     type: 'forgePipelinesRead'
-    data: { key: string, number: number }
+    /** `count`: how many of the last pipelines are read, by default as many as read last. */
+    data: { key: string, number: number, count?: number }
   }
   | {
     type: 'forgeJobLogRead'
@@ -343,6 +344,10 @@ export type ConnectionMessage
     /** `after`: the last commit read before the page, null for the first page; `request`: echoed by the page. */
     type: 'gitTreeRead'
     data: { repository: string, request: number, skip: number, after: string | null, filter: GitTreeFilter }
+  }
+  | {
+    type: 'gitTreeOrderRead'
+    data: { repository: string, request: number, filter: GitTreeFilter }
   }
   | {
     type: 'gitAuthorsRead'

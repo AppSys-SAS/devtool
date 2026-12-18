@@ -22,6 +22,8 @@ import { useArrowKeys } from '@/composables/useArrowKeys'
 import { useRangePick } from '@/composables/useRangePick'
 import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { draftKey, useGitDrafts } from '@/composables/useGitDrafts'
+import { useKeptScroll } from '@/composables/useKeptScroll'
+import { isBoolean, isStringList, isText, isTextOrNull, useKeptState } from '@/composables/useKeptState'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { changeLetter, fileFolderKeys, type FileRow, fileRows, FILES_TREE_KEY, statusClass } from '@/lib/git'
 import { openCheckoutTerminal } from '@/lib/checkout-terminal'
@@ -53,10 +55,50 @@ const props = defineProps<{
   fill?: boolean
 }>()
 
+/** A file chosen in the list, and whether its change in the index is the one meant. */
+interface ChosenFile {
+  path: string
+  staged: boolean
+}
+
+/** A person a commit is written with. */
+interface CoAuthor {
+  name: string
+  email: string
+}
+
+/**
+ * Names a state of the screen of the changes of the checkout, kept for the session of the browser tab.
+ * @param name The state.
+ * @returns The name it is kept under.
+ */
+function stateName (name: string): string {
+  return `git-changes:${JSON.stringify([props.repository, props.checkout.path])}:${name}`
+}
+
+/**
+ * Tells whether a value read back is a file chosen, or null for none.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isChosenFile (value: unknown): value is ChosenFile | null {
+  return value === null || (typeof value === 'object' && typeof (value as Partial<ChosenFile>).path === 'string' && typeof (value as Partial<ChosenFile>).staged === 'boolean')
+}
+
+/**
+ * Tells whether a value read back is a list of co-authors.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isCoAuthorList (value: unknown): value is CoAuthor[] {
+  return Array.isArray(value) && value.every(entry => typeof entry === 'object' && entry !== null && typeof (entry as Partial<CoAuthor>).name === 'string' && typeof (entry as Partial<CoAuthor>).email === 'string')
+}
+
 const router = useRouter()
 /** Opens the history of a file, null outside the Git page. */
 const showFileHistory = inject(FILE_HISTORY, null)
-const selected = ref<{ path: string, staged: boolean } | null>(null)
+/** The file whose diff is shown, null for none. */
+const selected = useKeptState(() => stateName('selected'), (): ChosenFile | null => null, isChosenFile)
 const diffView = useTemplateRef<{ discardEdits: () => void, revertLines: (changes: GitLineChange[], from: string) => boolean, flushEdits: () => void }>('diffView')
 const { drafts, saving, keep, drop, saveDrafts, draftedFiles, isWritten, settle } = useGitDrafts()
 /** The files whose changes are being thrown away, whose edits not written yet go once they are. */
@@ -73,19 +115,20 @@ function draftOf (file: string): string {
 
 /** The name of the edits of the file shown, null when its version in the index is shown. */
 const shownDraft = computed(() => (selected.value && !selected.value.staged ? draftOf(selected.value.path) : null))
-const message = ref('')
+/** The message of the next commit, kept for the session of the browser tab until the commit is made. */
+const message = useKeptState(() => stateName('message'), () => '', isText)
 /** Whether the next commit replaces the last one, its message given again. */
-const amend = ref(false)
+const amend = useKeptState(() => stateName('amend'), () => false, isBoolean)
 /** Whether commits carry the line of the person signing them off, kept in this browser as VS Code keeps it. */
 const signOff = useLocalStorage('devtool-git-commit-signoff', false)
 /** Whether a commit of every change, nothing being staged, leaves the untracked files out, kept in this browser. */
 const commitAllTracked = useLocalStorage('devtool-git-commit-all-tracked', false)
 /** Whether the next commit skips the hooks of the repository. */
-const noVerify = ref(false)
+const noVerify = useKeptState(() => stateName('noVerify'), () => false, isBoolean)
 /** Whether the next commit is pushed once made. */
 const pushAfter = ref(false)
 /** The people the next commit is written with, each written as a `Co-authored-by` line of its message. */
-const coAuthors = ref<{ name: string, email: string }[]>([])
+const coAuthors = useKeptState(() => stateName('coAuthors'), (): CoAuthor[] => [], isCoAuthorList)
 /** What the list of the authors to add as co-authors is narrowed to, by name or email. */
 const coAuthorSearch = ref('')
 /** Whether the list of the authors to add as co-authors is open. */
@@ -108,11 +151,11 @@ function keepSearchKeys (event: KeyboardEvent): void {
   }
 }
 /** The last commit when the commit asked last started, to tell it was made even when the push after it failed. */
-let committedFrom: string | undefined
+const committedFrom = useKeptState(() => stateName('committedFrom'), () => null, isTextOrNull)
 /** Whether the window confirming a commit asked with Enter is open. */
 const commitConfirmOpen = ref(false)
 /** While a commit of the form is awaited, when the action of the checkout before it started, 0 for none. */
-const committedAfter = ref<number | null>(null)
+const committedAfter = useKeptState(() => stateName('committedAfter'), (): number | null => null, (value): value is number | null => value === null || typeof value === 'number')
 /** Whether a change of lines was sent, the diff then read again once the checkout is. */
 const linesPending = ref(false)
 /**
@@ -135,11 +178,18 @@ const unsavedCommitOpen = ref(false)
 /** Whether the edits are being written before the commit asked for. */
 const savingForCommit = ref(false)
 
-const expanded = ref(false)
-const sideHidden = ref(false)
+const expanded = useKeptState(() => stateName('expanded'), () => false, isBoolean)
+const sideHidden = useKeptState(() => stateName('sideHidden'), () => false, isBoolean)
 const tree = useLocalStorage(FILES_TREE_KEY, false)
-/** The folders closed, each key preceded by its group, `staged:` or `unstaged:`. */
-const closed = ref(new Set<string>())
+/** The keys of the folders closed, each preceded by its group, `staged:` or `unstaged:`. */
+const closedKeys = useKeptState(() => stateName('closed'), (): string[] => [], isStringList)
+/** The folders closed, as {@link closedKeys} keeps them. */
+const closed = computed({
+  get: () => new Set(closedKeys.value),
+  set: keys => {
+    closedKeys.value = [...keys]
+  }
+})
 
 const staged = computed(() => props.checkout.changes.filter(isStaged))
 const unstaged = computed(() => props.checkout.changes.filter(isUnstaged))
@@ -206,7 +256,7 @@ const draftedOnly = computed<GitChange[]>(() => {
   return draftedFiles(props.repository, props.checkout.path).filter(file => !listed.has(file)).map(file => ({ status: '  ', path: file, from: null, folder: false }))
 })
 /** The words the paths of the files listed hold, empty for every file. */
-const fileFilter = ref('')
+const fileFilter = useKeptState(() => stateName('filter'), () => '', isText)
 
 /**
  * Keeps the changes of the files whose path holds the words of the filter, whatever their case.
@@ -232,6 +282,7 @@ const rows = computed<ChangeRow[]>(() => [true, false].flatMap(inIndex => {
   ]
 }))
 const { list, containerProps, wrapperProps } = useVirtualRows(rows, { itemHeight: ROW_HEIGHT })
+useKeptScroll(() => containerProps.ref.value, () => stateName('files'))
 const moveWithArrows = useArrowKeys(rows, {
   container: containerProps.ref,
   rowHeight: ROW_HEIGHT,
@@ -284,12 +335,12 @@ watch(() => props.checkout.changes, changes => {
     }
     selected.value = null
   }
-  if (target.value) {
+  if (target.value && wsStore.ready.value) {
     wsStore.gitDiffRead(target.value)
   }
-})
-watch(target, value => {
-  if (value) {
+}, { immediate: true })
+watch([target, wsStore.ready], ([value, ready]) => {
+  if (value && ready) {
     wsStore.gitDiffRead(value)
   }
 })
@@ -303,7 +354,7 @@ watch(() => props.checkout.action, action => {
     return
   }
   committedAfter.value = null
-  if (action.status === 'succeeded' || props.checkout.lastCommit?.hash !== committedFrom) {
+  if (action.status === 'succeeded' || (props.checkout.lastCommit?.hash ?? null) !== committedFrom.value) {
     message.value = props.checkout.commitTemplate ?? ''
     amend.value = false
     noVerify.value = false
@@ -454,7 +505,14 @@ function stage (changes: GitChange[], stage: boolean): void {
 }
 
 /** The changes chosen for an action, each as the prefix of its group then its path. */
-const picked = ref(new Set<string>())
+const pickedKeys = useKeptState(() => stateName('picked'), (): string[] => [], isStringList)
+/** The changes chosen for an action, as {@link pickedKeys} keeps them. */
+const picked = computed({
+  get: () => new Set(pickedKeys.value),
+  set: keys => {
+    pickedKeys.value = [...keys]
+  }
+})
 /** The changes chosen in the index, among those the list shows. */
 const chosenStaged = computed(() => shownStaged.value.filter(change => picked.value.has(`${groupOf(true)}${change.path}`)))
 /** The changes chosen in the working tree, among those the list shows. */
@@ -464,15 +522,12 @@ const chosenDiscardable = computed(() => chosenUnstaged.value.filter(change => !
 /** The paths of the files chosen, each once. */
 const chosenPaths = computed(() => [...new Set([...chosenStaged.value, ...chosenUnstaged.value].map(change => change.path))])
 
-watch(() => props.checkout.path, () => {
-  picked.value = new Set()
-})
 watch(() => props.checkout.changes, () => {
   const current = new Set([...staged.value.map(change => `${groupOf(true)}${change.path}`), ...unstaged.value.map(change => `${groupOf(false)}${change.path}`)])
   if ([...picked.value].some(key => !current.has(key))) {
     picked.value = new Set([...picked.value].filter(key => current.has(key)))
   }
-})
+}, { immediate: true })
 
 /**
  * Tells whether changes of a group are chosen: all of them, some of them, or none.
@@ -840,7 +895,7 @@ watch(() => props.checkout, () => {
  */
 function commit (include: string[] = []): void {
   committedAfter.value = props.checkout.action?.startedAt ?? 0
-  committedFrom = props.checkout.lastCommit?.hash
+  committedFrom.value = props.checkout.lastCommit?.hash ?? null
   gitStore.forgetResult(props.repository, props.checkout.path)
   const trailers = coAuthors.value.map(author => `Co-authored-by: ${author.name} <${author.email}>`).join('\n')
   wsStore.gitRun({

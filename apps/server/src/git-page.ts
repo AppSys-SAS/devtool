@@ -55,6 +55,7 @@ import {
   readRequestChanges,
   readRevisionSides,
   readWorkingSide,
+  readTreeOrder,
   readTreePage,
   removeFromIndex,
   repositoryName,
@@ -102,6 +103,7 @@ import type {
   GitRefNames,
   GitSyncPayload,
   GitTreeFilter,
+  GitTreeOrderPayload,
   GitTreePayload,
   GitAuthorsPayload,
   GitAvatarAuthor,
@@ -1178,19 +1180,50 @@ export class DevtoolGitPage {
       if (!isTreeFilter(filter)) {
         throw new Error('not a filter of the history')
       }
-      const repository = await this.repository(id)
-      let folder = repository.path
-      if (filter.branches === 'head' && filter.checkout !== null) {
-        const checkout = repository.worktrees.find(worktree => !worktree.bare && worktree.path === filter.checkout)
-        if (!checkout) {
-          throw new Error(`${filter.checkout} is not a checkout of the repository`)
-        }
-        folder = checkout.path
-      }
-      return { ...empty, ...(await readTreePage(folder, skip, after, filter)) }
+      return { ...empty, ...(await readTreePage(await this.treeFolder(id, filter), skip, after, filter)) }
     } catch (error) {
       return { ...empty, error: messageOf(error) }
     }
+  }
+
+  /**
+   * Reads the order of the whole history of a repository, as its pages list it, for its graph to be placed from the
+   * first page.
+   * @param id The identifier of the repository.
+   * @param request The number of the request, given back.
+   * @param filter Which commits are read.
+   * @returns The order, or why it cannot be read.
+   */
+  async treeOrder (id: string, request: number, filter: GitTreeFilter = NO_TREE_FILTER): Promise<GitTreeOrderPayload> {
+    const empty: GitTreeOrderPayload = { repository: id, request, filter, hashes: [], version: null, error: null }
+    try {
+      if (!isTreeFilter(filter)) {
+        throw new Error('not a filter of the history')
+      }
+      return { ...empty, ...(await readTreeOrder(await this.treeFolder(id, filter), filter)) }
+    } catch (error) {
+      return { ...empty, error: messageOf(error) }
+    }
+  }
+
+  /**
+   * Gives the folder the history of a repository is read in: the checkout whose branch alone is read, else the
+   * repository.
+   * @param id The identifier of the repository.
+   * @param filter Which commits are read.
+   * @returns The folder.
+   * @throws When the repository or the checkout is not known.
+   */
+  private async treeFolder (id: string, filter: GitTreeFilter): Promise<string> {
+    const repository = await this.repository(id)
+    if (filter.branches !== 'head' || filter.checkout === null) {
+      return repository.path
+    }
+    const checkout = repository.worktrees.find(worktree => !worktree.bare && worktree.path === filter.checkout)
+    if (!checkout) {
+      throw new Error(`${filter.checkout} is not a checkout of the repository`)
+    }
+    return checkout.path
   }
 
   /**

@@ -546,7 +546,7 @@ export class DevtoolServer implements McpServerHost {
     }
 
     if (message.type === 'forgePipelinesRead') {
-      await this.forgeItems.pipelines(message.data.key, message.data.number, payload => this.http.sendToWsConnections('forgePipelines', payload, ws))
+      await this.forgeItems.pipelines(message.data.key, message.data.number, payload => this.http.sendToWsConnections('forgePipelines', payload, ws), message.data.count)
       return
     }
 
@@ -591,7 +591,12 @@ export class DevtoolServer implements McpServerHost {
     }
 
     if (message.type === 'forgeChangesRead') {
-      await this.http.sendToWsConnections('forgeChanges', await this.forgeItems.changes(message.data.key, message.data.number, message.data.target ?? null), ws)
+      const target = message.data.target ?? null
+      const kept = this.forgeItems.keptChanges(message.data.key, message.data.number, target)
+      if (kept) {
+        await this.http.sendToWsConnections('forgeChanges', kept, ws)
+      }
+      await this.http.sendToWsConnections('forgeChanges', await this.forgeItems.changes(message.data.key, message.data.number, target), ws)
       return
     }
 
@@ -853,6 +858,8 @@ export class DevtoolServer implements McpServerHost {
         return send('gitSync', await git.sync(message.data.repository, message.data.checkout, message.data.direction))
       case 'gitTreeRead':
         return send('gitTree', await git.tree(message.data.repository, message.data.request, message.data.skip, message.data.after, message.data.filter))
+      case 'gitTreeOrderRead':
+        return send('gitTreeOrder', await git.treeOrder(message.data.repository, message.data.request, message.data.filter))
       case 'gitAuthorsRead':
         return send('gitAuthors', await git.authors(message.data.repository))
       case 'gitAvatarsRead':

@@ -1,3 +1,10 @@
+<script lang="ts">
+/** The parameter of the address naming the commit the dialog shows, absent for the whole range. */
+export const SYNC_COMMIT_QUERY = 'checkoutSyncCommit'
+/** The parameter of the address naming the file the dialog shows. */
+export const SYNC_FILE_QUERY = 'checkoutSyncFile'
+</script>
+
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
@@ -8,6 +15,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
 import { Button } from '@/components/ui/button'
 import { DialogPortal } from '@/components/ui/dialog'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import { cn } from '@/lib/utils'
 import gitStore, { commitFilesKey, diffKey } from '@/stores/git'
 import wsStore from '@/stores/ws'
@@ -24,8 +32,11 @@ const emit = defineEmits<{
   close: []
 }>()
 
-const commit = ref<string | null>(null)
-const file = ref<string | null>(null)
+/** The commit and the file shown, kept in the address so they are shown again once the page loads. */
+const commitQuery = useRouteQuery(SYNC_COMMIT_QUERY)
+const fileQuery = useRouteQuery(SYNC_FILE_QUERY)
+const commit = ref<string | null>(commitQuery.value)
+const file = ref<string | null>(fileQuery.value)
 const forceOpen = ref(false)
 const sync = computed(() => {
   const payload = gitStore.sync.value
@@ -63,16 +74,37 @@ const subtitle = computed(() => {
 const action = computed(() => (sync.value?.upstream ? 'Push' : `Push and track origin/${sync.value?.branch ?? ''}`))
 
 gitStore.sync.value = null
-wsStore.gitSyncRead(props.repository, props.checkout.path, props.direction)
-watch(range, value => {
-  file.value = null
+watch(wsStore.ready, ready => {
+  if (ready) {
+    wsStore.gitSyncRead(props.repository, props.checkout.path, props.direction)
+  }
+}, { immediate: true })
+watch(sync, value => {
+  if (value && commit.value !== null && !value.commits.some(entry => entry.hash === commit.value)) {
+    commit.value = null
+  }
+})
+watch(range, (value, previous) => {
+  if (previous && (value?.base !== previous.base || value?.tip !== previous.tip)) {
+    file.value = null
+  }
   if (value) {
     wsStore.gitCommitFilesRead(props.repository, value.base, value.tip)
   }
 }, { immediate: true })
 watch(files, value => {
-  if (value && file.value === null) {
+  if (value && !value.files.some(entry => entry.path === file.value)) {
     file.value = value.files[0]?.path ?? null
+  }
+})
+watch(commit, value => {
+  if (commitQuery.value !== value) {
+    commitQuery.value = value
+  }
+})
+watch(file, value => {
+  if (fileQuery.value !== value) {
+    fileQuery.value = value
   }
 })
 watch(target, value => {
@@ -161,6 +193,7 @@ function forcePush (): void {
             class="flex-1"
             fixed
             auto-save-id="devtool-git-sync"
+            :state-key="`sync:${JSON.stringify([repository, checkout.path, direction])}`"
             :commits="sync.commits"
             :files="files?.files ?? null"
             :files-error="files?.error"

@@ -13,6 +13,7 @@ import LoadingRows from '@/components/LoadingRows.vue'
 import { Button } from '@/components/ui/button'
 import { DialogPortal } from '@/components/ui/dialog'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { isTextOrNull, useKeptState } from '@/composables/useKeptState'
 import { startAgent } from '@/lib/agents'
 import { cn } from '@/lib/utils'
 import gitStore, { checkoutKey } from '@/stores/git'
@@ -25,7 +26,8 @@ const props = defineProps<{
 
 const open = defineModel<boolean>('open', { required: true })
 
-const selected = ref<string | null>(null)
+/** The file in conflict shown, kept for the session of the browser tab. */
+const selected = useKeptState(() => `git-conflicts:${JSON.stringify([props.repository.id, props.checkout.path])}:file`, () => null, isTextOrNull)
 /** Counts the readings of the file shown, its editors made again at each. */
 const reading = ref(0)
 const abortOpen = ref(false)
@@ -52,7 +54,8 @@ const name = computed(() => (props.checkout.main ? 'Main folder' : props.checkou
 const title = computed(() => (operation.value ? `${operation.value.charAt(0).toUpperCase()}${operation.value.slice(1)} in progress` : 'Conflicts in the checkout'))
 
 /**
- * Reads again the versions of the file shown, what was picked in the file left behind dropped.
+ * Reads again the versions of the file shown, what was picked in the file left behind dropped; they are asked for once
+ * the connection to the server is ready.
  */
 function read (): void {
   dirty.value = false
@@ -60,9 +63,17 @@ function read (): void {
     return
   }
   gitStore.forgetConflict(props.checkout.path, selected.value)
-  wsStore.gitConflictRead(props.repository.id, props.checkout.path, selected.value)
+  if (wsStore.ready.value) {
+    wsStore.gitConflictRead(props.repository.id, props.checkout.path, selected.value)
+  }
   reading.value++
 }
+
+watch(wsStore.ready, ready => {
+  if (ready && open.value && !conflict.value) {
+    read()
+  }
+})
 
 /**
  * Leaves the file shown, once confirmed when its result would be lost.

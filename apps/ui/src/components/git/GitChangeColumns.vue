@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from 'vue'
+import { computed, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { Check, ChevronDown, ChevronRight, Folder, ListChecks, Search, Sigma, X } from '@lucide/vue'
 import Hint from '@/components/Hint.vue'
@@ -15,6 +15,8 @@ import GitFilesViewToggle from '@/components/git/GitFilesViewToggle.vue'
 import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { type ArrowKeysOptions, moveChoice, useArrowKeys } from '@/composables/useArrowKeys'
+import { useKeptScroll } from '@/composables/useKeptScroll'
+import { isBoolean, isStringList, isText, useKeptState } from '@/composables/useKeptState'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { commitDate, fileFolderKeys, fileRows, FILES_TREE_KEY, shortHash, statusClass } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -56,7 +58,18 @@ const props = defineProps<{
   commentable?: boolean
   /** Whether files can be picked together, Shift picking a range and Cmd or Ctrl one more or one less. */
   multiple?: boolean
+  /** Names what the columns show, their state of screen kept under it for the session; by default their place. */
+  stateKey?: string
 }>()
+
+/**
+ * Names a state of the screen of the columns, after what they show.
+ * @param name The state.
+ * @returns The name it is kept under.
+ */
+function stateName (name: string): string {
+  return `columns:${props.stateKey ?? props.autoSaveId}:${name}`
+}
 
 const emit = defineEmits<{
   /** Gives the element of each place the page shows its content under, by the key of the place. */
@@ -78,7 +91,7 @@ const picked = defineModel<ReadonlySet<string>>('picked', { default: () => new S
 /** The file a range picked with Shift starts from: the one clicked last. */
 let pickAnchor: string | null = null
 /** Whether the list shows a box to pick each file, as its button or a pick with Shift or Cmd turned it on. */
-const selecting = ref(false)
+const selecting = useKeptState(() => stateName('selecting'), () => false, isBoolean)
 watch(picked, value => {
   if (value.size) {
     selecting.value = true
@@ -94,14 +107,21 @@ watch(() => props.files, files => {
   }
 })
 
-const expanded = ref(false)
-const sideHidden = ref(false)
+const expanded = useKeptState(() => stateName('expanded'), () => false, isBoolean)
+const sideHidden = useKeptState(() => stateName('sideHidden'), () => false, isBoolean)
 const tree = useLocalStorage(FILES_TREE_KEY, false)
-const closed = ref(new Set<string>())
+/** The keys of the folders of the tree closed. */
+const closedKeys = useKeptState(() => stateName('closed'), (): string[] => [], isStringList)
+const closed = computed({
+  get: () => new Set(closedKeys.value),
+  set: keys => {
+    closedKeys.value = [...keys]
+  }
+})
 const side = computed(() => !(expanded.value && sideHidden.value))
 
 /** The words the paths of the files shown hold, empty for every file. */
-const fileFilter = ref('')
+const fileFilter = useKeptState(() => stateName('filter'), () => '', isText)
 /** The files whose path holds the words of the filter, whatever their case. */
 const filteredFiles = computed(() => {
   const words = fileFilter.value.trim().toLowerCase()
@@ -109,6 +129,7 @@ const filteredFiles = computed(() => {
 })
 const rows = computed(() => fileRows(filteredFiles.value, change => change.path, tree.value, closed.value))
 const { list: shownRows, containerProps, wrapperProps } = useVirtualRows(rows, { itemHeight: FILE_ROW_HEIGHT })
+useKeptScroll(() => containerProps.ref.value, () => stateName('files-scroll'))
 /** How the list of files moves its choice with keys. */
 const fileKeys: ArrowKeysOptions<(typeof rows.value)[number]> = {
   container: containerProps.ref,
@@ -129,6 +150,9 @@ const filterInput = useTemplateRef<HTMLInputElement>('filterInput')
 function moveFile (step: 1 | -1): void {
   moveChoice(rows, fileKeys, step)
 }
+
+/** The paths of the files the list shows, in its order, the one moving to the next or previous file follows. */
+const shownPaths = computed(() => rows.value.flatMap(row => (row.item ? [row.item.path] : [])))
 
 /**
  * Shows a file clicked; when files can be picked together, Shift adds those from the file clicked last to this one,
@@ -208,9 +232,10 @@ function focusFilter (): void {
   filterInput.value?.select()
 }
 
-defineExpose({ moveFile, focusFilter })
+defineExpose({ moveFile, focusFilter, shownPaths })
 const commitRows = computed(() => props.commits ?? [])
 const { list: shownCommits, containerProps: commitsContainerProps, wrapperProps: commitsWrapperProps } = useVirtualRows(commitRows, { itemHeight: COMMIT_ROW_HEIGHT })
+useKeptScroll(() => commitsContainerProps.ref.value, () => stateName('commits-scroll'))
 const moveCommitWithArrows = useArrowKeys(computed(() => [null, ...commitRows.value.map(entry => entry.hash)]), {
   container: commitsContainerProps.ref,
   rowHeight: COMMIT_ROW_HEIGHT,
