@@ -510,6 +510,20 @@ export interface GitTreePayload {
   error: string | null
 }
 
+/** The order of the whole history of a repository, as its pages list it, for its graph to be placed from the first page. */
+export interface GitTreeOrderPayload {
+  repository: string
+  /** The number of the request, given back. */
+  request: number
+  /** The filter of the history the order was read with. */
+  filter: GitTreeFilter
+  /** The hash of every commit, in the order of the pages. */
+  hashes: string[]
+  /** Names the references the order was read with, as the pages name them. */
+  version: string | null
+  error: string | null
+}
+
 /**
  * Tells whether a text is a date a history may start or end at: an instant in UTC as `2026-12-31T08:30:00.000Z`, a
  * day as `2026-12-31`, or a time before now as `3.weeks.ago`.
@@ -773,6 +787,20 @@ export function forgeChangesTargetName (target: ForgeChangesTarget | null): stri
     return ''
   }
   return target.type === 'range' ? `${target.from}..${target.to}` : `version ${target.version}${target.from ? ` from ${target.from}` : ''}`
+}
+
+/**
+ * Reads which changes of a pull request a name given by {@link forgeChangesTargetName} stands for.
+ * @param name The name.
+ * @returns The changes, null for the whole pull request or a name standing for no changes.
+ */
+export function forgeChangesTargetOf (name: string): ForgeChangesTarget | null {
+  const range = /^([\da-f]{4,64})\.\.([\da-f]{4,64})$/i.exec(name)
+  if (range) {
+    return { type: 'range', from: range[1], to: range[2] }
+  }
+  const version = /^version (\S+)(?: from ([\da-f]{4,64}))?$/i.exec(name)
+  return version ? { type: 'version', version: version[1], from: version[2] ?? null } : null
 }
 
 /** The number standing for two branches compared before a pull request opens between them, their changes kept under it. */

@@ -205,17 +205,20 @@ test.describe('terminal', () => {
     await page.getByRole('main').getByRole('button', { name: 'Stop', exact: true }).click()
   })
 
-  test('leaves no highlight in a terminal once its page is left', async ({ page }) => {
+  test('keeps the search of a terminal once its page is left, its highlights drawn again once each', async ({ page }) => {
     await runHello(page)
     await page.getByRole('main').getByRole('button', { name: 'Search', exact: true }).click()
     await page.getByRole('search').getByPlaceholder('Search...').fill('hello-e2e')
     await expect(page.locator('.xterm-find-result-decoration').first()).toBeAttached()
+    const highlights = await page.locator('.xterm-find-result-decoration').count()
 
     await page.getByRole('complementary').first().getByRole('button', { name: 'Watch', exact: true }).click()
     await expect(page).toHaveURL(/\/c\/watch$/)
+    await expect(page.locator('.xterm-find-result-decoration')).toHaveCount(0)
     await page.goBack()
     await expect(page.locator('.xterm-rows')).toContainText('hello-e2e')
-    await expect(page.locator('.xterm-find-result-decoration')).toHaveCount(0)
+    await expect(page.getByRole('search').getByPlaceholder('Search...')).toHaveValue('hello-e2e')
+    await expect(page.locator('.xterm-find-result-decoration')).toHaveCount(highlights)
   })
 
   test('keeps the page of a terminal on reload', async ({ page }) => {

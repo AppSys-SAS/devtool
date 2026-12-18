@@ -2,10 +2,11 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitRef, GitRefNames, GitTreeFilter } from '@appsys-sas/devtool-shared'
 import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
-import { baseOf, countParents, emptyTree, listAuthors, listCommitFiles, listUntracked, parseFileChanges, readBlame, readCommitDiff, readFileHistory, readPullRange, readPushRange, readRequestChanges, readTreePage, resolveBase, resolveCommit } from '../../src/history.js'
+import { baseOf, countParents, emptyTree, listAuthors, listCommitFiles, listUntracked, parseFileChanges, readBlame, readCommitDiff, readFileHistory, readPullRange, readPushRange, readRequestChanges, readTreeOrder, readTreePage, resolveBase, resolveCommit } from '../../src/history.js'
+import { keptRead } from '../../src/ref-cache.js'
 import { readCommits } from '../../src/status.js'
 
 let folder: string
@@ -139,6 +140,38 @@ describe('readTreePage', () => {
     expect(next.restart).toBe(false)
     expect([...page.commits, ...next.commits].map(entry => entry.hash)).toEqual(all.commits.map(entry => entry.hash))
     expect((await readTreePage(clone, 4, next.commits[1].hash, NO_TREE_FILTER, 2))).toMatchObject({ commits: [], restart: false, end: true })
+  })
+
+  it('reads the order of the whole history as its pages list it, for every order and filter', async () => {
+    const { clone } = await createClone()
+    git(clone, 'switch', '-q', '-c', 'side')
+    await commit(clone, 's.txt', 's\n', 'side')
+    git(clone, 'switch', '-q', 'main')
+    await commit(clone, 'a.txt', 'two\n', 'second')
+    git(clone, 'merge', '-q', '--no-edit', 'side')
+    await commit(clone, 'a.txt', 'three\n', 'third')
+
+    for (const filter of [NO_TREE_FILTER, { ...NO_TREE_FILTER, order: 'date' as const }, { ...NO_TREE_FILTER, firstParent: true }, { ...NO_TREE_FILTER, path: 'a.txt' }]) {
+      const pages = await readTreePage(clone, 0, null, filter)
+      const read = await readTreeOrder(clone, filter)
+      expect(read.hashes).toEqual(pages.commits.map(entry => entry.hash))
+      expect(read.version).toBe(pages.version)
+    }
+  })
+
+  it('keeps only the read of a group made last, the other reads kept as they are', async () => {
+    const { clone } = await createClone()
+    const read = vi.fn(async () => 'read')
+    const other = vi.fn(async () => 'other')
+    await keptRead(clone, 'kept', other)
+    await keptRead(clone, 'first', read, 'large')
+    await keptRead(clone, 'first', read, 'large')
+    expect(read).toHaveBeenCalledTimes(1)
+    await keptRead(clone, 'second', read, 'large')
+    await keptRead(clone, 'first', read, 'large')
+    expect(read).toHaveBeenCalledTimes(3)
+    await keptRead(clone, 'kept', other)
+    expect(other).toHaveBeenCalledTimes(1)
   })
 
   it('orders commits of the same date as git does from every branch, remote branch, tag and HEAD', async () => {

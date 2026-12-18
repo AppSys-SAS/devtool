@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, provide, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, provide, ref, shallowRef, useTemplateRef, watch, type WritableComputedRef } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useEventListener, useLocalStorage } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, ExternalLink, FolderX, Gauge, GitBranch, RefreshCw } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
-import type { ForgeKind, GitCheckoutPayload, GitRepositoryIntegration, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
+import type { ForgeKind, GitCheckoutPayload, GitHistoryStart, GitRepositoryIntegration, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
 import ForgeItemDetail from '@/components/forge/ForgeItemDetail.vue'
 import ForgeItemList from '@/components/forge/ForgeItemList.vue'
 import ForgeRefreshButton from '@/components/forge/ForgeRefreshButton.vue'
@@ -19,6 +19,7 @@ import GitTree from '@/components/git/GitTree.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
 import { Button } from '@/components/ui/button'
 import { useArrowKeys } from '@/composables/useArrowKeys'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import { FILE_HISTORY, type FileHistoryRequest } from '@/lib/file-history'
 import { badgeCount, BADGE_COUNT_CLASS } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
@@ -41,15 +42,106 @@ const props = defineProps<{
 }>()
 
 const router = useRouter()
+const route = useRoute()
 const repositories = computed(() => gitStore.repositories.value ?? [])
+/** Whether the address shown is that of the page, rather than of another page while this one is kept aside. */
+const onPage = computed(() => route.name === 'git')
+/** The window open over the page, `order` or `optimize`, kept in the address so it opens again once the page loads. */
+const shownDialog = useRouteQuery('dialog')
+
+/**
+ * Gives whether a window over the page is open, kept in the address.
+ * @param name The name of the window in the address.
+ * @param available Tells whether the window can be shown for what the page shows.
+ * @returns Whether it is open; setting it opens or closes the window.
+ */
+function dialogOpen (name: string, available: () => boolean = () => true): WritableComputedRef<boolean> {
+  return computed({
+    get: () => onPage.value && shownDialog.value === name && available(),
+    set: open => {
+      if (!onPage.value) {
+        return
+      }
+      if (open) {
+        shownDialog.value = name
+      } else if (shownDialog.value === name) {
+        shownDialog.value = null
+      }
+    }
+  })
+}
+
 /** Whether the window ordering and grouping the repositories is open. */
-const orderOpen = ref(false)
+const orderOpen = dialogOpen('order')
+/** The prefixes telling, in the address, whether the history of a file is read from a commit or from a checkout. */
+const COMMIT_START = 'commit:'
+const CHECKOUT_START = 'checkout:'
+
+/**
+ * Writes where the history of a file is read from as a text of the address.
+ * @param start Where the history is read from.
+ * @returns The hash of the commit or the folder of the checkout, after the prefix telling which.
+ */
+function startText (start: GitHistoryStart): string {
+  return 'commit' in start ? COMMIT_START + start.commit : CHECKOUT_START + start.checkout
+}
+
+/**
+ * Reads where the history of a file is read from out of a text of the address.
+ * @param text The text, as {@link startText} writes it.
+ * @returns Where the history is read from, null when the text tells none.
+ */
+function startOf (text: string | null): GitHistoryStart | null {
+  if (text?.startsWith(COMMIT_START) && text.length > COMMIT_START.length) {
+    return { commit: text.slice(COMMIT_START.length) }
+  }
+  if (text?.startsWith(CHECKOUT_START) && text.length > CHECKOUT_START.length) {
+    return { checkout: text.slice(CHECKOUT_START.length) }
+  }
+  return null
+}
+
 /** The history of a file shown in its window, null before one is asked for. */
 const fileHistory = shallowRef<FileHistoryRequest | null>(null)
 const fileHistoryOpen = ref(false)
 provide(FILE_HISTORY, request => {
   fileHistory.value = request
   fileHistoryOpen.value = true
+})
+/** The file whose history the window shows, where it is read from and the checkout compared with, kept in the address so the window opens again once the page loads. */
+const historyPath = useRouteQuery('history')
+const historyStart = useRouteQuery('historyStart')
+const historyCheckout = useRouteQuery('historyCheckout')
+watch([onPage, () => props.repository, historyPath, historyStart, historyCheckout], ([shownPage, repository, path, start, checkout]) => {
+  if (!shownPage) {
+    return
+  }
+  const from = startOf(start)
+  if (!repository || !path || !from) {
+    fileHistoryOpen.value = false
+    return
+  }
+  const request = fileHistory.value
+  if (!fileHistoryOpen.value || request?.repository !== repository || request.path !== path || startText(request.start) !== start || request.checkout !== checkout) {
+    fileHistory.value = { repository, path, start: from, checkout }
+    fileHistoryOpen.value = true
+  }
+}, { immediate: true })
+watch([fileHistory, fileHistoryOpen], ([request, open]) => {
+  if (!onPage.value) {
+    return
+  }
+  const shown = open ? request : null
+  const start = shown ? startText(shown.start) : null
+  if (historyStart.value !== start) {
+    historyStart.value = start
+  }
+  if (historyCheckout.value !== (shown?.checkout ?? null)) {
+    historyCheckout.value = shown?.checkout ?? null
+  }
+  if (historyPath.value !== (shown?.path ?? null)) {
+    historyPath.value = shown?.path ?? null
+  }
 })
 /** The groups of the list folded, by name, kept in this browser. */
 const foldedGroups = useLocalStorage<string[]>('devtool-git-folded-groups', [])
@@ -71,7 +163,7 @@ const lastTabs = useLocalStorage<Record<string, string>>('devtool-git-last-tabs'
  */
 const current = computed<GitRepositoryPayload | null>(() => repositories.value.find(repository => repository.id === (props.repository || lastRepository.value)) ?? null)
 /** Whether the window optimizing the repository shown is open, closed when another repository is shown. */
-const optimizeOpen = ref(false)
+const optimizeOpen = dialogOpen('optimize', () => current.value?.missing === false)
 watch(() => props.repository, () => {
   optimizeOpen.value = false
 })

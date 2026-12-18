@@ -31,6 +31,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   loadPrevious: []
+  /** Asks to show a commit pushed to the item, by its hash. */
+  openCommit: [sha: string]
 }>()
 
 type Commit = Extract<ForgeTimelineEvent, { type: 'commit' }>
@@ -101,14 +103,20 @@ const entries = computed(() => {
             <li
               v-for="commit in entry.commits"
               :key="commit.sha"
-              class="flex min-w-0 items-baseline gap-2"
             >
-              <code class="shrink-0 text-[11px]">{{ commit.sha }}</code>
-              <span class="min-w-0 truncate text-foreground">{{ commit.message }}</span>
-              <span
-                v-if="commit.actor"
-                class="shrink-0"
-              >{{ commit.actor.name }}</span>
+              <button
+                type="button"
+                class="-mx-1 flex w-full min-w-0 items-baseline gap-2 rounded px-1 text-left hover:bg-accent/60"
+                :title="`Show the changes of ${commit.sha}`"
+                @click="emit('openCommit', commit.sha)"
+              >
+                <code class="shrink-0 text-[11px] text-primary">{{ commit.sha }}</code>
+                <span class="min-w-0 truncate text-foreground">{{ commit.message }}</span>
+                <span
+                  v-if="commit.actor"
+                  class="shrink-0"
+                >{{ commit.actor.name }}</span>
+              </button>
             </li>
           </ul>
         </div>

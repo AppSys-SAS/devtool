@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, type Ref, shallowRef, watch } from 'vue'
 import { Check, ChevronDown, ChevronRight, Folder, GitBranch } from '@lucide/vue'
 import { CheckMark } from '@/components/ui/checkbox'
 import LoadingRows from '@/components/LoadingRows.vue'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger, TreeItem, TreeRoot, TreeVirtualizer } from 'reka-ui'
 import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
+import { isBoolean, isStringList, isText, useKeptState } from '@/composables/useKeptState'
 import { type BranchNode, branchFolderKeys, branchFolders, branchTree, HEAD } from '@/lib/git'
 import { cn } from '@/lib/utils'
 import gitStore from '@/stores/git'
@@ -22,6 +23,8 @@ const props = defineProps<{
   head?: string
   /** Tabs shown after those of the branches, their content given by the slot `tab`. */
   tabs?: { value: string, label: string, count?: number }[]
+  /** Names the use of the picker, whether it is open and what it shows then kept under it for the session; none by default. */
+  stateKey?: string
 }>()
 
 const emit = defineEmits<{
@@ -32,12 +35,31 @@ const emit = defineEmits<{
 /** The height of a row of the list, in pixels. */
 const ROW_HEIGHT = 28
 
-const open = ref(false)
-const filter = ref('')
-const tab = ref('local')
-const expanded = ref<string[]>([])
+/**
+ * Gives a state of the screen of the picker, kept for the session under the name of its use when it has one.
+ * @param name The state.
+ * @param initial Gives the value at first.
+ * @param valid Tells whether a value read back has the expected form.
+ * @returns The value.
+ */
+function pickerState<T> (name: string, initial: () => T, valid: (value: unknown) => value is T): Ref<T> {
+  return props.stateKey === undefined ? shallowRef(initial()) : useKeptState(() => `branch-picker:${props.stateKey}:${name}`, initial, valid)
+}
+
+const open = pickerState('open', () => false, isBoolean)
+const filter = pickerState('filter', () => '', isText)
+const tab = pickerState('tab', () => 'local', isText)
+const expanded = pickerState('expanded', (): string[] => [], isStringList)
 /** Whether the folder of the only remote was opened since the picker opened, never opened again once closed. */
-let remoteOpened = false
+let remoteOpened = open.value
+watch(wsStore.ready, ready => {
+  if (ready && open.value) {
+    wsStore.gitBranchesRead(props.repository)
+  }
+}, { immediate: true })
+onBeforeUnmount(() => {
+  open.value = false
+})
 
 const chosen = computed(() => new Set(typeof props.selected === 'string' ? [props.selected] : props.selected))
 /** Whether several branches are chosen, each marked by a box ticked. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { GitTreeCommit, GitTreePayload } from '@appsys-sas/devtool-shared'
+import type { GitTreeCommit, GitTreeOrderPayload, GitTreePayload } from '@appsys-sas/devtool-shared'
 import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { GitTreeLoader, TREE_PREFETCH_ROWS } from '@/lib/git-tree'
 
@@ -41,6 +41,27 @@ function createLoader (): { loader: GitTreeLoader, asked: [number, string | null
 }
 
 describe('GitTreeLoader', () => {
+  it('takes the order of the whole history answering its last request only, an order read with the same references left as it is', () => {
+    const orders: number[] = []
+    const loader = new GitTreeLoader('acme', () => undefined, null, request => orders.push(request))
+    const order = (request: number, hashes: string[], version: string | null): GitTreeOrderPayload => ({ repository: 'acme', request, filter: NO_TREE_FILTER, hashes, version, error: null })
+    loader.start()
+    loader.start()
+    expect(orders).toEqual([1, 2])
+
+    loader.receiveOrder(order(2, ['b', 'a'], 'refs-2'))
+    loader.receiveOrder(order(1, ['a'], 'refs-1'))
+    expect([...loader.order.value ?? []]).toEqual([['b', 0], ['a', 1]])
+
+    const taken = loader.order.value
+    loader.start()
+    loader.receiveOrder(order(3, ['b', 'a'], 'refs-2'))
+    expect(loader.order.value).toBe(taken)
+    loader.start()
+    loader.receiveOrder(order(4, ['c', 'b', 'a'], 'refs-3'))
+    expect([...loader.order.value ?? []]).toEqual([['c', 0], ['b', 1], ['a', 2]])
+  })
+
   it('reads the history again from the top once filtered, a page read with another filter ignored', () => {
     const { loader, asked } = createLoader()
     loader.start()

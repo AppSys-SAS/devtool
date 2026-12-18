@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, ref, shallowRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ArrowDown, ArrowRightLeft, ArrowUp, ChevronDown, ChevronRight, Copy, Folder, FolderGit2, GitBranch, GitBranchPlus, GitMerge, GitPullRequestArrow, GitPullRequestCreate, Link, Lock, Pencil, Plus, Trash2, Unlink } from '@lucide/vue'
 import type { GitBranchInfo, GitCheckoutPayload, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -20,7 +21,10 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { refVisibilityEntries, useGitRefVisibility } from '@/composables/useGitRefVisibility'
+import { isBoolean, isStringList, isText, useKeptState } from '@/composables/useKeptState'
+import { useKeptScroll } from '@/composables/useKeptScroll'
 import { useRangePick } from '@/composables/useRangePick'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { type BranchNode, branchFolderKeys, branchTree, HEAD } from '@/lib/git'
 import { formatRelativeDate } from '@/lib/format'
@@ -42,6 +46,46 @@ interface BranchRow {
   branch: GitBranchInfo | null
 }
 
+/** The kinds of references the tab lists. */
+type BranchTab = 'local' | 'remote' | 'tags'
+
+/** The dialogs of the tab the address opens again, those acting on a branch named after what they do with it. */
+type BranchDialog = 'switch' | 'merge' | 'rebase' | 'rename' | 'branch' | 'worktree' | 'track' | 'delete' | 'tag' | 'request' | 'conflicts'
+
+/** The dialogs of the tab the address opens again. */
+const BRANCH_DIALOGS: readonly string[] = ['switch', 'merge', 'rebase', 'rename', 'branch', 'worktree', 'track', 'delete', 'tag', 'request', 'conflicts'] satisfies BranchDialog[]
+
+/** The dialogs of the tab that do not act on a branch of the list. */
+const LIST_FREE_DIALOGS: readonly string[] = ['tag', 'request', 'conflicts'] satisfies BranchDialog[]
+
+/**
+ * A dialog the address asked for and what it acts on: a branch by name, or the branch on the forge of a pull request,
+ * and a checkout by folder.
+ */
+interface AskedBranchDialog {
+  kind: BranchDialog
+  subject: string | null
+  checkout: string | null
+}
+
+/**
+ * Tells whether a value of the address names a kind of references the tab lists.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isBranchTab (value: unknown): value is BranchTab {
+  return value === 'local' || value === 'remote' || value === 'tags'
+}
+
+/**
+ * Tells whether a value of the address names a dialog of the tab.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isBranchDialog (value: unknown): value is BranchDialog {
+  return typeof value === 'string' && BRANCH_DIALOGS.includes(value)
+}
+
 const props = defineProps<{
   repository: GitRepositoryPayload
 }>()
@@ -50,6 +94,15 @@ const emit = defineEmits<{
   /** Asks to show a pull request of the repository, by its number. */
   openPullRequest: [number: number]
 }>()
+
+/**
+ * Names a state of the screen of the tab, after the repository.
+ * @param name The state.
+ * @returns The name it is kept under.
+ */
+function stateName (name: string): string {
+  return `git-branches:${props.repository.id}:${name}`
+}
 
 /** The integration listing the pull requests of the repository, null when it has none. */
 const pulls = computed(() => props.repository.integrations.find(entry => entry.integration.type === 'pullRequests') ?? null)
@@ -81,28 +134,42 @@ function openRequest (branch: GitBranchInfo): void {
   requestOpen.value = true
 }
 
-const tab = ref<'local' | 'remote' | 'tags'>('local')
+const tab = ref<BranchTab>('local')
 const tagOpen = ref(false)
 /** The branch of a remote the branch chosen is to follow, until its dialog closes. */
-const trackValue = ref('')
+const trackValue = useKeptState(() => stateName('trackValue'), () => '', isText)
 const trackOpen = ref(false)
 const filter = ref('')
-const closed = ref(new Set<string>())
-const creating = ref(false)
-const newName = ref('')
-const newBase = ref(HEAD)
+/** The keys of the folders of names closed, as kept. */
+const closedKeys = useKeptState(() => stateName('closed'), (): string[] => [], isStringList)
+const closed = computed({
+  get: () => new Set(closedKeys.value),
+  set: (keys: Set<string>) => {
+    closedKeys.value = [...keys]
+  }
+})
+const creating = useKeptState(() => stateName('creating'), () => false, isBoolean)
+const newName = useKeptState(() => stateName('newName'), () => '', isText)
+const newBase = useKeptState(() => stateName('newBase'), (): string => HEAD, isText)
 /** The branch an action asks to confirm, kept until its dialog closes. */
 const target = ref<GitBranchInfo | null>(null)
 /** The branches asked to be deleted, kept until the confirmation closes. */
 const deleting = ref<GitBranchInfo[]>([])
+/** The names of the local branches chosen to be deleted together, as kept. */
+const selectedNames = useKeptState(() => stateName('selected'), (): string[] => [], isStringList)
 /** The local branches chosen to be deleted together, by name. */
-const selected = ref(new Set<string>())
+const selected = computed({
+  get: () => new Set(selectedNames.value),
+  set: (names: Set<string>) => {
+    selectedNames.value = [...names]
+  }
+})
 const renameOpen = ref(false)
-const renameValue = ref('')
+const renameValue = useKeptState(() => stateName('renameValue'), () => '', isText)
 const deleteOpen = ref(false)
 const switchOpen = ref(false)
 /** The name asked for a branch, or a worktree, made from the branch chosen, and whether it is a worktree. */
-const fromName = ref('')
+const fromName = useKeptState(() => stateName('fromName'), () => '', isText)
 const fromWorktree = ref(false)
 const fromOpen = ref(false)
 /** How the branch chosen is to be joined with the branch of the main folder, kept until the next one is asked. */
@@ -125,6 +192,8 @@ const actingCheckouts = computed(() => props.repository.checkouts.filter(checkou
 const refusalCheckouts = computed(() => [...new Set([main.value, joinTarget.value].filter(checkout => checkout !== null))])
 /** The folder of the checkout whose conflicts are shown, null for the main folder. */
 const conflictPath = ref<string | null>(null)
+/** The dialog the address asked for, kept until the branches it may act on are read. */
+const askedDialog = shallowRef<AskedBranchDialog | null>(null)
 /** The checkout whose conflicts are shown, as read last, the main folder unless the conflicts of another were asked for. */
 const conflictCheckout = computed(() => props.repository.checkouts.find(checkout => checkout.path === conflictPath.value) ?? main.value)
 const list = computed(() => gitStore.branchLists.value[props.repository.id] ?? null)
@@ -353,14 +422,23 @@ function menuOf (branch: GitBranchInfo): ContextMenuEntry[] {
 }
 
 /**
- * Asks which branch of a remote a local branch is to follow, the one it follows, else the one of `origin` of its name,
- * chosen first.
+ * Gives the branch of a remote a local branch is offered to follow first: the one it follows, else the one of `origin`
+ * of its name, else the first.
+ * @param branch The local branch.
+ * @returns The name of the branch of the remote, empty when there is none.
+ */
+function trackDefault (branch: GitBranchInfo): string {
+  const names = remoteOptions.value.map(option => option.value)
+  return [branch.upstream, `origin/${branch.name}`].find(name => name && names.includes(name)) ?? names[0] ?? ''
+}
+
+/**
+ * Asks which branch of a remote a local branch is to follow, the one {@link trackDefault} gives chosen first.
  * @param branch The local branch.
  */
 function askTrack (branch: GitBranchInfo): void {
   target.value = branch
-  const names = remoteOptions.value.map(option => option.value)
-  trackValue.value = [branch.upstream, `origin/${branch.name}`].find(name => name && names.includes(name)) ?? names[0] ?? ''
+  trackValue.value = trackDefault(branch)
   trackOpen.value = true
 }
 
@@ -411,6 +489,145 @@ function confirmDelete (): void {
   const names = new Set(deleting.value.map(branch => branch.name))
   selected.value = new Set([...selected.value].filter(name => !names.has(name)))
 }
+
+/**
+ * Opens again a dialog the address asked for, on the branch and the checkout it names, left closed when they are gone
+ * or the change it asks can no longer be done.
+ * @param dialog The dialog.
+ */
+function reopen (dialog: AskedBranchDialog): void {
+  const branch = branches.value.find(entry => entry.name === dialog.subject) ?? null
+  const checkout = props.repository.checkouts.find(entry => entry.path === dialog.checkout) ?? null
+  if (dialog.kind === 'tag') {
+    tagOpen.value = !!main.value?.lastCommit
+  } else if (dialog.kind === 'request') {
+    if (pulls.value && dialog.subject) {
+      requestSource.value = dialog.subject
+      requestOpen.value = true
+    }
+  } else if (dialog.kind === 'conflicts') {
+    conflictPath.value = checkout?.path ?? null
+    conflictsOpen.value = true
+  } else if (dialog.kind === 'delete') {
+    const asked = dialog.subject === null ? deletable.value.filter(entry => selected.value.has(entry.name)) : [branch].filter((entry): entry is GitBranchInfo => entry !== null && !entry.protected && !entry.checkout)
+    if (asked.length) {
+      askDelete(asked)
+    }
+  } else if (!branch) {
+    return
+  } else if (dialog.kind === 'switch') {
+    if (canSwitch(branch)) {
+      ask(branch, 'switch')
+    }
+  } else if (dialog.kind === 'merge' || dialog.kind === 'rebase') {
+    const place = checkout && joinable.value.includes(checkout) ? checkout : main.value
+    if (canJoin(branch, place)) {
+      ask(branch, dialog.kind, place)
+    }
+  } else if (dialog.kind === 'track') {
+    target.value = branch
+    if (!remoteOptions.value.some(option => option.value === trackValue.value)) {
+      trackValue.value = trackDefault(branch)
+    }
+    trackOpen.value = true
+  } else if (dialog.kind === 'rename') {
+    if (!branch.protected) {
+      target.value = branch
+      renameOpen.value = true
+    }
+  } else {
+    target.value = branch
+    fromWorktree.value = dialog.kind === 'worktree'
+    fromOpen.value = true
+  }
+}
+
+const route = useRoute()
+/** Whether the address is the one of this tab of the repository, which then keeps what the tab shows. */
+const here = computed(() => route.params.repository === props.repository.id && route.params.tab === 'branches')
+/** The parameters of the address keeping what the tab shows. */
+const query = {
+  branchTab: useRouteQuery('branchTab'),
+  branchFilter: useRouteQuery('branchFilter'),
+  branchDialog: useRouteQuery('branchDialog'),
+  branchSubject: useRouteQuery('branchSubject'),
+  branchCheckout: useRouteQuery('branchCheckout')
+}
+/** The dialog open and what it acts on. */
+const shownDialog = computed<AskedBranchDialog | null>(() => {
+  const subject = target.value?.name ?? null
+  if (switchOpen.value) {
+    return { kind: 'switch', subject, checkout: null }
+  }
+  if (joinOpen.value) {
+    return { kind: joining.value, subject, checkout: joinTargetPath.value }
+  }
+  if (renameOpen.value) {
+    return { kind: 'rename', subject, checkout: null }
+  }
+  if (fromOpen.value) {
+    return { kind: fromWorktree.value ? 'worktree' : 'branch', subject, checkout: null }
+  }
+  if (trackOpen.value) {
+    return { kind: 'track', subject, checkout: null }
+  }
+  if (deleteOpen.value) {
+    return { kind: 'delete', subject: deleting.value.length === 1 ? deleting.value[0].name : null, checkout: null }
+  }
+  if (tagOpen.value) {
+    return { kind: 'tag', subject: null, checkout: null }
+  }
+  if (requestOpen.value) {
+    return { kind: 'request', subject: requestSource.value, checkout: null }
+  }
+  return conflictsOpen.value ? { kind: 'conflicts', subject: null, checkout: conflictPath.value } : null
+})
+/** What the tab shows as the parameters of the address keep it, the dialog they asked for and not opened yet included. */
+const address = computed<Record<keyof typeof query, string | null>>(() => {
+  const dialog = askedDialog.value ?? shownDialog.value
+  return {
+    branchTab: tab.value === 'local' ? null : tab.value,
+    branchFilter: filter.value || null,
+    branchDialog: dialog?.kind ?? null,
+    branchSubject: dialog?.subject ?? null,
+    branchCheckout: dialog?.checkout ?? null
+  }
+})
+
+/**
+ * Shows what the parameters of the address ask for: the kind of references and the filter at once, the dialog once
+ * the branches are read.
+ */
+function readAddress (): void {
+  const shownTab = query.branchTab.value
+  tab.value = isBranchTab(shownTab) ? shownTab : 'local'
+  filter.value = query.branchFilter.value ?? ''
+  const kind = query.branchDialog.value
+  askedDialog.value = isBranchDialog(kind) ? { kind, subject: query.branchSubject.value, checkout: query.branchCheckout.value } : null
+}
+
+watch([here, address, () => Object.values(query).map(entry => entry.value)], ([isHere], [wasHere]) => {
+  if (!isHere) {
+    return
+  }
+  if (!wasHere && Object.values(query).some(entry => entry.value !== null)) {
+    readAddress()
+  }
+  const values = address.value
+  for (const name of Object.keys(query) as (keyof typeof query)[]) {
+    if (query[name].value !== values[name]) {
+      query[name].value = values[name]
+    }
+  }
+}, { immediate: true })
+watch([askedDialog, list], ([dialog, value]) => {
+  if (!dialog || (!value && !LIST_FREE_DIALOGS.includes(dialog.kind))) {
+    return
+  }
+  askedDialog.value = null
+  reopen(dialog)
+}, { immediate: true })
+useKeptScroll(() => containerProps.ref.value, () => stateName(`${tab.value}-scroll`))
 </script>
 
 <template>
@@ -567,6 +784,7 @@ function confirmDelete (): void {
           :repository="repository.id"
           :selected="newBase"
           :head="main.branch"
+          :state-key="`git-branches:${repository.id}:new-base`"
           @choose="value => newBase = value"
         >
           <button

@@ -1,6 +1,6 @@
 import { shallowRef } from 'vue'
 import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeReportsPayload, ForgeTestCasesPayload, ForgeFindingsPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeArtifactAddressPayload, ForgeArtifactsPayload, ForgeIssueBranchPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
-import { MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
+import { LIST_PAGE_SIZE, MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
 import wsStore from './ws'
 
 /** How many lists read are kept, to show again at once while they are read again. */
@@ -129,6 +129,12 @@ class ForgeListsStore {
 
   /** The job whose log was asked for last, by `<integration>#<number>`. */
   private readonly _jobReads = new Map<string, string>()
+
+  /** How many of the last pipelines of each pull request are asked for, by `<integration>#<number>`. */
+  pipelineCounts = shallowRef<Record<string, number>>({})
+
+  /** The pull requests whose pipelines are read again after a read that failed, by `<integration>#<number>`. */
+  pipelineRetries = shallowRef<ReadonlySet<string>>(new Set())
 
   /** What the last suggestions asked for of each filter were searched with, to read their next page alike. */
   private readonly _optionSearches = new Map<string, { search: string, kinds: ForgeKind[] | null }>()
@@ -658,20 +664,57 @@ class ForgeListsStore {
   }
 
   /**
-   * Reads the pipelines of a pull request.
+   * Reads the last pipelines of a pull request, as many as asked for last; at first as many as the server read last
+   * for it, the count it answers being kept.
    * @param key The integration.
    * @param number The number of the pull request.
+   * @param more Whether one more page of older pipelines is read than asked for last.
    */
-  readPipelines (key: string, number: number): void {
-    wsStore.send('forgePipelinesRead', { key, number })
+  readPipelines (key: string, number: number, more = false): void {
+    const name = `${key}#${number}`
+    const known = this.pipelineCounts.value[name]
+    const count = known === undefined ? undefined : known + (more ? LIST_PAGE_SIZE : 0)
+    if (count !== undefined) {
+      this.pipelineCounts.value = { ...this.pipelineCounts.value, [name]: count }
+    }
+    if (this.pipelines.value[name]?.error) {
+      this.pipelineRetries.value = new Set([...this.pipelineRetries.value, name])
+    }
+    wsStore.send('forgePipelinesRead', { key, number, count })
   }
 
   /**
-   * Takes the pipelines of a pull request sent by the server.
+   * Takes the pipelines of a pull request sent by the server, unless they answer another count than the one asked
+   * for last; a read that failed keeps the pipelines read before, with why it failed.
    * @param payload The pipelines.
    */
   loadPipelines (payload: ForgePipelinesPayload): void {
-    this.pipelines.value = { ...this.pipelines.value, [`${payload.key}#${payload.number}`]: payload }
+    const name = `${payload.key}#${payload.number}`
+    const asked = this.pipelineCounts.value[name]
+    if (asked !== undefined && payload.count !== asked) {
+      return
+    }
+    if (asked === undefined) {
+      this.pipelineCounts.value = { ...this.pipelineCounts.value, [name]: payload.count }
+    }
+    const before = this.pipelines.value[name]
+    const taken = payload.error !== null && before?.pipelines.length ? { ...payload, pipelines: before.pipelines, more: before.more } : payload
+    this.pipelines.value = { ...this.pipelines.value, [name]: taken }
+    if (this.pipelineRetries.value.has(name)) {
+      this.pipelineRetries.value = new Set([...this.pipelineRetries.value].filter(entry => entry !== name))
+    }
+  }
+
+  /**
+   * Tells whether the pipelines of a pull request asked for last are awaited.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @returns Whether no answer for the count asked for last came yet, or for the read again of pipelines that failed.
+   */
+  readingPipelines (key: string, number: number): boolean {
+    const name = `${key}#${number}`
+    const asked = this.pipelineCounts.value[name]
+    return asked !== undefined && (this.pipelines.value[name]?.count !== asked || this.pipelineRetries.value.has(name))
   }
 
   /**

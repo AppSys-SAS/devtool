@@ -1,11 +1,9 @@
 import type { ForgeArtifact, ForgeCheckState, ForgeJob, ForgeJobLogSection, ForgePipeline } from '@appsys-sas/devtool-shared'
 import { parse } from 'yaml'
-import { CHANGE_PAGE_SIZE, readLogTail, readPages, requestFile, requestJson, requestStream } from '../forge.js'
+import { CHANGE_PAGE_SIZE, type ForgeJobLogRead, MAX_LOG_BYTES, readLogTail, readPages, requestFile, requestJson, requestStream } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 import { restApi, restInit } from './api.js'
 
-/** The most workflow runs of a commit read, the last first. */
-const RUNS = 20
 /** The most pages of artifacts read for a workflow run. */
 const ARTIFACT_PAGES = 5
 
@@ -33,11 +31,18 @@ interface GithubRun {
   updated_at: string
   html_url: string | null
   actor: GithubRestUser | null
+  /** Its attempt, from 1, a new one each time it runs again. */
+  run_attempt?: number
+  /** The pull requests of the repository it ran for, empty for a branch of a fork. */
+  pull_requests?: { number: number }[]
+  head_repository?: { full_name: string } | null
 }
 
 /** A step of a job of GitHub, as its REST API gives it. */
 export interface GithubStep {
   name: string
+  /** Its place in the job, from 1, which its log is read by. */
+  number?: number
   status: string
   conclusion: string | null
   started_at: string | null
@@ -116,40 +121,97 @@ function jobOf (job: GithubJob): ForgeJob {
 }
 
 /**
- * Reads the workflow runs of the last commit of a pull request of GitHub, the last first, with their jobs and steps.
+ * Reads the workflow runs of a pull request of GitHub, the last first, with their jobs and steps: the runs of its last
+ * commit, and those GitHub ran for it on the earlier commits of its branch.
  * @param repository The repository.
  * @param token The access token, null to read as an anonymous person.
- * @param head The whole hash of the last commit of the pull request.
- * @returns The runs.
+ * @param number The number of the pull request.
+ * @param count The most runs read.
+ * @returns The last runs, and whether older ones follow.
  * @throws {ForgeError} When GitHub refuses or fails.
  */
-export async function readGithubPipelines (repository: ForgeRepository, token: string | null, head: string): Promise<ForgePipeline[]> {
+export async function readGithubPipelines (repository: ForgeRepository, token: string | null, number: number, count: number): Promise<{ pipelines: ForgePipeline[], more: boolean }> {
   const api = restApi(repository)
   const init = restInit(token)
-  const { workflow_runs: runs } = await requestJson<{ workflow_runs: GithubRun[] }>('GitHub', `${api}/actions/runs?head_sha=${encodeURIComponent(head)}&per_page=${RUNS}`, init)
-  return Promise.all(runs.map(async run => {
-    const [{ jobs }, workflow] = await Promise.all([
-      requestJson<{ jobs: GithubJob[] }>('GitHub', `${api}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`, init),
-      run.path && run.head_sha ? readWorkflowJobs(repository, token, run.path, run.head_sha) : null
-    ])
-    const needs = workflow ? jobNeeds(jobs, workflow) : new Map<number, string[]>()
-    const completed = run.status === 'completed'
-    return {
-      id: String(run.id),
-      label: `#${run.run_number}`,
-      name: run.name,
-      state: stateOf(run.status, run.conclusion),
-      ref: run.head_branch,
-      sha: run.head_sha,
-      source: run.event,
-      author: run.actor ? { username: run.actor.login, name: run.actor.login, avatarUrl: run.actor.avatar_url, url: run.actor.html_url } : null,
-      createdAt: run.created_at,
-      duration: completed ? seconds(run.run_started_at ?? run.created_at, run.updated_at) : null,
-      url: run.html_url,
-      operations: completed ? ['rerun' as const, ...(RETRIED.has(run.conclusion ?? '') ? ['retry' as const] : [])] : ['cancel' as const],
-      jobs: jobs.map(job => ({ ...jobOf(job), needs: needs.get(job.id) ?? [] }))
+  const pull = await requestJson<{ head: { ref: string, sha: string, repo: { full_name: string } | null } }>('GitHub', `${api}/pulls/${number}`, init)
+  const fork = pull.head.repo && pull.head.repo.full_name.toLowerCase() !== repository.path.toLowerCase() ? pull.head.repo.full_name : null
+  const linkedTo = (run: GithubRun): boolean => (fork
+    ? run.head_repository?.full_name === fork
+    : run.pull_requests?.some(entry => entry.number === number) === true)
+  const ofBranch = `${api}/actions/runs?branch=${encodeURIComponent(pull.head.ref)}${fork ? '&event=pull_request' : ''}&per_page=${CHANGE_PAGE_SIZE}`
+  const ofHead = await requestJson<{ workflow_runs: GithubRun[] }>('GitHub', `${api}/actions/runs?head_sha=${encodeURIComponent(pull.head.sha)}&per_page=${CHANGE_PAGE_SIZE}`, init)
+  const linked: GithubRun[] = []
+  const pages = Math.ceil((count + 1) / CHANGE_PAGE_SIZE) + 1
+  for (let page = 1, full = true; full && page <= pages && linked.length <= count; page += 1) {
+    const { workflow_runs: runs } = await requestJson<{ workflow_runs: GithubRun[] }>('GitHub', `${ofBranch}&page=${page}`, init)
+    linked.push(...runs.filter(linkedTo))
+    full = runs.length === CHANGE_PAGE_SIZE
+  }
+  const runs = [...new Map([...ofHead.workflow_runs, ...linked].map(run => [run.id, run])).values()]
+    .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
+  return { pipelines: await Promise.all(runs.slice(0, count).map(run => pipelineOf(repository, token, run))), more: runs.length > count }
+}
+
+/**
+ * Reads a workflow run of GitHub, with its jobs, each linked to the jobs it waits for.
+ * @param repository The repository.
+ * @param token The access token, null to read as an anonymous person.
+ * @param run The run.
+ * @returns The run.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+async function pipelineOf (repository: ForgeRepository, token: string | null, run: GithubRun): Promise<ForgePipeline> {
+  const [jobs, workflow] = await Promise.all([
+    runJobs(restApi(repository), restInit(token), run),
+    run.path && run.head_sha ? readWorkflowJobs(repository, token, run.path, run.head_sha) : null
+  ])
+  const needs = workflow ? jobNeeds(jobs, workflow) : new Map<number, string[]>()
+  const completed = run.status === 'completed'
+  return {
+    id: String(run.id),
+    label: `#${run.run_number}`,
+    name: run.name,
+    state: stateOf(run.status, run.conclusion),
+    ref: run.head_branch,
+    sha: run.head_sha,
+    source: run.event,
+    author: run.actor ? { username: run.actor.login, name: run.actor.login, avatarUrl: run.actor.avatar_url, url: run.actor.html_url } : null,
+    createdAt: run.created_at,
+    duration: completed ? seconds(run.run_started_at ?? run.created_at, run.updated_at) : null,
+    url: run.html_url,
+    operations: completed ? ['rerun' as const, ...(RETRIED.has(run.conclusion ?? '') ? ['retry' as const] : [])] : ['cancel' as const],
+    jobs: jobs.map(job => ({ ...jobOf(job), needs: needs.get(job.id) ?? [] }))
+  }
+}
+
+/** The most attempts of runs whose jobs are kept. */
+const KEPT_RUN_JOBS = 200
+
+/** The jobs of the attempts of runs that ended, which GitHub no longer changes, by attempt, the last kept last. */
+const endedRunJobs = new Map<string, GithubJob[]>()
+
+/**
+ * Reads the jobs of the last attempt of a workflow run of GitHub, those of an attempt that ended read once.
+ * @param api The address of the repository in the REST API.
+ * @param init The options of the requests.
+ * @param run The run.
+ * @returns Its jobs.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+async function runJobs (api: string, init: RequestInit, run: GithubRun): Promise<GithubJob[]> {
+  const key = `${api}/${run.id}/${run.run_attempt ?? 1}`
+  const kept = endedRunJobs.get(key)
+  if (kept) {
+    return kept
+  }
+  const { jobs } = await requestJson<{ jobs: GithubJob[] }>('GitHub', `${api}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`, init)
+  if (run.status === 'completed' && jobs.length > 0 && jobs.every(job => job.status === 'completed')) {
+    endedRunJobs.set(key, jobs)
+    for (const old of [...endedRunJobs.keys()].slice(0, -KEPT_RUN_JOBS)) {
+      endedRunJobs.delete(old)
     }
-  }))
+  }
+  return jobs
 }
 
 /** A job of a workflow file of GitHub: the names its runs show, and the identifiers of the jobs it waits for. */
@@ -307,6 +369,18 @@ function stepStart (lines: GithubLogLine[], from: number, step: GithubStep): num
 }
 
 /**
+ * Reads the lines of a log of GitHub, each with the time GitHub wrote it.
+ * @param raw The log, or its end, as GitHub serves it.
+ * @returns Its lines, their times taken out of their text.
+ */
+function logLines (raw: string): GithubLogLine[] {
+  return raw.replace(/\r?\n$/, '').split(/\r?\n/).map((line): GithubLogLine => {
+    const time = LOG_TIME.exec(line)
+    return { time: time ? Date.parse(time[1]) : null, text: time ? line.slice(time[0].length) : line.replace(/^\uFEFF/, '') }
+  })
+}
+
+/**
  * Splits a log of GitHub by the steps of its job, as the page of the job shows them, its times left out.
  * @param raw The log, or its end, as GitHub serves it.
  * @param steps The steps of the job, in the order they ran.
@@ -314,10 +388,7 @@ function stepStart (lines: GithubLogLine[], from: number, step: GithubStep): num
  * @returns The text before the first step found, when the log is cut, then each step that ran, with its text.
  */
 export function githubLogSections (raw: string, steps: GithubStep[], truncated: boolean): ForgeJobLogSection[] {
-  const lines = raw.replace(/\r?\n$/, '').split(/\r?\n/).map((line): GithubLogLine => {
-    const time = LOG_TIME.exec(line)
-    return { time: time ? Date.parse(time[1]) : null, text: time ? line.slice(time[0].length) : line.replace(/^\uFEFF/, '') }
-  })
+  const lines = logLines(raw)
   const ran = steps.filter(step => step.status !== 'queued' && step.status !== 'pending' && step.conclusion !== 'skipped')
   const starts: { step: GithubStep, at: number | null }[] = []
   let from = 0
@@ -345,17 +416,105 @@ export function githubLogSections (raw: string, steps: GithubStep[], truncated: 
  * @param repository The repository.
  * @param token The access token.
  * @param job The number of the job.
- * @returns The end of the log by step and whether it was cut, the steps empty for a job that wrote nothing yet.
+ * @param now The time of the read, in milliseconds.
+ * @returns The end of the log by step, or, while GitHub has no log of the whole job, every step with where it stands
+ * and the log of each step that ended.
  * @throws {ForgeError} When GitHub refuses or fails.
  */
-export async function readGithubJobLog (repository: ForgeRepository, token: string | null, job: string): Promise<{ sections: ForgeJobLogSection[], truncated: boolean }> {
+export async function readGithubJobLog (repository: ForgeRepository, token: string | null, job: string, now = Date.now()): Promise<ForgeJobLogRead> {
   const path = `${restApi(repository)}/actions/jobs/${encodeURIComponent(job)}`
   const [read, response] = await Promise.all([
     requestJson<GithubJob>('GitHub', path, restInit(token)),
     requestFile('GitHub', `${path}/logs`, restInit(token))
   ])
-  const { log, truncated } = response ? await readLogTail(response) : { log: '', truncated: false }
-  return { sections: githubLogSections(log, read.steps ?? [], truncated), truncated }
+  if (response) {
+    const { log, truncated } = await readLogTail(response)
+    return { sections: githubLogSections(log, read.steps ?? [], truncated), truncated, later: false }
+  }
+  const kept = stepLogs.get(path) ?? new Map<number, { log: string, truncated: boolean }>()
+  const at = new Date(now).toISOString()
+  const sections = await Promise.all((read.steps ?? []).map(async step => {
+    const done = step.status === 'completed' && step.conclusion !== 'skipped' ? step.number : undefined
+    const known = done === undefined ? undefined : kept.get(done)
+    const written = done === undefined ? null : known ?? await readStepLog(path, token, done)
+    if (done !== undefined && written && !known) {
+      keepStepLog(path, done, written)
+    }
+    return {
+      section: {
+        title: step.name,
+        log: written?.log ?? '',
+        duration: seconds(step.started_at, step.completed_at ?? (step.status === 'in_progress' ? at : null)),
+        state: stateOf(step.status, step.conclusion)
+      },
+      truncated: written?.truncated ?? false
+    }
+  }))
+  return { sections: sections.map(entry => entry.section), truncated: sections.some(entry => entry.truncated), later: read.status !== 'completed' }
+}
+
+/** The logs of the steps of the last jobs read whose steps alone GitHub gives, by job then by step number. */
+const stepLogs = new Map<string, Map<number, { log: string, truncated: boolean }>>()
+
+/** The most characters the step logs kept hold, as much as a few logs of whole jobs. */
+const KEPT_STEP_LOG_LENGTH = 4 * MAX_LOG_BYTES
+
+/** How many characters the step logs kept hold. */
+let stepLogLength = 0
+
+/**
+ * Gives the logs kept of the steps of a job, which GitHub never changes once a step ended, the job made the last read.
+ * @param path The address of the job in the REST API.
+ * @returns The logs kept, by step number.
+ */
+function keptStepLogs (path: string): Map<number, { log: string, truncated: boolean }> {
+  const kept = stepLogs.get(path) ?? new Map<number, { log: string, truncated: boolean }>()
+  stepLogs.delete(path)
+  stepLogs.set(path, kept)
+  return kept
+}
+
+/**
+ * Keeps the log of a step of a job that ended, dropping the logs of the jobs read least lately past
+ * {@link KEPT_STEP_LOG_LENGTH}, a log that would not fit even then left unkept.
+ * @param path The address of the job in the REST API.
+ * @param step The number of the step.
+ * @param written Its text and whether it was cut.
+ */
+function keepStepLog (path: string, step: number, written: { log: string, truncated: boolean }): void {
+  const logs = keptStepLogs(path)
+  stepLogLength -= logs.get(step)?.log.length ?? 0
+  logs.delete(step)
+  for (const [oldest, others] of [...stepLogs]) {
+    if (stepLogLength + written.log.length <= KEPT_STEP_LOG_LENGTH) {
+      break
+    }
+    if (oldest !== path) {
+      stepLogs.delete(oldest)
+      stepLogLength -= [...others.values()].reduce((sum, entry) => sum + entry.log.length, 0)
+    }
+  }
+  if (stepLogLength + written.log.length <= KEPT_STEP_LOG_LENGTH) {
+    logs.set(step, written)
+    stepLogLength += written.log.length
+  }
+}
+
+/**
+ * Reads the end of the log of a step of a job of GitHub that ended, as the page of the job draws it.
+ * @param path The address of the job in the REST API.
+ * @param token The access token.
+ * @param step The number of the step.
+ * @returns Its text and whether it was cut, null while GitHub has no log of it.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+async function readStepLog (path: string, token: string | null, step: number): Promise<{ log: string, truncated: boolean } | null> {
+  const response = await requestFile('GitHub', `${path}/steps/${step}/logs`, restInit(token))
+  if (!response) {
+    return null
+  }
+  const { log, truncated } = await readLogTail(response)
+  return { log: logLines(log).flatMap(line => drawnLine(line.text) ?? []).join('\n'), truncated }
 }
 
 /** An artifact of a workflow run of GitHub, as the REST API lists it. */

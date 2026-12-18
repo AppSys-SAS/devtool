@@ -24,6 +24,7 @@ import type {
   GitResultPayload,
   GitSavedPayload,
   GitSyncPayload,
+  GitTreeOrderPayload,
   GitTreePayload
 } from '@appsys-sas/devtool-shared'
 import { type ForgeChangesTarget, forgeChangesTargetName } from '@appsys-sas/devtool-shared'
@@ -106,6 +107,26 @@ export function checkoutKey (repository: string, checkout: string): string {
  */
 export function branchesKey (repository: string, branches: readonly string[]): string {
   return [repository, ...[...branches].sort()].join('\0')
+}
+
+/** The most diffs kept, of the repositories and of the pull requests each, those read least lately dropped first. */
+const KEPT_DIFFS = 100
+
+/**
+ * Adds an entry read last to entries kept, dropping those read least lately past {@link KEPT_DIFFS}.
+ * @param entries The entries, by name, those read least lately first.
+ * @param key The name of the entry.
+ * @param value The entry.
+ * @returns The entries kept, the one added last.
+ */
+function keptLatest<T> (entries: Readonly<Record<string, T>>, key: string, value: T): Record<string, T> {
+  const next = { ...entries }
+  delete next[key]
+  next[key] = value
+  for (const old of Object.keys(next).slice(0, -KEPT_DIFFS)) {
+    delete next[old]
+  }
+  return next
 }
 
 /**
@@ -415,7 +436,7 @@ class GitStore {
    * @param payload The diff.
    */
   loadDiff (payload: GitDiffPayload): void {
-    this.diffs.value = { ...this.diffs.value, [diffKey(payload.target)]: payload }
+    this.diffs.value = keptLatest(this.diffs.value, diffKey(payload.target), payload)
   }
 
   /**
@@ -451,6 +472,14 @@ class GitStore {
    */
   loadTree (payload: GitTreePayload): void {
     this.treeLoaders.get(payload.repository)?.receive(payload)
+  }
+
+  /**
+   * Takes the order of the whole history of a repository, given to the history being loaded.
+   * @param payload The order.
+   */
+  loadTreeOrder (payload: GitTreeOrderPayload): void {
+    this.treeLoaders.get(payload.repository)?.receiveOrder(payload)
   }
 
   /**
@@ -508,7 +537,7 @@ class GitStore {
    * @param payload The diff.
    */
   loadForgeDiff (payload: ForgeDiffPayload): void {
-    this.forgeDiffs.value = { ...this.forgeDiffs.value, [`${forgeChangesKey(payload.key, payload.number, payload.target)}\0${payload.path}`]: payload }
+    this.forgeDiffs.value = keptLatest(this.forgeDiffs.value, `${forgeChangesKey(payload.key, payload.number, payload.target)}\0${payload.path}`, payload)
   }
 }
 

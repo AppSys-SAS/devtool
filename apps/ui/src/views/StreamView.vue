@@ -8,6 +8,7 @@ import TerminalSearchBar from '@/components/TerminalSearchBar.vue'
 import WorktreeMark from '@/components/WorktreeMark.vue'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
+import { isBoolean, isText, useKeptState } from '@/composables/useKeptState'
 import { runDirectoryCommand } from '@/lib/directory-commands'
 import { type StreamTerminal, streamTerminal } from '@/lib/stream-terminals'
 import type { TerminalSearchFlags } from '@/lib/terminal-search'
@@ -29,10 +30,35 @@ const props = withDefaults(
 const sectionElement = ref<HTMLElement | null>(null)
 const terminalElement = ref<HTMLElement | null>(null)
 const atBottom = ref(true)
-const searchVisible = ref(false)
+
+/**
+ * Tells whether a value read back is a set of options of a search.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isSearchFlags (value: unknown): value is TerminalSearchFlags {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  const flags = value as Record<string, unknown>
+  return isBoolean(flags.caseSensitive) && isBoolean(flags.wholeWord) && isBoolean(flags.regex)
+}
+
+/**
+ * Names a state of the view kept for the terminal shown.
+ * @param name The name of the state.
+ * @returns The name it is kept under.
+ */
+function streamState (name: string): string {
+  return `stream:${props.streamSlug}:${name}`
+}
+
+const searchVisible = useKeptState(() => streamState('search-open'), () => false, isBoolean)
+const searchQuery = useKeptState(() => streamState('search-query'), () => '', isText)
+const searchFlags = useKeptState(() => streamState('search-flags'), (): TerminalSearchFlags => ({ caseSensitive: false, wholeWord: false, regex: false }), isSearchFlags)
 const searchResults = ref({ index: -1, count: 0 })
 const searchBar = useTemplateRef<InstanceType<typeof TerminalSearchBar>>('searchBar')
-const withInformation = ref(false)
+const withInformation = useKeptState(() => streamState('details'), () => false, isBoolean)
 
 const stream = computed(
   () =>
@@ -317,6 +343,8 @@ watch(
     <TerminalSearchBar
       ref="searchBar"
       v-model:open="searchVisible"
+      v-model:query="searchQuery"
+      v-model:flags="searchFlags"
       class="absolute right-4 top-4 z-50 w-full max-w-xl"
       :results="searchResults"
       @find="findInTerminal"

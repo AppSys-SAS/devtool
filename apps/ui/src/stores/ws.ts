@@ -251,6 +251,9 @@ class WsStore {
           case 'gitTree':
             gitStore.loadTree(payload.data as never)
             break
+          case 'gitTreeOrder':
+            gitStore.loadTreeOrder(payload.data as never)
+            break
           case 'gitAuthors':
             gitStore.loadAuthors(payload.data as never)
             break
@@ -624,6 +627,16 @@ class WsStore {
    */
   gitTreeRead (repository: string, request: number, skip: number, after: string | null, filter: GitTreeFilter): void {
     this.send('gitTreeRead', { repository, request, skip, after, filter })
+  }
+
+  /**
+   * Asks the server for the order of the whole history of a repository, for its graph to be placed from the first page.
+   * @param repository The identifier of the repository.
+   * @param request The number of the request, given back with the order.
+   * @param filter Which commits are read.
+   */
+  gitTreeOrderRead (repository: string, request: number, filter: GitTreeFilter): void {
+    this.send('gitTreeOrderRead', { repository, request, filter })
   }
 
   /**

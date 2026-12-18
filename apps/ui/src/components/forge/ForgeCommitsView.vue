@@ -7,6 +7,7 @@ import LoadingRows from '@/components/LoadingRows.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { isStringList, useKeptState } from '@/composables/useKeptState'
 import { FORGE_CHECK_STATES } from '@/lib/forge'
 import { formatRelativeDate } from '@/lib/format'
 import { shortHash } from '@/lib/git'
@@ -35,8 +36,9 @@ const days = computed(() => {
   return [...found.entries()].map(([day, commits]) => ({ day, commits }))
 })
 
-/** The hashes of the commits whose whole message is shown. */
-const opened = ref(new Set<string>())
+/** The hashes of the commits whose whole message is shown, kept for the pull request. */
+const openedHashes = useKeptState(() => `forge-commits-opened:${props.forgeKey}#${props.number}`, () => [], isStringList)
+const opened = computed(() => new Set(openedHashes.value))
 /** The hash of the commit just copied, null when none. */
 const copied = ref<string | null>(null)
 
@@ -45,11 +47,7 @@ const copied = ref<string | null>(null)
  * @param hash The hash of the commit.
  */
 function toggle (hash: string): void {
-  const next = new Set(opened.value)
-  if (!next.delete(hash)) {
-    next.add(hash)
-  }
-  opened.value = next
+  openedHashes.value = opened.value.has(hash) ? openedHashes.value.filter(entry => entry !== hash) : [...openedHashes.value, hash]
 }
 
 /**

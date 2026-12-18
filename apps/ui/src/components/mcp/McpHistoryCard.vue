@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { Trash2 } from '@lucide/vue'
 import type { McpDecision, McpGrantPayload } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { isText, useKeptState } from '@/composables/useKeptState'
 import { DECISIONS } from '@/lib/mcp'
 import configStore from '@/stores/config'
 import mcpStore from '@/stores/mcp'
@@ -15,10 +16,11 @@ import mcpStore from '@/stores/mcp'
 const ALL = '*'
 const SHOWN = 300
 
-const search = shallowRef('')
-const client = shallowRef(ALL)
-const tool = shallowRef(ALL)
-const decision = shallowRef(ALL)
+/** The filters of the history, kept for the session. */
+const search = useKeptState(() => 'mcp-history:search', () => '', isText)
+const client = useKeptState(() => 'mcp-history:client', () => ALL, isText)
+const tool = useKeptState(() => 'mcp-history:tool', () => ALL, isText)
+const decision = useKeptState(() => 'mcp-history:decision', () => ALL, (value): value is string => value === ALL || (typeof value === 'string' && value in DECISIONS))
 const clearOpen = shallowRef(false)
 
 const history = mcpStore.history
@@ -57,6 +59,17 @@ function revoke (grant: McpGrantPayload): void {
 const clients = computed(() => options(history.value.map(entry => entry.client), 'Every client', name => mcpStore.clientName(name)))
 const tools = computed(() => options(history.value.map(entry => entry.tool), 'Every tool'))
 const decisions = [{ label: 'Every decision', value: ALL }, ...Object.entries(DECISIONS).map(([value, { label }]) => ({ label, value }))]
+watch([clients, tools], ([clientOptions, toolOptions]) => {
+  if (!history.value.length) {
+    return
+  }
+  if (!clientOptions.some(option => option.value === client.value)) {
+    client.value = ALL
+  }
+  if (!toolOptions.some(option => option.value === tool.value)) {
+    tool.value = ALL
+  }
+}, { immediate: true })
 
 const entries = computed(() => {
   const text = search.value.trim().toLowerCase()

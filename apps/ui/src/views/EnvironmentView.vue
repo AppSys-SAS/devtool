@@ -31,6 +31,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { isStringList, useKeptState } from '@/composables/useKeptState'
 import { expiryClass, expiryLabel } from '@/lib/expiry'
 import { formatBytes, formatProgress, formatRelativeDate, progressPercent } from '@/lib/format'
 import { differs, remoteChangedSince, SAME_DATE_TOLERANCE_MS } from '@/lib/sync-changes'
@@ -65,12 +66,53 @@ const TONE_CLASSES: Record<SyncStatus['tone'], string> = {
   synced: 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
 }
 
+/**
+ * Tells whether a value read back is a selection of items, by their path.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isSelection (value: unknown): value is Record<string, ItemSelection> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.values(value).every((entry: unknown) => {
+    if (typeof entry !== 'object' || entry === null) {
+      return false
+    }
+    const { tables, keys } = entry as Record<string, unknown>
+    return (tables === null || isStringList(tables))
+      && (keys === null || (typeof keys === 'object' && !Array.isArray(keys) && Object.values(keys).every(side => side === 'local' || side === 'remote')))
+  })
+}
+
+/**
+ * Tells whether a value read back is a text for each of some items, by their path.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isTextByPath (value: unknown): value is Record<string, string> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.values(value).every(entry => typeof entry === 'string')
+}
+
 const state = environmentStore.state
 const session = sessionStore.state
-const selected = ref<Record<string, ItemSelection>>({})
+const selected = useKeptState(() => 'environment:selected', (): Record<string, ItemSelection> => ({}), isSelection)
 let confirmedTargets = ''
 let confirmedRevision = 0
-const tableFilters = ref<Record<string, string>>({})
+/** The filter of the tables of each database item, by its path. */
+const tableFilters = useKeptState(() => 'environment:table-filters', (): Record<string, string> => ({}), isTextByPath)
+
+/**
+ * Changes the filter of the tables of a database item.
+ * @param path The path of the database item.
+ * @param text The filter.
+ */
+function filterTables (path: string, text: string | number): void {
+  const next = { ...tableFilters.value }
+  if (text === '') {
+    delete next[path]
+  } else {
+    next[path] = String(text)
+  }
+  tableFilters.value = next
+}
 const pendingAction = ref<EnvironmentAction | null>(null)
 const confirmOpen = ref(false)
 const pullingConfig = ref(false)
@@ -96,7 +138,7 @@ watch(() => state.value?.items, items => {
   if (items) {
     reconcileSelection(items)
   }
-})
+}, { immediate: true })
 watch(() => state.value?.refreshing, (refreshing, before) => {
   if (before && !refreshing) {
     describedAgain()
@@ -1138,9 +1180,10 @@ onMounted(() => {
               <template v-else>
                 <div class="flex items-center gap-2">
                   <Input
-                    v-model="tableFilters[item.path]"
+                    :model-value="tableFilters[item.path] ?? ''"
                     :placeholder="`Filter ${partsOf(item)}`"
                     class="h-8 max-w-64 text-xs"
+                    @update:model-value="text => filterTables(item.path, text)"
                   />
                   <span class="text-xs text-muted-foreground">
                     {{ selected[item.path].tables!.length }} of {{ environmentStore.tables.value[item.path].tables.length }} selected

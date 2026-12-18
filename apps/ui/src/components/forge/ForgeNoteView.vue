@@ -13,10 +13,12 @@ import ForgeReactions from '@/components/forge/ForgeReactions.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import { formatRelativeDate } from '@/lib/format'
 import forgeListsStore from '@/stores/forge-lists'
 import gitStore from '@/stores/git'
+import wsStore from '@/stores/ws'
 
 const props = defineProps<{
   note: ForgeNote
@@ -76,24 +78,51 @@ const HIDE_LABELS: Record<ForgeHideReason, string> = {
 /** The longest title an issue opened from a comment takes from its first line. */
 const ISSUE_TITLE_LENGTH = 80
 
+/**
+ * Names a state of the screen of the note, kept for the session under it.
+ * @param name The state.
+ * @returns The name it is kept under.
+ */
+function stateName (name: string): string {
+  return `forge-note-${name}:${context?.forgeKey ?? ''}:${props.note.id}`
+}
+
+/**
+ * Tells whether a value read back is a place in a list, or null.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isPlaceOrNull (value: unknown): value is number | null {
+  return value === null || (Number.isInteger(value) && Number(value) >= 0)
+}
+
 /** Whether the person chose to see the note once hidden. */
-const revealed = ref(false)
+const revealed = useKeptState(() => stateName('revealed'), () => false, isBoolean)
 const folded = computed(() => props.note.hidden !== null && !revealed.value)
 
+/** Whether the list of the versions of the note is open. */
+const versionsOpen = useKeptState(() => stateName('versions-open'), () => false, isBoolean)
 /** The version of the note shown among its versions, null for none. */
-const chosen = ref<number | null>(null)
+const chosen = useKeptState(() => stateName('version'), () => null, isPlaceOrNull)
 const versions = computed(() => (context ? forgeListsStore.noteVersions.value[`${context.forgeKey}\0${props.note.id}`] ?? null : null))
 
 /**
- * Reads again the versions of the note when their list opens.
+ * Opens or closes the list of the versions of the note, reading them again when it opens.
  * @param shown Whether the list opens.
  */
 function readVersions (shown: boolean): void {
+  versionsOpen.value = shown
   chosen.value = null
   if (shown && context) {
     forgeListsStore.readNoteVersions(context.forgeKey, props.note.id)
   }
 }
+
+watch(wsStore.ready, ready => {
+  if (ready && versionsOpen.value && context) {
+    forgeListsStore.readNoteVersions(context.forgeKey, props.note.id)
+  }
+}, { immediate: true })
 
 /** The integration listing the issues of the repository, null when it lists none. */
 const issuesKey = computed(() => (context ? gitStore.integrationBeside(context.forgeKey, 'issues', context.kind) : null))
@@ -240,6 +269,7 @@ async function save (body: string): Promise<string | null> {
           <span>·</span>
           <PopoverRoot
             v-if="note.edited.versions && context"
+            :open="versionsOpen"
             @update:open="readVersions"
           >
             <PopoverTrigger class="rounded-sm hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
@@ -506,6 +536,7 @@ async function save (body: string): Promise<string | null> {
         submit-label="Save"
         :initial="note.body"
         :draft-slot="`edit:${note.id}`"
+        :state-key="context ? `${context.forgeKey}:edit:${note.id}` : undefined"
         cancellable
         :send="body => save(body)"
         @cancel="editing = false"

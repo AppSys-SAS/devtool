@@ -1,10 +1,8 @@
 import type { ForgeArtifact, ForgeCheckState, ForgeJob, ForgeJobLogSection, ForgeJobOperation, ForgePipeline, ForgePipelineOperation } from '@appsys-sas/devtool-shared'
-import { absoluteUrl, CHANGE_PAGE_SIZE, ForgeError, readLogTail, readPages, requestFile, requestJson, requestStream } from '../forge.js'
+import { absoluteUrl, CHANGE_PAGE_SIZE, ForgeError, type ForgeJobLogRead, LIST_PAGE_SIZE, readLogTail, readPages, requestFile, requestJson, requestStream } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 import { checkState, type GitlabUserNode, queryGitlab, USER_FIELDS, userOf } from './items.js'
 
-/** The most pipelines of a merge request read, the last first. */
-const PIPELINES = 20
 /** The most pages of jobs read for the archives of a pipeline. */
 const ARTIFACT_PAGES = 5
 
@@ -132,8 +130,8 @@ interface GitlabPipelineNode {
 }
 
 /** The query reading the pipelines of a merge request, with their stages and jobs. */
-const PIPELINES_QUERY = `query ($path: ID!, $iid: String!, $first: Int!) { project(fullPath: $path) { mergeRequest(iid: $iid) {
-  pipelines(first: $first) { nodes { id iid name status ref sha source createdAt duration path retryable cancelable
+const PIPELINES_QUERY = `query ($path: ID!, $iid: String!, $first: Int!, $after: String) { project(fullPath: $path) { mergeRequest(iid: $iid) {
+  pipelines(first: $first, after: $after) { pageInfo { hasNextPage endCursor } nodes { id iid name status ref sha source createdAt duration path retryable cancelable
     user { ${USER_FIELDS} } userPermissions { updatePipeline cancelPipeline }
     stages { nodes { name jobs { nodes { id name status duration startedAt allowFailure playable retryable cancelable webPath
       userPermissions { updateBuild cancelBuild } needs { nodes { name } } } } } } } }
@@ -170,37 +168,56 @@ function jobOf (job: GitlabJobNode, stage: string | null, origin: string): Forge
 }
 
 /**
- * Reads the pipelines of a merge request of GitLab, the last first, with their stages and jobs.
+ * Reads the last pipelines of a merge request of GitLab, the last first, with their stages and jobs.
  * @param repository The repository.
  * @param token The access token, null to read as an anonymous person.
  * @param number The number of the merge request.
- * @returns The pipelines, none when the merge request does not exist.
+ * @param count The most pipelines read, by pages of {@link LIST_PAGE_SIZE}, GitLab serving at most a hundred at once.
+ * @returns The pipelines, none when the merge request does not exist, and whether older ones follow.
  * @throws {ForgeError} When GitLab refuses or fails.
  */
-export async function readGitlabPipelines (repository: ForgeRepository, token: string | null, number: number): Promise<ForgePipeline[]> {
+export async function readGitlabPipelines (repository: ForgeRepository, token: string | null, number: number, count: number): Promise<{ pipelines: ForgePipeline[], more: boolean }> {
   const origin = new URL(repository.webUrl).origin
-  const answer = await queryGitlab<{ project: { mergeRequest: { pipelines: { nodes: GitlabPipelineNode[] } | null } | null } | null }>(repository, token, () => PIPELINES_QUERY, { path: repository.path, iid: String(number), first: PIPELINES })
-  return (answer.project?.mergeRequest?.pipelines?.nodes ?? []).map(pipeline => {
-    const operations: ForgePipelineOperation[] = [
-      ...(pipeline.retryable && pipeline.userPermissions.updatePipeline ? ['retry' as const] : []),
-      ...(pipeline.cancelable && pipeline.userPermissions.cancelPipeline ? ['cancel' as const] : [])
-    ]
-    return {
-      id: pipeline.id,
-      label: `#${pipeline.iid}`,
-      name: pipeline.name,
-      state: checkState(pipeline.status),
-      ref: pipeline.ref,
-      sha: pipeline.sha,
-      source: pipeline.source,
-      author: pipeline.user ? userOf(pipeline.user, origin) : null,
-      createdAt: pipeline.createdAt,
-      duration: pipeline.duration,
-      url: absoluteUrl(pipeline.path, origin),
-      operations,
-      jobs: linkedJobs((pipeline.stages?.nodes ?? []).flatMap(stage => stage.jobs.nodes.map(job => ({ node: job, stage: stage.name }))), origin)
-    }
-  })
+  const nodes: GitlabPipelineNode[] = []
+  let after: string | null = null
+  let more = true
+  while (more && nodes.length < count) {
+    const answer: { project: { mergeRequest: { pipelines: { nodes: GitlabPipelineNode[], pageInfo: { hasNextPage: boolean, endCursor: string | null } } | null } | null } | null } = await queryGitlab(repository, token, () => PIPELINES_QUERY, { path: repository.path, iid: String(number), first: Math.min(LIST_PAGE_SIZE, count - nodes.length), after })
+    const page = answer.project?.mergeRequest?.pipelines
+    nodes.push(...page?.nodes ?? [])
+    const next = page?.pageInfo.endCursor ?? null
+    more = page?.pageInfo.hasNextPage === true && next !== null && next !== after
+    after = next
+  }
+  return { pipelines: nodes.map(pipeline => pipelineOf(pipeline, origin)), more }
+}
+
+/**
+ * Reads a pipeline of GitLab, with its jobs.
+ * @param pipeline The pipeline as GitLab gives it.
+ * @param origin The origin of the instance.
+ * @returns The pipeline.
+ */
+function pipelineOf (pipeline: GitlabPipelineNode, origin: string): ForgePipeline {
+  const operations: ForgePipelineOperation[] = [
+    ...(pipeline.retryable && pipeline.userPermissions.updatePipeline ? ['retry' as const] : []),
+    ...(pipeline.cancelable && pipeline.userPermissions.cancelPipeline ? ['cancel' as const] : [])
+  ]
+  return {
+    id: pipeline.id,
+    label: `#${pipeline.iid}`,
+    name: pipeline.name,
+    state: checkState(pipeline.status),
+    ref: pipeline.ref,
+    sha: pipeline.sha,
+    source: pipeline.source,
+    author: pipeline.user ? userOf(pipeline.user, origin) : null,
+    createdAt: pipeline.createdAt,
+    duration: pipeline.duration,
+    url: absoluteUrl(pipeline.path, origin),
+    operations,
+    jobs: linkedJobs((pipeline.stages?.nodes ?? []).flatMap(stage => stage.jobs.nodes.map(job => ({ node: job, stage: stage.name }))), origin)
+  }
 }
 
 /**
@@ -223,10 +240,10 @@ function linkedJobs (jobs: { node: GitlabJobNode, stage: string | null }[], orig
  * @param repository The repository.
  * @param token The access token, null to read as an anonymous person.
  * @param job The global identifier of the job.
- * @returns The end of the log by section and whether it was cut, no section for a job that wrote nothing yet.
+ * @returns The end of the log by section, as written so far, no section for a job that wrote nothing yet.
  * @throws {ForgeError} For an identifier that is not one of a job, or when GitLab refuses or fails.
  */
-export async function readGitlabJobLog (repository: ForgeRepository, token: string | null, job: string): Promise<{ sections: ForgeJobLogSection[], truncated: boolean }> {
+export async function readGitlabJobLog (repository: ForgeRepository, token: string | null, job: string): Promise<ForgeJobLogRead> {
   const number = JOB_ID.exec(job)?.[1]
   if (!number) {
     throw new ForgeError(400, `GitLab: ${job} is not a job`)
@@ -235,10 +252,10 @@ export async function readGitlabJobLog (repository: ForgeRepository, token: stri
   const init = token ? { headers: { 'PRIVATE-TOKEN': token } } : {}
   const [read, response] = await Promise.all([requestJson<{ status: string | null }>('GitLab', path, init), requestFile('GitLab', `${path}/trace`, init)])
   if (!response) {
-    return { sections: [], truncated: false }
+    return { sections: [], truncated: false, later: false }
   }
   const { log, truncated } = await readLogTail(response)
-  return { sections: gitlabLogSections(log, checkState(read.status?.toUpperCase() ?? null)), truncated }
+  return { sections: gitlabLogSections(log, checkState(read.status?.toUpperCase() ?? null)), truncated, later: false }
 }
 
 /** The global identifier of a pipeline of GitLab, its number for the REST API captured. */

@@ -10,6 +10,7 @@ import ForgePickDialog from '@/components/forge/ForgePickDialog.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import { FORGE_CHECK_STATES, forgeItemReference } from '@/lib/forge'
 import { formatDuration, formatRelativeDate } from '@/lib/format'
@@ -118,8 +119,12 @@ const confirmTitle = computed(() => {
 })
 /** Whether the warning before merging immediately shows. */
 const immediateOpen = ref(false)
-const checksOpen = ref(false)
-const allChecks = ref(false)
+/** Names the pull request, the states of the screen of the widget kept for the session under it. */
+const stateKey = (): string => `${context?.forgeKey ?? ''}#${props.item.number}`
+/** Whether the checks of the merge that passed are listed too. */
+const checksOpen = useKeptState(() => `forge-merge-checks-open:${stateKey()}`, () => false, isBoolean)
+/** Whether every check of the pipeline is listed. */
+const allChecks = useKeptState(() => `forge-merge-all-checks:${stateKey()}`, () => false, isBoolean)
 
 /** The words of the state of a check and of how long it ran, by its state. */
 const CHECK_ROW_WORDS: Record<ForgeCheckState, { text: string, timed: 'in' | 'after' | null }> = {
@@ -710,6 +715,7 @@ async function requestChanges (body: string): Promise<string | null> {
         submit-label="Request changes"
         placeholder="What should change"
         draft-slot="request-changes"
+        :state-key="`${stateKey()}:request-changes`"
         cancellable
         :send="requestChanges"
         @cancel="requesting = false"

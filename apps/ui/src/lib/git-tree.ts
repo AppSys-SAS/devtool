@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { GitTreeCommit, GitTreeFilter, GitTreePayload } from '@appsys-sas/devtool-shared'
+import type { GitTreeCommit, GitTreeFilter, GitTreeOrderPayload, GitTreePayload } from '@appsys-sas/devtool-shared'
 import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 
 /** How close to the end of the commits loaded the list may come before the next page is asked for. */
@@ -23,6 +23,8 @@ export class GitTreeLoader {
   readonly error = shallowRef<string | null>(null)
   /** Which commits are read. */
   readonly filtered = shallowRef<GitTreeFilter>(NO_TREE_FILTER)
+  /** The place of every commit of the whole history in the order of the pages, null until it is read for the filter. */
+  readonly order = shallowRef<ReadonlyMap<string, number> | null>(null)
   private _closed = false
   /** The number of the last page asked for. */
   private _asked = 0
@@ -35,6 +37,10 @@ export class GitTreeLoader {
   private _version: string | null = null
   /** Whether a next page asked for was cut short by a first page, then asked for again once that one is read. */
   private _resume = false
+  /** The number of the last request of the order of the whole history. */
+  private _orderAsked = 0
+  /** Names the references the order of the whole history was read with, null when unknown. */
+  private _orderVersion: string | null = null
 
   /**
    * @param repository The identifier of the repository.
@@ -45,11 +51,14 @@ export class GitTreeLoader {
    * @param request.filter Which commits are read.
    * @param keptAs The name the top of the history is kept under for the session of the browser tab, so that a reload
    *   shows it at once; none by default.
+   * @param requestOrder Asks the server for the order of the whole history read with a filter, the number of the
+   *   request given back with it; none by default.
    */
   constructor (
     readonly repository: string,
     private readonly request: (request: number, skip: number, after: string | null, filter: GitTreeFilter) => void,
-    private readonly keptAs: string | null = null
+    private readonly keptAs: string | null = null,
+    private readonly requestOrder: ((request: number, filter: GitTreeFilter) => void) | null = null
   ) {
     this.restore()
   }
@@ -96,6 +105,8 @@ export class GitTreeLoader {
    */
   filter (filter: GitTreeFilter): void {
     this.filtered.value = filter
+    this.order.value = null
+    this._orderVersion = null
     this.readTop('replace')
   }
 
@@ -134,6 +145,24 @@ export class GitTreeLoader {
     this.loading.value = true
     this._asked += 1
     this.request(this._asked, 0, null, this.filtered.value)
+    this._orderAsked += 1
+    this.requestOrder?.(this._orderAsked, this.filtered.value)
+  }
+
+  /**
+   * Takes the order of the whole history sent by the server, when it answers the last request, read with the filter of
+   * the commits shown; an order read with the same references as the one taken leaves it as it is.
+   * @param payload The order.
+   */
+  receiveOrder (payload: GitTreeOrderPayload): void {
+    if (this._closed || payload.repository !== this.repository || payload.request !== this._orderAsked || payload.error !== null || JSON.stringify(payload.filter) !== JSON.stringify(this.filtered.value)) {
+      return
+    }
+    if (payload.version !== null && payload.version === this._orderVersion && this.order.value !== null) {
+      return
+    }
+    this._orderVersion = payload.version
+    this.order.value = new Map(payload.hashes.map((hash, index) => [hash, index]))
   }
 
   /**

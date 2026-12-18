@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { ChevronDown, Plus } from '@lucide/vue'
 import type { GitCheckoutPayload } from '@appsys-sas/devtool-shared'
 import { WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
 import GitBranchPicker from '@/components/git/GitBranchPicker.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { isBoolean, isText, useKeptState } from '@/composables/useKeptState'
 import { HEAD } from '@/lib/git'
 import wsStore from '@/stores/ws'
 
@@ -16,10 +17,19 @@ const props = defineProps<{
   checkout: GitCheckoutPayload
 }>()
 
-const open = ref(false)
-const name = ref('')
-const branch = ref('')
-const base = ref(HEAD)
+/**
+ * Names a state of the form, kept for the session of the browser tab.
+ * @param state The state.
+ * @returns The name it is kept under.
+ */
+function stateName (state: string): string {
+  return `git-new-worktree:${JSON.stringify([props.repository, props.checkout.path])}:${state}`
+}
+
+const open = useKeptState(() => stateName('open'), () => false, isBoolean)
+const name = useKeptState(() => stateName('name'), () => '', isText)
+const branch = useKeptState(() => stateName('branch'), () => '', isText)
+const base = useKeptState(() => stateName('base'), (): string => HEAD, isText)
 const busy = computed(() => props.checkout.action?.status === 'running')
 
 /**

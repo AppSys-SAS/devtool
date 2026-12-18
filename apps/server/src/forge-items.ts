@@ -44,7 +44,7 @@ import type {
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
 import { FORGE_COMPARED_BRANCHES, forgeChangesTargetName, forgeComparisonTarget, MAX_FORGE_UPLOAD_BYTES, forgeCriteriaQuery, forgeListQuery, gitIntegrationKey, integrationKey, logger } from '@appsys-sas/devtool-shared'
-import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, type MediaSource, mediaTypeOf, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
+import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, type MediaSource, mediaTypeOf, LIST_PAGE_SIZE, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
 import type { GitMediaShelf } from './git-media.js'
 import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
 import { integrationAutomationKey } from './configure.js'
@@ -62,6 +62,8 @@ const SEARCH_LENGTH = 256
 const FORGE_KINDS: readonly ForgeKind[] = ['pullRequests', 'issues']
 /** How many first pages of lists of each integration the server keeps, to answer them at once. */
 const KEPT_LISTS = 20
+/** The most characters the diffs of pull requests kept hold, those read least lately dropped first. */
+const KEPT_DIFF_LENGTH = 32 * 1024 * 1024
 /** How old the items of an integration may be before reading one of its lists reads them again. */
 const STALE_ITEMS_MS = 30_000
 /** How many items read alone, and timelines, the server keeps, to answer them at once. */
@@ -118,6 +120,21 @@ async function readOpenFirst<T extends ForgeItemBase> (read: (states: readonly F
     others.length ? read(others).then(value => ({ value, failure: null }), (error: unknown) => ({ value: null, failure: { error } })) : { value: null, failure: null }
   ])
   return { viewer: open.viewer, items: joinStates([open.items, more.value?.items ?? []]), failure: more.failure }
+}
+
+/**
+ * Drops what was read for integrations other than some, each entry named by its integration, alone or followed by
+ * `#` or a null character and what it reads.
+ * @param kept The entries read, by name.
+ * @param integrations The integrations whose reads are kept.
+ */
+function keepReadsOf (kept: Map<string, unknown>, integrations: ReadonlySet<string>): void {
+  for (const name of [...kept.keys()]) {
+    const owned = [...integrations].some(key => name === key || name.startsWith(`${key}#`) || name.startsWith(`${key}\0`))
+    if (!owned) {
+      kept.delete(name)
+    }
+  }
 }
 
 /**
@@ -201,6 +218,12 @@ export class DevtoolForgeItems {
   /** The pipelines of the pull requests read last, by `<integration>#<number>`. */
   private readonly _pipelines = new Map<string, ForgePipelinesPayload>()
 
+  /** The diffs of files between two commits read last, which never change, by integration, commits and paths. */
+  private readonly _diffs = new Map<string, { content: ForgeDiffPayload['content'], length: number }>()
+
+  /** How many characters the diffs kept hold. */
+  private _diffLength = 0
+
   /** The files each pipeline kept, as listed last, by `<integration>#<pipeline>`: only these are served. */
   private readonly _artifacts = new Map<string, ForgeArtifact[]>()
 
@@ -242,14 +265,13 @@ export class DevtoolForgeItems {
         this._sources.set(key, { integration, kind: integration.type as ForgeKind, folder: repository.path, token: tokens[key] ?? null, automation: automations[integrationAutomationKey(key)] ?? null })
       }
     }
-    this._changes.clear()
-    this._lists.clear()
-    this._items.clear()
-    this._timelines.clear()
-    this._pipelines.clear()
-    this._artifacts.clear()
-    this._reports.clear()
-    this._users.clear()
+    const alike = new Set([...this._sources].filter(([key, source]) => readsAlike(previous.get(key), source)).map(([key]) => key))
+    const listedAlike = new Set([...alike].filter(key => JSON.stringify(previous.get(key)?.integration.filters) === JSON.stringify(this._sources.get(key)?.integration.filters)))
+    for (const kept of [this._changes, this._diffs, this._items, this._timelines, this._pipelines, this._artifacts, this._reports, this._users]) {
+      keepReadsOf(kept, alike)
+    }
+    keepReadsOf(this._lists, listedAlike)
+    this._diffLength = [...this._diffs.values()].reduce((sum, entry) => sum + entry.length, 0)
     const states = new Map<string, ForgeItemsPayload>()
     for (const [key, source] of this._sources) {
       const kept = readsAlike(previous.get(key), source) ? this._states.get(key) : undefined
@@ -501,19 +523,21 @@ export class DevtoolForgeItems {
   }
 
   /**
-   * Reads the pipelines of a pull request of an integration, answering first with those kept from an earlier read.
+   * Reads the last pipelines of a pull request of an integration, answering first with those kept from an earlier read.
    * @param key The integration, `<section>[/<project>]/<slug>`.
    * @param number The number of the pull request.
    * @param reply Sends the pipelines kept, then those read.
+   * @param count How many of the last pipelines are read, by default as many as read last, at first one page.
    */
-  async pipelines (key: string, number: number, reply: (payload: ForgePipelinesPayload) => Promise<void>): Promise<void> {
-    const source = this._sources.get(key)
-    if (!source) {
-      await reply({ key, number, cached: false, error: `no integration ${key}`, pipelines: [] })
-      return
-    }
+  async pipelines (key: string, number: number, reply: (payload: ForgePipelinesPayload) => Promise<void>, count?: number): Promise<void> {
     const name = `${key}#${number}`
     const kept = this._pipelines.get(name)
+    const asked = count !== undefined && Number.isSafeInteger(count) && count > 0 ? count : kept?.count ?? LIST_PAGE_SIZE
+    const source = this._sources.get(key)
+    if (!source) {
+      await reply({ key, number, cached: false, error: `no integration ${key}`, pipelines: [], count: asked, more: false })
+      return
+    }
     if (kept) {
       await reply({ ...kept, cached: true })
     }
@@ -522,11 +546,9 @@ export class DevtoolForgeItems {
     try {
       const { repository, forge } = this.forgeOf(source)
       used = this.token(key, source)
-      const token = await used
-      const head = this._items.get(name)?.detail?.pullRequest?.head ?? (await forge.detail(repository, token, source.kind, number))?.pullRequest?.head ?? null
-      read = { key, number, cached: false, error: null, pipelines: await forge.pipelines(repository, token, number, head) }
+      read = { key, number, cached: false, error: null, ...await forge.pipelines(repository, await used, number, asked), count: asked }
     } catch (error) {
-      read = { key, number, cached: false, error: this.failure(key, error, used), pipelines: [] }
+      read = { key, number, cached: false, error: this.failure(key, error, used), pipelines: [], count: asked, more: false }
     }
     if (read.error === null && this._sources.get(key) === source) {
       this.keep(this._pipelines, name, read)
@@ -774,17 +796,16 @@ export class DevtoolForgeItems {
   async jobLog (key: string, number: number, job: string, reply: (payload: ForgeJobLogPayload) => Promise<void>): Promise<void> {
     const source = this._sources.get(key)
     if (!source) {
-      await reply({ key, number, job, error: `no integration ${key}`, sections: null, truncated: false })
+      await reply({ key, number, job, error: `no integration ${key}`, sections: null, truncated: false, later: false })
       return
     }
     let used: Promise<string | null> | null = null
     try {
       const { repository, forge } = this.forgeOf(source)
       used = this.token(key, source)
-      const { sections, truncated } = await forge.jobLog(repository, await used, job)
-      await reply({ key, number, job, error: null, sections, truncated })
+      await reply({ key, number, job, error: null, ...await forge.jobLog(repository, await used, job) })
     } catch (error) {
-      await reply({ key, number, job, error: this.failure(key, error, used), sections: null, truncated: false })
+      await reply({ key, number, job, error: this.failure(key, error, used), sections: null, truncated: false, later: false })
     }
   }
 
@@ -819,12 +840,12 @@ export class DevtoolForgeItems {
     }
     await reply.action({ key, number, id, error })
     const name = `${key}#${number}`
-    const pipelines = this._pipelines.has(name)
+    const pipelines = this._pipelines.get(name)?.count
     this._items.delete(name)
     this._timelines.delete(name)
     this._pipelines.delete(name)
     await this.item(key, number, reply.item)
-    await Promise.all([this.timeline(key, number, null, reply.timeline), pipelines ? this.pipelines(key, number, reply.pipelines) : null])
+    await Promise.all([this.timeline(key, number, null, reply.timeline), pipelines === undefined ? null : this.pipelines(key, number, reply.pipelines, pipelines)])
   }
 
   /**
@@ -937,11 +958,24 @@ export class DevtoolForgeItems {
       const { repository, forge } = this.forgeOf(source)
       used = this.token(key, source)
       const changes = await forge.pullRequestChanges(repository, await used, number, target)
-      this._changes.set(changesKey(key, number, target), changes)
+      this.keep(this._changes, changesKey(key, number, target), changes)
       return { ...payload, ...changes, error: null }
     } catch (error) {
       return { ...payload, commits: [], base: null, head: null, files: [], truncated: false, error: this.failure(key, error, used) }
     }
+  }
+
+  /**
+   * Gives the commits and files of a pull request of an integration, or of part of it, as read last, to show at once
+   * while they are read again.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @param target Which of its changes, null for the whole pull request.
+   * @returns The changes read last, null when none were.
+   */
+  keptChanges (key: string, number: number, target: ForgeChangesTarget | null): ForgeChangesPayload | null {
+    const changes = this._changes.get(changesKey(key, number, target))
+    return changes ? { key, number, target, ...changes, error: null } : null
   }
 
   /**
@@ -979,6 +1013,13 @@ export class DevtoolForgeItems {
         const content = this._host.media.publish({ kind: 'mediaSources', mime, before: version(beforeCommit, change.from ?? change.path), after: version(afterCommit, change.path) })
         return { ...payload, content, error: null }
       }
+      const kept = `${key}\0${beforeCommit ?? ''}\0${change.from ?? change.path}\0${afterCommit ?? ''}\0${change.path}`
+      const known = this._diffs.get(kept)
+      if (known) {
+        this._diffs.delete(kept)
+        this._diffs.set(kept, known)
+        return { ...payload, content: known.content, error: null }
+      }
       used = this.token(key, source)
       const token = await used
       const absent = { kind: 'absent' } as const
@@ -986,9 +1027,35 @@ export class DevtoolForgeItems {
         beforeCommit === null ? absent : forge.fileSide(repository, token, beforeCommit, change.from ?? change.path),
         afterCommit === null ? absent : forge.fileSide(repository, token, afterCommit, change.path)
       ])
-      return { ...payload, content: diffOf(before, after), error: null }
+      const content = diffOf(before, after)
+      this.keepDiff(kept, content)
+      return { ...payload, content, error: null }
     } catch (error) {
       return { ...payload, content: null, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
+   * Keeps the diff of a file between two commits, which never changes, dropping those read least lately past
+   * {@link KEPT_DIFF_LENGTH}.
+   * @param name The integration, the commits and the paths the diff is read at.
+   * @param content The diff.
+   */
+  private keepDiff (name: string, content: ForgeDiffPayload['content']): void {
+    const length = JSON.stringify(content).length
+    this._diffLength -= this._diffs.get(name)?.length ?? 0
+    this._diffs.delete(name)
+    if (length > KEPT_DIFF_LENGTH) {
+      return
+    }
+    this._diffs.set(name, { content, length })
+    this._diffLength += length
+    for (const [oldest, entry] of this._diffs) {
+      if (this._diffLength <= KEPT_DIFF_LENGTH) {
+        break
+      }
+      this._diffs.delete(oldest)
+      this._diffLength -= entry.length
     }
   }
 
@@ -1217,7 +1284,7 @@ export class DevtoolForgeItems {
       used = this.token(key, integration)
       const form = await forge.pullRequestForm(repository, await used, from, into)
       if (form.comparison) {
-        this._changes.set(changesKey(key, FORGE_COMPARED_BRANCHES, forgeComparisonTarget(form.comparison)), form.comparison)
+        this.keep(this._changes, changesKey(key, FORGE_COMPARED_BRANCHES, forgeComparisonTarget(form.comparison)), form.comparison)
       }
       return { ...form, key, id, error: null }
     } catch (error) {

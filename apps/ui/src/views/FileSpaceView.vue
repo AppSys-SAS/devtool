@@ -13,6 +13,7 @@ import FileHeader from '@/components/files/FileHeader.vue'
 import PromptDialog from '@/components/PromptDialog.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
 import { useEditedFile } from '@/composables/useEditedFile'
+import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import { runDirectoryCommand } from '@/lib/directory-commands'
 import configStore from '@/stores/config'
 import filesStore from '@/stores/files'
@@ -58,7 +59,8 @@ watch([path, file], ([current, read]) => {
 const stale = computed(() => shown.value !== null && (shown.value.path !== path.value || file.value === null))
 const skillFolder = computed(() => (tree.value?.agentSkills && shown.value ? agentSkillFolderOf(shown.value.path) : null))
 const markdown = computed(() => MARKDOWN_EXTENSION.test(shown.value?.path ?? ''))
-const preview = shallowRef(false)
+/** Whether Markdown files are shown rendered rather than as text, kept for the session for each file space. */
+const preview = useKeptState(() => `files:${props.space}:preview`, () => false, isBoolean)
 
 const leaveOpen = shallowRef(false)
 let pendingLeave: string | null = null
@@ -203,6 +205,7 @@ useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
 <template>
   <div class="flex h-full min-h-0">
     <FileExplorer
+      :space="space"
       :name="name"
       :tree="tree"
       :current="path"

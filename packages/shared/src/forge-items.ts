@@ -1,6 +1,9 @@
 import { replaceVariables } from './command-args.js'
 import type { AgentDefinition, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeKind, ForgeListQuery, ForgeListSort, ForgeListState, ForgePersonFilter, IssuePayload, PullRequestPayload } from './types.js'
 
+/** How many entries a page of a list read when asked for holds. */
+export const LIST_PAGE_SIZE = 30
+
 /** The states the items of each kind may be in. */
 export const FORGE_ITEM_STATES: Record<ForgeKind, readonly ForgeItemState[]> = {
   pullRequests: ['open', 'closed', 'merged'],

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MAX_LOG_BYTES, readLogTail } from '../../src/forge/forge.js'
+import { LIST_PAGE_SIZE, MAX_LOG_BYTES, readLogTail } from '../../src/forge/forge.js'
 import { gitlabLogSections, openGitlabArtifact, readGitlabArtifacts, readGitlabJobLog, readGitlabPipelines } from '../../src/forge/gitlab/pipelines.js'
 import { githubLogSections, type GithubStep, jobNeeds, openGithubArtifact, readGithubArtifacts, readGithubJobLog, readGithubPipelines, workflowJobs } from '../../src/forge/github/pipelines.js'
 import type { ForgeRepository } from '../../src/repository.js'
@@ -241,6 +241,7 @@ describe('readGitlabPipelines', () => {
           project: {
             mergeRequest: {
               pipelines: {
+                pageInfo: { hasNextPage: true, endCursor: 'c1' },
                 nodes: [{
                   id: 'gid://gitlab/Ci::Pipeline/7',
                   iid: '42',
@@ -270,8 +271,11 @@ describe('readGitlabPipelines', () => {
       })
     })
 
-    const [pipeline] = await readGitlabPipelines(GITLAB, 'token', 3)
+    const { pipelines: [pipeline], more } = await readGitlabPipelines(GITLAB, 'token', 3, 1)
 
+    expect(more).toBe(true)
+    const body = vi.mocked(fetch).mock.calls[0][1]?.body
+    expect(typeof body === 'string' && (JSON.parse(body) as { variables: Record<string, unknown> }).variables).toMatchObject({ first: 1, after: null })
     expect(pipeline).toMatchObject({
       id: 'gid://gitlab/Ci::Pipeline/7',
       label: '#42',
@@ -285,6 +289,25 @@ describe('readGitlabPipelines', () => {
       ['release', 'deploy', 'manual', ['play'], ['gid://gitlab/Ci::Build/11']]
     ])
   })
+
+  it('reads more pipelines than a page holds by pages, following the cursor GitLab gives', async () => {
+    const node = (id: number): Record<string, unknown> => ({ id: `gid://gitlab/Ci::Pipeline/${id}`, iid: String(id), name: null, status: 'SUCCESS', ref: 'main', sha: 'a'.repeat(40), source: 'push', createdAt: '2026-12-15T09:00:00Z', duration: 1, path: null, retryable: false, cancelable: false, user: null, userPermissions: { updatePipeline: false, cancelPipeline: false }, stages: { nodes: [] } })
+    const asked: { first: number, after: string | null }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      const { variables } = JSON.parse(String(init.body as string)) as { variables: { first: number, after: string | null } }
+      asked.push({ first: variables.first, after: variables.after })
+      const start = variables.after === null ? 0 : Number(variables.after)
+      const ids = Array.from({ length: Math.min(variables.first, 70 - start) }, (_entry, index) => 100 - start - index)
+      return Response.json({ data: { project: { mergeRequest: { pipelines: { pageInfo: { hasNextPage: start + ids.length < 70, endCursor: String(start + ids.length) }, nodes: ids.map(node) } } } } })
+    }))
+
+    const read = await readGitlabPipelines(GITLAB, 'token', 3, 2 * LIST_PAGE_SIZE)
+
+    expect(read.pipelines).toHaveLength(2 * LIST_PAGE_SIZE)
+    expect(read.more).toBe(true)
+    expect(asked).toEqual([{ first: LIST_PAGE_SIZE, after: null }, { first: LIST_PAGE_SIZE, after: String(LIST_PAGE_SIZE) }])
+    expect((await readGitlabPipelines(GITLAB, 'token', 3, 3 * LIST_PAGE_SIZE)).more).toBe(false)
+  })
 })
 
 describe('readGitlabJobLog', () => {
@@ -297,7 +320,8 @@ describe('readGitlabJobLog', () => {
 
     expect(await readGitlabJobLog(GITLAB, 'token', 'gid://gitlab/Ci::Build/11')).toEqual({
       sections: [{ title: null, log: 'done', duration: null, state: null }, { title: 'Executing', log: '', duration: null, state: 'running' }],
-      truncated: false
+      truncated: false,
+      later: false
     })
     expect([...called].sort()).toEqual(['https://gitlab.example.dev/api/v4/projects/team%2Fapi/jobs/11', 'https://gitlab.example.dev/api/v4/projects/team%2Fapi/jobs/11/trace'])
   })
@@ -313,6 +337,8 @@ describe('readGithubPipelines', () => {
   it('reads the workflow runs of the last commit with their jobs, linked by the jobs they wait for', async () => {
     const called = answer({
       '/contents/.github/workflows/ci.yml?ref=': () => new Response('jobs:\n  test: {}\n  deploy:\n    needs: test\n'),
+      '/pulls/7': () => Response.json({ head: { ref: 'feature', sha: 'b'.repeat(40), repo: { full_name: 'acme/api' } } }),
+      '/actions/runs?branch=': () => Response.json({ workflow_runs: [] }),
       '/actions/runs?head_sha=': () => Response.json({
         workflow_runs: [
           { id: 5, name: 'CI', run_number: 12, status: 'completed', conclusion: 'failure', head_branch: 'feature', head_sha: 'b'.repeat(40), path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-15T09:00:00Z', run_started_at: '2026-12-15T09:00:00Z', updated_at: '2026-12-15T09:02:00Z', html_url: 'https://github.com/acme/api/actions/runs/5', actor: { login: 'ada', avatar_url: null, html_url: null } },
@@ -328,9 +354,9 @@ describe('readGithubPipelines', () => {
       '/actions/runs/6/jobs': () => Response.json({ jobs: [{ id: 61, name: 'lint', status: 'in_progress', conclusion: null, started_at: '2026-12-15T09:00:05Z', completed_at: null, html_url: null }] })
     })
 
-    const pipelines = await readGithubPipelines(GITHUB, 'token', 'b'.repeat(40))
+    const { pipelines } = await readGithubPipelines(GITHUB, 'token', 7, 30)
 
-    expect(called[0]).toBe(`https://api.github.com/repos/acme/api/actions/runs?head_sha=${'b'.repeat(40)}&per_page=20`)
+    expect(called).toContain(`https://api.github.com/repos/acme/api/actions/runs?head_sha=${'b'.repeat(40)}&per_page=100`)
     expect(pipelines.map(pipeline => [pipeline.label, pipeline.state, pipeline.duration, pipeline.operations])).toEqual([
       ['#12', 'failure', 120, ['rerun', 'retry']],
       ['#3', 'running', null, ['cancel']]
@@ -339,6 +365,80 @@ describe('readGithubPipelines', () => {
     expect(pipelines[0].jobs[1]).toMatchObject({ id: '52', state: 'skipped', needs: ['51'] })
     expect(called).toContain(`https://api.github.com/repos/acme/api/contents/.github/workflows/ci.yml?ref=${'b'.repeat(40)}`)
     expect(pipelines[1].jobs[0]).toMatchObject({ state: 'running', duration: null, operations: [] })
+  })
+
+  /**
+   * Writes a workflow run that ended, as the REST API of GitHub lists it.
+   * @param id Its identifier.
+   * @param created When it was created.
+   * @param fields What differs.
+   * @returns The run.
+   */
+  function run (id: number, created: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
+    return { id, name: 'CI', run_number: id, run_attempt: 1, status: 'completed', conclusion: 'success', head_branch: 'feature', head_sha: `${id}`.padStart(40, '0'), event: 'pull_request', created_at: created, run_started_at: created, updated_at: created, html_url: null, actor: null, pull_requests: [{ number: 8 }], head_repository: { full_name: 'acme/api' }, ...fields }
+  }
+
+  it('reads the runs of the earlier commits of the pull request too, the last first, the jobs of an ended attempt read once', async () => {
+    const routes = {
+      '/pulls/8': () => Response.json({ head: { ref: 'feature', sha: 'f'.repeat(40), repo: { full_name: 'acme/api' } } }),
+      '/actions/runs?head_sha=': () => Response.json({ workflow_runs: [run(13, '2026-12-15T09:00:00Z', { head_sha: 'f'.repeat(40) })] }),
+      '/actions/runs?branch=feature': () => Response.json({
+        workflow_runs: [
+          run(13, '2026-12-15T09:00:00Z', { head_sha: 'f'.repeat(40) }),
+          run(12, '2026-12-14T09:00:00Z'),
+          run(11, '2026-12-13T09:00:00Z', { pull_requests: [{ number: 4 }] }),
+          run(10, '2026-12-12T09:00:00Z', { event: 'push', pull_requests: [] }),
+          run(9, '2026-12-11T09:00:00Z', { status: 'in_progress', conclusion: null })
+        ]
+      }),
+      '/jobs': () => Response.json({ jobs: [{ id: 1, name: 'test', status: 'completed', conclusion: 'success', started_at: null, completed_at: null, html_url: null }] })
+    }
+    const called = answer(routes)
+
+    const read = await readGithubPipelines(GITHUB, 'token', 8, 30)
+    expect(read.pipelines.map(pipeline => [pipeline.label, pipeline.sha?.slice(-2)])).toEqual([['#13', 'ff'], ['#12', '12'], ['#9', '09']])
+    expect(read.more).toBe(false)
+    expect(called).toContain('https://api.github.com/repos/acme/api/actions/runs?branch=feature&per_page=100&page=1')
+
+    const again = answer(routes)
+    await readGithubPipelines(GITHUB, 'token', 8, 30)
+    expect(again.filter(url => url.includes('/jobs'))).toEqual(['https://api.github.com/repos/acme/api/actions/runs/9/jobs?filter=latest&per_page=100'])
+    expect((await readGithubPipelines(GITHUB, 'token', 8, 2)).more).toBe(true)
+  })
+
+  it('reads the next pages of runs of the branch while those of the pull request do not fill the count asked', async () => {
+    const page = (first: number): Record<string, unknown>[] => Array.from({ length: 100 }, (_entry, index) => run(first - index, new Date(Date.UTC(2026, 0, 1) + (first - index) * 60_000).toISOString(), index % 2 ? { pull_requests: [] } : {}))
+    const called = answer({
+      '/pulls/8': () => Response.json({ head: { ref: 'feature', sha: 'f'.repeat(40), repo: { full_name: 'acme/api' } } }),
+      '/actions/runs?head_sha=': () => Response.json({ workflow_runs: [] }),
+      '&page=1': () => Response.json({ workflow_runs: page(1000) }),
+      '&page=2': () => Response.json({ workflow_runs: page(900) }),
+      '&page=3': () => Response.json({ workflow_runs: page(800) }),
+      '/jobs': () => Response.json({ jobs: [] })
+    })
+
+    const read = await readGithubPipelines(GITHUB, 'token', 8, 60)
+
+    expect(read.pipelines).toHaveLength(60)
+    expect(read.more).toBe(true)
+    expect(called.filter(url => url.includes('&page='))).toHaveLength(2)
+  })
+
+  it('reads the pull request runs of a branch of a fork by its repository, GitHub linking none to the pull request', async () => {
+    const called = answer({
+      '/pulls/5': () => Response.json({ head: { ref: 'main', sha: 'e'.repeat(40), repo: { full_name: 'ada/api' } } }),
+      '/actions/runs?head_sha=': () => Response.json({ workflow_runs: [] }),
+      '/actions/runs?branch=main&event=pull_request': () => Response.json({
+        workflow_runs: [
+          run(22, '2026-12-14T09:00:00Z', { head_branch: 'main', pull_requests: [], head_repository: { full_name: 'ada/api' } }),
+          run(21, '2026-12-13T09:00:00Z', { head_branch: 'main', pull_requests: [], head_repository: { full_name: 'bob/api' } })
+        ]
+      }),
+      '/jobs': () => Response.json({ jobs: [] })
+    })
+
+    expect((await readGithubPipelines(GITHUB, null, 5, 30)).pipelines.map(pipeline => pipeline.label)).toEqual(['#22'])
+    expect(called).toContain('https://api.github.com/repos/acme/api/actions/runs?branch=main&event=pull_request&per_page=100&page=1')
   })
 })
 
@@ -429,15 +529,60 @@ describe('readGithubArtifacts', () => {
 })
 
 describe('readGithubJobLog', () => {
-  it('reads the log of a job by its steps, no step written when GitHub has no log yet', async () => {
-    const setUp = { name: 'Set up job', status: 'completed', conclusion: 'success', started_at: '2026-12-15T09:00:00Z', completed_at: '2026-12-15T09:00:02Z' }
+  const setUp = { name: 'Set up job', number: 1, status: 'completed', conclusion: 'success', started_at: '2026-12-15T09:00:00Z', completed_at: '2026-12-15T09:00:02Z' }
+
+  it('reads the log of a job by its steps once GitHub has it', async () => {
     answer({
       '/actions/jobs/51/logs': () => new Response('2026-12-15T09:00:00.1000000Z line'),
-      '/actions/jobs/51': () => Response.json({ id: 51, steps: [setUp] })
+      '/actions/jobs/51': () => Response.json({ id: 51, status: 'completed', steps: [setUp] })
     })
-    expect(await readGithubJobLog(GITHUB, 'token', '51')).toEqual({ sections: [{ title: 'Set up job', log: 'line', duration: 2, state: 'success' }], truncated: false })
+    expect(await readGithubJobLog(GITHUB, 'token', '51')).toEqual({ sections: [{ title: 'Set up job', log: 'line', duration: 2, state: 'success' }], truncated: false, later: false })
+  })
 
-    answer({ '/actions/jobs/52/logs': () => new Response('', { status: 404 }), '/actions/jobs/52': () => Response.json({ id: 52, steps: [{ ...setUp, status: 'queued', conclusion: null }] }) })
-    expect(await readGithubJobLog(GITHUB, 'token', '52')).toEqual({ sections: [], truncated: false })
+  it('reads the log of each step that ended while the job runs, every step shown with where it stands', async () => {
+    const steps = [
+      setUp,
+      { name: 'Skipped', number: 2, status: 'completed', conclusion: 'skipped', started_at: null, completed_at: null },
+      { name: 'Run pnpm test', number: 3, status: 'in_progress', conclusion: null, started_at: '2026-12-15T09:00:02Z', completed_at: null },
+      { name: 'Post job', number: 4, status: 'queued', conclusion: null, started_at: null, completed_at: null }
+    ]
+    const routes = {
+      '/actions/jobs/53/logs': () => new Response('', { status: 404 }),
+      '/actions/jobs/53/steps/1/logs': () => new Response(`${BYTE_ORDER_MARK}2026-12-15T09:00:00.1000000Z ##[group]Set up job\n2026-12-15T09:00:01.1000000Z ready\n`),
+      '/actions/jobs/53/steps/': () => new Response('', { status: 404 }),
+      '/actions/jobs/53': () => Response.json({ id: 53, status: 'in_progress', completed_at: null, steps })
+    }
+    const now = Date.parse('2026-12-15T09:00:12Z')
+    const called = answer(routes)
+
+    expect(await readGithubJobLog(GITHUB, 'token', '53', now)).toEqual({
+      sections: [
+        { title: 'Set up job', log: `${ESCAPE}[1mSet up job${ESCAPE}[0m\nready`, duration: 2, state: 'success' },
+        { title: 'Skipped', log: '', duration: null, state: 'skipped' },
+        { title: 'Run pnpm test', log: '', duration: 10, state: 'running' },
+        { title: 'Post job', log: '', duration: null, state: 'pending' }
+      ],
+      truncated: false,
+      later: true
+    })
+    expect(called.filter(url => url.includes('/steps/'))).toEqual(['https://api.github.com/repos/acme/api/actions/jobs/53/steps/1/logs'])
+
+    const again = answer(routes)
+    expect((await readGithubJobLog(GITHUB, 'token', '53', now)).sections[0].log).toContain('ready')
+    expect(again.filter(url => url.includes('/steps/'))).toEqual([])
+  })
+
+  it('reads the log of each step of a job that ended while GitHub has no log of the whole job, waiting for nothing more', async () => {
+    answer({
+      '/actions/jobs/54/logs': () => new Response('', { status: 404 }),
+      '/actions/jobs/54/steps/1/logs': () => new Response('2026-12-15T09:00:01.1000000Z ready'),
+      '/actions/jobs/54': () => Response.json({ id: 54, status: 'completed', completed_at: '2026-12-15T09:00:02Z', steps: [setUp] })
+    })
+
+    expect(await readGithubJobLog(GITHUB, 'token', '54')).toEqual({
+      sections: [{ title: 'Set up job', log: 'ready', duration: 2, state: 'success' }],
+      truncated: false,
+      later: false
+    })
   })
 })

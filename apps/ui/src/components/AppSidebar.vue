@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from 'vue'
+import { computed, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useLocalStorage } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
@@ -15,6 +15,7 @@ import { Separator } from '@/components/ui/separator'
 import type { CommandArg, DirectoryDefaultAction, DirectoryDefinition, ProjectDefinition, ProjectRestore } from '@appsys-sas/devtool-shared'
 import ShortcutLine from '@/components/ShortcutLine.vue'
 import { useArrowKeys } from '@/composables/useArrowKeys'
+import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import { defaultShortcut, directoryShortcuts, integrationShortcuts, type SidebarShortcut } from '@/lib/shortcuts'
 import { closeSection, iconFromMeta, startSection, stopSection } from '@/lib/directory-commands'
 import { hoverButtonsClass } from '@/lib/utils'
@@ -91,7 +92,8 @@ interface SidebarProject {
 const route = useRoute()
 const router = useRouter()
 const mcpWaiting = computed(() => mcpStore.state.value?.pending.length ?? 0)
-const bookmarkedOnly = ref(false)
+/** Whether only the bookmarked terminals are listed, as chosen, on at first when some terminals are bookmarked. */
+const bookmarkedOnly = useKeptState(() => 'sidebar:bookmarked-only', () => bookmarkStore.slugs.value.length > 0, isBoolean)
 /** Whether each project lists the terminals of every worktree, whichever worktree its section shows, as chosen. */
 const everyWorktree = useLocalStorage('devtool-sidebar-every-worktree', false)
 /** Whether the worktrees are offered, some exist, and the terminals of every worktree are listed. */
@@ -100,12 +102,11 @@ const appVersion = window.devtool?.version ?? '0.0.0'
 
 watch(
   () => bookmarkStore.slugs.value.length,
-  length => {
-    if (length > 0) {
+  (length, before) => {
+    if (before === 0 && length > 0) {
       bookmarkedOnly.value = true
     }
-  },
-  { immediate: true }
+  }
 )
 
 const allStreams = computed(() => configStore.commandStreams.value)

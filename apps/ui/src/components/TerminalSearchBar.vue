@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, useTemplateRef, watch } from 'vue'
 import { CaseSensitive, Regex, WholeWord } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -35,8 +35,10 @@ const MIN_LENGTH = 3
 const TYPING_MS = 250
 
 const field = useTemplateRef<InstanceType<typeof Input>>('field')
-const query = ref('')
-const flags = ref<TerminalSearchFlags>({ caseSensitive: false, wholeWord: false, regex: false })
+/** The text searched, kept here unless the parent keeps it. */
+const query = defineModel<string>('query', { default: '' })
+/** The options of the search, kept here unless the parent keeps them. */
+const flags = defineModel<TerminalSearchFlags>('flags', { default: () => ({ caseSensitive: false, wholeWord: false, regex: false }) })
 let typed: ReturnType<typeof setTimeout> | null = null
 
 const invalid = computed(() => flags.value.regex && !isPattern(query.value))

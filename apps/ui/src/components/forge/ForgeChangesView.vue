@@ -14,6 +14,8 @@ import ForgeThread from '@/components/forge/ForgeThread.vue'
 import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
+import { isStringList, useKeptState } from '@/composables/useKeptState'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import { FILE_HISTORY } from '@/lib/file-history'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
@@ -23,6 +25,9 @@ import forgeItemsStore from '@/stores/forge-items'
 import forgeListsStore from '@/stores/forge-lists'
 import gitStore, { forgeChangesKey } from '@/stores/git'
 import wsStore from '@/stores/ws'
+
+/** How many files after the one shown have their diff read ahead, the reading going down the list most often. */
+const FORGE_FILES_AHEAD = 3
 
 const props = defineProps<{
   /** The key of the items of the integration. */
@@ -58,10 +63,20 @@ const chosen = computed((): { first: string, last: string } | null => {
   }
   const from = shown.type === 'range' ? shown.from : shown.from ?? changes.value?.base
   const to = shown.type === 'range' ? shown.to : changes.value?.head
-  const first = commits.value.find(entry => entry.parents[0] === from)
-  const last = commits.value.find(entry => entry.hash === to)
+  const first = commits.value.find(entry => sameCommit(entry.parents[0], from))
+  const last = commits.value.find(entry => sameCommit(entry.hash, to))
   return first && last ? { first: first.hash, last: last.hash } : null
 })
+
+/**
+ * Tells whether two hashes name the same commit, one of them possibly the start of the other, as links give them.
+ * @param hash A hash, whole or its start.
+ * @param other Another hash, whole or its start.
+ * @returns Whether they are the same commit.
+ */
+function sameCommit (hash: string | null | undefined, other: string | null | undefined): boolean {
+  return !!hash && !!other && Math.min(hash.length, other.length) >= 7 && (hash.startsWith(other) || other.startsWith(hash))
+}
 
 /** What the changes shown are: a version of the pull request, or changes that are not a run of its commits. */
 const described = computed(() => {
@@ -105,12 +120,28 @@ const fileThreads = computed(() => fileDiscussions.value.filter(discussion => di
 const revealed = ref<string | null>(null)
 /** The file the discussion to bring into view is about. */
 let revealedFile: string | null = null
+/** The discussion to bring into view, kept in the address so it is brought into view once the page loads. */
+const threadQuery = useRouteQuery('thread', 'replace')
 
-watch(file, path => {
+watch(file, (path, previous) => {
   if (path !== revealedFile) {
     revealed.value = null
+    if (previous !== null && threadQuery.value !== null) {
+      threadQuery.value = null
+    }
   }
 })
+watch(revealed, key => {
+  if (threadQuery.value !== key) {
+    threadQuery.value = key
+  }
+})
+watch([threads, threadQuery], ([shown, key]) => {
+  if (key !== null && key !== revealed.value && shown.some(discussion => discussion.id === key)) {
+    revealedFile = file.value
+    revealed.value = key
+  }
+}, { immediate: true })
 
 /**
  * Shows a comment of the review of the person where it stands: its file among all the changes, and its discussion in
@@ -247,8 +278,18 @@ const viewed = computed(() => new Set((whole.value?.files ?? [])
   .filter(entry => marking.value[entry.path] ?? (entry.viewed === null ? local.value?.viewed[entry.path] === entry.fingerprint : entry.viewed === 'viewed'))
   .map(entry => entry.path)))
 const shownFiles = computed(() => (hideViewed.value && changes.value ? changes.value.files.filter(entry => !viewed.value.has(entry.path) || entry.path === file.value) : changes.value?.files ?? null))
-/** The files picked together in the list, with Shift or Cmd, to mark them viewed at once. */
-const picked = ref<ReadonlySet<string>>(new Set())
+/** The paths of the files picked together in the list, kept for the pull request. */
+const pickedPaths = useKeptState(() => `forge-files-picked:${props.forgeKey}#${props.number}`, () => [], isStringList)
+/** The files picked together in the list, with Shift or Cmd, to mark them viewed at once, those no longer listed left out. */
+const picked = computed<ReadonlySet<string>>({
+  get: () => {
+    const listed = changes.value ? new Set(changes.value.files.map(entry => entry.path)) : null
+    return new Set(listed ? pickedPaths.value.filter(path => listed.has(path)) : pickedPaths.value)
+  },
+  set: value => {
+    pickedPaths.value = [...value]
+  }
+})
 
 /** The change of the file shown. */
 const shownChange = computed(() => changes.value?.files.find(entry => entry.path === file.value) ?? null)
@@ -433,25 +474,29 @@ watch([() => props.forgeKey, () => props.number], () => {
 watch(() => forgeChangesTargetName(target.value), () => {
   file.value = null
   picked.value = new Set()
-  if (target.value !== null && !changes.value) {
+})
+watch([() => forgeChangesTargetName(target.value), wsStore.ready], ([, ready]) => {
+  if (ready && target.value !== null && !changes.value) {
     wsStore.forgeChangesRead(props.forgeKey, props.number, target.value)
   }
 }, { immediate: true })
-watch(changes, value => {
-  if (value && (file.value === null || !value.files.some(entry => entry.path === file.value))) {
+/** The file shown, kept in the address so it is shown again once the page loads. */
+const fileQuery = useRouteQuery('file', 'replace')
+watch([changes, fileQuery], ([value, path]) => {
+  if (!value) {
+    return
+  }
+  if (path !== null && path !== file.value && value.files.some(entry => entry.path === path)) {
+    file.value = path
+  } else if (file.value === null || !value.files.some(entry => entry.path === file.value)) {
     file.value = value.files[0]?.path ?? null
   }
 }, { immediate: true })
-/** The file the address asks to show, shown once the changes holding it are read. */
-const fileQuery = useRouteQuery('file', 'replace')
-watch([fileQuery, changes], ([path, value]) => {
-  if (path && value) {
-    if (value.files.some(entry => entry.path === path)) {
-      file.value = path
-    }
-    fileQuery.value = null
+watch(file, path => {
+  if (changes.value && fileQuery.value !== path) {
+    fileQuery.value = path
   }
-}, { immediate: true, flush: 'post' })
+})
 watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read]) => {
   if (path !== null && !read) {
     wsStore.forgeDiffRead(props.forgeKey, props.number, target.value, path)
@@ -459,6 +504,12 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
 }, { immediate: true })
 
 const columns = useTemplateRef<InstanceType<typeof GitChangeColumns>>('columns')
+
+useDiffPrefetch(() => columns.value?.shownPaths ?? [], () => file.value, {
+  keyOf: path => `${forgeChangesKey(props.forgeKey, props.number, target.value)}\0${path}`,
+  isRead: path => !!gitStore.forgeDiffs.value[`${forgeChangesKey(props.forgeKey, props.number, target.value)}\0${path}`],
+  read: path => wsStore.forgeDiffRead(props.forgeKey, props.number, target.value, path)
+}, FORGE_FILES_AHEAD)
 
 /**
  * Shows the next or the previous file of the pull request.
@@ -482,6 +533,7 @@ defineExpose({ moveFile, focusFilter, toggleViewed })
   <div class="flex min-h-0 flex-1 flex-col gap-2">
     <ForgeReviewBar
       v-if="commentable && detail?.pullRequest"
+      :state-key="`${forgeKey}#${number}`"
       :pending="detail.pullRequest.pendingComments"
       :comments="detail.pullRequest.pending"
       :approvable="detail.permissions.approve"
@@ -513,6 +565,7 @@ defineExpose({ moveFile, focusFilter, toggleViewed })
       v-model:picked="picked"
       class="flex-1"
       auto-save-id="devtool-git-pr-files"
+      :state-key="`forge:${forgeKey}#${number}:${forgeChangesTargetName(target)}`"
       ranges
       :commit="chosen?.last ?? null"
       :through="chosen && chosen.first !== chosen.last ? chosen.first : null"
@@ -653,6 +706,7 @@ defineExpose({ moveFile, focusFilter, toggleViewed })
               :review-label="detail?.pullRequest?.pendingComments ? 'Add to review' : 'Start a review'"
               placeholder="Comment on the file, in Markdown"
               :draft-slot="fileCommentSlot"
+              :state-key="`${forgeKey}#${number}:${fileCommentSlot}`"
               cancellable
               :send="commentFile"
               @cancel="writingFileComment = false"
@@ -693,6 +747,7 @@ defineExpose({ moveFile, focusFilter, toggleViewed })
           :suggestion="draft.target.side === 'new' ? suggestionOf(draft.target) : undefined"
           placeholder="Comment on the code, in Markdown"
           draft-slot="code"
+          :state-key="`${forgeKey}#${number}:code`"
           cancellable
           :send="comment"
           @cancel="writeAt(null)"

@@ -43,8 +43,7 @@ const REQUEST_TIMEOUT = 15_000
 /** The most items of each state a list reads. */
 export const LIST_SIZE = 50
 
-/** How many items a page of a list read when asked for holds. */
-export const LIST_PAGE_SIZE = 30
+export { LIST_PAGE_SIZE } from '@appsys-sas/devtool-shared'
 
 /** The states an issue may be in. */
 export type IssueState = Exclude<ForgeItemState, 'merged'>
@@ -105,6 +104,16 @@ export function absoluteUrl (address: string | null | undefined, origin: string)
   } catch {
     return null
   }
+}
+
+/** The log of a job of a pipeline, as a forge gives it. */
+export interface ForgeJobLogRead {
+  /** Its text with its terminal colors, by step or section. */
+  sections: ForgeJobLogSection[]
+  /** Whether only its end is kept, the log being too long. */
+  truncated: boolean
+  /** Whether the forge gives the log only once the job ends, the sections holding its steps alone until then. */
+  later: boolean
 }
 
 /** A service hosting git repositories, their pull requests and their issues. */
@@ -190,15 +199,15 @@ export interface GitForge {
    */
   act(repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number, detail: Pick<ForgeItemDetail, 'id' | 'pullRequest'>, action: ForgeAction): Promise<void>
   /**
-   * Reads the pipelines of a pull request, the last first, with their jobs.
+   * Reads the last pipelines of a pull request, the last first, with their jobs.
    * @param repository The repository.
    * @param token The access token, null to read as an anonymous person.
    * @param number The number of the pull request.
-   * @param head The whole hash of its last commit, null when unknown.
-   * @returns The pipelines, none when the forge holds none for it.
+   * @param count The most pipelines read.
+   * @returns The pipelines, none when the forge holds none for it, and whether older ones follow.
    * @throws {ForgeError} When the forge refuses or fails.
    */
-  pipelines(repository: ForgeRepository, token: string | null, number: number, head: string | null): Promise<ForgePipeline[]>
+  pipelines(repository: ForgeRepository, token: string | null, number: number, count: number): Promise<{ pipelines: ForgePipeline[], more: boolean }>
   /**
    * Lists the files a pipeline kept: the archives of the jobs of GitLab, the artifacts of a workflow run of GitHub.
    * @param repository The repository.
@@ -253,10 +262,10 @@ export interface GitForge {
    * @param repository The repository.
    * @param token The access token, null to read as an anonymous person.
    * @param job The identifier of the job, as its pipeline gives it.
-   * @returns The end of its log, with its terminal colors, by step or section, and whether the log was cut.
+   * @returns The end of its log, with its terminal colors, by step or section.
    * @throws {ForgeError} When the forge refuses or fails.
    */
-  jobLog(repository: ForgeRepository, token: string | null, job: string): Promise<{ sections: ForgeJobLogSection[], truncated: boolean }>
+  jobLog(repository: ForgeRepository, token: string | null, job: string): Promise<ForgeJobLogRead>
   /**
    * Renders a text as the forge shows it in the repository: its references, mentions and labels as links.
    * @param repository The repository.

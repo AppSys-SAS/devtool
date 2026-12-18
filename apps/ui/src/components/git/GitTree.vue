@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onDeactivated, ref, useId, watch, type WritableComputedRef } from 'vue'
 import { useElementSize, useLocalStorage } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { Copy, EyeOff, Focus, FolderGit2, GitBranchPlus, GitCommitHorizontal, GitCompare, History, LoaderCircle, Search, Tag, Undo2, X } from '@lucide/vue'
 import type { GitRef, GitReflogEntry, GitRepositoryPayload, GitResetMode, GitTreeCommit, GitTreeFilter } from '@appsys-sas/devtool-shared'
-import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
+import { isGitTreeDate, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
 import GitActionLine from '@/components/git/GitActionLine.vue'
@@ -29,9 +29,12 @@ import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { useGitAvatars } from '@/composables/useGitAvatars'
 import { useGitRefVisibility } from '@/composables/useGitRefVisibility'
 import { useGitTreeView } from '@/composables/useGitTreeView'
+import { useKeptScroll } from '@/composables/useKeptScroll'
+import { isStringList, isText, isTextOrNull, useKeptState } from '@/composables/useKeptState'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { collapseLinearBranches, foldCommits, type LinearFragment } from '@/lib/git-collapse'
-import { layoutLanes, recommendedWidth, SHORT_LONG_EDGES, SHOWN_LONG_EDGES } from '@/lib/git-lanes'
+import { type LaneCommit, type LaneLayout, type LaneSegment, layoutLanes, type LongEdges, recommendedWidth, sameLaneCommit, SHORT_LONG_EDGES, SHOWN_LONG_EDGES } from '@/lib/git-lanes'
 import { GitTreeLoader } from '@/lib/git-tree'
 import { authorHue, authorInitials, commitDate, shortHash } from '@/lib/git'
 import { FILE_HISTORY } from '@/lib/file-history'
@@ -51,6 +54,14 @@ const LANE_MARGIN = LANE_SIZES.classic.margin
 const WIP = 'uncommitted'
 /** The radius of the picture of the author drawn on a commit of the graph, in pixels. */
 const NODE_AVATAR_RADIUS = 10
+/** The radius of the dot drawn on a commit of the graph, in pixels. */
+const NODE_RADIUS = 4
+/** The length of the head of an arrow of the graph, as a share of the height of a row, as JetBrains IDEs draw it. */
+const ARROW_LENGTH_SHARE = 0.3
+/** The square of the cosine of the angle between each side of the head of an arrow and its line, as JetBrains IDEs draw it. */
+const ARROW_ANGLE_COS2 = 0.7
+/** How far from the edge of its row a line cut short stops at its arrow, in pixels, as JetBrains IDEs draw it. */
+const ARROW_GAP = NODE_RADIUS / 2 + 1
 /** The width and height of the picture of the author before the name of the author, in pixels. */
 const AVATAR_SIZE = 18
 /** The most lanes the narrowest row of the graph is drawn on, as JetBrains IDEs bound it. */
@@ -81,8 +92,35 @@ const REF_CLASSES: Record<GitRef['kind'] | 'current', string> = {
 /** A row of the graph: a commit, or the state of the loading at its end. */
 type TreeRow = { kind: 'commit', commit: GitTreeCommit, index: number } | { kind: 'loading' } | { kind: 'end' } | { kind: 'error', message: string }
 
+/** The changes of a commit its menu asks to confirm. */
+const COMMIT_CHANGES = ['cherryPick', 'revert', 'checkoutCommit', 'reset'] as const
+
 /** A change of a commit asked from its menu, with the checkout and its HEAD as shown, kept until its confirmation closes. */
-type CommitChange = { action: 'cherryPick' | 'revert' | 'checkoutCommit' | 'reset', commit: GitTreeCommit, checkout: string, head: string }
+type CommitChange = { action: typeof COMMIT_CHANGES[number], commit: GitTreeCommit, checkout: string, head: string }
+
+/** The parameters of the address the history keeps what it shows in, named apart from those of the other tabs. */
+const ADDRESS_NAMES = {
+  commit: 'treeCommit',
+  base: 'treeBase',
+  file: 'treeFile',
+  checkout: 'treeCheckout',
+  text: 'treeText',
+  authors: 'treeAuthors',
+  headOnly: 'treeHead',
+  since: 'treeSince',
+  until: 'treeUntil',
+  path: 'treePath',
+  noMerges: 'treeNoMerges',
+  dialog: 'treeDialog',
+  dialogCommit: 'treeDialogCommit'
+} as const
+
+/** A state of the history kept in the address: its parameters, the state as their texts, and how their texts set it. */
+interface AddressState {
+  queries: WritableComputedRef<string | null>[]
+  texts: () => (string | null)[]
+  apply: (texts: (string | null)[]) => void
+}
 
 /** What each way of resetting keeps, as the confirmation tells it. */
 const RESETS: { mode: GitResetMode, label: string, text: string }[] = [
@@ -97,8 +135,76 @@ const props = defineProps<{
 
 const route = useRoute()
 const repositoryId = props.repository.id
-const loader = gitStore.treeLoaders.get(repositoryId) ?? new GitTreeLoader(repositoryId, (request, skip, after, filter) => wsStore.gitTreeRead(repositoryId, request, skip, after, filter), `devtool-git-tree:${repositoryId}`)
+const loader = gitStore.treeLoaders.get(repositoryId) ?? new GitTreeLoader(repositoryId, (request, skip, after, filter) => wsStore.gitTreeRead(repositoryId, request, skip, after, filter), `devtool-git-tree:${repositoryId}`, (request, filter) => wsStore.gitTreeOrderRead(repositoryId, request, filter))
 gitStore.treeLoaders.set(repositoryId, loader)
+/** The states of the history the address names. */
+const address = Object.fromEntries(Object.entries(ADDRESS_NAMES).map(([key, name]) => [key, useRouteQuery(name)])) as Record<keyof typeof ADDRESS_NAMES, WritableComputedRef<string | null>>
+/** The commit and the file a link to the history asks to show. */
+const askedCommitQuery = useRouteQuery('commit')
+const askedPathQuery = useRouteQuery('path')
+/** Whether the address shows this history, the other pages, tabs and repositories keeping their own parameters. */
+const shown = computed(() => route.name === 'git' && route.params.repository === repositoryId && route.params.tab === 'tree')
+/** Whether the address named a state of the history once it was opened, the state kept for the session shown otherwise. */
+const addressed = shown.value && Object.values(address).some(query => query.value !== null)
+const starting = startingState()
+
+/**
+ * Gives the checkout and the filters the history starts with: those the address names, else those the history kept
+ * for the session was read with.
+ * @returns The checkout, empty for the default one, and the filters.
+ */
+function startingState (): Pick<GitTreeFilter, 'text' | 'authors' | 'since' | 'until' | 'noMerges' | 'path'> & { place: string, headOnly: boolean } {
+  if (!addressed) {
+    const kept = loader.filtered.value
+    return { place: kept.checkout ?? '', text: kept.text, authors: [...kept.authors], headOnly: kept.branches === 'head', since: kept.since, until: kept.until, noMerges: kept.noMerges, path: kept.path }
+  }
+  return {
+    place: address.checkout.value ?? '',
+    text: address.text.value ?? '',
+    authors: authorsOf(address.authors.value),
+    headOnly: address.headOnly.value !== null,
+    since: dateOf(address.since.value),
+    until: dateOf(address.until.value),
+    noMerges: address.noMerges.value !== null,
+    path: address.path.value ?? ''
+  }
+}
+
+/**
+ * Reads the authors a parameter of the address names.
+ * @param text The parameter, a JSON list of emails.
+ * @returns The emails, none when it names none or cannot be read.
+ */
+function authorsOf (text: string | null): string[] {
+  try {
+    const read: unknown = text === null ? [] : JSON.parse(text)
+    return isStringList(read) ? read : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Reads a date a parameter of the address names.
+ * @param text The parameter.
+ * @returns The date, null when it names none or none the history may start or end at.
+ */
+function dateOf (text: string | null): string | null {
+  return isGitTreeDate(text) ? text : null
+}
+
+/**
+ * Takes the commit and the file a link asked to show out of the address once shown, so that a reload shows what is
+ * shown since rather than asking again.
+ */
+function forgetAsked (): void {
+  if (shown.value && askedCommitQuery.value !== null) {
+    askedCommitQuery.value = null
+  }
+  if (shown.value && askedPathQuery.value !== null) {
+    askedPathQuery.value = null
+  }
+}
 onBeforeUnmount(() => {
   loader.close()
   stopFollowingPointer()
@@ -117,8 +223,10 @@ const brokenAvatars = ref(new Set<string>())
 /** Sets the ids of the graph of this history apart from those of another one shown at once. */
 const graphId = useId()
 /** The checkout the changes of a commit are made in and whose history may be shown alone, by folder. */
-const place = ref('')
+const place = ref(starting.place)
 const checkouts = computed(() => props.repository.checkouts.filter(checkout => !checkout.gone && !checkout.error))
+/** The checkout chosen until another one is: the main folder, else the first checkout. */
+const defaultPlace = computed(() => checkouts.value.find(checkout => checkout.main)?.path ?? checkouts.value[0]?.path ?? '')
 const placeCheckout = computed(() => checkouts.value.find(checkout => checkout.path === place.value) ?? null)
 /** The changes of the checkout chosen not committed yet, as a row on top of its commit, null when it has none. */
 const wip = computed<GitTreeCommit | null>(() => {
@@ -133,7 +241,7 @@ const wip = computed<GitTreeCommit | null>(() => {
  * The linear branches folded, as JetBrains IDEs fold them: those of the commits loaded when folding was asked, the
  * commits loaded since left unfolded, a part leaving once unfolded.
  */
-const folded = ref<LinearFragment[]>([])
+const folded = useKeptState(() => `git-tree:${repositoryId}:folded`, (): LinearFragment[] => [], isFragmentList)
 /** Whether the linear branches may be folded: on the whole graph only, no search leaving commits out. */
 const foldable = computed(() => {
   const { text, authors, since, until, noMerges, path, firstParent } = loader.filtered.value
@@ -156,15 +264,44 @@ const joined = computed(() => {
 })
 /** The commits the graph shows: the linear branches folded left out, a dotted line standing for each. */
 const graph = computed(() => foldCommits(joined.value, foldable.value ? folded.value : []))
+/** The graph placed last, with what it was placed from, so that the pages read next place only their own rows. */
+let placed: { commits: LaneCommit[], edges: LongEdges, order: ReadonlyMap<string, number> | null, layout: LaneLayout } | null = null
 /**
  * The graph of the commits shown, the lines between commits far apart cut short, the changes not committed yet on top,
- * joined to their commit only while it is shown.
+ * joined to their commit only while it is shown. As IntelliJ places its log, the order of the whole history places the
+ * lines to the commits not read yet as they are once read, and the rows placed before stay as they are while the next
+ * pages are read; the graph is placed again from the top only when its top changes.
  */
-const layout = computed(() => {
+const layout = computed((): LaneLayout => {
   const commits = graph.value.commits
   const shown = new Set(commits.map(commit => commit.hash))
   const top = wip.value ? [{ hash: WIP, parents: wip.value.parents.filter(parent => shown.has(parent)) }] : []
-  return layoutLanes([...top, ...commits], [], view.value.longEdges ? SHOWN_LONG_EDGES : SHORT_LONG_EDGES)
+  const list: LaneCommit[] = [...top, ...commits]
+  const edges = view.value.longEdges ? SHOWN_LONG_EDGES : SHORT_LONG_EDGES
+  const order = loader.order.value
+  const lastPlace = order?.get(list.at(-1)?.hash ?? '')
+
+  /**
+   * Gives the row a commit not read yet takes once read, from its place in the order of the whole history.
+   * @param hash The commit.
+   * @returns The row, undefined when the order is not read or does not hold it.
+   */
+  const rowAhead = (hash: string): number | undefined => {
+    const place = order?.get(hash)
+    return place === undefined || lastPlace === undefined ? undefined : list.length - 1 + place - lastPlace
+  }
+
+  const kept = placed
+  const follows = kept !== null && kept.edges === edges && kept.order === order && kept.commits.length <= list.length && kept.commits.every((commit, index) => sameLaneCommit(commit, list[index]))
+  let laidOut: LaneLayout
+  if (follows) {
+    const next = layoutLanes(list.slice(kept.commits.length), kept.layout.state, edges, rowAhead)
+    laidOut = { rows: [...kept.layout.rows, ...next.rows], width: Math.max(kept.layout.width, next.width), lanes: next.lanes, state: next.state }
+  } else {
+    laidOut = layoutLanes(list, null, edges, rowAhead)
+  }
+  placed = { commits: list, edges, order, layout: laidOut }
+  return laidOut
 })
 /** The fewest lanes a row of the graph is drawn on: the width recommended for the graph, at most {@link MIN_GRAPH_LANES}. */
 const graphFloor = computed(() => Math.min(MIN_GRAPH_LANES, recommendedWidth(layout.value.rows)))
@@ -185,6 +322,7 @@ const rows = computed<TreeRow[]>(() => {
   return [...commits, loader.end.value ? { kind: 'end' } : { kind: 'loading' }]
 })
 const { list, containerProps, wrapperProps, scrollTo } = useVirtualRows(rows, { itemHeight: ROW_HEIGHT })
+useKeptScroll(() => containerProps.ref.value, () => `git-tree:${repositoryId}:history`)
 const { width: treeWidth } = useElementSize(containerProps.ref)
 watch(
   () => ((view.value.avatar || view.value.avatarGraph) && view.value.forgeAvatars ? list.value.flatMap(({ data }) => (data.kind === 'commit' ? [{ email: data.commit.email, name: data.commit.author }] : [])) : []),
@@ -244,7 +382,7 @@ const selected = ref<string | null>(null)
 /** The commit the selected one is compared with, null to see what the selected commit alone changes. */
 const compareBase = ref<string | null>(null)
 /** The commit marked to be compared with another one chosen next from its menu. */
-const marked = ref<string | null>(null)
+const marked = useKeptState(() => `git-tree:${repositoryId}:marked`, (): string | null => null, isTextOrNull)
 const file = ref<string | null>(null)
 const commit = computed(() => loader.commits.value.find(entry => entry.hash === selected.value) ?? null)
 /** Opens the history of a file, null outside the Git page. */
@@ -255,14 +393,14 @@ const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.
 useDiffPrefetch(() => (selected.value ? (files.value?.files ?? []).map(entry => ({ repository: props.repository.id, base: compareBase.value, tip: selected.value!, path: entry.path })) : []), () => target.value)
 
 /** The filters of the history, as chosen. */
-const searchText = ref('')
-const searchAuthors = ref<string[]>([])
+const searchText = ref(starting.text)
+const searchAuthors = ref<string[]>(starting.authors)
 /** Whether the history is of the branch of the checkout chosen only. */
-const headOnly = ref(false)
-const searchSince = ref<string | null>(null)
-const searchUntil = ref<string | null>(null)
-const searchPath = ref('')
-const hideMerges = ref(false)
+const headOnly = ref(starting.headOnly)
+const searchSince = ref<string | null>(starting.since)
+const searchUntil = ref<string | null>(starting.until)
+const searchPath = ref(starting.path)
+const hideMerges = ref(starting.noMerges)
 /** The commit an arrow of the graph leads to, until it is loaded and shown. */
 const jumping = ref<string | null>(null)
 /** The references the history hides or shows alone. */
@@ -286,8 +424,8 @@ const filter = computed<GitTreeFilter>(() => ({
 }))
 /** Whether a search limits the history, the order, the parents followed and the references shown being kept apart. */
 const filtered = computed(() => JSON.stringify({ ...filter.value, firstParent: false, order: 'topo', hidden: NO_TREE_FILTER.hidden, solo: NO_TREE_FILTER.solo, soloOwn: false }) !== JSON.stringify(NO_TREE_FILTER))
-watch(() => route.query.path, value => {
-  if (typeof value === 'string' && value && route.params.repository === props.repository.id) {
+watch([() => route.query.path, shown], ([value]) => {
+  if (typeof value === 'string' && value && shown.value) {
     searchPath.value = value
   }
 }, { immediate: true })
@@ -319,8 +457,8 @@ watch(() => (checking.value ? gitStore.commitFiles.value[commitFilesKey(props.re
 })
 /** The file to open once the files of the commit selected for {@link asked} are read, with that commit. */
 let askedFile: { commit: string, path: string } | null = null
-watch([() => route.query.path, () => route.query.commit], ([path, commit]) => {
-  if (route.params.repository !== props.repository.id) {
+watch([() => route.query.path, () => route.query.commit, shown], ([path, commit]) => {
+  if (!shown.value) {
     return
   }
   const wanted = typeof path === 'string' && path ? path : null
@@ -368,6 +506,7 @@ watch([asked, loader.filtered, loader.loading, loader.commits], ([wanted, filter
     }
     return
   }
+  forgetAsked()
   const hash = commits.find(entry => wanted.commit !== null && entry.hash.startsWith(wanted.commit))?.hash ?? commits[0]?.hash ?? null
   if (!hash) {
     return
@@ -420,7 +559,7 @@ const changePlace = computed(() => {
   const checkout = props.repository.checkouts.find(entry => entry.path === change.value?.checkout)
   return checkout ? { name: nameOf(checkout.path, checkout.main), branch: checkout.branch } : { name: 'the checkout', branch: '' }
 })
-const resetMode = ref<GitResetMode>('mixed')
+const resetMode = useKeptState(() => `git-tree:${repositoryId}:resetMode`, (): GitResetMode => 'mixed', isResetMode)
 /** The commit a tag is asked to be created on, kept until its dialog closes. */
 const tagFrom = ref<GitTreeCommit | null>(null)
 const tagOpen = ref(false)
@@ -428,7 +567,7 @@ const reflogOpen = ref(false)
 /** The commit a branch is asked to be created from, kept until the name is given. */
 const branchFrom = ref<GitTreeCommit | null>(null)
 const branchOpen = ref(false)
-const branchName = ref('')
+const branchName = useKeptState(() => `git-tree:${repositoryId}:branchName`, () => '', isText)
 /** Whether the new branch asked comes with a worktree of its own. */
 const worktreeAsked = ref(false)
 const mainCheckout = computed(() => props.repository.checkouts.find(checkout => checkout.main && !checkout.gone && !checkout.error) ?? null)
@@ -455,7 +594,7 @@ const heads = computed(() => [...props.repository.checkouts.map(checkout => `${c
 
 watch(checkouts, value => {
   if (!value.some(checkout => checkout.path === place.value)) {
-    place.value = value.find(checkout => checkout.main)?.path ?? value[0]?.path ?? ''
+    place.value = defaultPlace.value
   }
 }, { immediate: true })
 watch(wip, value => {
@@ -754,6 +893,187 @@ watch(target, value => {
   }
 })
 
+/** The commits and the file the address names, until the history and the files of the commit show them. */
+const restoring = ref<{ commit: string, base: string | null, file: string | null } | null>(null)
+/** How many commits of the history reach the commits selected, read again that far to find them after a reload. */
+const selectedDepth = useKeptState(() => `git-tree:${repositoryId}:depth`, () => 0, isCount)
+watch([selected, compareBase], hashes => {
+  if (restoring.value && (hashes[0] !== restoring.value.commit || hashes[1] !== restoring.value.base)) {
+    restoring.value = null
+  }
+  selectedDepth.value = Math.max(...hashes.map(hash => loader.commits.value.findIndex(entry => entry.hash === hash) + 1))
+})
+watch([restoring, loader.commits, loader.loading, files, () => wip.value !== null], settleRestoring)
+
+/**
+ * Shows the commits and the file the address names: at once when the history loaded holds them, else once the pages
+ * down to where they were are read; nothing is selected when they are not found there.
+ * @param commit The commit selected, null for none.
+ * @param base The commit it is compared with, null for none.
+ * @param path The file shown, null for the first one.
+ */
+function restoreSelection (commit: string | null, base: string | null, path: string | null): void {
+  if (commit !== null && commit === selected.value && base === compareBase.value) {
+    restoring.value = null
+    if (path !== null && path !== file.value && files.value?.files.some(entry => entry.path === path)) {
+      file.value = path
+    } else if (path !== null && !files.value) {
+      askedFile = { commit, path }
+    }
+    return
+  }
+  restoring.value = commit === null ? null : { commit, base, file: path }
+  if (commit === null) {
+    selected.value = null
+    compareBase.value = null
+  }
+  settleRestoring()
+}
+
+/**
+ * Selects the commits {@link restoring} names once the history loaded holds them, reading its next pages down to where
+ * they were, and gives up, nothing selected, once past there or at the end of the history; done once the files of the
+ * commit are read.
+ */
+function settleRestoring (): void {
+  const wanted = restoring.value
+  if (!wanted) {
+    return
+  }
+  if (selected.value === wanted.commit && compareBase.value === wanted.base) {
+    if (wanted.file === null || wanted.commit === WIP || files.value) {
+      restoring.value = null
+    }
+    return
+  }
+  const loaded = loader.commits.value
+  const found = wanted.commit === WIP ? wip.value !== null : loaded.some(entry => entry.hash === wanted.commit)
+  const baseFound = wanted.base === null || loaded.some(entry => entry.hash === wanted.base)
+  if (!(found && baseFound) && wanted.commit !== WIP) {
+    if (loader.loading.value || (loaded.length < selectedDepth.value && loader.next())) {
+      return
+    }
+  }
+  if (!found) {
+    restoring.value = null
+    selected.value = null
+    compareBase.value = null
+    return
+  }
+  const base = baseFound && wanted.commit !== WIP ? wanted.base : null
+  restoring.value = { ...wanted, base }
+  askedFile = wanted.file === null ? null : { commit: wanted.commit, path: wanted.file }
+  selected.value = wanted.commit
+  compareBase.value = base
+}
+
+/**
+ * Gives the dialog open and the commit it acts on, as the address names them.
+ * @returns The dialog, and the commit, null when it acts on none; both null when no dialog is open.
+ */
+function dialogTexts (): (string | null)[] {
+  if (changeOpen.value && change.value) {
+    return [change.value.action, change.value.commit.hash]
+  }
+  if (branchOpen.value && branchFrom.value) {
+    return [worktreeAsked.value ? 'worktree' : 'branch', branchFrom.value.hash]
+  }
+  if (tagOpen.value && tagFrom.value) {
+    return ['tag', tagFrom.value.hash]
+  }
+  return [reflogOpen.value ? 'reflog' : conflictsOpen.value ? 'conflicts' : null, null]
+}
+
+/**
+ * Opens the dialog the address names on the commit it names, the others closed; none when it needs a commit or a
+ * checkout it does not have.
+ * @param kind The dialog, null for none.
+ * @param hash The commit it acts on, null for none.
+ */
+function openDialog (kind: string | null, hash: string | null): void {
+  const commit = hash === null ? null : loader.commits.value.find(entry => entry.hash === hash) ?? { hash, parents: [], subject: '', author: '', email: '', date: 0, refs: [] }
+  const action = COMMIT_CHANGES.find(entry => entry === kind)
+  changeOpen.value = false
+  branchOpen.value = false
+  tagOpen.value = false
+  reflogOpen.value = kind === 'reflog'
+  conflictsOpen.value = kind === 'conflicts'
+  if (!commit) {
+    return
+  }
+  if (action && placeCheckout.value) {
+    change.value = { action, commit, checkout: placeCheckout.value.path, head: placeCheckout.value.head }
+    changeOpen.value = true
+  } else if (kind === 'branch' || kind === 'worktree') {
+    branchFrom.value = commit
+    worktreeAsked.value = kind === 'worktree'
+    branchOpen.value = true
+  } else if (kind === 'tag') {
+    tagFrom.value = commit
+    tagOpen.value = true
+  }
+}
+
+/** The states of the history the address keeps, so that a reload shows them again. */
+const addressStates: AddressState[] = [
+  {
+    queries: [address.checkout],
+    texts: () => [place.value === defaultPlace.value ? null : place.value],
+    apply: ([text = null]) => {
+      place.value = checkouts.value.find(checkout => checkout.path === text)?.path ?? defaultPlace.value
+    }
+  },
+  { queries: [address.text], texts: () => [searchText.value || null], apply: ([text = null]) => { searchText.value = text ?? '' } },
+  { queries: [address.authors], texts: () => [searchAuthors.value.length ? JSON.stringify(searchAuthors.value) : null], apply: ([text = null]) => { searchAuthors.value = authorsOf(text) } },
+  { queries: [address.headOnly], texts: () => [headOnly.value ? '1' : null], apply: ([text = null]) => { headOnly.value = text !== null } },
+  { queries: [address.since], texts: () => [searchSince.value], apply: ([text = null]) => { searchSince.value = dateOf(text) } },
+  { queries: [address.until], texts: () => [searchUntil.value], apply: ([text = null]) => { searchUntil.value = dateOf(text) } },
+  { queries: [address.path], texts: () => [searchPath.value || null], apply: ([text = null]) => { searchPath.value = text ?? '' } },
+  { queries: [address.noMerges], texts: () => [hideMerges.value ? '1' : null], apply: ([text = null]) => { hideMerges.value = text !== null } },
+  {
+    queries: [address.commit, address.base, address.file],
+    texts: () => (restoring.value ? [restoring.value.commit, restoring.value.base, restoring.value.file] : [selected.value, compareBase.value, file.value]),
+    apply: ([commit = null, base = null, path = null]) => restoreSelection(commit, base, path)
+  },
+  { queries: [address.dialog, address.dialogCommit], texts: dialogTexts, apply: ([kind = null, hash = null]) => openDialog(kind, hash) }
+]
+
+/**
+ * Writes a state of the history in the address, each parameter changed only when its text differs.
+ * @param state The state.
+ */
+function writeAddress (state: AddressState): void {
+  const texts = state.texts()
+  state.queries.forEach((query, index) => {
+    const text = texts[index] ?? null
+    if (query.value !== text) {
+      query.value = text
+    }
+  })
+}
+
+for (const state of addressStates) {
+  watch(state.texts, () => {
+    if (shown.value) {
+      writeAddress(state)
+    }
+  })
+}
+watch(() => [shown.value, askedCommitQuery.value, askedPathQuery.value, ...Object.values(address).map(query => query.value)], () => {
+  if (!shown.value) {
+    return
+  }
+  const named = askedCommitQuery.value === null && askedPathQuery.value === null && Object.values(address).some(query => query.value !== null)
+  for (const state of addressStates) {
+    const texts = state.queries.map(query => query.value)
+    const current = state.texts()
+    if (named && texts.some((text, index) => text !== (current[index] ?? null))) {
+      state.apply(texts)
+    }
+    writeAddress(state)
+  }
+}, { immediate: true })
+
 /**
  * Gives the width of the graph of a row, as JetBrains IDEs give it: up to the last lane its commit or its lines take,
  * but never narrower than the width recommended for the whole graph, at most {@link MIN_GRAPH_LANES} lanes.
@@ -788,6 +1108,9 @@ function reveal (): void {
   }
   const found = loader.commits.value.find(entry => entry.hash.startsWith(hash))?.hash
   if (found) {
+    if (hash === askedJump) {
+      forgetAsked()
+    }
     jumping.value = null
     selected.value = found
     compareBase.value = null
@@ -996,14 +1319,31 @@ function scrollGraph (event: WheelEvent): void {
 }
 
 /**
- * Draws the head of an arrow at the middle of a row, on the end of a line cut short.
- * @param x The horizontal position of its lane.
- * @param direction 1 for an arrow pointing down, -1 for one pointing up.
- * @returns The path of the arrowhead.
+ * Gives where a line of the graph starts and ends within its row, a line cut short stopping short of the edge at its
+ * arrow.
+ * @param segment The line.
+ * @returns Its start and its end, in pixels from the top of the row.
  */
-function arrowPath (x: number, direction: 1 | -1): string {
-  const tip = ROW_HEIGHT / 2 + direction * 3
-  return `M ${x - 4} ${tip - direction * 4} L ${x} ${tip} L ${x + 4} ${tip - direction * 4}`
+function segmentYs (segment: LaneSegment): [number, number] {
+  const gap = segment.cut ? ARROW_GAP : 0
+  return [segment.fromY * ROW_HEIGHT + (segment.arrow === 'up' ? gap : 0), segment.toY * ROW_HEIGHT - (segment.arrow === 'down' ? gap : 0)]
+}
+
+/**
+ * Draws the head of the arrow of a line of the graph, its tip at the end of the line the arrow points to, as JetBrains
+ * IDEs draw it.
+ * @param segment The line.
+ * @returns The path of the head and the height of its middle, in pixels from the top of the row.
+ */
+function arrowHead (segment: LaneSegment): { path: string, middle: number } {
+  const [top, bottom] = segmentYs(segment)
+  const direction = segment.arrow === 'down' ? 1 : -1
+  const tip = direction === 1 ? bottom : top
+  const length = ROW_HEIGHT * ARROW_LENGTH_SHARE
+  const back = tip - direction * length * Math.sqrt(ARROW_ANGLE_COS2)
+  const side = length * Math.sqrt(1 - ARROW_ANGLE_COS2)
+  const x = laneX(segment.toLane)
+  return { path: `M ${x - side} ${back} L ${x} ${tip} L ${x + side} ${back}`, middle: (tip + back) / 2 }
 }
 
 /**
@@ -1045,18 +1385,17 @@ function avatarFailed (url: string | null): void {
 }
 
 /**
- * Gives the path of a line of the graph within a row: straight along a lane, a smooth curve from one lane to another.
+ * Gives the path of a line of the graph within a row: straight along a lane, straight or a smooth curve from one lane
+ * to another.
  * @param segment The line.
- * @param segment.fromLane The lane it starts on.
- * @param segment.fromY Where it starts, as a share of the height of the row.
- * @param segment.toLane The lane it ends on.
- * @param segment.toY Where it ends, as a share of the height of the row.
+ * @param curved Whether a line from one lane to another is a smooth curve.
  * @returns The path.
  */
-function segmentPath (segment: { fromLane: number, fromY: number, toLane: number, toY: number }): string {
-  const [x1, y1, x2, y2] = [laneX(segment.fromLane), segment.fromY * ROW_HEIGHT, laneX(segment.toLane), segment.toY * ROW_HEIGHT]
+function segmentPath (segment: LaneSegment, curved: boolean): string {
+  const [y1, y2] = segmentYs(segment)
+  const [x1, x2] = [laneX(segment.fromLane), laneX(segment.toLane)]
   const middle = (y1 + y2) / 2
-  return x1 === x2 ? `M ${x1} ${y1} L ${x2} ${y2}` : `M ${x1} ${y1} C ${x1} ${middle}, ${x2} ${middle}, ${x2} ${y2}`
+  return x1 === x2 || !curved ? `M ${x1} ${y1} L ${x2} ${y2}` : `M ${x1} ${y1} C ${x1} ${middle}, ${x2} ${middle}, ${x2} ${y2}`
 }
 
 /**
@@ -1066,6 +1405,34 @@ function segmentPath (segment: { fromLane: number, fromY: number, toLane: number
  */
 function refClass (label: GitRef): string {
   return cn('max-w-40 min-w-14 shrink-[4] truncate rounded-full border px-1.5 text-[11px] leading-4 whitespace-nowrap', REF_CLASSES[label.current ? 'current' : label.kind], label.kind !== 'head' && refVisibility.isHidden(label.kind, label.name) && 'opacity-40')
+}
+
+/**
+ * Tells whether a value read back is a list of linear branches folded.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isFragmentList (value: unknown): value is LinearFragment[] {
+  return Array.isArray(value) && value.every((entry: unknown) => typeof entry === 'object' && entry !== null
+    && 'up' in entry && typeof entry.up === 'string' && 'down' in entry && typeof entry.down === 'string' && 'middle' in entry && isStringList(entry.middle))
+}
+
+/**
+ * Tells whether a value read back is a way of resetting.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isResetMode (value: unknown): value is GitResetMode {
+  return RESETS.some(entry => entry.mode === value)
+}
+
+/**
+ * Tells whether a value read back is a count.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isCount (value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
 }
 </script>
 
@@ -1326,7 +1693,7 @@ function refClass (label: GitRef): string {
                   <path
                     v-for="(segment, position) in layout.rows[index]?.segments ?? []"
                     :key="position"
-                    :d="view.avatarGraph ? segmentPath(segment) : `M ${laneX(segment.fromLane)} ${segment.fromY * ROW_HEIGHT} L ${laneX(segment.toLane)} ${segment.toY * ROW_HEIGHT}`"
+                    :d="segmentPath(segment, view.avatarGraph)"
                     fill="none"
                     :stroke="laneColor(segment.color)"
                     :stroke-width="view.avatarGraph ? 2.5 : 2"
@@ -1355,18 +1722,18 @@ function refClass (label: GitRef): string {
                     class="cursor-pointer"
                     role="button"
                     :aria-label="segment.arrow === 'down' ? `Go to the parent ${shortHash(segment.target ?? '')}` : `Go to the child ${shortHash(segment.target ?? '')}`"
-                    data-graph-arrow
+                    :data-graph-arrow="segment.cut ? 'cut' : 'whole'"
                     @click.stop="segment.target && jumpTo(segment.target)"
                   >
                     <title>{{ segment.arrow === 'down' ? 'The line goes on below: go to the parent' : 'The line comes from above: go to the child' }}</title>
                     <circle
                       :cx="laneX(segment.toLane)"
-                      :cy="ROW_HEIGHT / 2"
+                      :cy="arrowHead(segment).middle"
                       r="7"
                       fill="transparent"
                     />
                     <path
-                      :d="arrowPath(laneX(segment.toLane), segment.arrow === 'down' ? 1 : -1)"
+                      :d="arrowHead(segment).path"
                       fill="none"
                       :stroke="laneColor(segment.color)"
                       stroke-width="2"
@@ -1436,7 +1803,7 @@ function refClass (label: GitRef): string {
                     v-else
                     :cx="laneX(layout.rows[index]?.lane ?? 0)"
                     :cy="ROW_HEIGHT / 2"
-                    r="4"
+                    :r="NODE_RADIUS"
                     :class="view.avatarGraph ? undefined : 'fill-background'"
                     :fill="view.avatarGraph ? laneColor(layout.rows[index]?.lane ?? 0) : undefined"
                     :stroke="laneColor(layout.rows[index]?.lane ?? 0)"
@@ -1580,6 +1947,7 @@ function refClass (label: GitRef): string {
         v-model:file="file"
         class="flex-1"
         auto-save-id="devtool-git-tree"
+        :state-key="`git-tree:${repository.id}:${compareBase ?? ''}..${selected}`"
         :commits="null"
         :files="files?.files ?? null"
         :files-error="files?.error"

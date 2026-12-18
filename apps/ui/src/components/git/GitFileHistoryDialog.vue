@@ -14,6 +14,7 @@ import { DialogPortal } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { useGitAvatars } from '@/composables/useGitAvatars'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import type { FileHistoryRequest } from '@/lib/file-history'
 import { commitDate, shortHash } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -32,6 +33,8 @@ const LOAD_MARGIN_PX = 200
 
 /** What the right side shows of the commit chosen: its changes to the file, the file it gives, or that file against the one on disk. */
 type Shown = 'diff' | 'file' | 'disk'
+/** What the right side can show, the first shown at first. */
+const SHOWN: Shown[] = ['diff', 'file', 'disk']
 
 const router = useRouter()
 
@@ -41,6 +44,10 @@ const requestId = ref(0)
 const selected = ref<string | null>(null)
 const filter = ref('')
 const shown = ref<Shown>('diff')
+/** The commit chosen, the filter and what the right side shows, kept in the address so they come back once the page loads. */
+const selectedQuery = useRouteQuery('historyCommit')
+const filterQuery = useRouteQuery('historyFilter')
+const shownQuery = useRouteQuery('historyShow')
 const list = useTemplateRef<HTMLElement>('list')
 const blameOpen = ref(false)
 const restoreOpen = ref(false)
@@ -210,24 +217,53 @@ function restore (): void {
 watch([open, () => props.request], ([shownNow]) => {
   if (!shownNow) {
     gitStore.askFileHistory(null)
+    for (const query of [selectedQuery, filterQuery, shownQuery]) {
+      if (query.value !== null) {
+        query.value = null
+      }
+    }
     return
   }
   requestId.value += 1
-  selected.value = null
-  filter.value = ''
-  shown.value = 'diff'
+  selected.value = selectedQuery.value
+  filter.value = filterQuery.value ?? ''
+  shown.value = SHOWN.find(entry => entry === shownQuery.value) ?? SHOWN[0]
   askedPages.value = 1
   gitStore.askFileHistory(requestId.value)
   wsStore.gitFileHistoryRead(props.request.repository, requestId.value, props.request.start, props.request.path, null)
 }, { immediate: true })
-watch(diskRefusal, refusal => {
-  if (refusal !== null && shown.value === 'disk') {
-    shown.value = 'diff'
+watch([selected, filter, shown], ([hash, text, mode]) => {
+  if (!open.value) {
+    return
+  }
+  if (selectedQuery.value !== hash) {
+    selectedQuery.value = hash
+  }
+  if (filterQuery.value !== (text || null)) {
+    filterQuery.value = text || null
+  }
+  const shownName = mode === SHOWN[0] ? null : mode
+  if (shownQuery.value !== shownName) {
+    shownQuery.value = shownName
   }
 })
+watch([diskRefusal, () => gitStore.repositories.value !== null], ([refusal, read]) => {
+  if (read && refusal !== null && shown.value === 'disk') {
+    shown.value = 'diff'
+  }
+}, { immediate: true })
 watch(commits, value => {
-  if (selected.value === null && value.length) {
+  if (!value.length) {
+    return
+  }
+  if (selected.value === null) {
     selected.value = value[0].hash
+  } else if (!value.some(entry => entry.hash === selected.value)) {
+    if (next.value) {
+      loadMore()
+    } else {
+      selected.value = value[0].hash
+    }
   }
 })
 watch(commit, chosen => {

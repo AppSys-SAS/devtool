@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { DialogPortal } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { isStringList, useKeptState } from '@/composables/useKeptState'
 import type { SidebarOrderItem } from '@/composables/useSidebarOrderEdit'
 import configStore from '@/stores/config'
 import gitStore from '@/stores/git'
@@ -30,15 +31,54 @@ const order = ref<string[]>([])
 /** The groups, in their order, as edited. */
 const groups = ref<GitRepositoryGroup[]>([])
 
-watch(open, shown => {
-  if (shown) {
-    const settings = configStore.git.value
-    file.value = configStore.mcp.value?.localFile ? 'local' : 'declared'
-    sort.value = settings.sort
-    order.value = [...settings.order]
-    groups.value = settings.groups.map(group => ({ name: group.name, repositories: [...group.repositories] }))
+/** The order and the groups as edited in the window, with the file they are written to. */
+interface OrderDraft {
+  file: 'local' | 'declared'
+  sort: SortMode
+  order: string[]
+  groups: GitRepositoryGroup[]
+}
+
+/**
+ * Tells whether a value read back is an order as edited in the window.
+ * @param value The value.
+ * @returns Whether it is one.
+ */
+function isOrderDraft (value: unknown): value is OrderDraft {
+  if (typeof value !== 'object' || value === null) {
+    return false
   }
+  const draft = value as Record<string, unknown>
+  return (draft.file === 'local' || draft.file === 'declared')
+    && SORT_MODES.includes(draft.sort as SortMode)
+    && isStringList(draft.order)
+    && Array.isArray(draft.groups)
+    && draft.groups.every((group: unknown) => typeof group === 'object' && group !== null && typeof (group as Record<string, unknown>).name === 'string' && isStringList((group as Record<string, unknown>).repositories))
+}
+
+/** The edits of the window while it is open, kept for the session so a reload shows them again. */
+const draft = useKeptState<OrderDraft | null>(() => 'git-order', () => null, isOrderDraft)
+
+watch([open, () => configStore.mcp.value !== null], ([shown, received]) => {
+  if (!shown) {
+    draft.value = null
+    return
+  }
+  if (!received) {
+    return
+  }
+  const settings = configStore.git.value
+  const source: OrderDraft = draft.value ?? { file: configStore.mcp.value?.localFile ? 'local' : 'declared', sort: settings.sort, order: settings.order, groups: settings.groups }
+  file.value = source.file
+  sort.value = source.sort
+  order.value = [...source.order]
+  groups.value = source.groups.map(group => ({ name: group.name, repositories: [...group.repositories] }))
 }, { immediate: true })
+watch([file, sort, order, groups], () => {
+  if (open.value && configStore.mcp.value !== null) {
+    draft.value = { file: file.value, sort: sort.value, order: [...order.value], groups: groups.value.map(group => ({ name: group.name, repositories: [...group.repositories] })) }
+  }
+})
 
 /** The repositories of the page, as items of an ordered list. */
 const items = computed<SidebarOrderItem[]>(() => (gitStore.repositories.value ?? []).map(repository => ({ key: repository.id, name: repository.name, icon: 'lucide:git-branch' })))

@@ -8,6 +8,7 @@ import Hint from '@/components/Hint.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import ForgeJobLog from '@/components/forge/ForgeJobLog.vue'
 import ForgeJobSections from '@/components/forge/ForgeJobSections.vue'
+import ForgeLoadMore from '@/components/forge/ForgeLoadMore.vue'
 import ForgePipelineGraph from '@/components/forge/ForgePipelineGraph.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { Badge } from '@/components/ui/badge'
@@ -30,7 +31,7 @@ const props = defineProps<{
 }>()
 
 /** The pipeline shown, by its identifier, null for the one holding the job shown, else the last one. */
-const pipelineId = defineModel<string | null>('pipeline', { default: null })
+const pipelineId = defineModel<string | null>('pipelineId', { default: null })
 
 /** The job whose log is shown, by its identifier, null to show the jobs of the pipeline. */
 const jobId = defineModel<string | null>('job', { default: null })
@@ -48,10 +49,16 @@ const error = ref<string | null>(null)
 
 const read = computed(() => forgeListsStore.pipelinesOf(props.forgeKey, props.number))
 const pipelines = computed(() => read.value?.pipelines ?? [])
-const pipeline = computed(() => pipelines.value.find(entry => entry.id === pipelineId.value)
-  ?? (pipelineId.value === null && jobId.value !== null ? pipelines.value.find(entry => entry.jobs.some(found => found.id === jobId.value)) : undefined)
-  ?? pipelines.value[0]
-  ?? null)
+
+/** The pipeline the address names, or the one holding the job it names, undefined when it names none read yet. */
+const named = computed(() => (pipelineId.value !== null
+  ? pipelines.value.find(entry => entry.id === pipelineId.value)
+  : jobId.value === null ? undefined : pipelines.value.find(entry => entry.jobs.some(found => found.id === jobId.value))))
+
+/** Whether the address names a pipeline or a job not among those read yet, while older pipelines follow. */
+const seeking = computed(() => (pipelineId.value !== null || jobId.value !== null) && !named.value && read.value?.more === true && !read.value.error)
+
+const pipeline = computed(() => named.value ?? (seeking.value ? null : pipelines.value[0] ?? null))
 const job = computed(() => pipeline.value?.jobs.find(entry => entry.id === jobId.value) ?? null)
 const log = computed(() => (job.value ? forgeListsStore.jobLogOf(props.forgeKey, props.number, job.value.id) : null))
 
@@ -84,6 +91,18 @@ const logText = computed(() => (log.value?.sections ?? []).map(section => {
 function refresh (): void {
   if (wsStore.ready.value) {
     forgeListsStore.readPipelines(props.forgeKey, props.number)
+  }
+}
+
+/** Whether the pipelines asked for last are awaited. */
+const reading = computed(() => forgeListsStore.readingPipelines(props.forgeKey, props.number))
+
+/**
+ * Reads one more page of older pipelines, or, after a read that failed, the same pipelines again.
+ */
+function readOlder (): void {
+  if (wsStore.ready.value) {
+    forgeListsStore.readPipelines(props.forgeKey, props.number, !read.value?.error)
   }
 }
 
@@ -190,14 +209,24 @@ async function download (artifact: ForgeArtifact): Promise<void> {
 }
 
 watch([() => props.forgeKey, () => props.number, wsStore.ready], refresh, { immediate: true })
+watch([seeking, reading], ([sought, waiting]) => {
+  if (sought && !waiting) {
+    readOlder()
+  }
+}, { immediate: true })
 watch(() => job.value?.id, refreshLog, { immediate: true })
+watch(() => [job.value?.id, job.value?.state] as const, ([id, state], [beforeId, beforeState]) => {
+  if (id === beforeId && beforeState && ACTIVE.has(beforeState) && state && !ACTIVE.has(state)) {
+    refreshLog()
+  }
+})
 useIntervalFn(() => {
   if (pipelines.value.some(entry => ACTIVE.has(entry.state))) {
     refresh()
   }
 }, PIPELINES_EVERY)
 useIntervalFn(() => {
-  if (job.value && ACTIVE.has(job.value.state)) {
+  if (job.value && (ACTIVE.has(job.value.state) || log.value?.later)) {
     refreshLog()
   }
 }, LOG_EVERY)
@@ -251,7 +280,7 @@ useIntervalFn(() => {
             two-lines
           />
           <p
-            v-else-if="read.error"
+            v-else-if="read.error && !pipelines.length"
             class="m-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
           >
             {{ read.error }}
@@ -287,6 +316,16 @@ useIntervalFn(() => {
               </span>
             </span>
           </button>
+          <ForgeLoadMore
+            v-if="pipelines.length"
+            :read="pipelines.length"
+            :total="null"
+            noun="pipelines"
+            :loading="reading"
+            :more="read?.more === true"
+            :error="read?.error ?? null"
+            @next="readOlder"
+          />
         </div>
       </aside>
       <section
@@ -499,6 +538,22 @@ useIntervalFn(() => {
             The log is long: only its end is shown.
           </p>
           <p
+            v-if="log?.later"
+            class="flex min-w-0 items-center gap-2 border-b px-4 py-1.5 text-xs text-muted-foreground"
+          >
+            <span class="min-w-0 flex-1 truncate">{{ forge }} gives the log of each step once it ends.</span>
+            <a
+              v-if="job.url"
+              :href="job.url"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex shrink-0 items-center gap-1 text-primary hover:underline"
+            >
+              Follow live on {{ forge }}
+              <ExternalLink class="size-3" />
+            </a>
+          </p>
+          <p
             v-if="log?.error"
             class="m-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
           >
@@ -520,6 +575,8 @@ useIntervalFn(() => {
             v-else-if="bySteps"
             :key="job.id"
             :sections="log.sections"
+            :later="log.later"
+            :state-key="`${forgeKey}#${number}:${job.id}`"
           />
           <ForgeJobLog
             v-else
