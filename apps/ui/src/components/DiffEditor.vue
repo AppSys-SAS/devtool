@@ -152,6 +152,31 @@ function edited (): boolean {
 }
 
 /**
+ * Hides, when one side holds no text, the line numbers of that side, and the number of the empty last line of the
+ * other, which matches the single empty line of the empty side and is no line of the file.
+ */
+function numberEmptySides (): void {
+  const model = editor?.getModel()
+  if (!editor || !model) {
+    return
+  }
+  const oneEmpty = (model.original.getValueLength() === 0) !== (model.modified.getValueLength() === 0)
+  for (const side of [editor.getOriginalEditor(), editor.getModifiedEditor()]) {
+    const empty = side.getModel()?.getValueLength() === 0
+    side.updateOptions({
+      lineNumbers: !oneEmpty
+        ? 'on'
+        : empty
+          ? 'off'
+          : (line: number) => {
+              const text = side.getModel()
+              return text && line === text.getLineCount() && text.getLineLength(line) === 0 ? '' : String(line)
+            }
+    })
+  }
+}
+
+/**
  * Takes the version after as shown now as the file, without edits, with its fingerprint.
  */
 function markClean (): void {
@@ -787,6 +812,7 @@ function showModels (): void {
     if (previous.original.getValue() !== props.before) {
       diffOutdated = true
       previous.original.setValue(props.before)
+      numberEmptySides()
     }
     const shown = previous.modified.getValue(undefined, true)
     if (!edited()) {
@@ -834,6 +860,7 @@ function showModels (): void {
       })
       editor.updateOptions({ lineNumbersMinChars: monaco.lineNumberDigits(models.original, models.modified) })
       editor.setModel(models)
+      numberEmptySides()
       modelKey = key
       markClean()
       told = null
@@ -975,6 +1002,7 @@ onMounted(() => {
   editor.getOriginalEditor().onDidLayoutChange(alignFoldIcons)
   modified.onDidChangeCursorSelection(tellChosen)
   modified.onDidChangeModelContent(() => {
+    numberEmptySides()
     diffOutdated = true
     tellChosen()
     clearTimeout(editTimer)
