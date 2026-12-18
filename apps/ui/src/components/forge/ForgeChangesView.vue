@@ -242,6 +242,8 @@ const viewed = computed(() => new Set((whole.value?.files ?? [])
   .filter(entry => marking.value[entry.path] ?? (entry.viewed === null ? local.value?.viewed[entry.path] === entry.fingerprint : entry.viewed === 'viewed'))
   .map(entry => entry.path)))
 const shownFiles = computed(() => (hideViewed.value && changes.value ? changes.value.files.filter(entry => !viewed.value.has(entry.path) || entry.path === file.value) : changes.value?.files ?? null))
+/** The files picked together in the list, with Shift or Cmd, to mark them viewed at once. */
+const picked = ref<ReadonlySet<string>>(new Set())
 
 /** The change of the file shown. */
 const shownChange = computed(() => changes.value?.files.find(entry => entry.path === file.value) ?? null)
@@ -292,14 +294,17 @@ function nextToView (path: string): string {
  * fingerprint of its changes so that it shows again once they change.
  * @param path The path of the file.
  * @param on Whether it is marked viewed.
+ * @param follow Whether the next file not viewed yet is shown when the file shown is marked viewed.
  */
-async function markViewed (path: string, on: boolean): Promise<void> {
+async function markViewed (path: string, on: boolean, follow = true): Promise<void> {
   const found = whole.value?.files.find(entry => entry.path === path)
   if (!found || !context) {
     return
   }
-  viewedError.value = null
-  if (on && path === file.value) {
+  if (follow) {
+    viewedError.value = null
+  }
+  if (on && follow && path === file.value) {
     file.value = nextToView(path)
   }
   marking.value = { ...marking.value, [path]: on }
@@ -315,15 +320,78 @@ async function markViewed (path: string, on: boolean): Promise<void> {
 }
 
 /**
- * Gives the entries of the menu a right click on a file opens.
+ * Marks files of the pull request viewed, or not, one after the other, the first failure kept to show; then lets the
+ * files picked go, and shows the next file not viewed yet when the file shown was marked viewed.
+ * @param paths The paths of the files.
+ * @param on Whether they are marked viewed.
+ */
+async function markAllViewed (paths: readonly string[], on: boolean): Promise<void> {
+  viewedError.value = null
+  let failed: string | null = null
+  for (const path of paths) {
+    await markViewed(path, on, false)
+    failed ??= viewedError.value
+  }
+  viewedError.value = failed
+  picked.value = new Set()
+  if (on && file.value !== null && paths.includes(file.value) && viewed.value.has(file.value)) {
+    file.value = nextToView(file.value)
+  }
+}
+
+/**
+ * Gives the files of the pull request among some paths that the list shows, in its order.
+ * @param paths The paths.
+ * @returns The paths of the files shown.
+ */
+function filesAmong (paths: ReadonlySet<string>): string[] {
+  return (shownFiles.value ?? []).filter(entry => paths.has(entry.path)).map(entry => entry.path)
+}
+
+/**
+ * Marks viewed, or not, the files picked, else the file shown: viewed unless they all are already.
+ */
+function toggleViewed (): void {
+  const pickedShown = filesAmong(picked.value)
+  const paths = pickedShown.length ? pickedShown : file.value ? filesAmong(new Set([file.value])) : []
+  if (paths.length) {
+    void markAllViewed(paths, !paths.every(path => viewed.value.has(path)))
+  }
+}
+
+/**
+ * Gives the entries of the menu a right click on a file opens: for the files picked when it is one of them.
  * @param change The file.
  * @returns The entries.
  */
 function fileMenu (change: GitFileChange): ContextMenuEntry[] {
+  if (picked.value.has(change.path)) {
+    const paths = filesAmong(picked.value)
+    return [
+      { label: `Mark ${paths.length} ${paths.length === 1 ? 'file' : 'files'} as viewed`, icon: Eye, disabled: paths.every(path => viewed.value.has(path)), run: () => void markAllViewed(paths, true) },
+      { label: `Mark ${paths.length} ${paths.length === 1 ? 'file' : 'files'} as not viewed`, icon: EyeOff, disabled: !paths.some(path => viewed.value.has(path)), run: () => void markAllViewed(paths, false) }
+    ]
+  }
   const marked = viewed.value.has(change.path)
   return whole.value?.files.some(entry => entry.path === change.path)
     ? [{ label: marked ? 'Mark as not viewed' : 'Mark as viewed', icon: marked ? EyeOff : Eye, run: () => void markViewed(change.path, !marked) }]
     : []
+}
+
+/**
+ * Gives the entries of the menu a right click on a folder of the tree opens: marking its files viewed, or not, those
+ * the list hides as viewed included.
+ * @param folder The key of the folder, ending with `/`.
+ * @returns The entries.
+ */
+function folderMenu (folder: string): ContextMenuEntry[] {
+  const paths = (changes.value?.files ?? []).filter(entry => entry.path.startsWith(folder) && whole.value?.files.some(candidate => candidate.path === entry.path)).map(entry => entry.path)
+  if (!paths.length) {
+    return []
+  }
+  return paths.every(path => viewed.value.has(path))
+    ? [{ label: 'Mark the folder as not viewed', icon: EyeOff, run: () => void markAllViewed(paths, false) }]
+    : [{ label: 'Mark the folder as viewed', icon: Eye, run: () => void markAllViewed(paths, true) }]
 }
 
 watch([whole, local], () => {
@@ -347,9 +415,11 @@ watch([() => props.forgeKey, () => props.number], () => {
   file.value = null
   draft.value = null
   viewedError.value = null
+  picked.value = new Set()
 })
 watch(() => forgeChangesTargetName(target.value), () => {
   file.value = null
+  picked.value = new Set()
   if (target.value !== null && !changes.value) {
     wsStore.forgeChangesRead(props.forgeKey, props.number, target.value)
   }
@@ -392,7 +462,7 @@ function focusFilter (): void {
   columns.value?.focusFilter()
 }
 
-defineExpose({ moveFile, focusFilter })
+defineExpose({ moveFile, focusFilter, toggleViewed })
 </script>
 
 <template>
@@ -427,6 +497,7 @@ defineExpose({ moveFile, focusFilter })
       ref="columns"
       v-model:file="file"
       v-model:revealed="revealed"
+      v-model:picked="picked"
       class="flex-1"
       auto-save-id="devtool-git-pr-files"
       ranges
@@ -435,8 +506,10 @@ defineExpose({ moveFile, focusFilter })
       :commits="commits"
       :files="shownFiles"
       :files-error="changes?.error"
+      multiple
       :viewed="viewed"
       :file-menu="fileMenu"
+      :folder-menu="folderMenu"
       :truncated="changes?.truncated"
       :content="diff?.content ?? null"
       :diff-error="diff?.error"

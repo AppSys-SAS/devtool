@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
-import { Check, ChevronDown, ChevronRight, Folder, Search, Sigma, X } from '@lucide/vue'
+import { Check, ChevronDown, ChevronRight, Folder, ListChecks, Search, Sigma, X } from '@lucide/vue'
+import Hint from '@/components/Hint.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
+import { Button } from '@/components/ui/button'
+import { CheckMark, Checkbox } from '@/components/ui/checkbox'
 import type { GitCommit, GitDiffContent, GitFileChange } from '@appsys-sas/devtool-shared'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
 import type { DiffAnchor, DiffCommentTarget } from '@/components/DiffEditor.vue'
@@ -51,6 +54,8 @@ const props = defineProps<{
   anchors?: DiffAnchor[]
   /** Whether a button next to each line of the diff asks to comment on it. */
   commentable?: boolean
+  /** Whether files can be picked together, Shift picking a range and Cmd or Ctrl one more or one less. */
+  multiple?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -68,6 +73,26 @@ const through = defineModel<string | null>('through', { default: null })
 const file = defineModel<string | null>('file', { default: null })
 /** The key of the place of the diff to bring into view once it is placed, set back to null when it is shown. */
 const revealed = defineModel<string | null>('revealed', { default: null })
+/** The paths of the files picked together, when {@link props.multiple} lets them be. */
+const picked = defineModel<ReadonlySet<string>>('picked', { default: () => new Set<string>() })
+/** The file a range picked with Shift starts from: the one clicked last. */
+let pickAnchor: string | null = null
+/** Whether the list shows a box to pick each file, as its button or a pick with Shift or Cmd turned it on. */
+const selecting = ref(false)
+watch(picked, value => {
+  if (value.size) {
+    selecting.value = true
+  }
+})
+watch(file, path => {
+  pickAnchor = path
+})
+watch(() => props.files, files => {
+  const listed = new Set((files ?? []).map(change => change.path))
+  if ([...picked.value].some(path => !listed.has(path))) {
+    picked.value = new Set([...picked.value].filter(path => listed.has(path)))
+  }
+})
 
 const expanded = ref(false)
 const sideHidden = ref(false)
@@ -103,6 +128,76 @@ const filterInput = useTemplateRef<HTMLInputElement>('filterInput')
  */
 function moveFile (step: 1 | -1): void {
   moveChoice(rows, fileKeys, step)
+}
+
+/**
+ * Shows a file clicked; when files can be picked together, Shift adds those from the file clicked last to this one,
+ * as the list shows them, and Cmd or Ctrl picks this one more or one less, both leaving the file shown as it is.
+ * @param path The path of the file.
+ * @param event The click.
+ */
+function chooseFile (path: string, event: MouseEvent): void {
+  if (props.multiple && event.shiftKey) {
+    const order = rows.value.flatMap(row => (row.item ? [row.item.path] : []))
+    const from = order.indexOf(pickAnchor ?? file.value ?? path)
+    const to = order.indexOf(path)
+    const range = from >= 0 && to >= 0 ? order.slice(Math.min(from, to), Math.max(from, to) + 1) : [path]
+    picked.value = new Set([...picked.value, ...range])
+    pickAnchor = path
+    return
+  }
+  if (props.multiple && (event.metaKey || event.ctrlKey)) {
+    const next = new Set(picked.value.size ? picked.value : file.value ? [file.value] : [])
+    if (next.has(path)) {
+      next.delete(path)
+    } else {
+      next.add(path)
+    }
+    picked.value = next
+    pickAnchor = path
+    return
+  }
+  pickAnchor = path
+  file.value = path
+}
+
+/**
+ * Picks a file with its box, or lets it go.
+ * @param path The path of the file.
+ */
+function togglePick (path: string): void {
+  const next = new Set(picked.value)
+  if (next.has(path)) {
+    next.delete(path)
+  } else {
+    next.add(path)
+  }
+  picked.value = next
+  pickAnchor = path
+}
+
+/**
+ * Shows the boxes picking files, or hides them and lets the files picked go.
+ */
+function toggleSelecting (): void {
+  selecting.value = !selecting.value
+  if (!selecting.value) {
+    picked.value = new Set()
+  }
+}
+
+/** Whether every file the filter keeps is picked, some of them, or none, as the box of the header draws it. */
+const pickedState = computed<boolean | 'indeterminate'>(() => {
+  const count = filteredFiles.value.filter(change => picked.value.has(change.path)).length
+  return count === 0 ? false : count === filteredFiles.value.length ? true : 'indeterminate'
+})
+
+/**
+ * Picks every file the filter keeps, or lets them all go.
+ * @param on Whether they are picked.
+ */
+function pickAll (on: boolean): void {
+  picked.value = on ? new Set(filteredFiles.value.map(change => change.path)) : new Set()
 }
 
 /**
@@ -239,7 +334,28 @@ function toggleFolder (key: string): void {
           class="flex flex-col"
         >
           <div class="flex h-8 shrink-0 items-center gap-2 overflow-x-auto border-b px-2 text-xs text-muted-foreground [scrollbar-width:none]">
-            <span class="min-w-0 flex-1 truncate">{{ !files ? 'Files' : fileFilter.trim() ? `${filteredFiles.length} of ${files.length} files` : `${files.length} ${files.length === 1 ? 'file' : 'files'}` }}</span>
+            <Hint
+              v-if="multiple"
+              :label="selecting ? 'Stop picking files' : 'Pick files, also with Shift or Cmd'"
+            >
+              <Button
+                size="icon"
+                variant="ghost"
+                :class="cn('size-5 shrink-0', selecting && 'bg-accent text-foreground')"
+                :aria-pressed="selecting"
+                aria-label="Pick files"
+                @click="toggleSelecting"
+              >
+                <ListChecks class="size-3.5" />
+              </Button>
+            </Hint>
+            <Checkbox
+              v-if="multiple && selecting && filteredFiles.length"
+              :model-value="pickedState"
+              aria-label="Pick every file shown"
+              @update:model-value="on => pickAll(on === true)"
+            />
+            <span class="min-w-0 flex-1 truncate">{{ multiple && selecting ? `${picked.size} picked` : !files ? 'Files' : fileFilter.trim() ? `${filteredFiles.length} of ${files.length} files` : `${files.length} ${files.length === 1 ? 'file' : 'files'}` }}</span>
             <slot name="files-actions" />
             <GitFoldButtons
               v-if="tree"
@@ -343,11 +459,22 @@ function toggleFolder (key: string): void {
                 >
                   <button
                     type="button"
-                    :class="cn('flex h-7 w-full items-center gap-2 rounded pr-2 text-left text-xs hover:bg-accent/50', file === row.item.path && 'bg-accent')"
+                    :class="cn('flex h-7 w-full items-center gap-2 rounded pr-2 text-left text-xs hover:bg-accent/50', file === row.item.path ? 'bg-accent' : picked.has(row.item.path) && 'bg-primary/15')"
                     :style="{ paddingLeft: `${row.depth * INDENT + (tree ? 22 : 8)}px` }"
                     :title="row.item.from ? `${row.item.from} → ${row.item.path}` : row.item.path"
-                    @click="file = row.item!.path"
+                    @mousedown="event => multiple && event.shiftKey && event.preventDefault()"
+                    @click="event => chooseFile(row.item!.path, event)"
                   >
+                    <span
+                      v-if="multiple && selecting"
+                      role="checkbox"
+                      :aria-checked="picked.has(row.item.path)"
+                      :aria-label="`Pick ${row.item.path}`"
+                      class="-my-1 -ml-1 shrink-0 p-1"
+                      @click.stop="togglePick(row.item!.path)"
+                    >
+                      <CheckMark :checked="picked.has(row.item.path)" />
+                    </span>
                     <span :class="cn('w-3 shrink-0 font-mono', statusClass(row.item.status))">{{ row.item.status }}</span>
                     <span :class="cn('min-w-0 flex-1 truncate font-mono', viewed?.has(row.item.path) && 'text-muted-foreground')">{{ row.label }}</span>
                     <Check

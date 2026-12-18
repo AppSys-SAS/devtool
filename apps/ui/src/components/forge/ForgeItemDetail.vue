@@ -427,6 +427,7 @@ const shortcuts = computed((): PageShortcut[] => {
     { keys: [']', 'j'], label: 'Show the next file', group: 'Files', available: files, run: () => changes.value?.moveFile(1) },
     { keys: ['[', 'k'], label: 'Show the previous file', group: 'Files', available: files, run: () => changes.value?.moveFile(-1) },
     { keys: ['t'], label: 'Filter the files', group: 'Files', available: files, run: () => changes.value?.focusFilter() },
+    { keys: ['v'], label: 'Mark the file shown, or the files picked, as viewed or not', group: 'Files', available: files, run: () => changes.value?.toggleViewed() },
     {
       keys: ['shift+d'],
       label: 'Show the diffs side by side or inline',
