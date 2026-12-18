@@ -157,6 +157,12 @@ class WsStore {
           case 'forgeIssueForm':
             forgeListsStore.loadIssueForm(payload.data as never)
             break
+          case 'forgePullRequestForm':
+            forgeListsStore.loadPullRequestForm(payload.data as never)
+            break
+          case 'forgePullRequestCreated':
+            forgeListsStore.loadPullRequestCreated(payload.data as never)
+            break
           case 'forgeCommitRequests':
             forgeListsStore.loadCommitRequests(payload.data as never)
             break

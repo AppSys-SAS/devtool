@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeIssueFormPayload, ForgeIssueInput } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
 import { MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
 import wsStore from './ws'
 
@@ -57,6 +57,35 @@ function entriesOf (payload: ForgeListPayload): ForgeEntry[] {
  */
 function unreadIssueForm (key: string, id: number, error: string): ForgeIssueFormPayload {
   return { key, id, canCreate: false, templates: [], defaultTemplate: null, defaultBody: null, blank: true, contactLinks: [], types: [], error }
+}
+
+/**
+ * Writes the form opening a pull request that could not be read.
+ * @param key The integration.
+ * @param id The number the interface gave the read.
+ * @param error Why it could not be read.
+ * @returns The form, offering nothing.
+ */
+function unreadPullRequestForm (key: string, id: number, error: string): ForgePullRequestFormPayload {
+  return {
+    key,
+    id,
+    canCreate: false,
+    defaultBranch: '',
+    source: null,
+    target: '',
+    existing: null,
+    comparison: null,
+    templates: [],
+    defaultTemplate: null,
+    title: '',
+    body: '',
+    labels: [],
+    milestone: null,
+    draft: false,
+    fields: { assignees: false, multipleAssignees: false, reviewers: false, labels: false, milestone: false, removeSourceBranch: null, squash: 'never', mergeAfter: false },
+    error
+  }
 }
 
 /**
@@ -220,6 +249,67 @@ class ForgeListsStore {
   loadIssueCreated (payload: ForgeIssueCreatedPayload): void {
     this._creations.get(payload.id)?.(payload)
     this._creations.delete(payload.id)
+  }
+
+  private readonly _pullRequestFormReads = new Map<number, (payload: ForgePullRequestFormPayload) => void>()
+
+  /**
+   * Reads what the form opening a pull request offers for a source and a target branch.
+   * @param key The integration listing the pull requests.
+   * @param source The source branch, null before one is chosen.
+   * @param target The target branch, null for the default branch.
+   * @returns The form, or why it could not be read.
+   */
+  readPullRequestForm (key: string, source: string | null, target: string | null): Promise<ForgePullRequestFormPayload> {
+    this._lastId += 1
+    const id = this._lastId
+    if (!wsStore.ready.value) {
+      return Promise.resolve(unreadPullRequestForm(key, id, 'The devtool is not connected'))
+    }
+    return new Promise(resolve => {
+      this._pullRequestFormReads.set(id, resolve)
+      wsStore.send('forgePullRequestFormRead', { key, id, source, target })
+    })
+  }
+
+  /**
+   * Takes the form opening a pull request sent by the server.
+   * @param payload The form, or why it could not be read.
+   */
+  loadPullRequestForm (payload: ForgePullRequestFormPayload): void {
+    this._pullRequestFormReads.get(payload.id)?.(payload)
+    this._pullRequestFormReads.delete(payload.id)
+  }
+
+  private readonly _pullRequestCreations = new Map<number, (payload: ForgePullRequestCreatedPayload) => void>()
+
+  /**
+   * Opens a pull request in the repository of an integration listing pull requests, or sets again the fields of one
+   * opened before that the forge refused then.
+   * @param key The integration.
+   * @param input What the pull request is opened with.
+   * @param number The pull request opened before, null to open one.
+   * @returns The pull request, the fields the forge refused, or why it was not opened.
+   */
+  createPullRequest (key: string, input: ForgePullRequestInput, number: number | null): Promise<ForgePullRequestCreatedPayload> {
+    this._lastId += 1
+    const id = this._lastId
+    if (!wsStore.ready.value) {
+      return Promise.resolve({ key, id, pullRequest: null, failures: [], error: 'The devtool is not connected' })
+    }
+    return new Promise(resolve => {
+      this._pullRequestCreations.set(id, resolve)
+      wsStore.send('forgePullRequestCreate', { key, id, input, number })
+    })
+  }
+
+  /**
+   * Takes the end of the creation of a pull request sent by the server.
+   * @param payload The end of the creation.
+   */
+  loadPullRequestCreated (payload: ForgePullRequestCreatedPayload): void {
+    this._pullRequestCreations.get(payload.id)?.(payload)
+    this._pullRequestCreations.delete(payload.id)
   }
 
   /** The versions of comments read last, by `<integration>\0<comment>`, null while they are read. */
@@ -654,6 +744,10 @@ class ForgeListsStore {
     this._actions.clear()
     this._creations.forEach((resolve, id) => resolve({ key: '', id, issue: null, error: 'The connection to the devtool closed before the forge answered' }))
     this._creations.clear()
+    this._pullRequestFormReads.forEach((resolve, id) => resolve(unreadPullRequestForm('', id, 'The connection to the devtool closed before the forge answered')))
+    this._pullRequestFormReads.clear()
+    this._pullRequestCreations.forEach((resolve, id) => resolve({ key: '', id, pullRequest: null, failures: [], error: 'The connection to the devtool closed before the forge answered' }))
+    this._pullRequestCreations.clear()
     this._commitReads.forEach((resolve, id) => resolve({ key: '', id, sha: '', numbers: [], error: 'The connection to the devtool closed before the forge answered' }))
     this._commitReads.clear()
     this.issueForms.value = Object.fromEntries(Object.entries(this.issueForms.value).map(([key, form]) => [key, form ?? unreadIssueForm(key, 0, 'The connection to the devtool closed before the forge answered')]))

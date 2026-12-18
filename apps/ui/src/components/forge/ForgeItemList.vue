@@ -8,6 +8,7 @@ import { DEFAULT_FORGE_LIST_QUERY, forgeCriteriaKeep, forgeCriteriaQuery, forgeE
 import ForgeFilterMenu from '@/components/forge/ForgeFilterMenu.vue'
 import ForgeItemRow from '@/components/forge/ForgeItemRow.vue'
 import ForgeNewIssueDialog from '@/components/forge/ForgeNewIssueDialog.vue'
+import ForgeNewPullRequestDialog from '@/components/forge/ForgeNewPullRequestDialog.vue'
 import Hint from '@/components/Hint.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import { Button } from '@/components/ui/button'
@@ -46,7 +47,10 @@ const router = useRouter()
 const key = computed(() => props.state.key)
 const kind = computed(() => props.state.kind)
 const pullRequests = computed(() => kind.value === 'pullRequests')
-const newIssue = ref(false)
+/** Whether the window opening an item of the list shows. */
+const creating = ref(false)
+/** The words of the button opening an item of the list. */
+const newLabel = computed(() => (!pullRequests.value ? 'New issue' : props.integration.provider?.name === 'gitlab' ? 'New merge request' : 'New pull request'))
 watch([key, pullRequests, wsStore.ready], ([integration, requests, ready]) => {
   const known = forgeListsStore.issueForms.value[integration]
   if (!requests && ready && (!known || known.error)) {
@@ -231,22 +235,30 @@ watch(() => props.state.updatedAt, () => {
           aria-label="Reading"
         />
         <Hint
-          v-if="!pullRequests && creatable"
-          label="New issue"
+          v-if="pullRequests || creatable"
+          :label="newLabel"
         >
           <Button
             size="sm"
             class="h-7 shrink-0 gap-1.5 px-2 @2xl/bar:px-3"
-            aria-label="New issue"
-            @click="newIssue = true"
+            :aria-label="newLabel"
+            @click="creating = true"
           >
             <Plus class="size-3.5" />
-            <span class="hidden @2xl/bar:inline">New issue</span>
+            <span class="hidden @2xl/bar:inline">{{ newLabel }}</span>
           </Button>
         </Hint>
+        <ForgeNewPullRequestDialog
+          v-if="pullRequests"
+          v-model:open="creating"
+          :pulls-key="key"
+          :provider="integration.provider?.name ?? null"
+          :base-url="integration.url"
+          @open="pullRequest => router.push(itemRoute(pullRequest.number))"
+        />
         <ForgeNewIssueDialog
-          v-if="!pullRequests"
-          v-model:open="newIssue"
+          v-else
+          v-model:open="creating"
           :issues-key="key"
           :provider="integration.provider?.name ?? null"
           :base-url="integration.url"
