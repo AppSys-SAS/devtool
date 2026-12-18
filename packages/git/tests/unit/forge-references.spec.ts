@@ -76,9 +76,9 @@ describe('readGitlabReferences', () => {
 
     const first = await readGitlabReferences(GITLAB, 'token', ['issues'], 'login', null)
     const second = await readGitlabReferences(GITLAB, 'token', ['issues'], 'login', first.next)
+    await readGitlabReferences(GITLAB, 'token', ['issues'], ' ', null)
 
-    expect(calls[0].query).toContain('in: [TITLE]')
-    expect(calls.map(call => [call.variables.search, call.variables.issues])).toEqual([['login', null], ['login', 'cursor-2']])
+    expect(calls.map(call => [call.variables.search, call.variables.in, call.variables.issues])).toEqual([['login', ['TITLE'], null], ['login', ['TITLE'], 'cursor-2'], [null, null, null]])
     expect(first).toEqual({ options: [{ kind: 'issues', number: 7, title: 'Login fails', state: 'closed' }], next: JSON.stringify({ issues: 'cursor-2' }) })
     expect(second.next).toBeNull()
   })

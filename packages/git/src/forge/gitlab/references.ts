@@ -96,9 +96,9 @@ async function byTitle (repository: ForgeRepository, token: string | null, kinds
   if (!asked.length) {
     return { options: [], next: null }
   }
-  const found = await queryGitlab<{ project: GitlabReferencePages | null }>(repository, token, () => `query ($path: ID!, $search: String, ${asked.map(kind => `$${kind}: String`).join(', ')}) { project(fullPath: $path) {
-    ${asked.map(kind => `${kind}: ${LISTS[kind]}(search: $search, in: [TITLE], sort: UPDATED_DESC, first: ${REFERENCE_PAGE}, after: $${kind}) { nodes { iid title state } pageInfo { hasNextPage endCursor } }`).join(' ')}
-  } }`, { path: repository.path, search: words || null, ...after })
+  const found = await queryGitlab<{ project: GitlabReferencePages | null }>(repository, token, () => `query ($path: ID!, $search: String, $in: [IssuableSearchableField!], ${asked.map(kind => `$${kind}: String`).join(', ')}) { project(fullPath: $path) {
+    ${asked.map(kind => `${kind}: ${LISTS[kind]}(search: $search, in: $in, sort: UPDATED_DESC, first: ${REFERENCE_PAGE}, after: $${kind}) { nodes { iid title state } pageInfo { hasNextPage endCursor } }`).join(' ')}
+  } }`, { path: repository.path, search: words || null, in: words ? ['TITLE'] : null, ...after })
   const options = asked.flatMap(kind => (found.project?.[kind]?.nodes ?? []).map(node => referenceOf(kind, node)))
   const next = Object.fromEntries(asked.flatMap(kind => {
     const page = found.project?.[kind]?.pageInfo
