@@ -1,4 +1,4 @@
-import type { IntegrationDefinition, ProjectRestore } from './types.js'
+import type { ForgeCheckState, IntegrationDefinition, ProjectRestore } from './types.js'
 
 /** A file of a checkout git does not hold as it is: changed, added, removed, renamed, in conflict or not tracked. */
 export interface GitChange {
@@ -94,6 +94,8 @@ export interface GitCheckoutPayload {
   gone: boolean
   /** The operation git stopped in it to let conflicts be resolved, null when none runs. */
   operation: GitOperation | null
+  /** The message its commits start from, as its `commit.template` gives it without comments, null for none. */
+  commitTemplate: string | null
   /** Why it could not be read, null when it was. */
   error: string | null
 }
@@ -162,6 +164,8 @@ export interface GitRepositoryPayload {
   checkouts: GitCheckoutPayload[]
   /** The folder `adt.git.repositories` declares it with, null when only projects lead to it. */
   declared: string | null
+  /** The group of `adt.git.groups` the list shows it in, null for none. */
+  group: string | null
   /** Whether that folder is missing on this machine, the repository then holding no checkout. */
   missing: boolean
   /** The command bringing back that folder, null when the configuration declares none. */
@@ -243,6 +247,15 @@ export interface GitConflictPromptPayload {
 /** How a pull brings the commits of the branch followed: fast-forward only, rebasing the local commits, or merging. */
 export type GitPullMode = 'ff' | 'rebase' | 'merge'
 
+/**
+ * What the optimization of a repository does: its maintenance, which changes only how git stores it, or one of the
+ * settings of the repository making git faster on many files.
+ */
+export type GitOptimizeOption = 'maintenance' | 'untrackedCache' | 'indexVersion' | 'indexThreads' | 'changedPaths' | 'fsmonitor'
+
+/** The steps of the optimization of a repository, in the order they run: the settings first, the maintenance last. */
+export const GIT_OPTIMIZE_OPTIONS: readonly GitOptimizeOption[] = ['untrackedCache', 'indexVersion', 'indexThreads', 'changedPaths', 'fsmonitor', 'maintenance']
+
 /** An operation git stopped in a checkout to let conflicts be resolved, null for the conflicts of a stash applied. */
 export type GitOperation = 'merge' | 'rebase' | 'cherry-pick' | 'revert'
 
@@ -307,8 +320,17 @@ export interface GitBranchListPayload {
   error: string | null
 }
 
-/** What the `.gitignore` of a checkout is made to leave out from an untracked file: itself, its folder, or every file of its extension. */
-export type GitIgnoreKind = 'file' | 'folder' | 'extension'
+/** What an ignore file of a checkout is made to leave out from a file: itself, its folder, every file of its extension, or what a pattern given matches. */
+export type GitIgnoreKind = 'file' | 'folder' | 'extension' | 'pattern'
+
+/** Where a file of a checkout is opened outside the devtool: shown in the file manager, or in VS Code. */
+export type GitOpenTarget = 'reveal' | 'editor'
+
+/** Every place outside the devtool a file of a checkout can be opened in. */
+export const GIT_OPEN_TARGETS: readonly GitOpenTarget[] = ['reveal', 'editor']
+
+/** Where a checkout ignores files: its `.gitignore`, shared through commits, or `.git/info/exclude`, kept on this computer. */
+export type GitIgnoreFile = 'gitignore' | 'exclude'
 
 /** A position HEAD of a checkout held, as its reflog keeps it. */
 export interface GitReflogEntry {
@@ -353,11 +375,59 @@ export interface GitBranchLostPayload {
   error: string | null
 }
 
-/** A file whose diff is asked for: a change of a checkout, a file a commit or a range of commits changes, or a file of a stash. */
+/**
+ * A file whose diff is asked for: a change of a checkout, a file a commit or a range of commits changes, a file of a
+ * stash, or a file of a checkout as on disk against its version in a commit, at the path it had there.
+ */
 export type GitDiffTarget
   = | { repository: string, checkout: string, path: string, staged: boolean }
     | { repository: string, base: string | null, tip: string, path: string }
     | { repository: string, stash: string, path: string }
+    | { repository: string, worktree: string, commit: string, from: string, path: string }
+
+/** Where the history of a file is read from: the commit a checkout has checked out, or a commit of the repository. */
+export type GitHistoryStart = { checkout: string } | { commit: string }
+
+/** A commit of the history of a file, with what it did to the file. */
+export interface GitFileHistoryCommit extends GitCommit {
+  email: string
+  /** What the commit did to the file, as git tells it: `A`, `M`, `D`, `R`, `C` or `T`. */
+  status: string
+  /** The path of the file once the commit is made. */
+  path: string
+  /** For a rename or a copy, the path the file had before the commit, null otherwise. */
+  from: string | null
+  /** How many lines the commit adds to the file and takes off it, null for a binary file. */
+  additions: number | null
+  deletions: number | null
+}
+
+/**
+ * Where a page of the history of a file starts: the commits its history is read from, the path the file has there,
+ * and how many commits of that path were read before.
+ */
+export interface GitFileHistoryCursor {
+  /** The whole hashes of the commits. */
+  revisions: string[]
+  path: string
+  skip: number
+}
+
+/** A page of the history of a file, renames followed, the newest commit first. */
+export interface GitFileHistoryPayload {
+  repository: string
+  /** The number of the request it answers. */
+  request: number
+  path: string
+  /** Where the page was asked to start, null for the first page. */
+  after: GitFileHistoryCursor | null
+  /** Where the next page starts, null once the page ends the history. */
+  next: GitFileHistoryCursor | null
+  /** Whether the commit asked for is not in the repository, the history then read from its HEAD. */
+  fallback: boolean
+  commits: GitFileHistoryCommit[]
+  error: string | null
+}
 
 /** The diff of a file. */
 export interface GitDiffPayload {
@@ -529,6 +599,44 @@ export interface GitAuthorsPayload {
   error: string | null
 }
 
+/** A commit some lines of a file come from, as git blame tells it. */
+export interface GitBlameCommit {
+  author: string
+  email: string
+  /** When it was written, in seconds since the epoch. */
+  time: number
+  /** The first line of its message. */
+  summary: string
+}
+
+/** The lines of a file, each with the commit it last changed in. */
+export interface GitBlame {
+  /** Each line, with the whole hash of its commit, made of zeros for a line not committed yet. */
+  lines: { commit: string, text: string }[]
+  /** The commits of the lines, by whole hash. */
+  commits: Record<string, GitBlameCommit>
+}
+
+/** The blame of a file of a checkout as on disk, or of a file as a commit holds it, or why it cannot be read. */
+export interface GitBlamePayload extends GitBlame {
+  repository: string
+  /** The folder of the checkout, null for a file read in a commit. */
+  checkout: string | null
+  /** The commit the file is read in, null for a file of a checkout. */
+  commit: string | null
+  path: string
+  error: string | null
+}
+
+/**
+ * Tells whether a hash git blame gives is the one of the lines not committed yet: only zeros, whatever its length.
+ * @param hash The hash.
+ * @returns True for lines not committed yet.
+ */
+export function isUncommittedHash (hash: string): boolean {
+  return /^0+$/.test(hash)
+}
+
 /** The pictures of authors of a repository as its forge shows them, by email in lower case. */
 export interface GitAvatarsPayload {
   repository: string
@@ -552,7 +660,8 @@ export interface GitAvatarAuthor {
  * branch or from HEAD, forget a worktree whose folder is gone, its branch kept, or, from the main working tree, create
  * or rename a local branch, delete local branches, `lost` being for each the commits only it holds someone accepted to
  * lose, or delete a branch of a remote on that remote; stash the changes of the checkout, apply or pop a stash in it,
- * drop a stash, or bring back files of a stash in it, `overwrite` accepting to lose the changes of those files. A
+ * drop a stash, or bring back files of a stash in it, `overwrite` accepting to lose the changes of those files; bring
+ * a file back on disk as a commit holds it at the same path, `overwrite` accepting to lose its changes. A
  * stash is named by its place and its hash, which must still match. A conflicted file is resolved with the content
  * given, written only while the file is still the one `seen` names, one side as it is, or deleted; the operation in
  * conflict is aborted, continued once nothing conflicts, or goes on past its current commit. A commit of the
@@ -564,7 +673,10 @@ export interface GitAvatarAuthor {
  * that branch is rebased onto it. A stash may take only what is staged, or keep the index as it is. A tag is created
  * on a commit, annotated when given a message, deleted, pushed to `origin`, or deleted there; a local branch follows
  * a branch of a remote, or none. An untracked file, its folder or every file of its extension is left out through the
- * `.gitignore` of the checkout.
+ * `.gitignore` of the checkout. The last commit of a pull request, `head`, fetched from the reference the forge keeps
+ * of it, is checked out from the main working tree on a branch, in that tree or a new worktree: the branch is created
+ * there, following the branch of `origin` of the same name unless it comes from a fork, or, when it exists, moved
+ * forward to it only if that loses none of its commits, never for a fork, whose branch takes a name of its own.
  */
 export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'fetch' | 'worktreeForget' | 'conflictAbort' | 'conflictContinue' | 'conflictSkip' }
@@ -578,18 +690,48 @@ export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'branchRename', branch: string, name: string }
   | { action: 'branchDelete', branches: { branch: string, lost: number }[] }
   | { action: 'branchDeleteRemote', branch: string }
-  | { action: 'stashPush', message: string, untracked: boolean, staged?: boolean, keepIndex?: boolean, include?: string[] }
+  | { action: 'stashPush', message: string, untracked: boolean, staged?: boolean, keepIndex?: boolean, include?: string[], paths?: string[] }
   | { action: 'tagCreate', name: string, commit: string, message: string }
   | { action: 'tagDelete' | 'tagPush' | 'tagDeleteRemote', tag: string }
   | { action: 'upstreamSet', branch: string, upstream: string | null }
-  | { action: 'ignore', path: string, kind: GitIgnoreKind }
+  | { action: 'branchUpdate', branch: string }
+  | { action: 'optimize', options: GitOptimizeOption[] }
+  | { action: 'ignore', path: string, kind: GitIgnoreKind, pattern?: string, into?: GitIgnoreFile, untrack?: boolean }
+  | { action: 'untrack', path: string }
   | { action: 'stashApply', stash: string, index: number, pop: boolean }
-  | { action: 'stashDrop', stash: string, index: number }
+  | { action: 'stashDrop', stashes: { stash: string, index: number }[] }
   | { action: 'stashRestoreFiles', stash: string, index: number, paths: string[], overwrite: boolean }
+  | { action: 'restoreFile', commit: string, path: string, overwrite: boolean }
   | { action: 'switch' | 'merge' | 'rebase', branch: string }
-  | { action: 'commit', message: string, amend?: boolean, head?: string, include?: string[] }
+  | { action: 'commit', message: string, amend?: boolean, head?: string, include?: string[], signOff?: boolean, noVerify?: boolean, all?: 'everything' | 'tracked', push?: boolean }
   | { action: 'worktreeAdd', name: string, branch: string, base: string | null }
+  | { action: 'requestCheckout', ref: string, head: string, branch: string, fork: boolean, worktree: string | null }
 )
+
+/** The patch or the diff of a pull request asked of the server, git making it from the repository. */
+export interface GitRequestDownloadRequest {
+  /** The identifier of the repository. */
+  repository: string
+  /** A patch, one mail per commit, or a diff of all the changes. */
+  format: 'patch' | 'diff'
+  /** The reference the forge keeps of the pull request, such as `refs/pull/12/head`. */
+  ref: string
+  /** The whole hash of the commit its changes start from. */
+  base: string
+  /** The whole hash of its last commit. */
+  head: string
+}
+
+/** Where the patch or the diff of a pull request is served, git making it once the address is opened. */
+export interface GitRequestDownloadPayload {
+  repository: string
+  format: 'patch' | 'diff'
+  head: string
+  /** The address, from the root of the server, null when refused. */
+  address: string | null
+  /** Why it was refused, null when it was not. */
+  error: string | null
+}
 
 /**
  * How a branch is reset to a commit: its changes since kept staged, kept in the working tree, or thrown away with
@@ -615,29 +757,88 @@ export interface GitSavedPayload {
   written: string | null
 }
 
-/** The commits and files of a pull request, or of one of its commits, as its forge gives them. */
+/**
+ * Which changes of a pull request are read besides the whole pull request: those from a commit to another, or those of
+ * a version of its diff as GitLab keeps them, against its base or against a commit.
+ */
+export type ForgeChangesTarget = { type: 'range', from: string, to: string } | { type: 'version', version: string, from: string | null }
+
+/**
+ * Names which changes of a pull request are read, the same name for the same changes.
+ * @param target The changes, null for the whole pull request.
+ * @returns The name, empty for the whole pull request.
+ */
+export function forgeChangesTargetName (target: ForgeChangesTarget | null): string {
+  if (!target) {
+    return ''
+  }
+  return target.type === 'range' ? `${target.from}..${target.to}` : `version ${target.version}${target.from ? ` from ${target.from}` : ''}`
+}
+
+/** The number standing for two branches compared before a pull request opens between them, their changes kept under it. */
+export const FORGE_COMPARED_BRANCHES = 0
+
+/**
+ * Names the changes of two branches compared before a pull request opens between them, read under
+ * {@link FORGE_COMPARED_BRANCHES}.
+ * @param comparison The common ancestor of the branches, null for none, and the last commit of the source branch.
+ * @param comparison.base The common ancestor, null for none.
+ * @param comparison.head The last commit of the source branch.
+ * @returns Which changes they are.
+ */
+export function forgeComparisonTarget (comparison: { base: string | null, head: string }): ForgeChangesTarget {
+  return { type: 'range', from: comparison.base ?? comparison.head, to: comparison.head }
+}
+
+/** A commit of a pull request, as its forge tells it. */
+export interface ForgeCommit extends GitCommit {
+  /** Its message after its first line, without the blank lines around it, empty for none. */
+  body: string
+  /** The address of the picture of its author, null when unknown. */
+  avatarUrl: string | null
+  /** Its address on the forge, null when unknown. */
+  url: string | null
+  /** Whether the forge verified its signature, null when it is not signed or the forge does not tell. */
+  verified: boolean | null
+  /** Where the checks of the commit stand, null when it has none or the forge does not tell. */
+  checks: ForgeCheckState | null
+}
+
+/** The commits and files of a pull request, or of part of it, as its forge gives them. */
 export interface ForgeChangesPayload {
   key: string
   number: number
-  /** The commit whose files are given, null for the whole pull request. */
-  commit: string | null
-  /** The commits of the pull request, the oldest first. */
-  commits: GitCommit[]
+  /** Which of its changes the files are, null for the whole pull request. */
+  target: ForgeChangesTarget | null
+  /** The commits of the pull request, the oldest first; signatures and checks are told only for the whole pull request. */
+  commits: ForgeCommit[]
   /** The commit the files are compared with, null when there is none. */
   base: string | null
   /** The commit holding the files as changed. */
   head: string | null
-  files: GitFileChange[]
+  files: ForgeFileChange[]
   /** Whether the forge gave only part of the files, from its own limit. */
   truncated: boolean
   error: string | null
 }
 
-/** The diff of a file of a pull request, or of one of its commits, read through its forge. */
+/** A file a pull request, or part of it, changes, as its forge gives it. */
+export interface ForgeFileChange extends GitFileChange {
+  /** A fingerprint of its changes, which changes when they do, as far as the forge tells them. */
+  fingerprint: string
+  /**
+   * Whether the person marked it viewed on the forge, `changed` when it changed since; null when the forge keeps no
+   * such mark or tells it only for the whole pull request.
+   */
+  viewed: 'viewed' | 'changed' | 'unviewed' | null
+}
+
+/** The diff of a file of a pull request, or of part of it, read through its forge. */
 export interface ForgeDiffPayload {
   key: string
   number: number
-  commit: string | null
+  /** Which of its changes the diff is of, null for the whole pull request. */
+  target: ForgeChangesTarget | null
   path: string
   /** The diff, null when it could not be read. */
   content: GitDiffContent | null

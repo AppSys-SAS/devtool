@@ -311,6 +311,33 @@ describe('DevtoolCommandStream screen', () => {
     await internals.killTree(stopped, 999_999, 'SIGUNKNOWN')
     expect(signaled).toEqual(['stopped'])
   })
+
+  it('keeps the command running while the process it stops has not exited, with the signal it was given, and signals it once', async () => {
+    const { stream } = writtenStream(1000)
+    const signals: string[] = []
+    let exit = (): void => undefined
+    const internals = stream as unknown as { proc: unknown, exited: Promise<void> | null, killTree: (proc: unknown, pid: number, signal: string) => Promise<void> }
+    internals.proc = { started: Promise.resolve(4242) }
+    internals.exited = new Promise(resolve => {
+      exit = resolve
+    })
+    internals.killTree = async (_proc, _pid, signal) => {
+      signals.push(signal)
+    }
+    stream.killSignal = 'SIGHUP'
+
+    const first = stream.update({ action: 'stop' })
+    const second = stream.update({ action: 'stop' })
+    await new Promise(resolve => {
+      setTimeout(resolve, 20)
+    })
+    expect(signals).toEqual(['SIGHUP'])
+    expect(stream.stoppedDate).toBeNull()
+
+    exit()
+    await Promise.all([first, second])
+    expect(signals).toEqual(['SIGHUP'])
+  })
 })
 
 /**

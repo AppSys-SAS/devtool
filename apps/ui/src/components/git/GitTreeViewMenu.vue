@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { Check, Eye, FoldVertical, UnfoldVertical } from '@lucide/vue'
-import { DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuItemIndicator, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui'
+import { Eye, FoldVertical, UnfoldVertical } from '@lucide/vue'
+import { DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui'
 import { Button } from '@/components/ui/button'
+import { CheckMark } from '@/components/ui/checkbox'
 import type { GitTreeView } from '@/composables/useGitTreeView'
 
 /** The view options, changed one at a time, the menu kept open. */
@@ -106,9 +107,10 @@ function set (key: keyof GitTreeView, on: boolean): void {
               @update:model-value="on => set(option.key, on)"
               @select.prevent
             >
-              <DropdownMenuItemIndicator class="absolute left-2 inline-flex items-center">
-                <Check class="size-3.5" />
-              </DropdownMenuItemIndicator>
+              <CheckMark
+                class="absolute left-1.5"
+                :checked="view[option.key]"
+              />
               {{ option.label }}
             </DropdownMenuCheckboxItem>
             <template v-if="group.label === 'Graph'">

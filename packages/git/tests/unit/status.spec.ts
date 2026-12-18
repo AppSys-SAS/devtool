@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { GitChange } from '@appsys-sas/devtool-shared'
 import { MAX_MEDIA_BYTES, type MediaChange, type MediaRange, type MediaSource, openMedia } from '../../src/media.js'
 import { gitBytes, MAX_OUTPUT_BYTES } from '../../src/run.js'
-import { gitPath, isBranchName, isIgnored, listBranches, MAX_CHANGE_BYTES, parseCheckoutStatus, readChangeDiff, readRevisionSides, readCheckoutStatus, readLastCommit, repositoryName, restoreWorkingFiles, stageChanges, unstageChanges } from '../../src/status.js'
+import { gitPath, isBranchName, isIgnored, listBranches, MAX_CHANGE_BYTES, MAX_COMMIT_TEMPLATE_BYTES, parseCheckoutStatus, readCommitTemplate, readChangeDiff, readRevisionSides, readCheckoutStatus, readLastCommit, repositoryName, restoreWorkingFiles, stageChanges, unstageChanges } from '../../src/status.js'
 
 let folder: string
 
@@ -476,6 +476,36 @@ describe('checks', GIT_TESTS, () => {
     expect(await isBranchName(clone, 'feat/login')).toBe(true)
     for (const name of ['-x', '@{-1}', 'a..b', 'a:b', 'HEAD', '', 'a b']) {
       expect(await isBranchName(clone, name)).toBe(false)
+    }
+  })
+})
+
+describe('readCommitTemplate', GIT_TESTS, () => {
+  it('gives the template of commit messages without comments, from a path taken from the checkout, and none otherwise', async () => {
+    const global = path.join(folder, 'global')
+    await fs.writeFile(global, '')
+    const before = process.env.GIT_CONFIG_GLOBAL
+    process.env.GIT_CONFIG_GLOBAL = global
+    try {
+      const clone = await createClone()
+      expect(await readCommitTemplate(clone)).toBeNull()
+      await fs.writeFile(path.join(clone, 'template.txt'), '# what changed\nfeat: \n\n\n\n  \nWhy:\n# end\n')
+      git(clone, 'config', 'commit.template', 'template.txt')
+      expect(await readCommitTemplate(clone)).toBe('feat: \n\nWhy:')
+      await fs.writeFile(path.join(clone, 'template.txt'), '# only comments\n')
+      expect(await readCommitTemplate(clone)).toBeNull()
+      await fs.writeFile(path.join(clone, 'template.txt'), 'x'.repeat(MAX_COMMIT_TEMPLATE_BYTES + 1))
+      expect(await readCommitTemplate(clone)).toBeNull()
+      git(clone, 'config', 'commit.template', 'missing.txt')
+      expect(await readCommitTemplate(clone)).toBeNull()
+      git(clone, 'config', 'commit.template', '~nobody-of-this-machine/template.txt')
+      expect(await readCommitTemplate(clone)).toBeNull()
+    } finally {
+      if (before === undefined) {
+        delete process.env.GIT_CONFIG_GLOBAL
+      } else {
+        process.env.GIT_CONFIG_GLOBAL = before
+      }
     }
   })
 })

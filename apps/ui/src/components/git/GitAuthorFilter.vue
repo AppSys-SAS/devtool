@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Check, ChevronDown, RotateCcw } from '@lucide/vue'
+import { ChevronDown, RotateCcw } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { Button } from '@/components/ui/button'
+import { CheckMark } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
 import gitStore from '@/stores/git'
 import wsStore from '@/stores/ws'
@@ -160,12 +161,7 @@ function toggle (email: string): void {
             :title="`${entry.names} <${entry.email}>`"
             @click="toggle(entry.email)"
           >
-            <span :class="cn('flex size-3.5 shrink-0 items-center justify-center rounded-sm border border-input', chosen.includes(entry.email) && 'border-primary bg-primary text-primary-foreground')">
-              <Check
-                v-if="chosen.includes(entry.email)"
-                class="size-3"
-              />
-            </span>
+            <CheckMark :checked="chosen.includes(entry.email)" />
             <span class="shrink-0 truncate">{{ entry.label }}</span>
             <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{ entry.detail }}</span>
           </button>

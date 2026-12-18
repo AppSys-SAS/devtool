@@ -55,6 +55,7 @@ function serverReading ({ afterRead = () => undefined, section = repository }: {
     environment: { configure: () => undefined },
     certificates: { configure: async () => undefined },
     forgeItems: { configure: () => undefined },
+    forgeLocal: { configure: () => undefined },
     mcp: { configure: async () => undefined },
     applyConfig: vi.fn(async () => undefined)
   })

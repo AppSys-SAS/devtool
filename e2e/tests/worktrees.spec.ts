@@ -11,6 +11,8 @@ const repository = path.join(folder, 'workspace', 'repo')
 const worktree = path.join(repository, '.worktrees', 'feature-login')
 const stateFile = path.join(folder, 'devtool', 'worktrees.json')
 const gitEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+/** The name of the button choosing the worktree a section shows, whether one is shown or not. */
+const WORKTREE_PICKER = /^(Choose a worktree|Worktree .+, choose another)$/
 
 /**
  * Runs git in the repository of the fixture, without the git variables of the environment.
@@ -57,7 +59,7 @@ async function portListening (port: number): Promise<boolean> {
  * @param page - The page.
  */
 async function openWorktreeMenu (page: Page): Promise<void> {
-  await page.getByRole('complementary').first().getByRole('button', { name: /worktree/i }).click()
+  await page.getByRole('complementary').first().getByRole('button', { name: WORKTREE_PICKER }).click()
 }
 
 test.describe.configure({ mode: 'serial' })
@@ -315,7 +317,7 @@ test.describe('worktrees', () => {
     await expect(dialog).toBeHidden()
     await expect(stat(worktree)).rejects.toThrow()
     await expect.poll(async () => portListening(16750)).toBe(false)
-    await expect(sidebar.getByRole('button', { name: /worktree/i })).toHaveCount(0)
+    await expect(sidebar.getByRole('button', { name: WORKTREE_PICKER })).toHaveCount(0)
     expect(execFileSync('git', ['branch', '--list', 'feat/login'], { cwd: repository, encoding: 'utf8', env: gitEnv }).trim()).toBe('feat/login')
   })
 
@@ -324,7 +326,7 @@ test.describe('worktrees', () => {
     git('worktree', 'add', '-q', worktree, 'feat/login')
     await page.goto('/')
     const sidebar = page.getByRole('complementary').first()
-    await expect(sidebar.getByRole('button', { name: /worktree/i })).toBeVisible()
+    await expect(sidebar.getByRole('button', { name: WORKTREE_PICKER })).toBeVisible()
     await openWorktreeMenu(page)
     await page.getByRole('menuitem', { name: 'feature-login' }).click()
     await sidebar.locator('a[href="/p/repo@feature-login/d/shop"]').getByRole('button', { name: 'Shop', exact: true }).click()
@@ -332,7 +334,7 @@ test.describe('worktrees', () => {
 
     git('worktree', 'remove', '--force', worktree)
     await expect(stat(worktree)).rejects.toThrow()
-    await expect(sidebar.getByRole('button', { name: /worktree/i })).toHaveCount(0)
+    await expect(sidebar.getByRole('button', { name: WORKTREE_PICKER })).toHaveCount(0)
     await expect.poll(async () => portListening(16750)).toBe(false)
     await sidebar.locator('a[href="/p/repo/d/shop"]').click()
     await expect(page).toHaveURL(/\/p\/repo\/d\/shop$/)

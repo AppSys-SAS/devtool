@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Check, ChevronDown, ChevronRight, Folder, GitBranch } from '@lucide/vue'
+import { CheckMark } from '@/components/ui/checkbox'
 import LoadingRows from '@/components/LoadingRows.vue'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger, TreeItem, TreeRoot, TreeVirtualizer } from 'reka-ui'
 import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
@@ -35,6 +36,8 @@ const open = ref(false)
 const filter = ref('')
 const tab = ref('local')
 const expanded = ref<string[]>([])
+/** Whether the folder of the only remote was opened since the picker opened, never opened again once closed. */
+let remoteOpened = false
 
 const chosen = computed(() => new Set(typeof props.selected === 'string' ? [props.selected] : props.selected))
 /** Whether several branches are chosen, each marked by a box ticked. */
@@ -62,8 +65,20 @@ function opened (value: boolean): void {
   filter.value = ''
   tab.value = branches.value?.remote.includes(first) ? 'remote' : 'local'
   expanded.value = [...new Set([...chosen.value].flatMap(name => branchFolders(name)))]
+  remoteOpened = false
   wsStore.gitBranchesRead(props.repository)
 }
+
+watch([open, tab, items], ([shown, current, nodes]) => {
+  const only = nodes.length === 1 && nodes[0].branch === null ? nodes[0].key : null
+  if (!shown || current !== 'remote' || filter.value.trim() || remoteOpened || only === null) {
+    return
+  }
+  remoteOpened = true
+  if (!expanded.value.includes(only)) {
+    expanded.value = [...expanded.value, only]
+  }
+}, { immediate: true })
 
 /**
  * Chooses a value, closing the picker unless several values are chosen.
@@ -127,8 +142,13 @@ function onSelect (node: BranchNode, event: { detail: { originalEvent: Event } }
           :class="cn('relative flex shrink-0 items-center gap-2 rounded-sm py-1.5 pr-2 pl-7 text-left text-sm hover:bg-accent', chosen.has(HEAD) && 'font-medium')"
           @click="choose(HEAD)"
         >
+          <CheckMark
+            v-if="multiple"
+            class="absolute left-1.5"
+            :checked="chosen.has(HEAD)"
+          />
           <Check
-            v-if="chosen.has(HEAD)"
+            v-else-if="chosen.has(HEAD)"
             class="absolute left-2 size-3.5"
           />
           <span class="min-w-0 flex-1 truncate">HEAD ({{ head || 'detached' }})</span>
@@ -223,15 +243,11 @@ function onSelect (node: BranchNode, event: { detail: { originalEvent: Event } }
               <template v-else>
                 <span
                   v-if="multiple"
-                  :class="cn('flex size-3.5 shrink-0 items-center justify-center rounded-sm border border-input', chosen.has(item.value.branch ?? '') && 'border-primary bg-primary text-primary-foreground')"
                   role="checkbox"
                   :aria-checked="chosen.has(item.value.branch ?? '')"
                   :aria-label="`Choose ${item.value.branch}`"
                 >
-                  <Check
-                    v-if="chosen.has(item.value.branch ?? '')"
-                    class="size-3"
-                  />
+                  <CheckMark :checked="chosen.has(item.value.branch ?? '')" />
                 </span>
                 <span
                   v-else

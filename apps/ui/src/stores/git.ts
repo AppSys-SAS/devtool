@@ -2,11 +2,14 @@ import { type ShallowRef, shallowRef, watch } from 'vue'
 import type {
   ForgeChangesPayload,
   ForgeDiffPayload,
+  ForgeKind,
   GitBranchesPayload,
   GitBranchListPayload,
   GitBranchLostPayload,
   GitAuthorsPayload,
   GitAvatarsPayload,
+  GitBlamePayload,
+  GitRequestDownloadPayload,
   GitConflictPayload,
   GitConflictPromptPayload,
   GitReflogPayload,
@@ -15,6 +18,7 @@ import type {
   GitCommitFilesPayload,
   GitDiffPayload,
   GitDiffTarget,
+  GitFileHistoryPayload,
   GitRepositoriesPayload,
   GitRepositoryPayload,
   GitResultPayload,
@@ -22,6 +26,7 @@ import type {
   GitSyncPayload,
   GitTreePayload
 } from '@appsys-sas/devtool-shared'
+import { type ForgeChangesTarget, forgeChangesTargetName } from '@appsys-sas/devtool-shared'
 import type { GitTreeLoader } from '@/lib/git-tree'
 
 /**
@@ -30,10 +35,24 @@ import type { GitTreeLoader } from '@/lib/git-tree'
  * @returns The name.
  */
 export function diffKey (target: GitDiffTarget): string {
+  if ('worktree' in target) {
+    return `${target.repository}\0${target.worktree}\0disk\0${target.commit}\0${target.from}\0${target.path}`
+  }
   if ('checkout' in target) {
     return `${target.repository}\0${target.checkout}\0${target.staged}\0${target.path}`
   }
   return 'stash' in target ? `${target.repository}\0stash\0${target.stash}\0${target.path}` : `${target.repository}\0${target.base ?? ''}\0${target.tip}\0${target.path}`
+}
+
+/**
+ * Names the blame of a file: of a checkout, as on disk, or as a commit holds it.
+ * @param checkout The folder of the checkout, null for a file read in a commit.
+ * @param commit The commit the file is read in, null for a file of a checkout.
+ * @param path The path of the file.
+ * @returns The name.
+ */
+export function blameKey (checkout: string | null, commit: string | null, path: string): string {
+  return JSON.stringify([checkout, commit, path])
 }
 
 /**
@@ -48,14 +67,25 @@ export function commitFilesKey (repository: string, base: string | null, tip: st
 }
 
 /**
- * Names the changes of a pull request, or of one of its commits.
- * @param key The integration.
- * @param number The number of the pull request.
- * @param commit The commit, null for the whole pull request.
+ * Names the patch or the diff of a pull request at its last commit.
+ * @param repository The identifier of the repository.
+ * @param format A patch or a diff.
+ * @param head The whole hash of its last commit.
  * @returns The name.
  */
-export function forgeChangesKey (key: string, number: number, commit: string | null): string {
-  return `${key}\0${number}\0${commit ?? ''}`
+export function requestDownloadKey (repository: string, format: 'patch' | 'diff', head: string): string {
+  return `${repository}\0${format}\0${head}`
+}
+
+/**
+ * Names the changes of a pull request, or of part of it.
+ * @param key The integration.
+ * @param number The number of the pull request.
+ * @param target Which of its changes, null for the whole pull request.
+ * @returns The name.
+ */
+export function forgeChangesKey (key: string, number: number, target: ForgeChangesTarget | null): string {
+  return `${key}\0${number}\0${forgeChangesTargetName(target)}`
 }
 
 /**
@@ -137,6 +167,10 @@ class GitStore {
   stashFiles = shallowRef<Record<string, GitStashFilesPayload>>({})
   /** The versions of each conflicted file read, by checkout and path, as `checkoutKey` joins them. */
   conflicts = shallowRef<Record<string, GitConflictPayload>>({})
+  /** The blame of each file read and still shown, as {@link blameKey} names them. */
+  blames = shallowRef<Record<string, GitBlamePayload>>({})
+  /** The pages of the history of a file read for the request asked last, the first page first; null for none. */
+  fileHistory = shallowRef<{ request: number, pages: GitFileHistoryPayload[] } | null>(null)
   /** The authors of the commits of each repository read, by identifier of the repository, kept for the session. */
   authors = keptForSession<Record<string, GitAuthorsPayload>>('devtool-git-authors', {}, isRecord)
   /**
@@ -144,6 +178,8 @@ class GitStore {
    * each with when it was read; null for an author without one.
    */
   avatars = shallowRef<Record<string, Record<string, { url: string | null, at: number }>>>({})
+  /** The addresses of the patches and diffs of pull requests the server gave, by {@link requestDownloadKey}. */
+  requestDownloads = shallowRef<Record<string, GitRequestDownloadPayload>>({})
   /** The positions HEAD of each checkout held, as last read, by folder. */
   reflogs = shallowRef<Record<string, GitReflogPayload>>({})
   /** The prompt read last of an agent resolving the conflicts of each checkout, by folder. */
@@ -200,6 +236,50 @@ class GitStore {
   }
 
   /**
+   * Takes the blame of a file.
+   * @param payload The blame.
+   */
+  loadBlame (payload: GitBlamePayload): void {
+    this.blames.value = { ...this.blames.value, [blameKey(payload.checkout, payload.commit, payload.path)]: payload }
+  }
+
+  /**
+   * Forgets the blame of a file, before it is read again or once it is no longer shown.
+   * @param checkout The folder of the checkout, null for a file read in a commit.
+   * @param commit The commit the file is read in, null for a file of a checkout.
+   * @param path The path of the file.
+   */
+  forgetBlame (checkout: string | null, commit: string | null, path: string): void {
+    const key = blameKey(checkout, commit, path)
+    if (key in this.blames.value) {
+      const { [key]: _forgotten, ...rest } = this.blames.value
+      this.blames.value = rest
+    }
+  }
+
+  /**
+   * Starts the history of a file asked by a request, the pages read before for another request forgotten.
+   * @param request The number of the request, null to forget the history shown.
+   */
+  askFileHistory (request: number | null): void {
+    this.fileHistory.value = request === null ? null : { request, pages: [] }
+  }
+
+  /**
+   * Takes a page of the history of a file, kept only for the request asked last and when it starts where the pages
+   * read end.
+   * @param payload The page.
+   */
+  loadFileHistory (payload: GitFileHistoryPayload): void {
+    const shown = this.fileHistory.value
+    const last = shown?.pages.at(-1)
+    const follows = last ? JSON.stringify(last.next) === JSON.stringify(payload.after) : payload.after === null
+    if (shown?.request === payload.request && follows) {
+      this.fileHistory.value = { request: shown.request, pages: [...shown.pages, payload] }
+    }
+  }
+
+  /**
    * Takes the authors of the commits of a repository.
    * @param payload The authors.
    */
@@ -215,6 +295,50 @@ class GitStore {
     const at = Date.now()
     const read = Object.fromEntries(Object.entries(payload.avatars).map(([email, url]) => [email, { url, at }]))
     this.avatars.value = { ...this.avatars.value, [payload.repository]: { ...this.avatars.value[payload.repository], ...read } }
+  }
+
+  /**
+   * Gives the repository whose page shows the pull requests or the issues of an integration.
+   * @param key The integration.
+   * @returns The repository, null when no repository shows them or before the repositories are read.
+   */
+  repositoryShowing (key: string): GitRepositoryPayload | null {
+    return this.repositories.value?.find(repository => repository.integrations.some(integration => integration.key === key)) ?? null
+  }
+
+  /**
+   * Gives the integration listing the items of a kind in the repository of an integration.
+   * @param key The integration.
+   * @param kind The kind of the items.
+   * @param own The kind the integration itself lists.
+   * @returns The integration, itself when it lists that kind, null when the repository lists none of it.
+   */
+  integrationBeside (key: string, kind: ForgeKind, own: ForgeKind): string | null {
+    if (kind === own) {
+      return key
+    }
+    return this.repositoryShowing(key)?.integrations.find(entry => entry.integration.type === kind)?.key ?? null
+  }
+
+  /**
+   * Takes the address of the patch or the diff of a pull request, or why it was refused.
+   * @param payload The address.
+   */
+  loadRequestDownload (payload: GitRequestDownloadPayload): void {
+    this.requestDownloads.value = { ...this.requestDownloads.value, [requestDownloadKey(payload.repository, payload.format, payload.head)]: payload }
+  }
+
+  /**
+   * Forgets the answer about the patch or the diff of a pull request, so that only the answer asked for next is taken.
+   * @param repository The identifier of the repository.
+   * @param format A patch or a diff.
+   * @param head The whole hash of its last commit.
+   */
+  forgetRequestDownload (repository: string, format: 'patch' | 'diff', head: string): void {
+    const { [requestDownloadKey(repository, format, head)]: forgotten, ...kept } = this.requestDownloads.value
+    if (forgotten) {
+      this.requestDownloads.value = kept
+    }
   }
 
   /**
@@ -303,6 +427,17 @@ class GitStore {
   }
 
   /**
+   * Forgets the files read of a commit, so that only the answer to the next read gives them.
+   * @param repository The repository.
+   * @param base The commit the range starts after, null for the first parent of the tip.
+   * @param tip The commit.
+   */
+  forgetCommitFiles (repository: string, base: string | null, tip: string): void {
+    const key = commitFilesKey(repository, base, tip)
+    this.commitFiles.value = Object.fromEntries(Object.entries(this.commitFiles.value).filter(([kept]) => kept !== key))
+  }
+
+  /**
    * Takes what a push or a pull would send or bring.
    * @param payload The commits.
    */
@@ -361,7 +496,7 @@ class GitStore {
    * @param payload The changes.
    */
   loadForgeChanges (payload: ForgeChangesPayload): void {
-    const key = forgeChangesKey(payload.key, payload.number, payload.commit)
+    const key = forgeChangesKey(payload.key, payload.number, payload.target)
     if (this.forgeChanges.value[key]?.head !== payload.head) {
       this.forgeDiffs.value = Object.fromEntries(Object.entries(this.forgeDiffs.value).filter(([diff]) => !diff.startsWith(`${key}\0`)))
     }
@@ -373,7 +508,7 @@ class GitStore {
    * @param payload The diff.
    */
   loadForgeDiff (payload: ForgeDiffPayload): void {
-    this.forgeDiffs.value = { ...this.forgeDiffs.value, [`${forgeChangesKey(payload.key, payload.number, payload.commit)}\0${payload.path}`]: payload }
+    this.forgeDiffs.value = { ...this.forgeDiffs.value, [`${forgeChangesKey(payload.key, payload.number, payload.target)}\0${payload.path}`]: payload }
   }
 }
 

@@ -6,6 +6,7 @@ import EditorWorker from 'monaco-editor/editor/editor.worker?worker'
 import JsonWorker from 'monaco-editor/languages/features/json/json.worker?worker'
 import { watch } from 'vue'
 import { parseDocument } from 'yaml'
+import '@/lib/monaco-diff'
 import type { EditorTheme } from '@/lib/palettes'
 import appearanceStore from '@/stores/appearance'
 
@@ -197,9 +198,11 @@ export interface DiffAhead {
    * a new one stops the one before.
    * @param models The models.
    * @param maxMs The longest time the diff is waited for.
+   * @param ignoreTrimWhitespace Whether changes of spaces at the start and the end of lines are left out, as the diff
+   * editors shown leave them.
    * @returns Once the diff is computed, the time is up or it is stopped, the models then free.
    */
-  compute: (models: monaco.editor.IDiffEditorModel, maxMs: number) => Promise<void>
+  compute: (models: monaco.editor.IDiffEditorModel, maxMs: number, ignoreTrimWhitespace: boolean) => Promise<void>
   /** Stops the diff being computed, the models then free. */
   stop: () => void
   /** Stops the diff being computed and disposes of the editor. */
@@ -214,8 +217,9 @@ export function createDiffAhead (): DiffAhead {
   const editor = createDiffEditor(document.createElement('div'), { ignoreTrimWhitespace: false, automaticLayout: false })
   let finishCurrent: (() => void) | null = null
   const stop = (): void => finishCurrent?.()
-  const compute = async (models: monaco.editor.IDiffEditorModel, maxMs: number): Promise<void> => {
+  const compute = async (models: monaco.editor.IDiffEditorModel, maxMs: number, ignoreTrimWhitespace: boolean): Promise<void> => {
     stop()
+    editor.updateOptions({ ignoreTrimWhitespace })
     await new Promise<void>(resolve => {
       const finish = (): void => {
         clearTimeout(timer)
@@ -259,7 +263,7 @@ export function warmDiffWorker (): void {
   warmed = true
   const ahead = createDiffAhead()
   const models = { original: monaco.editor.createModel('a\n'), modified: monaco.editor.createModel('b\n') }
-  void ahead.compute(models, 10_000).then(() => {
+  void ahead.compute(models, 10_000, false).then(() => {
     ahead.dispose()
     models.original.dispose()
     models.modified.dispose()

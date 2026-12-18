@@ -573,7 +573,7 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
   },
   {
     title: 'Git page',
-    description: 'Repositories of the Git page besides those of the projects, those it hides, and the prompt of the agent resolving conflicts.',
+    description: 'Repositories of the Git page besides those of the projects, those it hides, the prompt of the agent resolving conflicts, and the order and groups of its list.',
     fields: [
       {
         path: ['adt', 'git', 'repositories'],
@@ -588,7 +588,21 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
         ]
       },
       { path: ['adt', 'git', 'ignore'], label: 'Hidden repositories', type: 'list', placeholder: 'vendor/legacy', advanced: true },
-      { path: ['adt', 'git', 'conflictPrompt'], label: 'Prompt of Resolve with AI', placeholder: 'Resolve the conflicts of %{ADT:FILES}', hint: '%{ADT:OPERATION}, %{ADT:BRANCH} and %{ADT:FILES} are replaced.', advanced: true }
+      { path: ['adt', 'git', 'conflictPrompt'], label: 'Prompt of Resolve with AI', placeholder: 'Resolve the conflicts of %{ADT:FILES}', hint: '%{ADT:OPERATION}, %{ADT:BRANCH} and %{ADT:FILES} are replaced.', advanced: true },
+      { path: ['adt', 'git', 'sort'], label: 'Sort the repositories by', type: 'select', options: SORTS, defaultValue: 'config', advanced: true },
+      { path: ['adt', 'git', 'order'], label: 'Repositories shown first', type: 'list', placeholder: 'shop\ndocs-site', advanced: true },
+      {
+        path: ['adt', 'git', 'groups'],
+        label: 'Groups of repositories',
+        type: 'items',
+        addLabel: 'Add a group',
+        newValue: () => ({ name: 'Tools', repositories: [] }),
+        advanced: true,
+        fields: [
+          { path: ['name'], label: 'Name', placeholder: 'Tools' },
+          { path: ['repositories'], label: 'Repositories', type: 'list', placeholder: 'docs-site\nacme-infra' }
+        ]
+      }
     ]
   },
   {

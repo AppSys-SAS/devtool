@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Check, ChevronDown, EyeOff, Focus, RotateCcw, X } from '@lucide/vue'
+import { ChevronDown, EyeOff, Focus, RotateCcw, X } from '@lucide/vue'
 import GitBranchPicker from '@/components/git/GitBranchPicker.vue'
 import GitRefVisibilityToggle from '@/components/git/GitRefVisibilityToggle.vue'
 import { Button } from '@/components/ui/button'
+import { CheckMark } from '@/components/ui/checkbox'
 import { type GitRefKind, useGitRefVisibility } from '@/composables/useGitRefVisibility'
 import { cn } from '@/lib/utils'
 import gitStore from '@/stores/git'
@@ -145,9 +146,9 @@ const ITEM_CLASS = 'relative flex w-full shrink-0 items-center gap-2 rounded-sm 
           :class="cn(ITEM_CLASS, 'text-muted-foreground hover:text-foreground')"
           @click="refs.setHidden(group.kind, group.pattern, !refs.visibility.value.hidden[group.kind].includes(group.pattern))"
         >
-          <Check
-            v-if="!refs.visibility.value.hidden[group.kind].includes(group.pattern)"
-            class="absolute left-2 size-3.5"
+          <CheckMark
+            class="absolute left-1.5"
+            :checked="!refs.visibility.value.hidden[group.kind].includes(group.pattern)"
           />
           {{ group.label }}
         </button>
@@ -160,9 +161,9 @@ const ITEM_CLASS = 'relative flex w-full shrink-0 items-center gap-2 rounded-sm 
           :class="cn(ITEM_CLASS, 'text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-50')"
           @click="refs.setOwn(!refs.visibility.value.own)"
         >
-          <Check
-            v-if="refs.visibility.value.own"
-            class="absolute left-2 size-3.5"
+          <CheckMark
+            class="absolute left-1.5"
+            :checked="refs.visibility.value.own"
           />
           Only commits not on {{ gitStore.branches.value[repository]?.base ?? 'the default branch' }}
         </button>
@@ -173,9 +174,9 @@ const ITEM_CLASS = 'relative flex w-full shrink-0 items-center gap-2 rounded-sm 
           :class="cn(ITEM_CLASS, 'text-muted-foreground hover:text-foreground')"
           @click="noMerges = !noMerges"
         >
-          <Check
-            v-if="noMerges"
-            class="absolute left-2 size-3.5"
+          <CheckMark
+            class="absolute left-1.5"
+            :checked="noMerges"
           />
           No merges
         </button>

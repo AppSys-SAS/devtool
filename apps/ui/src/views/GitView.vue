@@ -1,21 +1,25 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, provide, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useEventListener, useLocalStorage } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
-import { ArrowDown, ArrowUp, ExternalLink, FolderX, GitBranch, RefreshCw, RotateCw } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, ExternalLink, FolderX, Gauge, GitBranch, RefreshCw } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { ForgeKind, GitCheckoutPayload, GitRepositoryIntegration, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
-import { forgeEntries } from '@appsys-sas/devtool-shared'
 import ForgeItemDetail from '@/components/forge/ForgeItemDetail.vue'
 import ForgeItemList from '@/components/forge/ForgeItemList.vue'
+import ForgeRefreshButton from '@/components/forge/ForgeRefreshButton.vue'
 import GitBranches from '@/components/git/GitBranches.vue'
+import GitFileHistoryDialog from '@/components/git/GitFileHistoryDialog.vue'
+import GitOptimizeDialog from '@/components/git/GitOptimizeDialog.vue'
+import GitOrderDialog from '@/components/git/GitOrderDialog.vue'
 import GitCheckouts from '@/components/git/GitCheckouts.vue'
 import GitStash from '@/components/git/GitStash.vue'
 import GitTree from '@/components/git/GitTree.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
 import { Button } from '@/components/ui/button'
 import { useArrowKeys } from '@/composables/useArrowKeys'
+import { FILE_HISTORY, type FileHistoryRequest } from '@/lib/file-history'
 import { badgeCount, BADGE_COUNT_CLASS } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import commandRunsStore from '@/stores/command-runs'
@@ -38,8 +42,41 @@ const props = defineProps<{
 
 const router = useRouter()
 const repositories = computed(() => gitStore.repositories.value ?? [])
-const current = computed<GitRepositoryPayload | null>(() => repositories.value.find(repository => repository.id === props.repository) ?? null)
-const tab = computed(() => props.tab ?? 'checkouts')
+/** Whether the window ordering and grouping the repositories is open. */
+const orderOpen = ref(false)
+/** The history of a file shown in its window, null before one is asked for. */
+const fileHistory = shallowRef<FileHistoryRequest | null>(null)
+const fileHistoryOpen = ref(false)
+provide(FILE_HISTORY, request => {
+  fileHistory.value = request
+  fileHistoryOpen.value = true
+})
+/** The groups of the list folded, by name, kept in this browser. */
+const foldedGroups = useLocalStorage<string[]>('devtool-git-folded-groups', [])
+
+/**
+ * Folds a group of the list, or unfolds it.
+ * @param group The name of the group.
+ */
+function toggleGroup (group: string): void {
+  foldedGroups.value = foldedGroups.value.includes(group) ? foldedGroups.value.filter(entry => entry !== group) : [...foldedGroups.value, group]
+}
+/** The repository shown last, given back when the page opens without naming one. */
+const lastRepository = useLocalStorage('devtool-git-last-repository', '')
+/** The tab shown last in each repository, by its identifier, given back when the repository is opened again. */
+const lastTabs = useLocalStorage<Record<string, string>>('devtool-git-last-tabs', {})
+/**
+ * The repository shown: the one the address names, or, while the page opens without naming one, the one shown last,
+ * so that its tabs stay as they were left until the address names it.
+ */
+const current = computed<GitRepositoryPayload | null>(() => repositories.value.find(repository => repository.id === (props.repository || lastRepository.value)) ?? null)
+/** Whether the window optimizing the repository shown is open, closed when another repository is shown. */
+const optimizeOpen = ref(false)
+watch(() => props.repository, () => {
+  optimizeOpen.value = false
+})
+/** The tab shown: the one the address names, the one shown last while the address names no repository, else the first. */
+const tab = computed(() => props.tab || (props.repository ? '' : lastTabs.value[current.value?.id ?? '']) || 'checkouts')
 const forgeTab = computed(() => {
   const kind = FORGE_TABS[tab.value] as ForgeKind | undefined
   return kind ? current.value?.integrations.find(entry => entry.integration.type === kind) ?? null : null
@@ -77,15 +114,16 @@ function mainOf (repository: GitRepositoryPayload): GitCheckoutPayload | null {
 }
 
 /**
- * Counts the open items of an integration of a repository.
+ * Counts the items of an integration of a repository its filters with `badge` keep, as the sidebar counts them.
  * @param repository The repository.
  * @param kind The kind of items.
- * @returns Their number, null before they are read.
+ * @returns Their number, null when nothing is counted, before they are read, or when the integration counts nothing.
  */
-function openCount (repository: GitRepositoryPayload, kind: ForgeKind): number | null {
+function tabCount (repository: GitRepositoryPayload, kind: ForgeKind): number | null {
   const entry = integrationOf(repository, kind)
   const state = entry ? forgeItemsStore.get(entry.key) : null
-  return state?.updatedAt ? forgeEntries(state).filter(item => item.item.state === 'open').length : null
+  const count = entry?.integration.badge && state?.updatedAt ? badgeCount(entry.integration, state) : 0
+  return count > 0 ? count : null
 }
 
 /**
@@ -148,10 +186,6 @@ function restore (repository: GitRepositoryPayload): void {
 
 /** Whether the page is shown, rather than kept aside while another page is. */
 const active = ref(true)
-/** The repository shown last, given back when the page opens without naming one. */
-const lastRepository = useLocalStorage('devtool-git-last-repository', '')
-/** The tab shown last in each repository, by its identifier, given back when the repository is opened again. */
-const lastTabs = useLocalStorage<Record<string, string>>('devtool-git-last-tabs', {})
 
 /**
  * Gives the page of a repository, on the tab shown last in it while the repository still has it, else on its first.
@@ -228,6 +262,22 @@ watch([() => current.value?.id, active], ([id, shown]) => {
         size="icon"
         variant="ghost"
         class="size-7"
+        title="Order and group the repositories"
+        aria-label="Order and group the repositories"
+        @click="orderOpen = true"
+      >
+        <ArrowUpDown class="size-3.5" />
+      </Button>
+      <GitOrderDialog v-model:open="orderOpen" />
+      <GitFileHistoryDialog
+        v-if="fileHistory"
+        v-model:open="fileHistoryOpen"
+        :request="fileHistory"
+      />
+      <Button
+        size="icon"
+        variant="ghost"
+        class="size-7"
         title="Read the repositories again"
         :disabled="gitStore.reading.value"
         @click="wsStore.gitRead()"
@@ -255,81 +305,119 @@ watch([() => current.value?.id, active], ([id, shown]) => {
         >
           No repository.
         </p>
-        <RouterLink
-          v-for="row in repositories"
+        <template
+          v-for="(row, index) in repositories"
           :key="row.id"
-          :to="repositoryRoute(row.id)"
-          data-arrow-row
-          :class="cn('flex flex-col gap-0.5 rounded-md border border-transparent px-2.5 py-1.5 hover:bg-accent/50', row.id === current?.id && 'border-border bg-accent', row.missing && 'opacity-60')"
-          :data-repository="row.id"
         >
-          <span class="flex min-w-0 items-center gap-1.5">
-            <span
-              class="min-w-0 flex-1 truncate text-sm"
-              :title="row.name"
-            >{{ row.name }}</span>
-            <span
-              v-if="dirty(row)"
-              class="size-2 shrink-0 rounded-full bg-amber-500"
-              title="Changes not committed"
-            />
-          </span>
-          <span
-            v-if="row.missing"
-            class="truncate text-xs text-muted-foreground"
-          >Missing on this machine</span>
-          <span
-            v-else-if="row.error"
-            class="truncate text-xs text-destructive"
-            :title="row.error"
-          >{{ row.error }}</span>
-          <span
-            v-else
-            class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+          <button
+            v-if="row.group !== null && row.group !== repositories[index - 1]?.group"
+            type="button"
+            class="mt-2 flex items-center gap-1 rounded-sm px-1 py-0.5 text-left text-xs font-medium text-muted-foreground hover:text-foreground"
+            :aria-expanded="!foldedGroups.includes(row.group)"
+            @click="toggleGroup(row.group)"
           >
-            <GitBranch class="size-3 shrink-0" />
-            <span
-              class="min-w-0 truncate"
-              :title="mainOf(row)?.branch"
-            >{{ mainOf(row)?.branch || 'detached HEAD' }}</span>
-            <span
-              v-if="mainOf(row)?.ahead"
-              class="flex shrink-0 items-center text-emerald-600"
-            ><ArrowUp class="size-3" />{{ mainOf(row)?.ahead }}</span>
-            <span
-              v-if="mainOf(row)?.behind"
-              class="flex shrink-0 items-center text-amber-600"
-            ><ArrowDown class="size-3" />{{ mainOf(row)?.behind }}</span>
-            <span class="flex-1" />
-            <template
-              v-for="entry in badges(row)"
-              :key="entry.key"
-            >
+            <ChevronRight
+              v-if="foldedGroups.includes(row.group)"
+              class="size-3.5 shrink-0"
+            />
+            <ChevronDown
+              v-else
+              class="size-3.5 shrink-0"
+            />
+            <span class="min-w-0 truncate">{{ row.group }}</span>
+          </button>
+          <RouterLink
+            v-if="row.group === null || !foldedGroups.includes(row.group) || row.id === current?.id"
+            :to="repositoryRoute(row.id)"
+            data-arrow-row
+            :class="cn('flex flex-col gap-0.5 rounded-md border border-transparent px-2.5 py-1.5 hover:bg-accent/50', row.id === current?.id && 'border-border bg-accent', row.missing && 'opacity-60')"
+            :data-repository="row.id"
+          >
+            <span class="flex min-w-0 items-center gap-1.5">
               <span
-                class="flex shrink-0 items-center gap-0.5"
-                :title="`${entry.integration.name}: ${entry.count}`"
+                class="min-w-0 flex-1 truncate text-sm"
+                :title="row.name"
+              >{{ row.name }}</span>
+              <span
+                v-if="dirty(row)"
+                class="size-2 shrink-0 rounded-full bg-amber-500"
+                title="Changes not committed"
+              />
+            </span>
+            <span
+              v-if="row.missing"
+              class="truncate text-xs text-muted-foreground"
+            >Missing on this machine</span>
+            <span
+              v-else-if="row.error"
+              class="truncate text-xs text-destructive"
+              :title="row.error"
+            >{{ row.error }}</span>
+            <span
+              v-else
+              class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+            >
+              <GitBranch class="size-3 shrink-0" />
+              <span
+                class="min-w-0 truncate"
+                :title="mainOf(row)?.branch"
+              >{{ mainOf(row)?.branch || 'detached HEAD' }}</span>
+              <span
+                v-if="mainOf(row)?.ahead"
+                class="flex shrink-0 items-center text-emerald-600"
+              ><ArrowUp class="size-3" />{{ mainOf(row)?.ahead }}</span>
+              <span
+                v-if="mainOf(row)?.behind"
+                class="flex shrink-0 items-center text-amber-600"
+              ><ArrowDown class="size-3" />{{ mainOf(row)?.behind }}</span>
+              <span class="flex-1" />
+              <template
+                v-for="entry in badges(row)"
+                :key="entry.key"
               >
-                <Icon
-                  :icon="entry.integration.icon"
-                  class="size-3"
-                />
-                <span :class="BADGE_COUNT_CLASS">{{ entry.count }}</span>
-              </span>
-            </template>
-          </span>
-        </RouterLink>
+                <span
+                  class="flex shrink-0 items-center gap-0.5"
+                  :title="`${entry.integration.name}: ${entry.count}`"
+                >
+                  <Icon
+                    :icon="entry.integration.icon"
+                    class="size-3"
+                  />
+                  <span :class="BADGE_COUNT_CLASS">{{ entry.count }}</span>
+                </span>
+              </template>
+            </span>
+          </RouterLink>
+        </template>
       </nav>
       <main
         v-if="current"
         class="flex min-w-0 flex-1 flex-col"
       >
         <header class="shrink-0 px-4 pt-3">
-          <h1
-            class="truncate text-lg font-semibold"
-            :title="current.name"
-          >
-            {{ current.name }}
-          </h1>
+          <div class="flex items-center gap-2">
+            <h1
+              class="min-w-0 flex-1 truncate text-lg font-semibold"
+              :title="current.name"
+            >
+              {{ current.name }}
+            </h1>
+            <Button
+              v-if="!current.missing"
+              size="sm"
+              variant="ghost"
+              class="h-7 shrink-0 gap-1.5 text-xs"
+              title="Make git faster on this repository"
+              @click="optimizeOpen = true"
+            >
+              <Gauge class="size-3.5" />
+              Optimize
+            </Button>
+          </div>
+          <GitOptimizeDialog
+            v-model:open="optimizeOpen"
+            :repository="current"
+          />
           <p
             class="truncate text-xs text-muted-foreground"
             :title="`${ownersOf(current)} ${current.path}`"
@@ -351,22 +439,13 @@ watch([() => current.value?.id, active], ([id, shown]) => {
             >
               {{ entry.label }}
               <span
-                v-if="entry.kind && openCount(current, entry.kind) !== null"
+                v-if="entry.kind && tabCount(current, entry.kind) !== null"
                 class="rounded-full bg-muted px-1.5 text-[11px] tabular-nums text-muted-foreground"
-              >{{ openCount(current, entry.kind) }}</span>
+              >{{ tabCount(current, entry.kind) }}</span>
             </RouterLink>
             <span class="flex-1" />
             <template v-if="forgeTab">
-              <Button
-                size="icon"
-                variant="ghost"
-                class="size-7"
-                title="Read them again"
-                :disabled="forgeState?.loading"
-                @click="wsStore.forgeItemsRefresh(forgeTab.key)"
-              >
-                <RotateCw class="size-3.5" />
-              </Button>
+              <ForgeRefreshButton :state="forgeState" />
               <Button
                 as-child
                 size="icon"
@@ -413,8 +492,9 @@ watch([() => current.value?.id, active], ([id, shown]) => {
           {{ current.error }}
         </p>
         <KeepAlive
-          v-else-if="tab === 'checkouts' || tab === 'tree' || tab === 'branches' || tab === 'stash'"
+          v-else-if="tab === 'checkouts' || tab === 'tree' || tab === 'branches' || tab === 'stash' || (forgeTab && forgeState)"
           :max="10"
+          :exclude="['ForgeItemDetail', 'ForgeItemList']"
         >
           <GitCheckouts
             v-if="tab === 'checkouts'"
@@ -431,16 +511,15 @@ watch([() => current.value?.id, active], ([id, shown]) => {
             v-else-if="tab === 'branches'"
             :key="`branches:${current.id}`"
             :repository="current"
+            @open-pull-request="item => router.push(tabRoute(current!.id, 'pulls', item))"
           />
           <GitStash
-            v-else
+            v-else-if="tab === 'stash'"
             :key="`stash:${current.id}`"
             :repository="current"
           />
-        </KeepAlive>
-        <template v-else-if="forgeTab && forgeState">
           <ForgeItemDetail
-            v-if="number"
+            v-else-if="forgeTab && forgeState && number"
             :integration="forgeTab.integration"
             :place="{ ...forgeTab.place, repository: current.id }"
             :state="forgeState"
@@ -449,13 +528,13 @@ watch([() => current.value?.id, active], ([id, shown]) => {
             :number="Number(number)"
           />
           <ForgeItemList
-            v-else
+            v-else-if="forgeTab && forgeState"
             :integration="forgeTab.integration"
             :place="{ ...forgeTab.place, repository: current.id }"
             :state="forgeState"
             :item-route="item => tabRoute(current!.id, tab, item)"
           />
-        </template>
+        </KeepAlive>
       </main>
     </div>
   </div>

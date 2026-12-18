@@ -11,10 +11,13 @@ export interface GitExpandableContext {
 
 /** Gives the diffs of an area that can be enlarged its state. */
 export const GIT_EXPANDABLE: InjectionKey<GitExpandableContext> = Symbol('git-expandable')
+
+/** The element the areas that can be enlarged fill in place of the window, such as the content of a dialog holding them. */
+export const GIT_EXPANDABLE_LAYER: InjectionKey<Readonly<Ref<HTMLElement | null>>> = Symbol('git-expandable-layer')
 </script>
 
 <script setup lang="ts">
-import { onDeactivated, provide } from 'vue'
+import { inject, onDeactivated, provide } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { FocusScope } from 'reka-ui'
 
@@ -25,7 +28,7 @@ const props = defineProps<{
   title: string
   /** Whether columns sit next to the diff, which may then be hidden. */
   side?: boolean
-  /** Whether the area stays where it is, as inside a dialog already; read once. */
+  /** Whether the area stays where it is, as inside a dialog already filling the window; read once. */
   fixed?: boolean
 }>()
 
@@ -33,6 +36,8 @@ const props = defineProps<{
 const expanded = defineModel<boolean>('expanded', { default: false })
 /** Whether the columns next to the diff are hidden while the area fills the window. */
 const sideHidden = defineModel<boolean>('sideHidden', { default: false })
+/** The element the area fills when enlarged, null for the window. */
+const layer = inject(GIT_EXPANDABLE_LAYER, null)
 
 if (!props.fixed) {
   provide(GIT_EXPANDABLE, { expanded, sideHidden: props.side ? sideHidden : null })
@@ -40,6 +45,7 @@ if (!props.fixed) {
 
 useEventListener(document, 'keydown', event => {
   if (expanded.value && event.key === 'Escape') {
+    event.preventDefault()
     expanded.value = false
   }
 })
@@ -50,7 +56,7 @@ onDeactivated(() => {
 
 <template>
   <Teleport
-    to="body"
+    :to="layer ?? 'body'"
     :disabled="!expanded"
   >
     <div

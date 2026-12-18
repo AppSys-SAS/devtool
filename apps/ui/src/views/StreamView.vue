@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowDownToLine, CaseSensitive, Eraser, Info, Play, Regex, RotateCcw, Search, Square, Trash2, WholeWord } from '@lucide/vue'
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { ArrowDownToLine, Eraser, Info, Play, RotateCcw, Search, Square, Trash2 } from '@lucide/vue'
 import router from '@/router'
 import PortConflictBanner from '@/components/PortConflictBanner.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
+import TerminalSearchBar from '@/components/TerminalSearchBar.vue'
 import WorktreeMark from '@/components/WorktreeMark.vue'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { runDirectoryCommand } from '@/lib/directory-commands'
-import { type StreamTerminal, streamTerminal, type TerminalSearchFlags } from '@/lib/stream-terminals'
-import { cn } from '@/lib/utils'
+import { type StreamTerminal, streamTerminal } from '@/lib/stream-terminals'
+import type { TerminalSearchFlags } from '@/lib/terminal-search'
 import configStore from '@/stores/config'
 import wsStore from '@/stores/ws'
 
@@ -30,30 +30,8 @@ const sectionElement = ref<HTMLElement | null>(null)
 const terminalElement = ref<HTMLElement | null>(null)
 const atBottom = ref(true)
 const searchVisible = ref(false)
-const searchQuery = ref('')
 const searchResults = ref({ index: -1, count: 0 })
-const searchFlags = ref<TerminalSearchFlags>({ caseSensitive: false, wholeWord: false, regex: false })
-const SEARCH_OPTIONS = [
-  { key: 'caseSensitive', label: 'Match case', icon: CaseSensitive },
-  { key: 'wholeWord', label: 'Match whole word', icon: WholeWord },
-  { key: 'regex', label: 'Use regular expression', icon: Regex }
-] as const
-const SEARCH_MIN_LENGTH = 3
-const SEARCH_TYPING_MS = 250
-const searchInvalid = computed(() => searchFlags.value.regex && !isPattern(searchQuery.value))
-const searchCount = computed(() => {
-  const { index, count } = searchResults.value
-  if (searchQuery.value.length < SEARCH_MIN_LENGTH) {
-    return ''
-  }
-  if (searchInvalid.value) {
-    return 'Invalid regex'
-  }
-  if (!count) {
-    return 'No results'
-  }
-  return index < 0 ? `${count}` : `${index + 1}/${count}`
-})
+const searchBar = useTemplateRef<InstanceType<typeof TerminalSearchBar>>('searchBar')
 const withInformation = ref(false)
 
 const stream = computed(
@@ -100,7 +78,6 @@ const toolbarActions = computed(() => {
 
 let shown: StreamTerminal | null = null
 let resizeObserver: ResizeObserver | null = null
-let typedSearch: ReturnType<typeof setTimeout> | null = null
 
 function formatDate (value: number, diffWith?: number): string {
   const date = new Date(value)
@@ -151,7 +128,7 @@ function showTerminal (): void {
     }
   })
   if (searchVisible.value) {
-    search(true, true)
+    searchBar.value?.searchAgain()
   } else {
     shown.focus()
   }
@@ -176,36 +153,34 @@ function fitTerminal (): void {
  */
 function toggleSearch (): void {
   if (searchVisible.value) {
-    closeSearch()
+    searchBar.value?.hide()
     return
   }
-  openSearch()
+  searchBar.value?.show()
 }
 
 /**
- * Opens the search of the terminal, its text searched again, or goes back to it when open, its text selected.
+ * Finds a text in the terminal shown.
+ * @param query The text.
+ * @param flags How the text is matched.
+ * @param backwards Whether the text is looked for above the current match.
+ * @param incremental Whether the current match stays while it still matches the text.
  */
-function openSearch (): void {
-  if (!searchVisible.value) {
-    searchVisible.value = true
-    search(true, true)
-  }
-  void nextTick(() => {
-    const input = document.getElementById('stream-search-input')
-    if (input instanceof HTMLInputElement) {
-      input.focus()
-      input.select()
-    }
-  })
+function findInTerminal (query: string, flags: TerminalSearchFlags, backwards: boolean, incremental: boolean): void {
+  shown?.find(query, flags, backwards, incremental)
 }
 
 /**
- * Closes the search of the terminal, the terminal taking the keyboard again.
+ * Removes the matches of the search from the terminal shown.
  */
-function closeSearch (): void {
-  searchVisible.value = false
-  cancelTypedSearch()
+function clearTerminalSearch (): void {
   shown?.clearSearch()
+}
+
+/**
+ * Gives the keyboard back to the terminal shown.
+ */
+function focusTerminal (): void {
   shown?.focus()
 }
 
@@ -225,69 +200,8 @@ function onSearchShortcut (event: KeyboardEvent): void {
   if (!elsewhere && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
     event.preventDefault()
     event.stopPropagation()
-    openSearch()
+    searchBar.value?.show()
   }
-}
-
-/**
- * Tells whether a text is a valid regular expression.
- * @param text The text.
- * @returns Whether it is valid.
- */
-function isPattern (text: string): boolean {
-  try {
-    RegExp(text)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * Finds the text searched in the terminal with the options chosen at once, the search planned while typing dropped,
- * its matches cleared while the text is too short, or not a valid regular expression when looked for as one.
- * @param backwards Whether the text is looked for above the current match.
- * @param incremental Whether the current match stays while it still matches the text, as when the text is typed.
- */
-function search (backwards: boolean, incremental = false): void {
-  cancelTypedSearch()
-  if (searchQuery.value.length < SEARCH_MIN_LENGTH || searchInvalid.value) {
-    shown?.clearSearch()
-    return
-  }
-  shown?.find(searchQuery.value, searchFlags.value, backwards, incremental)
-}
-
-/**
- * Drops the search planned while the text or the options are changed.
- */
-function cancelTypedSearch (): void {
-  if (typedSearch !== null) {
-    clearTimeout(typedSearch)
-    typedSearch = null
-  }
-}
-
-/**
- * Finds the next match of the text searched in the terminal.
- */
-function searchNext (): void {
-  search(false)
-}
-
-/**
- * Finds the previous match of the text searched in the terminal.
- */
-function searchPrevious (): void {
-  search(true)
-}
-
-/**
- * Turns an option of the search on or off.
- * @param key The option.
- */
-function toggleSearchFlag (key: keyof TerminalSearchFlags): void {
-  searchFlags.value = { ...searchFlags.value, [key]: !searchFlags.value[key] }
 }
 
 /**
@@ -348,17 +262,9 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   window.removeEventListener('resize', fitTerminal)
   window.removeEventListener('keydown', onSearchShortcut, true)
-  cancelTypedSearch()
   shown?.hide(terminalElement.value)
   shown = null
   resizeObserver = null
-})
-
-watch([searchQuery, searchFlags], () => {
-  cancelTypedSearch()
-  if (searchVisible.value) {
-    typedSearch = setTimeout(() => search(true, true), SEARCH_TYPING_MS)
-  }
 })
 
 watch(
@@ -408,75 +314,15 @@ watch(
     ref="sectionElement"
     class="relative flex h-full min-h-0 flex-col bg-(--terminal-background)"
   >
-    <div
-      v-if="searchVisible"
-      role="search"
-      class="absolute right-4 top-4 z-50 flex w-full max-w-xl items-center gap-2 rounded-md border bg-background p-2 shadow-sm"
-    >
-      <div class="relative min-w-0 flex-1">
-        <Input
-          id="stream-search-input"
-          v-model="searchQuery"
-          placeholder="Search..."
-          class="pr-[5.25rem]"
-          :aria-invalid="searchInvalid || undefined"
-          @keydown.enter.exact.prevent="searchPrevious"
-          @keydown.shift.enter.prevent="searchNext"
-          @keydown.esc.prevent="closeSearch"
-        />
-        <div
-          role="group"
-          aria-label="Search options"
-          class="absolute inset-y-0 right-1.5 flex items-center gap-0.5"
-        >
-          <button
-            v-for="option in SEARCH_OPTIONS"
-            :key="option.key"
-            type="button"
-            :title="option.label"
-            :aria-label="option.label"
-            :aria-pressed="searchFlags[option.key]"
-            :class="cn(
-              'flex size-6 items-center justify-center rounded transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-              searchFlags[option.key] ? 'bg-primary/15 text-foreground ring-1 ring-primary/40' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-            )"
-            @mousedown.prevent
-            @click="toggleSearchFlag(option.key)"
-          >
-            <component
-              :is="option.icon"
-              class="size-3.5"
-            />
-          </button>
-        </div>
-      </div>
-      <span
-        v-if="searchCount"
-        role="status"
-        class="shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
-      >{{ searchCount }}</span>
-      <Button
-        size="sm"
-        variant="secondary"
-        @click="searchPrevious"
-      >
-        Prev
-      </Button>
-      <Button
-        size="sm"
-        variant="secondary"
-        @click="searchNext"
-      >
-        Next
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        @click="closeSearch"
-      >
-        Close
-      </Button>
-    </div>
+    <TerminalSearchBar
+      ref="searchBar"
+      v-model:open="searchVisible"
+      class="absolute right-4 top-4 z-50 w-full max-w-xl"
+      :results="searchResults"
+      @find="findInTerminal"
+      @clear="clearTerminalSearch"
+      @close="focusTerminal"
+    />
 
     <div class="relative min-h-0 flex-1 px-1">
       <div
@@ -584,7 +430,10 @@ watch(
       <p class="min-w-0 flex-1 truncate text-sm text-muted-foreground">
         {{ fullName }}
       </p>
-      <WorktreeMark :project-slug="stream.projectSlug" />
+      <WorktreeMark
+        :project-slug="stream.projectSlug"
+        :cwd="stream.cwd"
+      />
       <Button
         size="sm"
         variant="ghost"

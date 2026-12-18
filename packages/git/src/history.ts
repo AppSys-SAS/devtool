@@ -1,10 +1,10 @@
-import type { GitCommit, GitFileChange, GitRef, GitRefNames, GitReflogEntry, GitTreeCommit, GitTreeFilter } from '@appsys-sas/devtool-shared'
+import type { GitBlame, GitCommit, GitFileChange, GitFileHistoryCommit, GitFileHistoryCursor, GitRef, GitRefNames, GitReflogEntry, GitTreeCommit, GitTreeFilter } from '@appsys-sas/devtool-shared'
 import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { readDefaultBranchRef } from './branches.js'
 import { type ChangeDiff, mediaChange, mediaTypeOf, revisionMedia } from './media.js'
 import { findRevisions } from './objects.js'
 import { keptObjectRead, keptRead, keptRefsByCommit, keptRefsVersion, keptRevisions, replacementsVersion } from './ref-cache.js'
-import { git, gitAtLeast, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
+import { git, gitAtLeast, gitBytes, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
 import { COMMIT_FORMAT, diffOf, LOG_OPTIONS, parseCommits, readCommits, readRevisionSides } from './status.js'
 import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
 
@@ -219,6 +219,16 @@ export async function resolveCommit (folder: string, hash: string): Promise<stri
 }
 
 /**
+ * Tells whether HEAD of a checkout names a commit, false before its first commit.
+ * @param folder The folder of the checkout.
+ * @returns Whether it does.
+ * @throws When git cannot be run, refuses otherwise or does not answer in time.
+ */
+export async function hasHeadCommit (folder: string): Promise<boolean> {
+  return (await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']))).trim() !== ''
+}
+
+/**
  * Lists the authors of the commits of every branch, remote branch and tag of a repository, the most frequent first,
  * and the email it commits as.
  * @param folder A folder of the repository.
@@ -341,6 +351,37 @@ export async function listCommitFiles (folder: string, base: string, tip: string
   return keptObjectRead(JSON.stringify(['files', folder, base, tip, await replacementsVersion(folder)]), async () => parseFileChanges(await git(folder, ['diff', ...DIFF_OPTIONS, base, tip, '--'])))
 }
 
+/** How long fetching the last commit of a pull request may take, in milliseconds. */
+const REQUEST_FETCH_TIMEOUT_MS = 120_000
+
+/**
+ * Makes the patch or the diff of a pull request from a repository: its last commit fetched from `origin` by the
+ * reference the forge keeps of it, unless the repository holds it; then each of its commits since `base` as a mail, or
+ * its changes from `base`, written the same whatever git is set to show.
+ * @param folder A folder of the repository.
+ * @param format A patch, one mail per commit, or a diff of all the changes.
+ * @param ref The reference the forge keeps of the pull request, such as `refs/pull/12/head`.
+ * @param base The whole hash of the commit its changes start from.
+ * @param head The whole hash of its last commit.
+ * @returns The bytes of the patch or the diff.
+ * @throws When git cannot be run, refuses, does not answer in time or writes too much.
+ */
+export async function readRequestChanges (folder: string, format: 'patch' | 'diff', ref: string, base: string, head: string): Promise<Buffer> {
+  const held = await git(folder, ['cat-file', '-e', `${head}^{commit}`]).then(() => true, (error: unknown) => {
+    if (isGitRefusal(error)) {
+      return false
+    }
+    throw error
+  })
+  if (!held) {
+    await git(folder, ['fetch', '--no-tags', 'origin', ref], { timeout: REQUEST_FETCH_TIMEOUT_MS })
+  }
+  const shown = ['--binary', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
+  return gitBytes(folder, format === 'patch'
+    ? ['-c', 'format.numbered=auto', 'format-patch', '--stdout', '--no-cover-letter', '--subject-prefix=PATCH', '--no-signature', '--no-to', '--no-cc', '--no-from', '--no-thread', '--no-attach', ...shown, `${base}..${head}`]
+    : ['diff', '--no-ext-diff', '--no-textconv', ...shown, base, head])
+}
+
 /**
  * Reads the diff of a file between two commits of a repository, its former path read before when it was renamed; an
  * image, a video or a PDF gives where both versions are read rather than their bytes.
@@ -439,4 +480,178 @@ export async function listTracked (folder: string, files: readonly string[]): Pr
     return new Set()
   }
   return new Set((await git(folder, ['--literal-pathspecs', 'ls-files', '-z', '--', ...files])).split('\0').filter(Boolean))
+}
+
+/** How many commits a page of the history of a file holds. */
+export const FILE_HISTORY_PAGE_SIZE = 100
+
+/**
+ * Reads what `git log --raw --numstat -z` writes after each commit of {@link COMMIT_FORMAT} and its email: what the
+ * commit did to the one file followed, its path and, for a rename or a copy, the path before, then the lines it adds
+ * and takes off, `-` for a binary file.
+ * @param output What git wrote.
+ * @returns The commits, as git orders them.
+ */
+export function parseFileHistory (output: string): GitFileHistoryCommit[] {
+  const fields = output.split('\0')
+  const commits: GitFileHistoryCommit[] = []
+  let index = 0
+  while (index + 6 <= fields.length) {
+    const [hash, parents, author, seconds, subject, email] = fields.slice(index, index + 6)
+    index += 6
+    if (!/^[0-9a-f]+$/.test(hash)) {
+      break
+    }
+    const raw = fields[index] ?? ''
+    if (!raw.startsWith('\n:')) {
+      commits.push({ hash, parents: parents.split(' ').filter(Boolean), author, date: Number(seconds) * 1000, subject, email, status: 'M', path: '', from: null, additions: null, deletions: null })
+      continue
+    }
+    const status = raw.slice(raw.lastIndexOf(' ') + 1).charAt(0)
+    const moved = status === 'R' || status === 'C'
+    const from = moved ? fields[index + 1] ?? null : null
+    const file = fields[index + (moved ? 2 : 1)] ?? ''
+    const [added, deleted] = (fields[index + (moved ? 3 : 2)] ?? '').split('\t')
+    index += moved ? 6 : 3
+    const count = (value: string | undefined): number | null => (value && /^\d+$/.test(value) ? Number(value) : null)
+    commits.push({ hash, parents: parents.split(' ').filter(Boolean), author, date: Number(seconds) * 1000, subject, email, status, path: file, from, additions: count(added), deletions: count(deleted) })
+  }
+  return commits
+}
+
+/**
+ * Reads commits changing paths, the newest first, with what each did to them, whatever git is set to show.
+ * @param folder A folder of the repository.
+ * @param revisions The whole hashes of the commits the history is read from.
+ * @param paths The paths, from the root of the repository.
+ * @param skip How many commits are passed over first.
+ * @param size How many commits are read at most.
+ * @returns The commits.
+ * @throws When git cannot be run, refuses, does not answer in time or writes too much.
+ */
+async function readPathCommits (folder: string, revisions: readonly string[], paths: readonly string[], skip: number, size: number): Promise<GitFileHistoryCommit[]> {
+  const args = ['--literal-pathspecs', 'log', ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}%x00%ae`, '-M', '--raw', '--numstat', '--no-abbrev', '--no-relative', '--no-ext-diff', '--no-textconv', `--skip=${skip}`, `-n${size}`, ...revisions, '--', ...paths]
+  return parseFileHistory(await git(folder, args, { timeout: GIT_SCAN_TIMEOUT_MS })).map(entry => (entry.path ? entry : { ...entry, path: paths[paths.length - 1] }))
+}
+
+/**
+ * Finds the path a commit adding a file renamed it from, as git detects renames against its first parent.
+ * @param folder A folder of the repository.
+ * @param added The commit adding the file.
+ * @param file The path the file has once the commit is made.
+ * @returns The path before the commit, null when the commit adds the file without renaming another one.
+ * @throws When git cannot be run, refuses, does not answer in time or writes too much.
+ */
+async function renamedFrom (folder: string, added: GitFileHistoryCommit, file: string): Promise<string | null> {
+  if (!added.parents.length) {
+    return null
+  }
+  const fields = (await git(folder, ['diff-tree', '-z', '-r', '-M', '--raw', '--no-commit-id', '--no-abbrev', added.parents[0], added.hash], { timeout: GIT_SCAN_TIMEOUT_MS })).split('\0')
+  for (let index = 0; index < fields.length; index++) {
+    if (!fields[index].startsWith(':')) {
+      continue
+    }
+    const status = fields[index].slice(fields[index].lastIndexOf(' ') + 1).charAt(0)
+    if (status === 'R' && fields[index + 2] === file) {
+      return fields[index + 1] ?? null
+    }
+    index += status === 'R' || status === 'C' ? 2 : 1
+  }
+  return null
+}
+
+/**
+ * Reads a page of the history of a file, the newest first, renames followed back to where the file started as
+ * `git log --follow` follows them, without walking the whole history for each page: the commits of one path are read
+ * until the commit adding the file there, whose rename, when it is one, gives the path the history goes on with from
+ * its parents.
+ * @param folder A folder of the repository.
+ * @param cursor Where the page starts.
+ * @param size How many commits the page holds at most.
+ * @returns The commits of the page and where the next page starts, null once the history ends.
+ * @throws When git cannot be run, refuses, does not answer in time or writes too much.
+ */
+export async function readFileHistory (folder: string, cursor: GitFileHistoryCursor, size = FILE_HISTORY_PAGE_SIZE): Promise<{ commits: GitFileHistoryCommit[], next: GitFileHistoryCursor | null }> {
+  const commits: GitFileHistoryCommit[] = []
+  let current: GitFileHistoryCursor | null = cursor
+  while (current && commits.length < size) {
+    const wanted = size - commits.length
+    const read = await readPathCommits(folder, current.revisions, [current.path], current.skip, wanted + 1)
+    const page = read.slice(0, wanted)
+    if (read.length > wanted) {
+      commits.push(...page)
+      return { commits, next: { ...current, skip: current.skip + wanted } }
+    }
+    const oldest: GitFileHistoryCommit | undefined = page.at(-1) ?? (current.skip > 0 ? (await readPathCommits(folder, current.revisions, [current.path], current.skip - 1, 1))[0] : undefined)
+    const from: string | null = oldest?.status === 'A' ? await renamedFrom(folder, oldest, current.path) : null
+    if (oldest && from !== null && page.at(-1) === oldest) {
+      const [renamed] = await readPathCommits(folder, [oldest.hash], [from, current.path], 0, 1)
+      page[page.length - 1] = renamed?.hash === oldest.hash ? renamed : { ...oldest, status: 'R', from }
+    }
+    commits.push(...page)
+    current = oldest && from !== null ? { revisions: oldest.parents, path: from, skip: 0 } : null
+  }
+  return { commits, next: current }
+}
+
+/** The most lines of a file a blame reads; a longer file is refused. */
+export const MAX_BLAME_LINES = 50_000
+
+/**
+ * Reads which commit last changed each line of a file, as `git blame --porcelain` tells it: a file of a checkout as it
+ * is on disk, its lines not committed yet carrying a hash made of zeros, or a file as a commit holds it.
+ * @param folder The folder of the checkout, or a folder of the repository for a file of a commit.
+ * @param file The path of the file, from the root of the checkout or of the commit.
+ * @param commit The whole hash of the commit the file is read in, null for the file on disk.
+ * @returns The lines and their commits.
+ * @throws When git cannot be run, refuses (a file it does not track or the commit does not hold), does not answer in
+ * time or writes too much, or the file is binary or longer than {@link MAX_BLAME_LINES} lines.
+ */
+export async function readBlame (folder: string, file: string, commit: string | null = null): Promise<GitBlame> {
+  const output = await git(folder, ['blame', '--porcelain', ...(commit ? [commit] : []), '--', file], { timeout: GIT_SCAN_TIMEOUT_MS })
+  const lines: GitBlame['lines'] = []
+  const commits: GitBlame['commits'] = {}
+  let current: string | null = null
+  for (const row of output.split('\n')) {
+    if (row.startsWith('\t')) {
+      if (current === null) {
+        continue
+      }
+      if (row.includes('\0')) {
+        throw new Error(`${file} is binary: git blame reads text only`)
+      }
+      lines.push({ commit: current, text: row.slice(1) })
+      if (lines.length > MAX_BLAME_LINES) {
+        throw new Error(`${file} has more than ${MAX_BLAME_LINES} lines, more than a blame reads`)
+      }
+      continue
+    }
+    const header = /^([0-9a-f]{40,64}) \d+ \d+(?: \d+)?$/.exec(row)
+    if (header) {
+      current = header[1]
+      commits[current] ??= { author: '', email: '', time: 0, summary: '' }
+      continue
+    }
+    const space = row.indexOf(' ')
+    const commit = current === null ? undefined : commits[current]
+    if (!commit || space < 0) {
+      continue
+    }
+    const value = row.slice(space + 1)
+    switch (row.slice(0, space)) {
+      case 'author':
+        commit.author = value
+        break
+      case 'author-mail':
+        commit.email = value.replace(/^<|>$/g, '')
+        break
+      case 'author-time':
+        commit.time = Number(value) || 0
+        break
+      case 'summary':
+        commit.summary = value
+        break
+    }
+  }
+  return { lines, commits }
 }

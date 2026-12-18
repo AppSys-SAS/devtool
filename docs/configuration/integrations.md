@@ -90,7 +90,7 @@ projects:
 
 The list is read again every `refresh` minutes (5 by default) once an interface is open, and from its
 Reload button. Set `refresh: 0` to read only from the button. Its tabs are the [filters](#tabs-and-the-sidebar-count):
-by default Open, Review requested, Mine and Draft for pull requests, Open, Assigned and Mine for issues.
+by default Open, Merged, Closed, All, Mine and Review requested for pull requests, Open, Closed, All, Assigned and Mine for issues.
 
 A click on a title opens the item in the devtool: labels, branches and checks or assignees, the
 description, and the timeline, most recent first. The timeline holds comments, threads with their replies,
@@ -234,7 +234,7 @@ to change the default actions of every integration with `adt.agentActions`.
 | `opAccount` | string | none | 1Password account used to read `op://` blocks of the token. |
 | `refresh` | number | `5` | Minutes between two reads, `0` for the button only. |
 | `badge` | boolean | `true` | Count in the sidebar the items kept by the filters with `badge: true`. |
-| `filters` | map | Open, Review requested or Assigned, Mine, Draft | Forges: the tabs of the list, see [Filter](#filter). |
+| `filters` | map | Open, Merged, Closed, All, Mine, Review requested; for issues Open, Closed, All, Assigned, Mine | Forges: the tabs of the list, see [Filter](#filter). |
 | `agentActions` | `true`, `false` or map | none | Forges: buttons starting an agent, see [Action of agents](#action-of-agents). |
 | `mcp` | level or levels | inherited | Forges: whether agents may read its items (`read`), see [Agent permissions](/configuration/mcp#from-general-to-precise). |
 

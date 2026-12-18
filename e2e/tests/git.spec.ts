@@ -67,6 +67,29 @@ test.describe('the Git page', () => {
     }
   })
 
+  test('moves a group of repositories up or down in the window ordering them, the first never up and the last never down', async ({ page }) => {
+    await page.goto('/git/tools/checkouts')
+    await page.getByRole('button', { name: 'Order and group the repositories' }).click()
+    const dialog = page.getByRole('dialog')
+    const names = dialog.getByRole('textbox', { name: 'Name of the group' })
+    const groupsBefore = await names.count()
+    await dialog.getByRole('button', { name: 'Add a group' }).click()
+    await dialog.getByRole('button', { name: 'Add a group' }).click()
+    await expect(names).toHaveCount(groupsBefore + 2)
+    const last = await names.last().inputValue()
+    const before = await names.nth(groupsBefore).inputValue()
+
+    await expect(dialog.getByRole('button', { name: `Move the group ${last} down` })).toBeDisabled()
+    await dialog.getByRole('button', { name: `Move the group ${last} up` }).click()
+    await expect(names.nth(groupsBefore)).toHaveValue(last)
+    await expect(names.last()).toHaveValue(before)
+    await expect(dialog.getByRole('button', { name: `Move the group ${last} down` })).toBeEnabled()
+    await expect(dialog.getByRole('button', { name: `Move the group ${await names.first().inputValue()} up` })).toBeDisabled()
+
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toHaveCount(0)
+  })
+
   test('opens again on the repository and the tab chosen last when the page is opened without naming one, each repository on its own tab', async ({ page }) => {
     await page.goto('/git/tools/tree')
     await expect(page.getByTestId('git-tree').locator('[data-commit]').first()).toBeVisible()
@@ -143,6 +166,34 @@ test.describe('the Git page', () => {
     await expect(tree.locator(`[data-commit="${side}"]`)).not.toHaveClass(/(^|\s)bg-accent(\s|$)/)
     await page.keyboard.press('ArrowUp')
     await expect(tree.locator(`[data-commit="${side}"]`)).toHaveClass(/(^|\s)bg-accent(\s|$)/)
+  })
+
+  test('shows the history of a file of a commit in its window, its diff, the file it gives, and moves with the arrows', async ({ page }) => {
+    await page.goto('/git/tools/tree')
+    const tree = page.getByTestId('git-tree')
+    await tree.getByRole('button', { name: /feat: side work/ }).click()
+    await page.getByRole('button', { name: /side\.txt/ }).click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Show the history of the file…' }).click()
+
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('heading')).toContainText('side.txt')
+    const commits = dialog.getByRole('option')
+    await expect(commits.first()).toContainText('feat: side work')
+    await expect(commits.first()).toHaveAttribute('aria-selected', 'true')
+    await expect(dialog.locator('.monaco-diff-editor')).toContainText('side')
+    await dialog.getByRole('tab', { name: 'File' }).click()
+    await expect(dialog.getByRole('tab', { name: 'File' })).toHaveAttribute('aria-selected', 'true')
+    await expect(dialog.locator('.monaco-diff-editor')).toContainText('side')
+    await expect(dialog.getByRole('button', { name: 'Restore this version…' })).toBeVisible()
+
+    const count = await commits.count()
+    if (count > 1) {
+      await dialog.getByRole('listbox').focus()
+      await page.keyboard.press('ArrowDown')
+      await expect(commits.nth(1)).toHaveAttribute('aria-selected', 'true')
+    }
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
   })
 
   test('puts a diff filling the window back in its page once the page is left', async ({ page }) => {
@@ -350,12 +401,12 @@ test.describe('the Git page', () => {
       await page.keyboard.type(' kept')
       await expect(changes.getByLabel('Edits not saved')).toHaveCount(1)
 
-      await changes.getByRole('checkbox', { name: 'Stage e2e-draft.txt', exact: true }).click()
-      await expect(changes.getByRole('checkbox', { name: 'Unstage e2e-draft.txt', exact: true })).toBeVisible()
-      await expect(changes.getByRole('checkbox', { name: 'Stage e2e-draft.txt', exact: true })).toBeDisabled()
+      await changes.getByRole('button', { name: 'Stage e2e-draft.txt', exact: true }).click()
+      await expect(changes.getByRole('button', { name: 'Unstage e2e-draft.txt', exact: true })).toBeAttached()
+      await expect(changes.getByRole('button', { name: 'Stage e2e-draft.txt', exact: true })).toHaveCount(0)
       await expect(changes.getByLabel('Edits not saved')).toHaveCount(1)
-      await changes.locator('.group').filter({ has: page.getByRole('checkbox', { name: 'Unstage e2e-draft.txt', exact: true }) }).getByRole('button').first().click()
-      await changes.locator('.group').filter({ has: page.getByRole('checkbox', { name: 'Stage e2e-draft.txt', exact: true }) }).getByRole('button').first().click()
+      await changes.locator('.group').filter({ has: page.getByRole('button', { name: 'Unstage e2e-draft.txt', exact: true }) }).getByRole('button').first().click()
+      await changes.locator('.group').filter({ has: page.getByLabel('Edits not saved') }).getByRole('button').first().click()
       await expect(edited).toContainText('draft kept')
       await expect(changes.getByText(/not among the changes/)).toHaveCount(0)
 
@@ -365,8 +416,8 @@ test.describe('the Git page', () => {
       await page.keyboard.press('End')
       await page.keyboard.type(' too')
       await expect(changes.getByLabel('Edits not saved')).toHaveCount(2)
-      await changes.getByRole('checkbox', { name: 'Stage e2e-draft-two.txt', exact: true }).click()
-      await expect(changes.getByRole('checkbox', { name: 'Unstage e2e-draft-two.txt', exact: true })).toBeVisible()
+      await changes.getByRole('button', { name: 'Stage e2e-draft-two.txt', exact: true }).click()
+      await expect(changes.getByRole('button', { name: 'Unstage e2e-draft-two.txt', exact: true })).toBeAttached()
 
       await changes.getByRole('textbox', { name: 'Message of the commit' }).fill('e2e draft')
       await changes.getByRole('button', { name: /^Commit · / }).click()
@@ -553,8 +604,8 @@ test.describe('the Git page', () => {
     await main.getByRole('button', { name: 'M notes.txt', exact: true }).click()
     await expect(main.locator('.monaco-diff-editor')).toContainText('changed by e2e')
 
-    await main.getByRole('checkbox', { name: 'Stage notes.txt' }).click()
-    await expect(main.getByRole('checkbox', { name: 'Unstage notes.txt' })).toBeVisible()
+    await main.getByRole('button', { name: 'Stage notes.txt', exact: true }).click()
+    await expect(main.getByRole('button', { name: 'Unstage notes.txt', exact: true })).toBeAttached()
     const message = main.getByRole('textbox', { name: 'Message of the commit' })
     await message.fill('docs: e2e notes')
     const hook = path.join(tools, '.git', 'hooks', 'pre-commit')
@@ -780,7 +831,6 @@ test.describe('the Git page', () => {
     const local = page.getByRole('tree', { name: 'Local branches' })
     await expect(local.getByRole('treeitem', { name: 'main', exact: true })).toHaveAttribute('aria-level', '1')
     await page.getByRole('tab', { name: /^Remote/ }).click()
-    await page.getByRole('tree', { name: 'Remote branches' }).getByRole('treeitem', { name: /^origin/ }).click()
     await expect(page.getByRole('tree', { name: 'Remote branches' }).getByRole('treeitem', { name: 'main', exact: true })).toHaveAttribute('aria-level', '2')
     await page.getByRole('tab', { name: /^Local/ }).click()
     await page.getByRole('treeitem', { name: 'other', exact: true }).click()

@@ -29,7 +29,7 @@ class ForgeItemsStore {
   loadTimeline (payload: ForgeTimelinePayload): void {
     const id = `${payload.key}#${payload.number}`
     const known = this.timelines.value[id]
-    const timeline = payload.previous && known ? { ...payload, events: [...payload.events, ...known.events] } : payload
+    const timeline = payload.previous && known ? { ...payload, events: [...payload.events, ...known.events], media: { ...known.media, ...payload.media } } : payload
     this.timelines.value = { ...this.timelines.value, [id]: timeline }
   }
 

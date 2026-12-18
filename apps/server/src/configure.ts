@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import type { DirectoryLoadBalancerRule, WorktreeDefinition } from '@appsys-sas/devtool-shared'
-import type { AgentDefinition, CertificateAcme, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemState, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryDependency, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, GitSettings, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
+import type { AgentDefinition, CertificateAcme, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemState, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryDependency, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, GitRepositoryGroup, GitSettings, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
 import { DEFAULT_AGENT_ACTIONS, DEFAULT_CONFLICT_PROMPT, DEFAULT_FORGE_FILTERS, defaultAppearance, FORGE_ITEM_STATES, OPEN_ITEMS, defaultMcpRules, gitIntegrationKey, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
 import { filePatternProblem } from '@appsys-sas/devtool-shared/file-filter'
 import { type AuthOptions, readAuthOptions } from '@appsys-sas/devtool-auth'
@@ -124,7 +124,7 @@ function defaultAdt (): AdtDefinition {
     editor: { colors: 'palette' },
     appearance: defaultAppearance(),
     worktrees: { ports: { ...DEFAULT_WORKTREE_PORTS } },
-    git: { repositories: [], ignore: [], conflictPrompt: DEFAULT_CONFLICT_PROMPT }
+    git: { repositories: [], ignore: [], conflictPrompt: DEFAULT_CONFLICT_PROMPT, sort: 'config', order: [], groups: [] }
   }
 }
 
@@ -411,6 +411,7 @@ export class DevtoolConfigure {
       integrations: this.integrations,
       projects: this.projects,
       sidebar: this.adt.sidebar,
+      git: { sort: this.adt.git.sort, order: this.adt.git.order, groups: this.adt.git.groups, target: this.settingTarget(['adt', 'git', 'sort']) },
       agents: this.adt.agents,
       terminals: this.adt.terminals,
       editor: this.adt.editor,
@@ -670,21 +671,26 @@ export class DevtoolConfigure {
 
   /**
    * Reads the settings of the Git page, `adt.git`: `repositories`, each a folder or `{ path, integrations, restore }`
-   * whose integrations list pull requests or issues, `ignore`, folders of repositories never shown, and
-   * `conflictPrompt`, the prompt of an agent resolving conflicts. A folder of `repositories` that is missing is kept,
-   * for its restore; one outside git is left out.
+   * whose integrations list pull requests or issues, `ignore`, folders of repositories never shown, `conflictPrompt`,
+   * the prompt of an agent resolving conflicts, `sort` and `order`, how the list orders the repositories, and `groups`,
+   * the groups it shows them in. A folder of `repositories` that is missing is kept, for its restore; one outside git
+   * is left out.
    * @param value The raw `adt.git`.
    * @returns The settings.
    */
   private async readGit (value: unknown): Promise<GitSettings> {
-    const settings: GitSettings = { repositories: [], ignore: [], conflictPrompt: DEFAULT_CONFLICT_PROMPT }
+    const settings: GitSettings = { repositories: [], ignore: [], conflictPrompt: DEFAULT_CONFLICT_PROMPT, sort: 'config', order: [], groups: [] }
     if (value === undefined) {
       return settings
     }
     if (!isObject(value)) {
-      this.addWarning('adt.git', 'must be a map of repositories, ignore and conflictPrompt')
+      this.addWarning('adt.git', 'must be a map of repositories, ignore, conflictPrompt, sort, order and groups')
       return settings
     }
+    const ordering = this.readSort('adt.git', value, 'config')
+    settings.sort = ordering.sort
+    settings.order = ordering.order
+    settings.groups = this.readGitGroups(value.groups)
     if (typeof value.conflictPrompt === 'string' && value.conflictPrompt.trim()) {
       settings.conflictPrompt = value.conflictPrompt
     } else if (value.conflictPrompt !== undefined) {
@@ -731,6 +737,47 @@ export class DevtoolConfigure {
       }
     }
     return settings
+  }
+
+  /**
+   * Reads `adt.git.groups`, the groups the Git page shows its repositories in: each `{ name, repositories }`, a name
+   * given once, and the identifiers of its repositories; a repository of several groups stays in the first.
+   * @param value The raw setting.
+   * @returns The groups, in their order.
+   */
+  private readGitGroups (value: unknown): GitRepositoryGroup[] {
+    if (value === undefined) {
+      return []
+    }
+    if (!Array.isArray(value)) {
+      this.addWarning('adt.git.groups', 'must be a list of { name, repositories }')
+      return []
+    }
+    const groups: GitRepositoryGroup[] = []
+    const placed = new Set<string>()
+    for (const [index, raw] of (value as unknown[]).entries()) {
+      const setting = `adt.git.groups[${index}]`
+      const name = isObject(raw) && typeof raw.name === 'string' ? raw.name.trim() : ''
+      const repositories = isObject(raw) ? toStringArray(raw.repositories ?? []) : null
+      if (!name || !repositories) {
+        this.addWarning(setting, 'must be { name, repositories }, a name that is not empty and a list of repositories')
+        continue
+      }
+      if (groups.some(group => group.name === name)) {
+        this.addWarning(`${setting}.name`, `${name} names another group already`)
+        continue
+      }
+      const own = repositories.filter(repository => {
+        if (placed.has(repository)) {
+          this.addWarning(`${setting}.repositories`, `${repository} is in an earlier group already`)
+          return false
+        }
+        placed.add(repository)
+        return true
+      })
+      groups.push({ name, repositories: own })
+    }
+    return groups
   }
 
   /**

@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { GitRef, GitRefNames, GitTreeFilter } from '@appsys-sas/devtool-shared'
 import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
-import { baseOf, countParents, emptyTree, listAuthors, listCommitFiles, listUntracked, parseFileChanges, readCommitDiff, readPullRange, readPushRange, readTreePage, resolveBase, resolveCommit } from '../../src/history.js'
+import { baseOf, countParents, emptyTree, listAuthors, listCommitFiles, listUntracked, parseFileChanges, readBlame, readCommitDiff, readFileHistory, readPullRange, readPushRange, readRequestChanges, readTreePage, resolveBase, resolveCommit } from '../../src/history.js'
 import { readCommits } from '../../src/status.js'
 
 let folder: string
@@ -430,5 +430,156 @@ describe('push and pull ranges', () => {
     const { clone } = await createClone()
     await commit(clone, 'x.txt', 'x\n', 'subject with | and %x00 and "quotes"\n\nbody')
     expect((await readCommits(clone, ['-1']))[0]).toMatchObject({ subject: 'subject with | and %x00 and "quotes"', author: 'Test' })
+  })
+})
+
+describe('the patch and the diff of a pull request', () => {
+  /**
+   * Pushes a pull request of two commits from another clone, under the reference GitLab keeps of it only.
+   * @returns The clone that has not fetched it, the commit it starts from and its last commit.
+   */
+  async function createRequest (): Promise<{ clone: string, first: string, head: string }> {
+    const { clone, first } = await createClone()
+    const author = path.join(folder, 'author')
+    git(folder, 'clone', '-q', path.join(folder, 'remote.git'), author)
+    await commit(author, 'b.txt', 'two\n', 'add b')
+    const head = await commit(author, 'a.txt', 'one\nmore\n', 'change a')
+    git(author, 'push', '-q', 'origin', 'HEAD:refs/merge-requests/7/head')
+    return { clone, first, head }
+  }
+
+  it('fetches the last commit by the reference of the forge, then writes each commit as a mail, the same whatever git is set to show', async () => {
+    const { clone, first, head } = await createRequest()
+    for (const [key, value] of [['diff.noprefix', 'true'], ['color.ui', 'always'], ['format.numbered', 'false'], ['format.subjectPrefix', 'RFC'], ['format.coverLetter', 'true'], ['format.to', 'someone@example.dev'], ['format.thread', 'shallow']]) {
+      git(clone, 'config', key, value)
+    }
+
+    const patch = (await readRequestChanges(clone, 'patch', 'refs/merge-requests/7/head', first, head)).toString()
+
+    expect(patch.match(/^Subject: .*$/gm)).toEqual(['Subject: [PATCH 1/2] add b', 'Subject: [PATCH 2/2] change a'])
+    expect(patch).toContain('diff --git a/b.txt b/b.txt')
+    expect(patch).not.toContain('\u001b[')
+    expect(patch).not.toMatch(/^To: |^In-Reply-To: |\*\*\* SUBJECT HERE \*\*\*/m)
+  })
+
+  it('writes a binary file so that git applies it', async () => {
+    const { clone, first } = await createClone()
+    const author = path.join(folder, 'author')
+    git(folder, 'clone', '-q', path.join(folder, 'remote.git'), author)
+    const head = await commit(author, 'icon.bin', '\u0000\u0001\u0002binary', 'add icon')
+    git(author, 'push', '-q', 'origin', 'HEAD:refs/pull/3/head')
+
+    for (const format of ['patch', 'diff'] as const) {
+      expect((await readRequestChanges(clone, format, 'refs/pull/3/head', first, head)).toString()).toContain('GIT binary patch')
+    }
+  })
+
+  it('writes the changes of the pull request from the commit they start from, a/ and b/ before the paths', async () => {
+    const { clone, first, head } = await createRequest()
+    git(clone, 'config', 'diff.noprefix', 'true')
+    git(clone, 'config', 'color.ui', 'always')
+
+    const diff = (await readRequestChanges(clone, 'diff', 'refs/merge-requests/7/head', first, head)).toString()
+
+    expect(diff.match(/^diff --git .*$/gm)).toEqual(['diff --git a/a.txt b/a.txt', 'diff --git a/b.txt b/b.txt'])
+    expect(diff).not.toContain('\u001b[')
+  })
+
+  it('refuses when the forge keeps no such reference', async () => {
+    const { clone, first } = await createClone()
+
+    await expect(readRequestChanges(clone, 'diff', 'refs/merge-requests/8/head', first, 'f'.repeat(40))).rejects.toThrow()
+  })
+})
+
+describe('the history of a file', () => {
+  it('follows a file through its renames, newest first, with what each commit did to it, whatever git is set to show', async () => {
+    const { clone, first } = await createClone()
+    const edited = await commit(clone, 'a.txt', 'one\ntwo\n', 'edit a')
+    await fs.mkdir(path.join(clone, 'docs'))
+    git(clone, 'mv', 'a.txt', 'docs/b.txt')
+    git(clone, 'commit', '-q', '-m', 'move a')
+    const moved = git(clone, 'rev-parse', 'HEAD')
+    await commit(clone, 'other.txt', 'other\n', 'other file')
+    git(clone, 'config', 'diff.relative', 'true')
+    git(clone, 'config', 'log.showSignature', 'true')
+
+    const head = git(clone, 'rev-parse', 'HEAD')
+    const history = (await readFileHistory(clone, { revisions: [head], path: 'docs/b.txt', skip: 0 })).commits
+
+    expect(history.map(entry => ({ hash: entry.hash, status: entry.status, path: entry.path, from: entry.from, additions: entry.additions, deletions: entry.deletions, subject: entry.subject, email: entry.email }))).toEqual([
+      { hash: moved, status: 'R', path: 'docs/b.txt', from: 'a.txt', additions: 0, deletions: 0, subject: 'move a', email: 'test@example.dev' },
+      { hash: edited, status: 'M', path: 'a.txt', from: null, additions: 1, deletions: 0, subject: 'edit a', email: 'test@example.dev' },
+      { hash: first, status: 'A', path: 'a.txt', from: null, additions: 1, deletions: 0, subject: 'first', email: 'test@example.dev' }
+    ])
+  })
+
+  it('reads the history by pages, tells a deletion and a binary file, and gives nothing for a path never tracked', async () => {
+    const { clone } = await createClone()
+    await commit(clone, 'icon.bin', '\u0000\u0001\u0002', 'add icon')
+    await commit(clone, 'icon.bin', '\u0000\u0001\u0003', 'change icon')
+    git(clone, 'rm', '-q', 'icon.bin')
+    git(clone, 'commit', '-q', '-m', 'drop icon')
+    const head = git(clone, 'rev-parse', 'HEAD')
+
+    const firstPage = await readFileHistory(clone, { revisions: [head], path: 'icon.bin', skip: 0 }, 2)
+    const secondPage = await readFileHistory(clone, firstPage.next!, 2)
+
+    expect(firstPage.commits.map(entry => [entry.subject, entry.status, entry.additions, entry.deletions])).toEqual([['drop icon', 'D', null, null], ['change icon', 'M', null, null]])
+    expect(firstPage.next).toEqual({ revisions: [head], path: 'icon.bin', skip: 2 })
+    expect(secondPage).toEqual({ commits: [expect.objectContaining({ subject: 'add icon' })], next: null })
+    expect(await readFileHistory(clone, { revisions: [head], path: 'never.txt', skip: 0 })).toEqual({ commits: [], next: null })
+  })
+
+  it('goes on past a rename from the page that ends on it, and from the page ending just before it', async () => {
+    const { clone, first } = await createClone()
+    await commit(clone, 'a.txt', 'one\ntwo\n', 'edit a')
+    git(clone, 'mv', 'a.txt', 'b.txt')
+    git(clone, 'commit', '-q', '-m', 'move a')
+    const moved = git(clone, 'rev-parse', 'HEAD')
+    await commit(clone, 'b.txt', 'one\ntwo\nthree\n', 'edit b')
+    const head = git(clone, 'rev-parse', 'HEAD')
+
+    const endingOnRename = await readFileHistory(clone, { revisions: [head], path: 'b.txt', skip: 0 }, 2)
+    const afterRename = await readFileHistory(clone, endingOnRename.next!, 10)
+    const endingBefore = await readFileHistory(clone, { revisions: [head], path: 'b.txt', skip: 0 }, 1)
+    const rest = await readFileHistory(clone, endingBefore.next!, 10)
+
+    expect(endingOnRename.commits.map(entry => [entry.subject, entry.status, entry.from])).toEqual([['edit b', 'M', null], ['move a', 'R', 'a.txt']])
+    expect(endingOnRename.next).toEqual({ revisions: [git(clone, 'rev-parse', `${moved}^`)], path: 'a.txt', skip: 0 })
+    expect(afterRename).toEqual({ commits: [expect.objectContaining({ subject: 'edit a' }), expect.objectContaining({ hash: first })], next: null })
+    expect(rest.commits.map(entry => [entry.subject, entry.path])).toEqual([['move a', 'b.txt'], ['edit a', 'a.txt'], ['first', 'a.txt']])
+  })
+
+  it('goes on past a file deleted then added again, and keeps a merge changing the file, as git log --follow lists them', async () => {
+    const { clone } = await createClone()
+    git(clone, 'rm', '-q', 'a.txt')
+    git(clone, 'commit', '-q', '-m', 'drop a')
+    await commit(clone, 'a.txt', 'again\n', 'add a again')
+    git(clone, 'switch', '-q', '-c', 'side')
+    await commit(clone, 'a.txt', 'again\nside\n', 'side edit')
+    git(clone, 'switch', '-q', 'main')
+    await commit(clone, 'a.txt', 'main\nagain\n', 'main edit')
+    git(clone, 'merge', '-q', '--no-ff', '--no-edit', 'side')
+    await commit(clone, 'a.txt', 'main\nagain\nside\nmerged\n', 'merged edit')
+    const head = git(clone, 'rev-parse', 'HEAD')
+    const followed = git(clone, 'log', '--follow', '--format=%s', 'HEAD', '--', 'a.txt').split('\n')
+
+    const history = await readFileHistory(clone, { revisions: [head], path: 'a.txt', skip: 0 })
+
+    expect(history.next).toBeNull()
+    expect(history.commits.map(entry => entry.subject).filter(subject => followed.includes(subject))).toEqual(followed)
+    expect(history.commits.map(entry => entry.subject)).toEqual(expect.arrayContaining(['add a again', 'drop a', 'first']))
+  })
+
+  it('blames a file as a commit holds it, the lines changed on disk since left out', async () => {
+    const { clone, first } = await createClone()
+    const second = await commit(clone, 'a.txt', 'one\ntwo\n', 'add a line')
+    await fs.writeFile(path.join(clone, 'a.txt'), 'changed\n')
+
+    const blame = await readBlame(clone, 'a.txt', first)
+
+    expect(blame.lines).toEqual([{ commit: first, text: 'one' }])
+    expect((await readBlame(clone, 'a.txt', second)).lines.map(line => line.commit)).toEqual([first, second])
   })
 })

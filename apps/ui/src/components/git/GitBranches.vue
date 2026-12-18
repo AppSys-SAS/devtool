@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
-import { ArrowDown, ArrowRightLeft, ArrowUp, ChevronDown, ChevronRight, Copy, Folder, FolderGit2, GitBranch, GitBranchPlus, GitMerge, GitPullRequestArrow, Link, Lock, Pencil, Plus, Trash2, Unlink } from '@lucide/vue'
-import type { GitBranchInfo, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
+import { ArrowDown, ArrowRightLeft, ArrowUp, ChevronDown, ChevronRight, Copy, Folder, FolderGit2, GitBranch, GitBranchPlus, GitMerge, GitPullRequestArrow, GitPullRequestCreate, Link, Lock, Pencil, Plus, Trash2, Unlink } from '@lucide/vue'
+import type { GitBranchInfo, GitCheckoutPayload, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
+import ForgeNewPullRequestDialog from '@/components/forge/ForgeNewPullRequestDialog.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import GitActionLine from '@/components/git/GitActionLine.vue'
 import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
@@ -19,6 +20,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { refVisibilityEntries, useGitRefVisibility } from '@/composables/useGitRefVisibility'
+import { useRangePick } from '@/composables/useRangePick'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { type BranchNode, branchFolderKeys, branchTree, HEAD } from '@/lib/git'
 import { formatRelativeDate } from '@/lib/format'
@@ -43,6 +45,41 @@ interface BranchRow {
 const props = defineProps<{
   repository: GitRepositoryPayload
 }>()
+
+const emit = defineEmits<{
+  /** Asks to show a pull request of the repository, by its number. */
+  openPullRequest: [number: number]
+}>()
+
+/** The integration listing the pull requests of the repository, null when it has none. */
+const pulls = computed(() => props.repository.integrations.find(entry => entry.integration.type === 'pullRequests') ?? null)
+/** What a pull request is called on the forge of the repository. */
+const requestNoun = computed(() => (pulls.value?.integration.provider?.name === 'gitlab' ? 'merge request' : 'pull request'))
+/** The branch on the forge a pull request is opened from, until its window closes. */
+const requestSource = ref<string | null>(null)
+const requestOpen = ref(false)
+
+/**
+ * Gives the branch on the forge a branch stands for: a branch of a remote without the name of the remote, the branch a
+ * local branch follows, else the local branch of the same name.
+ * @param branch The branch.
+ * @returns The name of the branch on the forge.
+ */
+function forgeBranchOf (branch: GitBranchInfo): string {
+  if (branch.remote !== null) {
+    return branch.name.slice(branch.remote.length + 1)
+  }
+  return branch.upstream ? branch.upstream.slice(branch.upstream.indexOf('/') + 1) : branch.name
+}
+
+/**
+ * Opens the window opening a pull request from a branch, its branch on the forge compared with the default branch.
+ * @param branch The branch.
+ */
+function openRequest (branch: GitBranchInfo): void {
+  requestSource.value = forgeBranchOf(branch)
+  requestOpen.value = true
+}
 
 const tab = ref<'local' | 'remote' | 'tags'>('local')
 const tagOpen = ref(false)
@@ -74,6 +111,22 @@ const joinOpen = ref(false)
 const conflictsOpen = ref(false)
 
 const main = computed(() => props.repository.checkouts.find(checkout => checkout.main) ?? null)
+/** The checkout the branch chosen is merged into, or rebased onto, the main folder unless another was chosen. */
+const joinTargetPath = ref<string | null>(null)
+/** The checkout the branch chosen is merged into, or rebased onto, as read last. */
+const joinTarget = computed(() => props.repository.checkouts.find(checkout => checkout.path === joinTargetPath.value) ?? null)
+/** The checkouts a branch may be merged into or rebased onto: those on a branch, the main folder first. */
+const joinable = computed(() => props.repository.checkouts.filter(checkout => checkout.branch !== '' && !checkout.error && !checkout.gone))
+/** The actions of the tab a checkout runs or ran last: switching, merging, rebasing and their conflicts. */
+const JOIN_ACTIONS: readonly string[] = ['switch', 'merge', 'rebase', 'conflictResolve', 'conflictContinue', 'conflictAbort', 'conflictSkip']
+/** The checkouts whose last command is one of the tab, the main folder first. */
+const actingCheckouts = computed(() => props.repository.checkouts.filter(checkout => checkout.action && JOIN_ACTIONS.includes(checkout.action.action)))
+/** The checkouts whose refusals the tab shows: the main folder and the one a merge or a rebase was asked in. */
+const refusalCheckouts = computed(() => [...new Set([main.value, joinTarget.value].filter(checkout => checkout !== null))])
+/** The folder of the checkout whose conflicts are shown, null for the main folder. */
+const conflictPath = ref<string | null>(null)
+/** The checkout whose conflicts are shown, as read last, the main folder unless the conflicts of another were asked for. */
+const conflictCheckout = computed(() => props.repository.checkouts.find(checkout => checkout.path === conflictPath.value) ?? main.value)
 const list = computed(() => gitStore.branchLists.value[props.repository.id] ?? null)
 /** The references the history hides or shows alone. */
 const refVisibility = useGitRefVisibility(() => props.repository.id)
@@ -152,12 +205,13 @@ function toggleFolder (key: string): void {
 }
 
 /**
- * Runs a change of the branches from the main working tree, its outcome shown above the list.
+ * Runs a change of the branches from a checkout, the main working tree by default, its outcome shown above the list.
  * @param request The change, without the repository and the checkout.
+ * @param checkout The checkout it runs in.
  */
-function run (request: { action: 'branchCreate', name: string, base: string | null } | { action: 'branchRename', branch: string, name: string } | { action: 'branchDelete', branches: { branch: string, lost: number }[] } | { action: 'branchDeleteRemote', branch: string } | { action: 'switch' | 'merge' | 'rebase', branch: string } | { action: 'upstreamSet', branch: string, upstream: string | null }): void {
-  if (main.value) {
-    wsStore.gitRun({ repository: props.repository.id, checkout: main.value.path, ...request })
+function run (request: { action: 'branchCreate', name: string, base: string | null } | { action: 'branchRename', branch: string, name: string } | { action: 'branchDelete', branches: { branch: string, lost: number }[] } | { action: 'branchDeleteRemote', branch: string } | { action: 'switch' | 'merge' | 'rebase', branch: string } | { action: 'upstreamSet', branch: string, upstream: string | null } | { action: 'branchUpdate', branch: string }, checkout: GitCheckoutPayload | null = main.value): void {
+  if (checkout) {
+    wsStore.gitRun({ repository: props.repository.id, checkout: checkout.path, ...request })
   }
 }
 
@@ -169,20 +223,16 @@ function create (): void {
   creating.value = false
 }
 
-/**
- * Chooses or leaves a local branch among those deleted together.
- * @param name The branch.
- * @param chosen Whether it is chosen.
- */
-function choose (name: string, chosen: boolean): void {
-  const next = new Set(selected.value)
-  if (chosen) {
-    next.add(name)
-  } else {
-    next.delete(name)
+/** How the boxes of the local branches pick them, Shift picking those the list shows between two. */
+const branchPick = useRangePick(
+  () => rows.value.flatMap(row => (row.branch && row.branch.remote === null && !row.branch.protected && !row.branch.checkout ? [row.branch.name] : [])),
+  name => name,
+  (names, on) => {
+    const next = new Set(selected.value)
+    names.forEach(name => (on ? next.add(name) : next.delete(name)))
+    selected.value = next
   }
-  selected.value = next
-}
+)
 
 /**
  * Tells whether the main folder can switch to a branch now.
@@ -194,25 +244,61 @@ function canSwitch (branch: GitBranchInfo): boolean {
 }
 
 /**
- * Tells whether a branch can be merged into the branch of the main folder, or that branch rebased onto it, now.
+ * Tells whether a branch can be merged into the branch of a checkout, or that branch rebased onto it, now.
+ * @param branch The branch.
+ * @param checkout The checkout, the main folder by default.
+ * @returns True when it can.
+ */
+function canJoin (branch: GitBranchInfo, checkout: GitCheckoutPayload | null = main.value): boolean {
+  return !!checkout?.branch && checkout.action?.status !== 'running' && branch.name !== checkout.branch
+}
+
+/**
+ * Names a checkout as the menus show it: the main folder, else the folder of the worktree.
+ * @param checkout The checkout.
+ * @returns Its name.
+ */
+function placeOf (checkout: GitCheckoutPayload): string {
+  return checkout.main ? 'main folder' : checkout.path.split(/[\\/]/).filter(Boolean).pop() ?? checkout.path
+}
+
+/**
+ * Tells whether a local branch can be brought to the branch of a remote it follows now: it is behind it, checked out
+ * nowhere, and nothing changes the branches.
  * @param branch The branch.
  * @returns True when it can.
  */
-function canJoin (branch: GitBranchInfo): boolean {
-  return !!main.value?.branch && main.value.action?.status !== 'running' && branch.name !== main.value.branch
+function canUpdate (branch: GitBranchInfo): boolean {
+  return branch.remote === null && !!branch.upstream && !branch.upstreamGone && (branch.behind ?? 0) > 0 && !branch.checkout && !busy.value
+}
+
+/**
+ * Names the update of a local branch from the branch of a remote it follows, with why it cannot be done when it cannot.
+ * @param branch The branch.
+ * @returns The label.
+ */
+function updateLabel (branch: GitBranchInfo): string {
+  const reason = branch.upstreamGone
+    ? 'gone from the remote'
+    : branch.checkout
+      ? 'checked out: pull it in Checkouts'
+      : !branch.behind ? 'up to date as last fetched' : null
+  return `Update from ${branch.upstream ?? ''}${reason ? ` (${reason})` : ''}`
 }
 
 /**
  * Asks to confirm a change of a branch, or to name what it gives.
  * @param branch The branch.
  * @param kind The change.
+ * @param checkout The checkout a merge or a rebase changes, the main folder by default.
  */
-function ask (branch: GitBranchInfo, kind: 'switch' | 'merge' | 'rebase' | 'rename' | 'branch' | 'worktree'): void {
+function ask (branch: GitBranchInfo, kind: 'switch' | 'merge' | 'rebase' | 'rename' | 'branch' | 'worktree', checkout: GitCheckoutPayload | null = main.value): void {
   target.value = branch
   if (kind === 'switch') {
     switchOpen.value = true
   } else if (kind === 'merge' || kind === 'rebase') {
     joining.value = kind
+    joinTargetPath.value = checkout?.path ?? null
     joinOpen.value = true
   } else if (kind === 'rename') {
     renameValue.value = branch.name
@@ -232,10 +318,20 @@ function ask (branch: GitBranchInfo, kind: 'switch' | 'merge' | 'rebase' | 'rena
  */
 function menuOf (branch: GitBranchInfo): ContextMenuEntry[] {
   const onto = main.value?.branch ?? 'HEAD'
+  const joins: ContextMenuEntry[] = joinable.value.length > 1
+    ? [
+        { label: 'Merge into', icon: GitMerge, disabled: !joinable.value.some(checkout => canJoin(branch, checkout)), entries: joinable.value.map(checkout => ({ label: `${checkout.branch} (${placeOf(checkout)})`, disabled: !canJoin(branch, checkout), run: () => ask(branch, 'merge', checkout) })) },
+        { label: 'Rebase onto it', icon: GitPullRequestArrow, disabled: !joinable.value.some(checkout => canJoin(branch, checkout)), entries: joinable.value.map(checkout => ({ label: `${checkout.branch} (${placeOf(checkout)})`, disabled: !canJoin(branch, checkout), run: () => ask(branch, 'rebase', checkout) })) }
+      ]
+    : [
+        { label: `Merge into ${onto}`, icon: GitMerge, disabled: !canJoin(branch), run: () => ask(branch, 'merge') },
+        { label: `Rebase ${onto} onto it`, icon: GitPullRequestArrow, disabled: !canJoin(branch), run: () => ask(branch, 'rebase') }
+      ]
   return [
     { label: 'Switch the main folder to it', icon: ArrowRightLeft, disabled: !canSwitch(branch), run: () => ask(branch, 'switch') },
-    { label: `Merge into ${onto}`, icon: GitMerge, disabled: !canJoin(branch), run: () => ask(branch, 'merge') },
-    { label: `Rebase ${onto} onto it`, icon: GitPullRequestArrow, disabled: !canJoin(branch), run: () => ask(branch, 'rebase') },
+    ...joins,
+    ...(branch.remote === null && branch.upstream ? [{ label: updateLabel(branch), icon: ArrowDown, disabled: !canUpdate(branch), run: () => run({ action: 'branchUpdate', branch: branch.name }) }] : []),
+    ...(pulls.value ? [{ label: `Open a ${requestNoun.value}…`, icon: GitPullRequestCreate, run: () => openRequest(branch) }] : []),
     'separator',
     { label: 'Create a branch from it…', icon: GitBranchPlus, disabled: busy.value, run: () => ask(branch, 'branch') },
     { label: 'Create a worktree from it…', icon: FolderGit2, disabled: !main.value || main.value.action?.status === 'running', run: () => ask(branch, 'worktree') },
@@ -326,22 +422,24 @@ function confirmDelete (): void {
       @dismiss="wsStore.gitAction(repository.id, 'branches', false)"
     />
     <GitActionLine
-      v-if="main?.action && ['switch', 'merge', 'rebase', 'conflictResolve', 'conflictContinue', 'conflictAbort', 'conflictSkip'].includes(main.action.action)"
-      :action="main.action"
-      @stop="wsStore.gitAction(repository.id, main.path, true)"
-      @dismiss="wsStore.gitAction(repository.id, main.path, false)"
-      @resolve="conflictsOpen = true"
+      v-for="checkout in actingCheckouts"
+      :key="checkout.path"
+      :action="checkout.action!"
+      @stop="wsStore.gitAction(repository.id, checkout.path, true)"
+      @dismiss="wsStore.gitAction(repository.id, checkout.path, false)"
+      @resolve="conflictPath = checkout.path; conflictsOpen = true"
     />
     <GitConflictDialog
-      v-if="main"
+      v-if="conflictCheckout"
       v-model:open="conflictsOpen"
       :repository="repository"
-      :checkout="main"
+      :checkout="conflictCheckout"
     />
     <GitRefusal
-      v-if="main"
+      v-for="checkout in refusalCheckouts"
+      :key="checkout.path"
       :repository="repository.id"
-      :checkout="main.path"
+      :checkout="checkout.path"
     />
     <div class="flex flex-wrap items-center gap-2">
       <div
@@ -572,7 +670,8 @@ function confirmDelete (): void {
                 :disabled="row.branch.protected || !!row.branch.checkout"
                 :aria-label="`Select ${row.branch.name}`"
                 :title="row.branch.protected ? 'Protected branch' : row.branch.checkout ? 'Checked out' : undefined"
-                @update:model-value="value => choose(row.branch!.name, value === true)"
+                @mousedown="branchPick.press"
+                @update:model-value="value => branchPick.pick(row.branch!.name, value === true)"
               />
               <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
               <span
@@ -697,15 +796,15 @@ function confirmDelete (): void {
       v-model:open="joinOpen"
       :title="joining === 'merge' ? 'Merge a branch' : 'Rebase a branch'"
       :confirm-label="joining === 'merge' ? 'Merge' : 'Rebase'"
-      @confirm="target && run({ action: joining, branch: target.name })"
+      @confirm="target && run({ action: joining, branch: target.name }, joinTarget)"
     >
       <p v-if="joining === 'merge'">
-        Merge <span class="font-mono">{{ target?.name }}</span> into <span class="font-mono">{{ main?.branch }}</span> in the main folder,
+        Merge <span class="font-mono">{{ target?.name }}</span> into <span class="font-mono">{{ joinTarget?.branch }}</span> in the {{ joinTarget ? placeOf(joinTarget) : 'main folder' }},
         by fast-forward when it can, else with a merge commit. A conflict opens the conflict tool.
       </p>
       <p v-else>
-        Replay the commits of <span class="font-mono">{{ main?.branch }}</span> on top of <span class="font-mono">{{ target?.name }}</span>
-        in the main folder, which rewrites them: once pushed, pushing again needs a force push. A conflict opens the conflict tool.
+        Replay the commits of <span class="font-mono">{{ joinTarget?.branch }}</span> on top of <span class="font-mono">{{ target?.name }}</span>
+        in the {{ joinTarget ? placeOf(joinTarget) : 'main folder' }}, which rewrites them: once pushed, pushing again needs a force push. A conflict opens the conflict tool.
       </p>
     </ConfirmDialog>
     <GitTagDialog
@@ -799,5 +898,14 @@ function confirmDelete (): void {
         </ul>
       </template>
     </ConfirmDialog>
+    <ForgeNewPullRequestDialog
+      v-if="pulls"
+      v-model:open="requestOpen"
+      :pulls-key="pulls.key"
+      :provider="pulls.integration.provider?.name ?? null"
+      :base-url="pulls.integration.url"
+      :initial-source="requestSource"
+      @open="pullRequest => emit('openPullRequest', pullRequest.number)"
+    />
   </div>
 </template>

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { countPatchLines, readPages } from '../../src/forge.js'
-import { github } from '../../src/github.js'
-import { gitlab } from '../../src/gitlab.js'
+import { countPatchLines, forgeFile, readPages } from '../../src/forge/forge.js'
+import { github } from '../../src/forge/github/github.js'
+import { gitlab } from '../../src/forge/gitlab/gitlab.js'
 import type { ForgeRepository } from '../../src/repository.js'
 import { MAX_CHANGE_BYTES } from '../../src/status.js'
 
@@ -13,10 +13,14 @@ const GITLAB_API = 'https://gitlab.example.dev/api/v4/projects/acme%2Fshop'
 /** A commit of a pull request, as the REST API of GitHub gives it. */
 const GITHUB_COMMIT = {
   sha: 'c1',
-  commit: { message: 'feat: login\n\nbody', author: { name: 'Ada', date: '2026-12-01T10:00:00Z' } },
-  author: { login: 'ada' },
+  html_url: 'https://github.com/acme/shop/commit/c1',
+  commit: { message: 'feat: login\n\nbody\n', author: { name: 'Ada', date: '2026-12-01T10:00:00Z' }, verification: { verified: true, reason: 'valid' } },
+  author: { login: 'ada', avatar_url: 'https://avatars.example.dev/ada' },
   parents: [{ sha: 'p0' }]
 }
+
+/** Matches the fingerprint of the changes of a file, a SHA-1 in hexadecimal. */
+const FINGERPRINT: unknown = expect.stringMatching(/^[\da-f]{40}$/)
 
 /** A file of a pull request, as the REST API of GitHub gives it, renamed and changed. */
 const GITHUB_FILE = { sha: 'f', filename: 'src/new.ts', previous_filename: 'src/old.ts', status: 'renamed', additions: 3, deletions: 1, changes: 4, patch: '@@ -1 +1 @@' }
@@ -51,6 +55,17 @@ describe('reading lists page by page', () => {
     expect(full.entries).toHaveLength(200)
   })
 
+  it('gives a file a fingerprint that changes when its changes do, from its counts when the forge leaves its patch out', () => {
+    const change = { status: 'M', path: 'a.ts', from: null, additions: 1, deletions: 1 }
+    const print = (patch: string | null, changes = change): string => forgeFile(changes, patch, null).fingerprint
+
+    expect(print('@@ -1 +1 @@\n-x\n+y')).toBe(print('@@ -1 +1 @@\n-x\n+y'))
+    expect(print('@@ -1 +1 @@\n-x\n+z')).not.toBe(print('@@ -1 +1 @@\n-x\n+y'))
+    expect(print('@@ -1 +1 @@\n-x\n+y', { ...change, path: 'b.ts' })).not.toBe(print('@@ -1 +1 @@\n-x\n+y'))
+    expect(print(null)).toBe(print(''))
+    expect(print(null, { ...change, additions: 2 })).not.toBe(print(null))
+  })
+
   it('counts the lines a patch adds and removes', () => {
     expect(countPatchLines('@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d')).toEqual({ additions: 2, deletions: 1 })
   })
@@ -59,27 +74,55 @@ describe('reading lists page by page', () => {
 describe('the changes of a GitHub pull request', () => {
   it('reads its commits, its files from the common ancestor, and the commits compared', async () => {
     answer({
+      [`${GITHUB_API}/pulls/7/commits?per_page=100&page=1`]: [GITHUB_COMMIT, { ...GITHUB_COMMIT, sha: 'c2', html_url: undefined, author: null, commit: { ...GITHUB_COMMIT.commit, message: 'fix: typo', verification: { verified: false, reason: 'unsigned' } }, parents: [{ sha: 'c1' }] }],
+      [`${GITHUB_API}/pulls/7/files?per_page=100&page=1`]: [GITHUB_FILE],
+      [`${GITHUB_API}/pulls/7`]: { base: { sha: 'tip-of-main' }, head: { sha: 'c2' } },
+      [`${GITHUB_API}/compare/tip-of-main...c2?per_page=1`]: { merge_base_commit: { sha: 'ancestor' } },
+      'POST https://api.github.com/graphql': {
+        data: {
+          viewer: { login: 'ada' },
+          repository: {
+            item: {
+              commits: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ commit: { oid: 'c1', statusCheckRollup: { state: 'FAILURE' } } }, { commit: { oid: 'c2', statusCheckRollup: null } }] },
+              files: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ path: 'src/new.ts', viewerViewedState: 'DISMISSED' }] }
+            }
+          }
+        }
+      }
+    })
+    expect(await github.pullRequestChanges(GITHUB, 'token', 7, null)).toEqual({
+      commits: [
+        { hash: 'c1', parents: ['p0'], subject: 'feat: login', author: 'ada', date: Date.parse('2026-12-01T10:00:00Z'), body: 'body', avatarUrl: 'https://avatars.example.dev/ada', url: 'https://github.com/acme/shop/commit/c1', verified: true, checks: 'failure' },
+        { hash: 'c2', parents: ['c1'], subject: 'fix: typo', author: 'Ada', date: Date.parse('2026-12-01T10:00:00Z'), body: '', avatarUrl: null, url: null, verified: null, checks: null }
+      ],
+      base: 'ancestor',
+      head: 'c2',
+      files: [{ status: 'R', path: 'src/new.ts', from: 'src/old.ts', additions: 3, deletions: 1, fingerprint: FINGERPRINT, viewed: 'changed' }],
+      truncated: false
+    })
+  })
+
+  it('reads the commits without their checks without a token, which the GraphQL API of GitHub requires', async () => {
+    const requests = answer({
       [`${GITHUB_API}/pulls/7/commits?per_page=100&page=1`]: [GITHUB_COMMIT],
       [`${GITHUB_API}/pulls/7/files?per_page=100&page=1`]: [GITHUB_FILE],
       [`${GITHUB_API}/pulls/7`]: { base: { sha: 'tip-of-main' }, head: { sha: 'c1' } },
       [`${GITHUB_API}/compare/tip-of-main...c1?per_page=1`]: { merge_base_commit: { sha: 'ancestor' } }
     })
-    expect(await github.pullRequestChanges(GITHUB, 'token', 7, null)).toEqual({
-      commits: [{ hash: 'c1', parents: ['p0'], subject: 'feat: login', author: 'ada', date: Date.parse('2026-12-01T10:00:00Z') }],
-      base: 'ancestor',
-      head: 'c1',
-      files: [{ status: 'R', path: 'src/new.ts', from: 'src/old.ts', additions: 3, deletions: 1 }],
-      truncated: false
-    })
+
+    expect(await github.pullRequestChanges(GITHUB, null, 7, null)).toMatchObject({ commits: [{ hash: 'c1', verified: true, checks: null }], head: 'c1' })
+    expect(requests.some(request => request.endsWith('/graphql'))).toBe(false)
   })
 
-  it('reads the files of one of its commits from the commit, compared with its first parent, and refuses another commit', async () => {
-    answer({
+  it('reads the files changed from a commit to another, compared with their merge base, and refuses a version', async () => {
+    const requests = answer({
       [`${GITHUB_API}/pulls/7/commits?per_page=100&page=1`]: [GITHUB_COMMIT],
-      [`${GITHUB_API}/commits/c1?per_page=100&page=1`]: { sha: 'c1', files: [{ ...GITHUB_FILE, status: 'added', previous_filename: undefined }] }
+      [`${GITHUB_API}/compare/p0...c1?per_page=1`]: { merge_base_commit: { sha: 'p0' } },
+      [`${GITHUB_API}/compare/p0...c1?per_page=100&page=1`]: { files: [{ ...GITHUB_FILE, status: 'added', previous_filename: undefined }] }
     })
-    expect(await github.pullRequestChanges(GITHUB, null, 7, 'c1')).toMatchObject({ base: 'p0', head: 'c1', files: [{ status: 'A', path: 'src/new.ts', from: null }] })
-    await expect(github.pullRequestChanges(GITHUB, null, 7, 'other')).rejects.toThrow('other is not a commit of #7')
+    expect(await github.pullRequestChanges(GITHUB, null, 7, { type: 'range', from: 'p0', to: 'c1' })).toMatchObject({ base: 'p0', head: 'c1', files: [{ status: 'A', path: 'src/new.ts', from: null }], commits: [{ hash: 'c1', checks: null }] })
+    expect(requests.some(request => request.endsWith('/graphql'))).toBe(false)
+    await expect(github.pullRequestChanges(GITHUB, null, 7, { type: 'version', version: '3', from: null })).rejects.toThrow('GitHub keeps no versions')
   })
 
   it('reads a file of a commit in the object form, a large file without its content, a link as its target, a folder and a missing file', async () => {
@@ -113,9 +156,24 @@ describe('the changes of a GitLab merge request', () => {
   it('reads its commits oldest first, its diffs with the lines counted, and the commits compared from its refs', async () => {
     answer({
       [`${GITLAB_API}/merge_requests/7/commits?per_page=100&page=1`]: [
-        { id: 'c2', title: 'second', author_name: 'Ada', committed_date: '2026-12-02T10:00:00Z', parent_ids: ['c1'] },
+        { id: 'c2', title: 'second', message: 'second\n\n  indented body\n\n', author_name: 'Ada', committed_date: '2026-12-02T10:00:00Z', parent_ids: ['c1'], web_url: 'https://gitlab.example.dev/acme/shop/-/commit/c2' },
         { id: 'c1', title: 'first', author_name: 'Ada', committed_date: '2026-12-01T10:00:00Z', parent_ids: ['p0'] }
       ],
+      'POST https://gitlab.example.dev/api/graphql': {
+        data: {
+          project: {
+            mergeRequest: {
+              commits: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  { sha: 'c2', author: { avatarUrl: '/uploads/ada.png' }, signature: { verificationStatus: 'VERIFIED_SYSTEM' }, pipelines: { nodes: [{ status: 'RUNNING' }] } },
+                  { sha: 'c1', author: null, signature: { verificationStatus: 'UNVERIFIED' }, pipelines: { nodes: [] } }
+                ]
+              }
+            }
+          }
+        }
+      },
       [`${GITLAB_API}/merge_requests/7/diffs?per_page=100&page=1`]: [
         { old_path: 'a.ts', new_path: 'b.ts', diff: '@@ -1 +1,2 @@\n-x\n+y\n+z\n', new_file: false, renamed_file: true, deleted_file: false },
         { old_path: 'big.json', new_path: 'big.json', diff: '', new_file: false, renamed_file: false, deleted_file: false, too_large: true }
@@ -124,17 +182,46 @@ describe('the changes of a GitLab merge request', () => {
     })
     expect(await gitlab.pullRequestChanges(GITLAB, 'token', 7, null)).toEqual({
       commits: [
-        { hash: 'c1', parents: ['p0'], subject: 'first', author: 'Ada', date: Date.parse('2026-12-01T10:00:00Z') },
-        { hash: 'c2', parents: ['c1'], subject: 'second', author: 'Ada', date: Date.parse('2026-12-02T10:00:00Z') }
+        { hash: 'c1', parents: ['p0'], subject: 'first', author: 'Ada', date: Date.parse('2026-12-01T10:00:00Z'), body: '', avatarUrl: null, url: null, verified: false, checks: null },
+        { hash: 'c2', parents: ['c1'], subject: 'second', author: 'Ada', date: Date.parse('2026-12-02T10:00:00Z'), body: '  indented body', avatarUrl: 'https://gitlab.example.dev/uploads/ada.png', url: 'https://gitlab.example.dev/acme/shop/-/commit/c2', verified: true, checks: 'running' }
       ],
       base: 'ancestor',
       head: 'c2',
       files: [
-        { status: 'R', path: 'b.ts', from: 'a.ts', additions: 2, deletions: 1 },
-        { status: 'M', path: 'big.json', from: null, additions: null, deletions: null }
+        { status: 'R', path: 'b.ts', from: 'a.ts', additions: 2, deletions: 1, fingerprint: FINGERPRINT, viewed: null },
+        { status: 'M', path: 'big.json', from: null, additions: null, deletions: null, fingerprint: FINGERPRINT, viewed: null }
       ],
       truncated: false
     })
+  })
+
+  it('reads the files changed from a commit to another, and those of a version against its base or against a commit', async () => {
+    const commits = `${GITLAB_API}/merge_requests/7/commits?per_page=100&page=1`
+    const diffs = [{ old_path: 'a.ts', new_path: 'a.ts', diff: '@@ -1 +1 @@\n-x\n+y\n', new_file: false, renamed_file: false, deleted_file: false }]
+    const requests = answer({
+      [commits]: [],
+      [`${GITLAB_API}/repository/compare?from=p0&to=c2&straight=true`]: { diffs },
+      [`${GITLAB_API}/merge_requests/7/versions/50`]: { head_commit_sha: 'v50', base_commit_sha: 'base' },
+      [`${GITLAB_API}/repository/compare?from=base&to=v50&straight=true`]: { diffs },
+      [`${GITLAB_API}/repository/compare?from=s49&to=v50&straight=true`]: { diffs: [] }
+    })
+
+    expect(await gitlab.pullRequestChanges(GITLAB, 'token', 7, { type: 'range', from: 'p0', to: 'c2' })).toEqual({
+      commits: [],
+      base: 'p0',
+      head: 'c2',
+      files: [{ status: 'M', path: 'a.ts', from: null, additions: 1, deletions: 1, fingerprint: FINGERPRINT, viewed: null }],
+      truncated: false
+    })
+    expect(await gitlab.pullRequestChanges(GITLAB, 'token', 7, { type: 'version', version: '50', from: null })).toMatchObject({ base: 'base', head: 'v50', files: [{ path: 'a.ts' }] })
+    expect(await gitlab.pullRequestChanges(GITLAB, 'token', 7, { type: 'version', version: '50', from: 's49' })).toMatchObject({ base: 's49', head: 'v50', files: [] })
+    expect(requests.filter(request => !request.endsWith(commits))).toEqual([
+      `GET ${GITLAB_API}/repository/compare?from=p0&to=c2&straight=true`,
+      `GET ${GITLAB_API}/merge_requests/7/versions/50`,
+      `GET ${GITLAB_API}/repository/compare?from=base&to=v50&straight=true`,
+      `GET ${GITLAB_API}/merge_requests/7/versions/50`,
+      `GET ${GITLAB_API}/repository/compare?from=s49&to=v50&straight=true`
+    ])
   })
 
   it('reads a file of a commit after its size, never the content of a file over the limit', async () => {

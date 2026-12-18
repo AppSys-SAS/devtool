@@ -254,6 +254,9 @@ export class DevtoolCommandStream {
 
   public stoppedDate: number | null
 
+  /** Whether a stop of the running process was asked, its end then told as killed. */
+  private _stopAsked = false
+
   public exitCode: number | null
 
   public portConflict: PortConflict | null
@@ -946,6 +949,7 @@ export class DevtoolCommandStream {
     this.notifications = notifications
     this.runningArgs = finalArgs
     this.stoppedDate = null
+    this._stopAsked = false
     this.exitCode = null
     this.portConflict = null
 
@@ -982,7 +986,8 @@ export class DevtoolCommandStream {
         },
         exit: exitCode => {
           secrets.close()
-          const killed = this.stoppedDate !== null
+          const killed = this._stopAsked
+          this._stopAsked = false
           this.exitCode = exitCode ?? 1
           if (exitCode === null) {
             this.addOutput('info', 'Process lost: the terminal host stopped')
@@ -1245,7 +1250,8 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Stops the process and waits for it to exit, killing it when it outlives the stop timeout.
+   * Stops the process and waits for it to exit, killing it when it outlives the stop timeout; the command stays
+   * running until the process has exited, and a stop asked again meanwhile only waits for that exit.
    */
   private async stop (): Promise<void> {
     const proc = this.proc
@@ -1256,13 +1262,17 @@ export class DevtoolCommandStream {
     if (pid === null || this.exited === null) {
       return
     }
+    const exited = this.exited
+    if (this._stopAsked) {
+      await exited
+      return
+    }
 
     const signal = normalizeKillSignal(this.killSignal) ?? this.resolveKillSignalFromConfig() ?? 'SIGTERM'
     this.killSignal = signal
 
     this.addOutput('info', `Killing the process (${signal})...`)
-    this.stoppedDate = Date.now()
-    const exited = this.exited
+    this._stopAsked = true
     await this.killTree(proc, pid, signal)
 
     let timer: ReturnType<typeof setTimeout> | undefined
