@@ -3,13 +3,14 @@ import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, useTemp
 import { RouterLink, useRouter } from 'vue-router'
 import { useEventListener, useLocalStorage } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
-import { ArrowDown, ArrowUp, ExternalLink, FolderX, GitBranch, RefreshCw } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ExternalLink, FolderX, Gauge, GitBranch, RefreshCw } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { ForgeKind, GitCheckoutPayload, GitRepositoryIntegration, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
 import ForgeItemDetail from '@/components/forge/ForgeItemDetail.vue'
 import ForgeItemList from '@/components/forge/ForgeItemList.vue'
 import ForgeRefreshButton from '@/components/forge/ForgeRefreshButton.vue'
 import GitBranches from '@/components/git/GitBranches.vue'
+import GitOptimizeDialog from '@/components/git/GitOptimizeDialog.vue'
 import GitCheckouts from '@/components/git/GitCheckouts.vue'
 import GitStash from '@/components/git/GitStash.vue'
 import GitTree from '@/components/git/GitTree.vue'
@@ -39,6 +40,11 @@ const props = defineProps<{
 const router = useRouter()
 const repositories = computed(() => gitStore.repositories.value ?? [])
 const current = computed<GitRepositoryPayload | null>(() => repositories.value.find(repository => repository.id === props.repository) ?? null)
+/** Whether the window optimizing the repository shown is open, closed when another repository is shown. */
+const optimizeOpen = ref(false)
+watch(() => props.repository, () => {
+  optimizeOpen.value = false
+})
 const tab = computed(() => props.tab ?? 'checkouts')
 const forgeTab = computed(() => {
   const kind = FORGE_TABS[tab.value] as ForgeKind | undefined
@@ -325,12 +331,29 @@ watch([() => current.value?.id, active], ([id, shown]) => {
         class="flex min-w-0 flex-1 flex-col"
       >
         <header class="shrink-0 px-4 pt-3">
-          <h1
-            class="truncate text-lg font-semibold"
-            :title="current.name"
-          >
-            {{ current.name }}
-          </h1>
+          <div class="flex items-center gap-2">
+            <h1
+              class="min-w-0 flex-1 truncate text-lg font-semibold"
+              :title="current.name"
+            >
+              {{ current.name }}
+            </h1>
+            <Button
+              v-if="!current.missing"
+              size="sm"
+              variant="ghost"
+              class="h-7 shrink-0 gap-1.5 text-xs"
+              title="Make git faster on this repository"
+              @click="optimizeOpen = true"
+            >
+              <Gauge class="size-3.5" />
+              Optimize
+            </Button>
+          </div>
+          <GitOptimizeDialog
+            v-model:open="optimizeOpen"
+            :repository="current"
+          />
           <p
             class="truncate text-xs text-muted-foreground"
             :title="`${ownersOf(current)} ${current.path}`"

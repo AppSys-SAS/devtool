@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { GitActionRequest, GitActionState, GitRequestDownloadRequest, GitAvatarAuthor, GitLineChange, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { GitActionRequest, GitActionState, GitRequestDownloadRequest, GitAvatarAuthor, GitLineChange, GitOptimizeOption, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { GitMediaShelf } from '../../src/git-media.js'
 import { DevtoolGitPage } from '../../src/git-page.js'
@@ -595,6 +595,21 @@ describe('commands changing a checkout', () => {
     expect(published).toEqual([])
     expect(await actionOf(page, 'shop')).toBeNull()
     expect(await fs.readFile(path.join(shop, '.git', 'info', 'exclude'), 'utf8')).toBe(exclude)
+  })
+
+  it('optimizes a repository with the steps asked for only, settings first, its history kept', async () => {
+    const shop = await createRepository('shop')
+    const head = git(shop, 'rev-parse', 'HEAD')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'optimize', options: [] })).error).toMatch(/not steps/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'optimize', options: ['gc' as GitOptimizeOption] })).error).toMatch(/not steps/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'optimize', options: ['maintenance', 'indexVersion'] })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'config', '--local', 'index.version')).toBe('4')
+    expect(git(shop, 'update-index', '--show-index-version')).toBe('4')
+    expect(() => git(shop, 'config', '--local', 'core.untrackedCache')).toThrow()
+    expect(git(shop, 'rev-parse', 'HEAD')).toBe(head)
   })
 
   it('brings a local branch to the branch of the remote it follows only by fast-forward, never one checked out', async () => {

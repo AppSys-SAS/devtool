@@ -243,6 +243,15 @@ export interface GitConflictPromptPayload {
 /** How a pull brings the commits of the branch followed: fast-forward only, rebasing the local commits, or merging. */
 export type GitPullMode = 'ff' | 'rebase' | 'merge'
 
+/**
+ * What the optimization of a repository does: its maintenance, which changes only how git stores it, or one of the
+ * settings of the repository making git faster on many files.
+ */
+export type GitOptimizeOption = 'maintenance' | 'untrackedCache' | 'indexVersion' | 'indexThreads' | 'changedPaths' | 'fsmonitor'
+
+/** The steps of the optimization of a repository, in the order they run: the settings first, the maintenance last. */
+export const GIT_OPTIMIZE_OPTIONS: readonly GitOptimizeOption[] = ['untrackedCache', 'indexVersion', 'indexThreads', 'changedPaths', 'fsmonitor', 'maintenance']
+
 /** An operation git stopped in a checkout to let conflicts be resolved, null for the conflicts of a stash applied. */
 export type GitOperation = 'merge' | 'rebase' | 'cherry-pick' | 'revert'
 
@@ -586,6 +595,7 @@ export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'tagDelete' | 'tagPush' | 'tagDeleteRemote', tag: string }
   | { action: 'upstreamSet', branch: string, upstream: string | null }
   | { action: 'branchUpdate', branch: string }
+  | { action: 'optimize', options: GitOptimizeOption[] }
   | { action: 'ignore', path: string, kind: GitIgnoreKind }
   | { action: 'stashApply', stash: string, index: number, pop: boolean }
   | { action: 'stashDrop', stashes: { stash: string, index: number }[] }

@@ -62,6 +62,7 @@ import {
 } from '@appsys-sas/devtool-git'
 import type {
   GitActionRequest,
+  GitOptimizeOption,
   GitActionState,
   GitBranchesPayload,
   GitBranchListPayload,
@@ -97,7 +98,7 @@ import type {
   IntegrationDefinition,
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
-import { applyLineChanges, AVATARS_PER_REQUEST, gitIntegrationKey, integrationKey, invertLineChange, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
+import { applyLineChanges, AVATARS_PER_REQUEST, GIT_OPTIMIZE_OPTIONS, gitIntegrationKey, integrationKey, invertLineChange, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
 import type { GitMediaShelf } from './git-media.js'
 import { isInFolder, realPathOf } from './utils.js'
 
@@ -172,8 +173,31 @@ function safeAvatar (url: string | null): string | null {
 }
 
 /** The commands changing the branches, tags and their remotes, run from the main working tree one at a time. */
-type BranchAction = Extract<GitActionRequest, { action: 'branchCreate' | 'branchRename' | 'branchDelete' | 'branchDeleteRemote' | 'branchUpdate' | 'tagCreate' | 'tagDelete' | 'tagPush' | 'tagDeleteRemote' | 'upstreamSet' }>
-const BRANCH_ACTIONS: ReadonlySet<GitActionRequest['action']> = new Set<BranchAction['action']>(['branchCreate', 'branchRename', 'branchDelete', 'branchDeleteRemote', 'branchUpdate', 'tagCreate', 'tagDelete', 'tagPush', 'tagDeleteRemote', 'upstreamSet'])
+type BranchAction = Extract<GitActionRequest, { action: 'branchCreate' | 'branchRename' | 'branchDelete' | 'branchDeleteRemote' | 'branchUpdate' | 'tagCreate' | 'tagDelete' | 'tagPush' | 'tagDeleteRemote' | 'upstreamSet' | 'optimize' }>
+const BRANCH_ACTIONS: ReadonlySet<GitActionRequest['action']> = new Set<BranchAction['action']>(['branchCreate', 'branchRename', 'branchDelete', 'branchDeleteRemote', 'branchUpdate', 'tagCreate', 'tagDelete', 'tagPush', 'tagDeleteRemote', 'upstreamSet', 'optimize'])
+
+/** The git commands of each step of the optimization of a repository, run in its main working tree. */
+const OPTIMIZE_COMMANDS: Record<GitOptimizeOption, string[][]> = {
+  untrackedCache: [['config', '--local', 'core.untrackedCache', 'true']],
+  indexVersion: [['config', '--local', 'index.version', '4'], ['update-index', '--index-version', '4']],
+  indexThreads: [['config', '--local', 'index.threads', 'true']],
+  changedPaths: [['config', '--local', 'commitGraph.changedPaths', 'true']],
+  fsmonitor: [['config', '--local', 'core.fsmonitor', 'true']],
+  maintenance: [['maintenance', 'run', '--task=commit-graph', '--task=loose-objects', '--task=incremental-repack', '--task=pack-refs']]
+}
+
+/**
+ * Gives the git commands of the steps of the optimization of a repository asked for, in the order they run.
+ * @param options The steps asked for.
+ * @returns The arguments of each git command.
+ * @throws {Error} When no step, or a step the optimization does not know, is asked for.
+ */
+function optimizeCommands (options: unknown): string[][] {
+  if (!Array.isArray(options) || !options.length || !options.every((option: unknown) => GIT_OPTIMIZE_OPTIONS.includes(option as GitOptimizeOption))) {
+    throw new Error('not steps of the optimization of a repository')
+  }
+  return GIT_OPTIMIZE_OPTIONS.filter(option => options.includes(option)).flatMap(option => OPTIMIZE_COMMANDS[option])
+}
 
 /**
  * Tells whether a request changes the branches, tags or their remotes.
@@ -1482,7 +1506,11 @@ export class DevtoolGitPage {
       if (!main || main.bare || !existsSync(main.path)) {
         throw new Error(`${repository.path} has no main working tree to change branches from`)
       }
-      return { folder: main.path, slot: branchesSlot(request.repository), commands: async () => [await this.branchCommand(request, main.path, await this.forgeProtected(repository))] }
+      return {
+        folder: main.path,
+        slot: branchesSlot(request.repository),
+        commands: async () => (request.action === 'optimize' ? optimizeCommands(request.options) : [await this.branchCommand(request, main.path, await this.forgeProtected(repository))])
+      }
     }
     if (request.action === 'stashPush' || request.action === 'stashApply' || request.action === 'stashDrop' || request.action === 'stashRestoreFiles') {
       const { worktree } = await this.checkout(request.repository, request.checkout)
@@ -1803,7 +1831,7 @@ export class DevtoolGitPage {
    * @returns The arguments of git.
    * @throws {Error} When a name is refused, or the branch holds more commits only it holds than accepted.
    */
-  private async branchCommand (request: BranchAction, folder: string, forge: readonly string[]): Promise<string[]> {
+  private async branchCommand (request: Exclude<BranchAction, { action: 'optimize' }>, folder: string, forge: readonly string[]): Promise<string[]> {
     const { local, remote, remotes } = await listBranches(folder)
     const tagRemote = (): string => {
       const chosen = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : null
