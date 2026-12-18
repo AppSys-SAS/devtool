@@ -302,7 +302,7 @@ const colored = computedAsync(async () => {
       <ForgeComposer
         v-if="replying"
         ref="composer"
-        class="flex-1"
+        class="min-w-0 flex-1"
         :submit-label="reviewLabel ? 'Add comment now' : 'Reply'"
         placeholder="Reply"
         :internal="context.provider === 'gitlab'"
