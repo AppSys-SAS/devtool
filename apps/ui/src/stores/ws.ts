@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitOpenTarget, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
 import type { WsConfigPayload } from '@/types'
 import configStore from './config'
@@ -767,6 +767,17 @@ class WsStore {
    */
   gitBlameRead (repository: string, checkout: string, path: string): void {
     this.send('gitBlameRead', { repository, checkout, path })
+  }
+
+  /**
+   * Asks the server to open a file of a checkout in the file manager, a terminal in the checkout, or VS Code.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @param path The path of the file, from the root of the checkout.
+   * @param target Where it is opened.
+   */
+  gitOpen (repository: string, checkout: string, path: string, target: GitOpenTarget): void {
+    this.send('gitOpen', { repository, checkout, path, target })
   }
 
   /**

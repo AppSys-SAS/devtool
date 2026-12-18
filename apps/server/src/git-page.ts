@@ -77,6 +77,7 @@ import type {
   GitStashEntry,
   GitStashFilesPayload,
   GitBlamePayload,
+  GitOpenTarget,
   GitStashListPayload,
   GitChange,
   GitCheckoutPayload,
@@ -103,8 +104,9 @@ import type {
   IntegrationDefinition,
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
-import { applyLineChanges, AVATARS_PER_REQUEST, GIT_OPTIMIZE_OPTIONS, gitIntegrationKey, integrationKey, invertLineChange, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
+import { applyLineChanges, AVATARS_PER_REQUEST, GIT_OPEN_TARGETS, GIT_OPTIMIZE_OPTIONS, gitIntegrationKey, integrationKey, invertLineChange, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
 import type { GitMediaShelf } from './git-media.js'
+import { openPlace } from './open-place.js'
 import { isInFolder, realPathOf } from './utils.js'
 
 /** What a worktree may be named: one folder of `.worktrees`, never a path. */
@@ -459,6 +461,8 @@ export class DevtoolGitPage {
   private _read: GitRepositoryPayload[] | null = null
   /** The read of the repositories started after giving those read last, null when none runs. */
   private _readingBehind: Promise<void> | null = null
+  /** Whether a read asked by {@link refreshShown} waits for its turn, a later ask then served by it. */
+  private _refreshQueued = false
   /** The last command changing each checkout started from the page, by folder of the checkout. */
   private readonly _actions = new Map<string, CheckoutAction>()
   /** The status of each checkout the page read last, by folder, as its page shows it. */
@@ -626,6 +630,29 @@ export class DevtoolGitPage {
     for (const repository of found) {
       await this.branchList(repository.id)
     }
+  }
+
+  /**
+   * Reads the repositories again behind and publishes them when they changed, once a page read them: the checkouts a
+   * change of the configuration added or took away then show without waiting for the page to ask. The read waits for
+   * those running, so it starts after the change; asks made while it waits are served by it.
+   */
+  refreshShown (): void {
+    if (this._read === null || this._refreshQueued) {
+      return
+    }
+    this._refreshQueued = true
+    this.inTurn(async () => {
+      this._refreshQueued = false
+      const before = JSON.stringify(this._read)
+      const read = await this.readAll()
+      if (JSON.stringify(read.repositories) !== before) {
+        await this._host.publish(read)
+      }
+    }).catch((error: unknown) => {
+      this._refreshQueued = false
+      logger.warn('Git', 'repositories', messageOf(error))
+    })
   }
 
   /**
@@ -2341,6 +2368,35 @@ export class DevtoolGitPage {
       return { repository: id, stashes: await listStashes(repository.path), error: null }
     } catch (error) {
       return { repository: id, stashes: [], error: messageOf(error) }
+    }
+  }
+
+  /**
+   * Opens a file of a checkout in the file manager, a terminal in the checkout, or VS Code, as the system offers it.
+   * @param id The identifier of the repository.
+   * @param folder The folder of the checkout.
+   * @param file The path of the file, from the root of the checkout.
+   * @param target Where it is opened.
+   * @returns Why it could not be opened, null when it was.
+   */
+  async open (id: string, folder: string, file: string, target: GitOpenTarget): Promise<GitResultPayload> {
+    try {
+      const { worktree } = await this.checkout(id, folder)
+      if (!GIT_OPEN_TARGETS.includes(target)) {
+        throw new Error('not a place to open a file in')
+      }
+      if (typeof file !== 'string' || !file) {
+        throw new Error('no file to open')
+      }
+      this.checkInside(worktree.path, file)
+      const full = path.join(worktree.path, file)
+      if (!isInFolder(realPathOf(worktree.path), realPathOf(full))) {
+        throw new Error(`${file} leads outside ${worktree.path}`)
+      }
+      await openPlace(target, full, worktree.path)
+      return { repository: id, checkout: folder, error: null }
+    } catch (error) {
+      return { repository: id, checkout: folder, error: messageOf(error) }
     }
   }
 

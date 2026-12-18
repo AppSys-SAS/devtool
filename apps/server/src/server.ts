@@ -796,6 +796,8 @@ export class DevtoolServer implements McpServerHost {
         return send('gitStashFiles', await git.stashFiles(message.data.repository, message.data.stash))
       case 'gitBlameRead':
         return send('gitBlame', await git.blame(message.data.repository, message.data.checkout, message.data.path))
+      case 'gitOpen':
+        return send('gitResult', await git.open(message.data.repository, message.data.checkout, message.data.path, message.data.target))
       case 'gitConflictRead':
         return send('gitConflict', await git.conflict(message.data.repository, message.data.checkout, message.data.path))
       case 'gitConflictPromptRead':
@@ -1632,7 +1634,7 @@ export class DevtoolServer implements McpServerHost {
    * turn of the changes of files as the load balancer may wait for its connections to end. The interfaces get the
    * configuration even when the load balancer cannot take it, then each terminal whose command the configuration now
    * gives other values than those it took, or again the same ones. The commands of worktrees that are gone are
-   * stopped alongside.
+   * stopped alongside, and the Git page reads its repositories again, its checkouts following the configuration.
    * @returns Resolves once applied, rejects with the failure of the load balancer, if any.
    */
   private async applyConfig (): Promise<void> {
@@ -1656,6 +1658,7 @@ export class DevtoolServer implements McpServerHost {
       void this.publishInstance()
     }
     await this.http.sendToWsConnections('config', this.configWrapper.getForClient(this.version))
+    this.gitPage.refreshShown()
     for (const stream of this.commandStreams) {
       await stream.configChanged()
     }

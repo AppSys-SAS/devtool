@@ -140,6 +140,7 @@ describe('the files the configuration of the devtool includes', () => {
       loadConfig,
       lb: null,
       authSession: { publish: vi.fn(async () => undefined) },
+      gitPage: { refreshShown: vi.fn() },
       _instances: { publish: vi.fn(async () => undefined) },
       _applies: 0,
       _servedApply: 0,

@@ -195,6 +195,22 @@ describe('the repositories of the Git page', () => {
     expect(published).toHaveLength(1)
   })
 
+  it('reads the repositories again and publishes the checkouts added or taken away, once a page read them', async () => {
+    const shop = await createRepository('shop')
+    const { page, published } = createPage([{ path: shop }])
+    page.refreshShown()
+    await new Promise(resolve => {
+      setTimeout(resolve, 300)
+    })
+    expect(published).toEqual([])
+
+    await page.repositories()
+    git(shop, 'worktree', 'add', '-q', '-b', 'side', path.join(folder, 'side'))
+    page.refreshShown()
+    await vi.waitFor(() => expect(published).toHaveLength(1), { timeout: 10_000 })
+    expect(published[0].repositories[0].checkouts.map(checkout => checkout.branch)).toEqual(['main', 'side'])
+  })
+
   it('shows the error of a repository whose checkout cannot be read, the others read', async () => {
     const shop = await createRepository('shop')
     const tools = await createRepository('tools')
@@ -1301,6 +1317,28 @@ describe('blame', () => {
     expect((await page.blame('shop', shop, 'b.bin')).error).toMatch(/binary/)
     expect((await page.blame('shop', shop, 'new.txt')).error).toMatch(/no such path/)
     expect((await page.blame('shop', shop, '../outside.txt')).error).toMatch(/lies outside/)
+  })
+})
+
+describe('opening a file', () => {
+  it('refuses a place not offered, a path outside the checkout and a link leading outside, before running anything', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(folder, 'secret.txt'), 'x\n')
+    await fs.symlink(path.join(folder, 'secret.txt'), path.join(shop, 'link.txt'))
+    const { page } = createPage([{ path: shop }])
+    const before = process.env.PATH
+    const gitOnly = path.join(folder, 'git-only')
+    const gitProgram = (before ?? '').split(path.delimiter).map(entry => path.join(entry, 'git')).find(candidate => existsSync(candidate))
+    await fs.mkdir(gitOnly)
+    await fs.symlink(gitProgram ?? 'git', path.join(gitOnly, 'git'))
+    process.env.PATH = gitOnly
+    try {
+      expect((await page.open('shop', shop, 'a.txt', 'shell' as never)).error).toMatch(/not a place/)
+      expect((await page.open('shop', shop, '../secret.txt', 'reveal')).error).toMatch(/lies outside/)
+      expect((await page.open('shop', shop, 'link.txt', 'editor')).error).toMatch(/leads outside/)
+    } finally {
+      process.env.PATH = before
+    }
   })
 })
 

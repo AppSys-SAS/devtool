@@ -3,8 +3,8 @@ import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from 'reka-ui'
-import { Archive, ChevronDown, ChevronRight, Copy, EyeOff, FileMinus, Folder, History, Minus, Plus, ScanText, Search, Undo2, Upload, UserPlus, X } from '@lucide/vue'
-import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreFile, GitIgnoreKind, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
+import { Archive, ChevronDown, ChevronRight, Code, Copy, EyeOff, FileMinus, Folder, FolderOpen, History, Minus, Plus, ScanText, Search, SquareTerminal, Undo2, Upload, UserPlus, X } from '@lucide/vue'
+import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreFile, GitIgnoreKind, GitLineChange, GitLinesAction, GitOpenTarget } from '@appsys-sas/devtool-shared'
 import { isConflict, isNewFile, isStaged, isUnstaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
@@ -393,6 +393,14 @@ function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: b
     ...(untracked || folder || changes.some(change => change.status[1] === 'D' || change.status === 'D ')
       ? []
       : [{ label: 'Blame the file', icon: ScanText, run: () => showBlame(path) }]),
+    'separator',
+    ...(changes.some(change => change.status[1] === 'D' || change.status === 'D ')
+      ? []
+      : [
+          { label: `Reveal in ${FILE_MANAGER}`, icon: FolderOpen, run: () => openIn(path, 'reveal') },
+          { label: 'Open in VS Code', icon: Code, run: () => openIn(path, 'editor') }
+        ]),
+    { label: 'Open a terminal in the checkout', icon: SquareTerminal, run: () => openIn(path, 'terminal') },
     { label: 'Copy the path', icon: Copy, run: () => void navigator.clipboard.writeText(path) },
     { label: 'Copy the full path', icon: Copy, run: () => void navigator.clipboard.writeText(fullPath(path)) }
   ]
@@ -515,6 +523,19 @@ function stashRefusal (paths: string[]): string | null {
 const blamed = ref<string | null>(null)
 /** Whether the window showing the blame of a file is open. */
 const blameOpen = ref(false)
+
+/** What the file manager of this computer is called, the devtool running on it. */
+const FILE_MANAGER = /Mac/i.test(navigator.userAgent) ? 'Finder' : 'the file manager'
+
+/**
+ * Opens a file or a folder of the checkout in the file manager, a terminal in the checkout, or VS Code.
+ * @param path The path, from the root of the checkout.
+ * @param target Where it is opened.
+ */
+function openIn (path: string, target: GitOpenTarget): void {
+  gitStore.forgetResult(props.repository, props.checkout.path)
+  wsStore.gitOpen(props.repository, props.checkout.path, path.replace(/\/+$/, ''), target)
+}
 
 /**
  * Opens the window showing which commit last changed each line of a file.
