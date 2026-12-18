@@ -908,6 +908,160 @@ export interface ForgePipelinesPayload {
   pipelines: ForgePipeline[]
 }
 
+/** The severity of a finding of a security scan or of the analysis of the quality of the code, most severe last. */
+export type ForgeFindingSeverity = 'unknown' | 'info' | 'low' | 'medium' | 'high' | 'critical'
+
+/** A finding of a security scan. */
+export interface ForgeSecurityFinding {
+  id: string
+  /** The kind of scan that found it, such as `SAST`, null when the forge does not tell. */
+  type: string | null
+  title: string
+  severity: ForgeFindingSeverity
+  /** Where the forge keeps it: detected, confirmed, dismissed, resolved. */
+  state: string | null
+  description: string | null
+  /** The tool that found it. */
+  scanner: string | null
+  /** Where it is: a file and its line, a dependency and its version, an image or an address. */
+  location: string | null
+  /** The file it is in, null when it is not in a file. */
+  file: string | null
+  /** The page of the file it is in, null when it is not in a file. */
+  url: string | null
+  /** Its names in the catalogs of weaknesses (CVE, CWE...), with their pages. */
+  identifiers: { name: string, url: string | null }[]
+}
+
+/** The comparison of one security scan of a pull request with its target branch. */
+export interface ForgeSecurityScan {
+  /** The kind of scan, such as `SAST` or `DEPENDENCY_SCANNING`. */
+  type: string
+  /** Whether the forge still compares the scans, the report being read again later. */
+  parsing: boolean
+  /** Why the scan could not be compared, null when it was. */
+  error: string | null
+  /** Whether the target branch has no such scan to compare with, every finding then being of the source branch. */
+  notCompared: boolean
+  added: ForgeSecurityFinding[]
+  fixed: ForgeSecurityFinding[]
+}
+
+/** A problem the analysis of the quality of the code found, that a pull request adds or fixes. */
+export interface ForgeQualityFinding {
+  severity: ForgeFindingSeverity
+  description: string
+  /** The tool that found it. */
+  engine: string | null
+  file: string | null
+  line: number | null
+  /** The page of the line, null when the forge gives none. */
+  url: string | null
+}
+
+/** A test of a suite. */
+export interface ForgeTestCase {
+  name: string
+  classname: string | null
+  file: string | null
+  /** `success`, `failed`, `error` or `skipped`. */
+  status: string
+  /** How long it ran, in seconds. */
+  time: number | null
+  /** What it wrote, and where it failed. */
+  output: string | null
+  trace: string | null
+  /** How often it failed on the target branch lately, null when the forge does not tell. */
+  recentFailures: { count: number, branch: string } | null
+}
+
+/** A suite of tests of the last pipeline of a pull request. */
+export interface ForgeTestSuite {
+  name: string
+  total: number
+  failed: number
+  errors: number
+  skipped: number
+  /** Why the forge could not read the results of the suite. */
+  error: string | null
+  /** The jobs whose results the suite gathers, given back to read all its tests. */
+  jobs: string[]
+  /** The tests that failed or broke. */
+  cases: ForgeTestCase[]
+}
+
+/** A page of the tests of a suite, read when asked for. */
+export interface ForgeTestCasesPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the read. */
+  id: number
+  /** The tests, those that failed first. */
+  cases: ForgeTestCase[]
+  /** Where the next page starts, null after the last one. */
+  next: string | null
+  /** Why they could not be read, null when they were. */
+  error: string | null
+}
+
+/** A page of all the findings of the security scans of a pipeline, read when asked for. */
+export interface ForgeFindingsPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the read. */
+  id: number
+  /** The findings, the most severe first. */
+  findings: ForgeSecurityFinding[]
+  /** Where the next page starts, null after the last one. */
+  next: string | null
+  /** Why they could not be read, null when they were. */
+  error: string | null
+}
+
+/** A check of a service outside the forge that a pull request must pass. */
+export interface ForgeStatusCheck {
+  id: string
+  name: string
+  url: string | null
+  /** `passed`, `pending` or `failed`. */
+  status: 'passed' | 'pending' | 'failed'
+}
+
+/** The reports the last pipeline of a pull request made, as the forge compares them with its target branch. */
+export interface ForgeReports {
+  /**
+   * The pipeline of the reports, null when none ran; `latest` tells whether it is the last one of the pull request,
+   * the only one the forge compares with the target branch.
+   */
+  pipeline: { id: string, label: string, sha: string | null, url: string | null, running: boolean, latest: boolean } | null
+  /** The branch the reports are compared with. */
+  target: string
+  /** Each report, null when the forge has none of it to give; the tests of an ended pipeline are always given. */
+  security: ForgeSecurityScan[] | null
+  /** Whether the forge still works out which security scans ran, the report being read again later. */
+  securityPending: boolean
+  /** How many findings the security scans of the pipeline hold, new or not, null when the forge does not tell. */
+  pipelineFindings: number | null
+  codeQuality: { parsing: boolean, error: string | null, added: ForgeQualityFinding[], fixed: ForgeQualityFinding[] } | null
+  tests: { total: number, failed: number, errors: number, skipped: number, time: number | null, suites: ForgeTestSuite[] } | null
+  statusChecks: ForgeStatusCheck[] | null
+}
+
+/** The reports of a pipeline of a pull request read from its forge. */
+export interface ForgeReportsPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  number: number
+  /** The pipeline asked for, null for the last one. */
+  pipelineId: string | null
+  /** Whether they are the reports the server kept from an earlier read, read again following them. */
+  cached: boolean
+  /** Why they could not be read. */
+  error: string | null
+  /** The reports, null when the forge has none to give. */
+  reports: ForgeReports | null
+}
+
 /** The most bytes of a file attached to a text of a forge. */
 export const MAX_FORGE_UPLOAD_BYTES = 25 * 1024 * 1024
 

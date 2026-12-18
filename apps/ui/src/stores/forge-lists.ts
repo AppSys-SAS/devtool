@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeArtifactAddressPayload, ForgeArtifactsPayload, ForgeIssueBranchPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeReportsPayload, ForgeTestCasesPayload, ForgeFindingsPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeArtifactAddressPayload, ForgeArtifactsPayload, ForgeIssueBranchPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
 import { MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
 import wsStore from './ws'
 
@@ -109,6 +109,8 @@ class ForgeListsStore {
 
   /** The pipelines of the pull requests read, by `<integration>#<number>`. */
   pipelines = shallowRef<Record<string, ForgePipelinesPayload>>({})
+  /** The reports of the pull requests read, by `<integration>#<number>`. */
+  reports = shallowRef<Record<string, ForgeReportsPayload>>({})
 
   /** What the devtool keeps about the items the forges do not keep, by `<integration>#<number>`. */
   local = shallowRef<Record<string, ForgeLocalPayload>>({})
@@ -331,6 +333,38 @@ class ForgeListsStore {
   loadArtifacts (payload: ForgeArtifactsPayload): void {
     this._artifactReads.get(payload.id)?.(payload)
     this._artifactReads.delete(payload.id)
+  }
+
+  private readonly _testCaseReads = new Map<number, (payload: ForgeTestCasesPayload) => void>()
+
+  /**
+   * Reads a page of the tests of a suite of the reports of a pull request.
+   * @param key The integration listing the pull requests.
+   * @param number The number of the pull request.
+   * @param pipelineId The identifier of the pipeline of the reports.
+   * @param jobs The jobs whose results the suite gathers.
+   * @param after Where the page starts, null for the first one.
+   * @returns The tests, or why they could not be read.
+   */
+  readTestCases (key: string, number: number, pipelineId: string, jobs: string[], after: string | null): Promise<ForgeTestCasesPayload> {
+    this._lastId += 1
+    const id = this._lastId
+    if (!wsStore.ready.value) {
+      return Promise.resolve({ key, id, cases: [], next: null, error: 'The devtool is not connected' })
+    }
+    return new Promise(resolve => {
+      this._testCaseReads.set(id, resolve)
+      wsStore.send('forgeTestCasesRead', { key, id, number, pipelineId, jobs, after })
+    })
+  }
+
+  /**
+   * Takes a page of tests sent by the server.
+   * @param payload The tests, or why they could not be read.
+   */
+  loadTestCases (payload: ForgeTestCasesPayload): void {
+    this._testCaseReads.get(payload.id)?.(payload)
+    this._testCaseReads.delete(payload.id)
   }
 
   private readonly _artifactAddresses = new Map<number, (payload: ForgeArtifactAddressPayload) => void>()
@@ -651,6 +685,69 @@ class ForgeListsStore {
   }
 
   /**
+   * Reads the reports of a pipeline of a pull request.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @param pipelineId The pipeline, null for the last one.
+   */
+  readReports (key: string, number: number, pipelineId: string | null = null): void {
+    wsStore.send('forgeReportsRead', { key, number, pipelineId })
+  }
+
+  /**
+   * Takes the reports of a pipeline of a pull request sent by the server, the reports shown before kept when they
+   * could not be read again.
+   * @param payload The reports.
+   */
+  loadReports (payload: ForgeReportsPayload): void {
+    const name = `${payload.key}#${payload.number}#${payload.pipelineId ?? ''}`
+    const before = this.reports.value[name]
+    this.reports.value = { ...this.reports.value, [name]: payload.error && before?.reports ? { ...payload, reports: before.reports } : payload }
+  }
+
+  /**
+   * Gives the reports of a pipeline of a pull request.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @param pipelineId The pipeline, null for the last one.
+   * @returns The reports, null until the server sends them.
+   */
+  reportsOf (key: string, number: number, pipelineId: string | null = null): ForgeReportsPayload | null {
+    return this.reports.value[`${key}#${number}#${pipelineId ?? ''}`] ?? null
+  }
+
+  private readonly _findingReads = new Map<number, (payload: ForgeFindingsPayload) => void>()
+
+  /**
+   * Reads a page of all the findings of the security scans of a pipeline of a pull request.
+   * @param key The integration listing the pull requests.
+   * @param number The number of the pull request.
+   * @param pipelineId The pipeline of the reports read.
+   * @param after Where the page starts, null for the first one.
+   * @returns The findings, or why they could not be read.
+   */
+  readFindings (key: string, number: number, pipelineId: string, after: string | null): Promise<ForgeFindingsPayload> {
+    this._lastId += 1
+    const id = this._lastId
+    if (!wsStore.ready.value) {
+      return Promise.resolve({ key, id, findings: [], next: null, error: 'The devtool is not connected' })
+    }
+    return new Promise(resolve => {
+      this._findingReads.set(id, resolve)
+      wsStore.send('forgeFindingsRead', { key, id, number, pipelineId, after })
+    })
+  }
+
+  /**
+   * Takes a page of findings sent by the server.
+   * @param payload The findings, or why they could not be read.
+   */
+  loadFindings (payload: ForgeFindingsPayload): void {
+    this._findingReads.get(payload.id)?.(payload)
+    this._findingReads.delete(payload.id)
+  }
+
+  /**
    * Reads what the devtool keeps about an item: the texts being written and the files marked viewed.
    * @param key The integration.
    * @param number The number of the item.
@@ -843,6 +940,10 @@ class ForgeListsStore {
     this._artifactReads.clear()
     this._artifactAddresses.forEach((resolve, id) => resolve({ key: '', id, address: null, error: 'The connection to the devtool closed before the forge answered' }))
     this._artifactAddresses.clear()
+    this._testCaseReads.forEach((resolve, id) => resolve({ key: '', id, cases: [], next: null, error: 'The connection to the devtool closed before the forge answered' }))
+    this._testCaseReads.clear()
+    this._findingReads.forEach((resolve, id) => resolve({ key: '', id, findings: [], next: null, error: 'The connection to the devtool closed before the forge answered' }))
+    this._findingReads.clear()
     this._commitReads.forEach((resolve, id) => resolve({ key: '', id, sha: '', numbers: [], error: 'The connection to the devtool closed before the forge answered' }))
     this._commitReads.clear()
     this.issueForms.value = Object.fromEntries(Object.entries(this.issueForms.value).map(([key, form]) => [key, form ?? unreadIssueForm(key, 0, 'The connection to the devtool closed before the forge answered')]))

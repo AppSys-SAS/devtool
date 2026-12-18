@@ -1,6 +1,9 @@
 import type {
   ForgeAction,
   ForgeArtifact,
+  ForgeReports,
+  ForgeSecurityFinding,
+  ForgeTestCase,
   ForgeChangesTarget,
   ForgeCommit,
   ForgeFileChange,
@@ -190,6 +193,37 @@ export interface GitForge {
    * @throws {ForgeError} When the forge refuses or fails.
    */
   pipelineArtifacts(repository: ForgeRepository, token: string | null, pipelineId: string): Promise<ForgeArtifact[]>
+  /**
+   * Reads the reports a pipeline of a pull request made, those of the last one compared with its target branch.
+   * @param repository The repository.
+   * @param token The access token.
+   * @param number The number of the pull request.
+   * @param pipelineId The identifier of the pipeline, null for the last one.
+   * @returns The reports, null when the forge keeps none.
+   * @throws {ForgeError} When the forge refuses or fails, or keeps no such pipeline.
+   */
+  pullRequestReports(repository: ForgeRepository, token: string | null, number: number, pipelineId: string | null): Promise<ForgeReports | null>
+  /**
+   * Reads a page of the tests of a suite of a pipeline, those that failed first.
+   * @param repository The repository.
+   * @param token The access token.
+   * @param pipelineId The identifier of the pipeline.
+   * @param jobs The jobs whose results the suite gathers.
+   * @param after Where the page starts, null for the first one.
+   * @returns The tests, with where the next page starts, null after the last one.
+   * @throws {ForgeError} When the forge refuses or fails, or keeps no such suite.
+   */
+  testCases(repository: ForgeRepository, token: string | null, pipelineId: string, jobs: string[], after: string | null): Promise<{ cases: ForgeTestCase[], next: string | null }>
+  /**
+   * Reads a page of all the findings of the security scans of a pipeline, new or not, the most severe first.
+   * @param repository The repository.
+   * @param token The access token.
+   * @param pipelineId The identifier of the pipeline.
+   * @param after Where the page starts, null for the first one.
+   * @returns The findings, with where the next page starts, null after the last one.
+   * @throws {ForgeError} When the forge refuses or fails, or keeps no such pipeline.
+   */
+  pipelineFindings(repository: ForgeRepository, token: string | null, pipelineId: string, after: string | null): Promise<{ findings: ForgeSecurityFinding[], next: string | null }>
   /**
    * Opens a file a pipeline kept, its body read as long as it takes.
    * @param repository The repository.

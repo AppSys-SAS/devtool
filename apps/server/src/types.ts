@@ -230,6 +230,18 @@ export type ConnectionMessage
     data: { key: string, number: number, job: string }
   }
   | {
+    type: 'forgeReportsRead'
+    data: { key: string, number: number, pipelineId: unknown }
+  }
+  | {
+    type: 'forgeFindingsRead'
+    data: { key: string, id: number, number: number, pipelineId: string, after: unknown }
+  }
+  | {
+    type: 'forgeTestCasesRead'
+    data: { key: string, id: number, number: number, pipelineId: string, jobs: unknown, after: unknown }
+  }
+  | {
     type: 'forgeAction'
     /** `id`: numbers the action, given back with its end. */
     data: { key: string, number: number, id: number, action: ForgeAction }

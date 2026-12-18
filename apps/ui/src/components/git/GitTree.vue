@@ -288,6 +288,53 @@ watch(() => route.query.path, value => {
     searchPath.value = value
   }
 }, { immediate: true })
+
+/**
+ * The file the address asks to show, with the commit to show it in: selected once the history of the file is read,
+ * the latest commit of that history when it does not hold the commit asked for.
+ */
+const asked = ref<{ path: string, commit: string | null } | null>(null)
+/** Whether the history of the file was asked for since {@link asked} was set, the commits loaded before being stale. */
+let readSinceAsked = false
+/** The file to open once the files of the commit selected for {@link asked} are read, with that commit. */
+let askedFile: { commit: string, path: string } | null = null
+watch([() => route.query.path, () => route.query.commit], ([path, commit]) => {
+  if (typeof path === 'string' && path && route.params.repository === props.repository.id) {
+    asked.value = { path, commit: typeof commit === 'string' && commit ? commit : null }
+    askedFile = null
+    readSinceAsked = loader.filtered.value.path === path
+    if (readSinceAsked) {
+      loader.start()
+    }
+  }
+}, { immediate: true })
+watch(loader.filtered, filtered => {
+  if (asked.value && filtered.path === asked.value.path) {
+    readSinceAsked = true
+  }
+})
+watch(selected, hash => {
+  if (askedFile && hash !== askedFile.commit) {
+    askedFile = null
+  }
+})
+watch([asked, loader.filtered, loader.loading, loader.commits], ([wanted, filtered, loading, commits]) => {
+  if (!wanted || loading || !readSinceAsked || filtered.path !== wanted.path) {
+    return
+  }
+  asked.value = null
+  const hash = commits.find(entry => wanted.commit !== null && entry.hash.startsWith(wanted.commit))?.hash ?? commits[0]?.hash ?? null
+  if (!hash) {
+    return
+  }
+  if (hash === selected.value && compareBase.value === null) {
+    file.value = wanted.path
+    return
+  }
+  askedFile = { commit: hash, path: wanted.path }
+  selected.value = hash
+  compareBase.value = null
+}, { immediate: true })
 loader.show(filter.value)
 wsStore.gitBranchesRead(props.repository.id)
 let typing: ReturnType<typeof setTimeout> | undefined
@@ -611,7 +658,16 @@ async function copyText (text: string): Promise<void> {
   await navigator.clipboard.writeText(text)
 }
 watch(files, value => {
-  if (value && file.value === null) {
+  if (!value) {
+    return
+  }
+  const wanted = askedFile && askedFile.commit === selected.value ? value.files.find(entry => entry.path === askedFile?.path)?.path : undefined
+  if (askedFile?.commit === selected.value) {
+    askedFile = null
+  }
+  if (wanted) {
+    file.value = wanted
+  } else if (file.value === null) {
     file.value = value.files[0]?.path ?? null
   }
 })

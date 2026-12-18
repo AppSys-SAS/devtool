@@ -1,7 +1,7 @@
 import type { Component } from 'vue'
 import type { LocationQuery, LocationQueryValue, RouteLocationRaw } from 'vue-router'
 import { Ban, Circle, CircleArrowRight, CircleCheck, CircleDashed, Contrast, CircleDot, CircleMinus, CirclePlay, CircleSlash, CircleX, GitMerge, GitPullRequest, GitPullRequestClosed, LoaderCircle, Play, RotateCcw, RotateCw } from '@lucide/vue'
-import type { AgentDefinition, ForgeAgentAction, ForgeChangesTarget, ForgeCheckState, ForgeEntry, ForgeIssueStatusState, ForgeItemState, ForgeJob, ForgeJobOperation, ForgeKind, ForgeListQuery, ForgePersonFilter, ForgePipelineOperation } from '@appsys-sas/devtool-shared'
+import type { AgentDefinition, ForgeAgentAction, ForgeChangesTarget, ForgeCheckState, ForgeEntry, ForgeFindingSeverity, ForgeIssueStatusState, ForgeItemState, ForgeJob, ForgeJobOperation, ForgeKind, ForgeListQuery, ForgePersonFilter, ForgePipelineOperation } from '@appsys-sas/devtool-shared'
 import { agentPrompt, DEFAULT_FORGE_LIST_QUERY, forgeListQuery } from '@appsys-sas/devtool-shared'
 import { type AgentPlace, startAgent } from '@/lib/agents'
 
@@ -14,6 +14,16 @@ export const PULL_REQUEST_CHECKS = {
   pending: { icon: LoaderCircle, class: 'text-amber-500', title: 'Checks running' },
   failure: { icon: CircleX, class: 'text-destructive', title: 'Checks failed' }
 } as const
+
+/** The words and color of each severity of a finding of a security scan or of the analysis of the code. */
+export const FORGE_SEVERITIES: Record<ForgeFindingSeverity, { label: string, class: string }> = {
+  critical: { label: 'Critical', class: 'border-red-600/40 bg-red-600/10 text-red-700 dark:text-red-400' },
+  high: { label: 'High', class: 'border-orange-600/40 bg-orange-600/10 text-orange-700 dark:text-orange-400' },
+  medium: { label: 'Medium', class: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400' },
+  low: { label: 'Low', class: 'border-sky-600/40 bg-sky-600/10 text-sky-700 dark:text-sky-400' },
+  info: { label: 'Info', class: 'text-muted-foreground' },
+  unknown: { label: 'Unknown', class: 'text-muted-foreground' }
+}
 
 /** The words and icon of each operation on a job or on a pipeline as a whole. */
 const OPERATIONS: Record<ForgeJobOperation | ForgePipelineOperation, { job: string, pipeline: string, icon: Component }> = {

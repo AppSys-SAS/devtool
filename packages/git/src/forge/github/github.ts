@@ -441,6 +441,18 @@ export const github: GitForge = {
     return readGithubArtifacts(repository, token, pipelineId)
   },
 
+  pullRequestReports () {
+    return Promise.resolve(null)
+  },
+
+  testCases () {
+    return Promise.reject(new ForgeError(400, 'GitHub keeps no results of tests'))
+  },
+
+  pipelineFindings () {
+    return Promise.reject(new ForgeError(400, 'GitHub keeps no findings of security scans by workflow run'))
+  },
+
   artifactFile (repository, token, artifact) {
     return openGithubArtifact(repository, token, artifact)
   },

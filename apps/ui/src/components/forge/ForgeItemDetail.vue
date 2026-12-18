@@ -21,6 +21,7 @@ import ForgeItemSidebar from '@/components/forge/ForgeItemSidebar.vue'
 import ForgeItemSummary from '@/components/forge/ForgeItemSummary.vue'
 import ForgeMergeWidget from '@/components/forge/ForgeMergeWidget.vue'
 import ForgePipelines from '@/components/forge/ForgePipelines.vue'
+import ForgeReports from '@/components/forge/ForgeReports.vue'
 import ForgeReactions from '@/components/forge/ForgeReactions.vue'
 import ForgeTimeline from '@/components/forge/ForgeTimeline.vue'
 import Hint from '@/components/Hint.vue'
@@ -70,7 +71,7 @@ const THREAD_GAP = 8
 const THREAD_FRAME_MS = 1500
 
 /** The class of the triggers of the tabs of the page. */
-const TAB_CLASS = '-mb-px flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground data-[state=active]:border-foreground data-[state=active]:text-foreground'
+const TAB_CLASS = 'flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground data-[state=active]:border-foreground data-[state=active]:text-foreground'
 
 const route = useRoute()
 const router = useRouter()
@@ -116,10 +117,12 @@ const shownEvents = computed((): ForgeTimelineEvent[] => [
 const loadingPrevious = ref(false)
 const pullRequest = computed(() => (entry.value?.kind === 'pullRequests' ? entry.value.item : null))
 /** The tabs of a pull request, the conversation being the one shown when the address names none. */
-const TABS = ['conversation', 'commits', 'files', 'pipelines'] as const
+const TABS = ['conversation', 'commits', 'files', 'pipelines', 'reports'] as const
 const shownTab = useRouteQuery('show', 'push')
+/** Whether the forge compares the reports of a pull request with its target branch in a tab of their own. */
+const hasReports = computed(() => provider.value === 'gitlab')
 const tab = computed<typeof TABS[number]>({
-  get: () => TABS.find(name => name === shownTab.value) ?? 'conversation',
+  get: () => TABS.find(name => name === shownTab.value && (name !== 'reports' || hasReports.value)) ?? 'conversation',
   set: value => {
     shownTab.value = value === 'conversation' ? null : value
   }
@@ -132,6 +135,40 @@ const pipelineCount = computed(() => {
   return read && !read.error ? read.pipelines.length : null
 })
 const checks = computed(() => detail.value?.pullRequest?.checks ?? null)
+
+/** How many reports the last pipeline made, `-` while it runs or when none ran, as the forge counts them. */
+const reportCount = computed(() => {
+  const read = forgeListsStore.reportsOf(props.forgeKey, props.number)?.reports
+  if (!read) {
+    return null
+  }
+  if (!read.pipeline || read.pipeline.running) {
+    return read.statusChecks ? '1' : '-'
+  }
+  return String([read.security ?? (read.securityPending ? [] : null), read.codeQuality, read.tests, read.statusChecks].filter(report => report !== null).length)
+})
+
+const tabList = useTemplateRef<{ $el: HTMLElement }>('tabList')
+watch([tab, () => tabList.value?.$el, commitCount, fileCount, pipelineCount, reportCount, () => checks.value?.state], async () => {
+  await nextTick()
+  const row = tabList.value?.$el
+  const active = row?.querySelector('[data-state="active"]')
+  if (!row || !active) {
+    return
+  }
+  const shown = row.getBoundingClientRect()
+  const place = active.getBoundingClientRect()
+  if (place.right > shown.right) {
+    row.scrollLeft += place.right - shown.right
+  } else if (place.left < shown.left) {
+    row.scrollLeft -= shown.left - place.left
+  }
+}, { immediate: true })
+watch(() => checks.value?.state, (state, before) => {
+  if (hasReports.value && before !== undefined && state !== before && wsStore.ready.value) {
+    forgeListsStore.readReports(props.forgeKey, props.number)
+  }
+})
 
 /** How long between two reads of a pull request while its checks run, in milliseconds. */
 const RUNNING_CHECKS_EVERY = 10_000
@@ -165,6 +202,53 @@ function showJob (id: string): void {
   shownJob.value = id
   tab.value = 'pipelines'
 }
+
+/** The report and the pipeline the Reports tab shows, null for the first report and for the last pipeline. */
+const shownReport = useRouteQuery('report')
+const shownReportPipeline = useRouteQuery('reportPipeline')
+
+/**
+ * Shows a report of the last pipeline in the Reports tab.
+ * @param report The report.
+ */
+function showReport (report: 'tests' | 'codeQuality' | 'security'): void {
+  if (!hasReports.value) {
+    return
+  }
+  shownReportPipeline.value = null
+  shownReport.value = report
+  tab.value = 'reports'
+}
+
+/** The file of the changes of the pull request the Files tab shows next, its address asking for it. */
+const shownFile = useRouteQuery('file')
+
+/** The file a report asked to show, waiting for the changes of the pull request to tell where to show it. */
+const askedFile = ref<{ path: string, commit: string | null } | null>(null)
+
+/**
+ * Shows a file of the repository: in the Files tab when the pull request changes it, otherwise in the Tree of the
+ * repository, at the commit given or at the latest commit changing it, once the changes of the pull request are read.
+ * @param path The path of the file.
+ * @param commit The commit the file is read at, such as that of the pipeline of a report.
+ */
+function showFile (path: string, commit: string | null): void {
+  askedFile.value = { path, commit }
+}
+
+watch([askedFile, wholeChanges], ([asked, changes]) => {
+  if (!asked || !changes) {
+    return
+  }
+  askedFile.value = null
+  if (!changes.error && changes.files.some(entry => entry.path === asked.path)) {
+    filesTarget.value = null
+    shownFile.value = asked.path
+    tab.value = 'files'
+    return
+  }
+  void router.push({ name: 'git', params: { repository: route.params.repository, tab: 'tree' }, query: { path: asked.path, ...(asked.commit ? { commit: asked.commit } : {}) } })
+})
 /** The images of the conversation the viewer goes through, and the place of the one it shows, null when closed. */
 const images = ref<{ src: string, alt: string }[]>([])
 const imageIndex = ref<number | null>(null)
@@ -554,6 +638,9 @@ watch(
     if (isPullRequest && ready) {
       wsStore.forgeChangesRead(integration, number, null)
       forgeListsStore.readPipelines(integration, number)
+      if (hasReports.value) {
+        forgeListsStore.readReports(integration, number)
+      }
     }
   },
   { immediate: true }
@@ -834,7 +921,10 @@ const closeLabel = computed(() => {
         v-if="entry && pullRequest"
         v-model="tab"
       >
-        <TabsList class="flex gap-1 border-b">
+        <TabsList
+          ref="tabList"
+          class="flex gap-1 overflow-x-auto shadow-[inset_0_-1px_0_var(--border)] [scrollbar-width:none]"
+        >
           <TabsTrigger
             value="conversation"
             :class="TAB_CLASS"
@@ -877,6 +967,17 @@ const closeLabel = computed(() => {
               :class="FORGE_CHECK_STATES[checks.state].class"
             />
           </TabsTrigger>
+          <TabsTrigger
+            v-if="hasReports"
+            value="reports"
+            :class="TAB_CLASS"
+          >
+            Reports
+            <span
+              v-if="reportCount !== null"
+              class="rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground tabular-nums"
+            >{{ reportCount }}</span>
+          </TabsTrigger>
         </TabsList>
       </TabsRoot>
     </div>
@@ -911,6 +1012,17 @@ const closeLabel = computed(() => {
         :number="number"
         :forge="forgeLabel"
         :fork="detail?.pullRequest?.fromFork ?? false"
+      />
+    </div>
+    <div
+      v-else-if="entry && pullRequest && tab === 'reports'"
+      class="flex min-h-0 flex-1 flex-col p-4"
+    >
+      <ForgeReports
+        :forge-key="forgeKey"
+        :number="number"
+        @pipelines="tab = 'pipelines'"
+        @file="showFile"
       />
     </div>
     <div
@@ -983,6 +1095,7 @@ const closeLabel = computed(() => {
             :permissions="detail.permissions"
             @pipelines="tab = 'pipelines'"
             @job="showJob"
+            @reports="showReport"
             @threads="goToThread('first')"
             @reviewers="sidebar?.edit('Reviewers')"
           />

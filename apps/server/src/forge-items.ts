@@ -9,6 +9,10 @@ import type {
   ForgeArtifact,
   ForgeArtifactAddressPayload,
   ForgeArtifactsPayload,
+  ForgeFindingsPayload,
+  ForgeReports,
+  ForgeReportsPayload,
+  ForgeTestCasesPayload,
   ForgeChangesPayload,
   ForgeChangesTarget,
   ForgeDiffPayload,
@@ -200,6 +204,9 @@ export class DevtoolForgeItems {
   /** The files each pipeline kept, as listed last, by `<integration>#<pipeline>`: only these are served. */
   private readonly _artifacts = new Map<string, ForgeArtifact[]>()
 
+  /** The reports of each pull request as read last, by `<integration>#<number>`. */
+  private readonly _reports = new Map<string, ForgeReportsPayload>()
+
   /** The persons read last and when, by `<integration>\0<username>`. */
   private readonly _users = new Map<string, { at: number, payload: ForgeUserPayload }>()
 
@@ -241,6 +248,7 @@ export class DevtoolForgeItems {
     this._timelines.clear()
     this._pipelines.clear()
     this._artifacts.clear()
+    this._reports.clear()
     this._users.clear()
     const states = new Map<string, ForgeItemsPayload>()
     for (const [key, source] of this._sources) {
@@ -524,6 +532,104 @@ export class DevtoolForgeItems {
       this.keep(this._pipelines, name, read)
     }
     await reply(read)
+  }
+
+  /**
+   * Reads the reports of a pipeline of a pull request of an integration: those read last at once when the server kept
+   * them, then those the forge gives now. A pipeline other than the last one must be among those read last for it.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @param pipelineId The identifier of the pipeline, null for the last one.
+   * @param reply Sends each answer.
+   */
+  async reports (key: string, number: number, pipelineId: string | null, reply: (payload: ForgeReportsPayload) => Promise<void>): Promise<void> {
+    const name = `${key}#${number}#${pipelineId ?? ''}`
+    const kept = this._reports.get(name)
+    if (kept) {
+      await reply({ ...kept, cached: true })
+    }
+    let used: Promise<string | null> | null = null
+    let read: ForgeReportsPayload
+    let source: ForgeSource | null = null
+    try {
+      source = this.pullRequestSource(key)
+      if (pipelineId !== null && !this._pipelines.get(`${key}#${number}`)?.pipelines.some(pipeline => pipeline.id === pipelineId)) {
+        throw new Error(`${pipelineId} is not among the pipelines read last, read them again`)
+      }
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      read = { key, number, pipelineId, cached: false, error: null, reports: await forge.pullRequestReports(repository, await used, number, pipelineId) }
+    } catch (error) {
+      read = { key, number, pipelineId, cached: false, error: this.failure(key, error, used), reports: null }
+    }
+    if (read.error === null && source && this._sources.get(key) === source) {
+      this.keep(this._reports, name, read)
+    }
+    await reply(read)
+  }
+
+  /**
+   * Gives the reports of a pipeline of a pull request of an integration the server read last.
+   * @param key The integration.
+   * @param number The number of the pull request.
+   * @param pipelineId The identifier of the pipeline.
+   * @returns The reports, null when none of the reports kept are those of that pipeline.
+   */
+  private keptReports (key: string, number: number, pipelineId: string): ForgeReports | null {
+    return [...this._reports.values()].find(read => read.key === key && read.number === number && read.reports?.pipeline?.id === pipelineId)?.reports ?? null
+  }
+
+  /**
+   * Reads a page of all the findings of the security scans of a pipeline of a pull request of an integration, the
+   * pipeline being that of reports read last.
+   * @param key The integration.
+   * @param id The number the interface gave the read.
+   * @param number The number of the pull request.
+   * @param pipelineId The identifier of the pipeline.
+   * @param after Where the page starts, null for the first one.
+   * @returns The findings, or why they could not be read.
+   */
+  async findings (key: string, id: number, number: number, pipelineId: string, after: string | null): Promise<ForgeFindingsPayload> {
+    const answer = { key, id, findings: [], next: null }
+    let used: Promise<string | null> | null = null
+    try {
+      const source = this.pullRequestSource(key)
+      if (!this.keptReports(key, number, pipelineId)) {
+        throw new Error('this pipeline is not among the reports read last, read them again')
+      }
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      return { ...answer, ...await forge.pipelineFindings(repository, await used, pipelineId, after), error: null }
+    } catch (error) {
+      return { ...answer, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
+   * Reads a page of the tests of a suite of the reports of a pull request of an integration read last.
+   * @param key The integration.
+   * @param id The number the interface gave the read.
+   * @param number The number of the pull request.
+   * @param pipelineId The identifier of the pipeline of the reports.
+   * @param jobs The jobs whose results the suite gathers.
+   * @param after Where the page starts, null for the first one.
+   * @returns The tests, or why they could not be read.
+   */
+  async testCases (key: string, id: number, number: number, pipelineId: string, jobs: string[], after: string | null): Promise<ForgeTestCasesPayload> {
+    const answer = { key, id, cases: [], next: null }
+    let used: Promise<string | null> | null = null
+    try {
+      const source = this.pullRequestSource(key)
+      const known = jobs.length > 0 && this.keptReports(key, number, pipelineId)?.tests?.suites.some(suite => suite.jobs.length === jobs.length && suite.jobs.every(job => jobs.includes(job)))
+      if (!known) {
+        throw new Error('this suite is not among the reports read last, read them again')
+      }
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      return { ...answer, ...await forge.testCases(repository, await used, pipelineId, jobs, after), error: null }
+    } catch (error) {
+      return { ...answer, error: this.failure(key, error, used) }
+    }
   }
 
   /**

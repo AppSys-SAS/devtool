@@ -13,6 +13,7 @@ import ForgeThread from '@/components/forge/ForgeThread.vue'
 import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { useRouteQuery } from '@/composables/useRouteQuery'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import { pendingDiscussion } from '@/lib/forge-pending'
 import { fileRows, FILES_TREE_KEY, shortHash } from '@/lib/git'
@@ -358,6 +359,16 @@ watch(changes, value => {
     file.value = value.files[0]?.path ?? null
   }
 }, { immediate: true })
+/** The file the address asks to show, shown once the changes holding it are read. */
+const fileQuery = useRouteQuery('file', 'replace')
+watch([fileQuery, changes], ([path, value]) => {
+  if (path && value) {
+    if (value.files.some(entry => entry.path === path)) {
+      file.value = path
+    }
+    fileQuery.value = null
+  }
+}, { immediate: true, flush: 'post' })
 watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read]) => {
   if (path !== null && !read) {
     wsStore.forgeDiffRead(props.forgeKey, props.number, target.value, path)

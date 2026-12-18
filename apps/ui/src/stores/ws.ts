@@ -181,6 +181,15 @@ class WsStore {
           case 'forgePipelines':
             forgeListsStore.loadPipelines(payload.data as never)
             break
+          case 'forgeReports':
+            forgeListsStore.loadReports(payload.data as never)
+            break
+          case 'forgeTestCases':
+            forgeListsStore.loadTestCases(payload.data as never)
+            break
+          case 'forgeFindings':
+            forgeListsStore.loadFindings(payload.data as never)
+            break
           case 'forgeJobLog':
             forgeListsStore.loadJobLog(payload.data as never)
             break

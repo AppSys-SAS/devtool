@@ -514,6 +514,26 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'forgeReportsRead') {
+      const { key, number, pipelineId } = message.data
+      await this.forgeItems.reports(key, Number(number), typeof pipelineId === 'string' ? pipelineId : null, payload => this.http.sendToWsConnections('forgeReports', payload, ws))
+      return
+    }
+
+    if (message.type === 'forgeFindingsRead') {
+      const { key, id, number, pipelineId, after } = message.data
+      const read = await this.forgeItems.findings(key, Number(id), Number(number), String(pipelineId), typeof after === 'string' ? after : null)
+      await this.http.sendToWsConnections('forgeFindings', read, ws)
+      return
+    }
+
+    if (message.type === 'forgeTestCasesRead') {
+      const { key, id, number, pipelineId, jobs, after } = message.data
+      const read = await this.forgeItems.testCases(key, Number(id), Number(number), String(pipelineId), Array.isArray(jobs) ? jobs.map(String) : [], typeof after === 'string' ? after : null)
+      await this.http.sendToWsConnections('forgeTestCases', read, ws)
+      return
+    }
+
     if (message.type === 'forgeJobLogRead') {
       await this.forgeItems.jobLog(message.data.key, message.data.number, message.data.job, payload => this.http.sendToWsConnections('forgeJobLog', payload, ws))
       return

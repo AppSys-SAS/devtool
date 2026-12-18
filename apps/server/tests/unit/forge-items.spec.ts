@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { ForgeError, type MediaChange, type MediaSource } from '@appsys-sas/devtool-git'
-import type { ForgeItemPayload, ForgeItemsPayload, ForgeListPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { ForgeItemPayload, ForgeItemsPayload, ForgeListPayload, ForgeReportsPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, DEFAULT_FORGE_LIST_QUERY, FORGE_COMPARED_BRANCHES, forgeComparisonTarget, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommandAutomation } from '../../src/command-automation.js'
@@ -427,6 +427,40 @@ describe('the files of a pull request', () => {
     expect(forge.pullRequestChanges).toHaveBeenLastCalledWith({ host: 'github.com', path: 'example/api' }, null, 7, version)
     expect((await items.diff(key, 7, { ...version }, 'new.ts')).target).toEqual(version)
     expect((await items.changes('main/issues', 7, null)).error).toMatch(/no integration of pull requests/)
+  })
+
+  it('reads the reports of the last pipeline or of one read last, and their tests and findings only for reports read', async () => {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    const config = { adt: { git: { repositories: [{ path: folder, integrations: [pulls], restore: null }], ignore: [] } }, projects: {} } as unknown as RuntimeConfig
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
+    const key = `git:${folder}:pulls`
+    items.configure(config, {}, { [key]: 'first' })
+    const suite = { name: 'unit', total: 2, failed: 0, errors: 0, skipped: 0, error: null, jobs: ['41', '42'], cases: [] }
+    const reports = (id: string): unknown => ({ pipeline: { id, label: '#1', url: null, running: false, latest: id === 'P5' }, tests: { suites: [suite] } })
+    const forge = {
+      detail: async () => ({ pullRequest: { head: 'h1' } }),
+      pipelines: async () => [{ id: 'P5' }, { id: 'P4' }],
+      pullRequestReports: vi.fn(async (_repository: unknown, _token: unknown, _number: unknown, pipelineId: string | null) => reports(pipelineId ?? 'P5')),
+      testCases: vi.fn(async () => ({ cases: [{ name: 'adds' }], next: null })),
+      pipelineFindings: vi.fn(async () => ({ findings: [{ id: 'f-1' }], next: 'c2' }))
+    }
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({ repository: { host: 'github.com', path: 'example/api' }, forge })
+
+    expect(await answers(reply => items.reports(key, 7, 'P4', reply))).toEqual([{ key, number: 7, pipelineId: 'P4', cached: false, error: expect.stringMatching(/not among the pipelines read last/) as unknown, reports: null }])
+    expect(await items.testCases(key, 1, 7, 'P5', ['41', '42'], null)).toMatchObject({ id: 1, cases: [], error: expect.stringMatching(/not among the reports read last/) as unknown })
+    expect(await items.findings(key, 2, 7, 'P5', null)).toMatchObject({ id: 2, findings: [], error: expect.stringMatching(/not among the reports read last/) as unknown })
+
+    expect((await answers<ForgeReportsPayload>(reply => items.reports(key, 7, null, reply))).map(payload => payload.error)).toEqual([null])
+    await answers(reply => items.pipelines(key, 7, reply))
+    expect((await answers<ForgeReportsPayload>(reply => items.reports(key, 7, 'P4', reply))).map(payload => [payload.pipelineId, payload.error])).toEqual([['P4', null]])
+    expect(forge.pullRequestReports).toHaveBeenLastCalledWith({ host: 'github.com', path: 'example/api' }, 'first', 7, 'P4')
+    expect((await answers<ForgeReportsPayload>(reply => items.reports(key, 7, null, reply))).map(payload => payload.cached)).toEqual([true, false])
+
+    expect(await items.testCases(key, 3, 7, 'P4', ['42', '41'], 'c1')).toEqual({ key, id: 3, cases: [{ name: 'adds' }], next: null, error: null })
+    expect(forge.testCases).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, 'first', 'P4', ['42', '41'], 'c1')
+    expect(await items.testCases(key, 4, 7, 'P4', ['41'], null)).toMatchObject({ error: expect.stringMatching(/not among the reports read last/) as unknown })
+    expect(await items.findings(key, 5, 7, 'P5', null)).toEqual({ key, id: 5, findings: [{ id: 'f-1' }], next: 'c2', error: null })
+    expect(forge.testCases).toHaveBeenCalledTimes(1)
   })
 
   it('lists the files of a pipeline read last and serves only those listed and still kept, never once the integration changed', async () => {

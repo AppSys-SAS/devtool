@@ -41,7 +41,9 @@ const OPTIONAL_FIELDS: Record<string, string> = {
   maxAccessLevel: 'maxAccessLevel { integerValue }',
   mergeAfter: 'mergeRequests(first: 1) { nodes { mergeAfter } }',
   codeQualityReportSummary: 'codeQualityReportSummary { count }',
-  securityReportSummary: `securityReportSummary { ${['sast', 'dast', 'dependencyScanning', 'containerScanning', 'secretDetection', 'coverageFuzzing', 'apiFuzzing', 'clusterImageScanning'].map(scanner => `${scanner} { vulnerabilitiesCount }`).join(' ')} }`
+  securityReportSummary: `securityReportSummary { ${['sast', 'dast', 'dependencyScanning', 'containerScanning', 'secretDetection', 'coverageFuzzing', 'apiFuzzing', 'clusterImageScanning'].map(scanner => `${scanner} { vulnerabilitiesCount }`).join(' ')} }`,
+  enabledSecurityScans: 'enabledSecurityScans { ready sast dast dependencyScanning containerScanning secretDetection coverageFuzzing apiFuzzing }',
+  codequalityReportsComparer: `codequalityReportsComparer { status report { ${['newErrors', 'resolvedErrors'].map(list => `${list} { description engineName filePath line severity webUrl }`).join(' ')} } }`
 }
 
 /** The names GitLab gives for a field missing from its schema, each with the optional field it belongs to. */
@@ -64,6 +66,13 @@ const MISSING_NAMES: Record<string, string> = {
   codeQualityReportSummary: 'codeQualityReportSummary',
   securityReportSummary: 'securityReportSummary',
   workItems: 'workItems',
+  enabledSecurityScans: 'enabledSecurityScans',
+  ready: 'enabledSecurityScans',
+  codequalityReportsComparer: 'codequalityReportsComparer',
+  newErrors: 'codequalityReportsComparer',
+  resolvedErrors: 'codequalityReportsComparer',
+  engineName: 'codequalityReportsComparer',
+  findingReportsComparer: 'findingReportsComparer',
   ...Object.fromEntries(['sast', 'dast', 'dependencyScanning', 'containerScanning', 'secretDetection', 'coverageFuzzing', 'apiFuzzing', 'clusterImageScanning', 'vulnerabilitiesCount'].map(scanner => [scanner, 'securityReportSummary']))
 }
 

@@ -6,6 +6,7 @@ import { gitlabAct } from './actions.js'
 import { createGitlabIssue, readGitlabChoices, readGitlabIssueForm } from './creation.js'
 import { createGitlabIssueBranch, createGitlabMergeRequest, readGitlabPullRequestForm } from './merge-request-creation.js'
 import { openGitlabArtifact, readGitlabArtifacts, readGitlabJobLog, readGitlabPipelines } from './pipelines.js'
+import { readGitlabFindings, readGitlabReports, readGitlabTestCases } from './reports.js'
 import { readGitlabReferences } from './references.js'
 import { readGitlabTimeline } from './timeline.js'
 import { MAX_CHANGE_BYTES } from '../../status.js'
@@ -361,6 +362,18 @@ export const gitlab: GitForge = {
 
   pipelineArtifacts (repository, token, pipelineId) {
     return readGitlabArtifacts(repository, token, pipelineId)
+  },
+
+  pullRequestReports (repository, token, number, pipelineId) {
+    return readGitlabReports(repository, token, number, pipelineId)
+  },
+
+  testCases (repository, token, pipelineId, jobs, after) {
+    return readGitlabTestCases(repository, token, pipelineId, jobs, after)
+  },
+
+  pipelineFindings (repository, token, pipelineId, after) {
+    return readGitlabFindings(repository, token, pipelineId, after)
   },
 
   artifactFile (repository, token, artifact) {

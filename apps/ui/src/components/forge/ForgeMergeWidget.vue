@@ -32,6 +32,8 @@ const emit = defineEmits<{
   threads: []
   /** Asks for the reviewers to be chosen. */
   reviewers: []
+  /** Asks for a report of the last pipeline to be shown. */
+  reports: [report: 'tests' | 'codeQuality' | 'security']
 }>()
 
 /** The words of each way of merging. */
@@ -575,6 +577,13 @@ async function requestChanges (body: string): Promise<string | null> {
         <span v-if="checks.reports.tests.errors">, <strong class="text-destructive">{{ checks.reports.tests.errors }}</strong> errors</span>
         <span v-if="checks.reports.tests.skipped">, {{ checks.reports.tests.skipped }} skipped</span>
       </span>
+      <button
+        type="button"
+        class="ml-auto shrink-0 text-xs text-primary hover:underline"
+        @click="emit('reports', 'tests')"
+      >
+        View report
+      </button>
     </div>
     <div
       v-if="checks?.reports.codeQuality !== null && checks?.reports.codeQuality !== undefined"
@@ -585,6 +594,13 @@ async function requestChanges (body: string): Promise<string | null> {
         :class="checks.reports.codeQuality ? 'text-amber-500' : 'text-emerald-600 dark:text-emerald-500'"
       />
       <span>{{ checks.reports.codeQuality ? `Code quality found ${checks.reports.codeQuality} problems` : "Code quality found no problem" }}</span>
+      <button
+        type="button"
+        class="ml-auto shrink-0 text-xs text-primary hover:underline"
+        @click="emit('reports', 'codeQuality')"
+      >
+        View report
+      </button>
     </div>
     <div
       v-if="checks?.reports.vulnerabilities"
@@ -592,6 +608,13 @@ async function requestChanges (body: string): Promise<string | null> {
     >
       <ShieldAlert class="size-5 shrink-0 text-amber-500" />
       <span>Security scans found <strong>{{ checks.reports.vulnerabilities }}</strong> vulnerabilities</span>
+      <button
+        type="button"
+        class="ml-auto shrink-0 text-xs text-primary hover:underline"
+        @click="emit('reports', 'security')"
+      >
+        View report
+      </button>
     </div>
     <div class="flex flex-wrap items-center gap-3 px-4 py-3">
       <ShieldCheck
