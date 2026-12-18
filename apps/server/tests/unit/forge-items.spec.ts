@@ -664,6 +664,62 @@ describe('the pages of a list, the items read alone and the suggestions of the f
   })
 })
 
+describe('a person of the forge', () => {
+  /**
+   * Builds the items of one integration whose forge answers persons with a function.
+   * @param user What the forge answers for a username.
+   * @returns The items, and the usernames the forge was asked for.
+   */
+  function withForge (user: (username: string) => Promise<unknown>): { items: DevtoolForgeItems, asked: string[] } {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
+    items.configure(config, {}, { 'main/pulls': 'token' })
+    const asked: string[] = []
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: { user: async (_repository: unknown, _token: unknown, username: string) => (asked.push(username), user(username)) }
+    })
+    return { items, asked }
+  }
+
+  it('reads a person once, then answers it at once', async () => {
+    const grace = { username: 'grace', name: 'Grace', avatarUrl: null, url: null, bio: null, work: null, location: null, pronouns: null, status: null }
+    const { items, asked } = withForge(async () => grace)
+
+    expect(await items.user('main/pulls', 'grace')).toEqual({ key: 'main/pulls', username: 'grace', user: grace, error: null })
+    expect(await items.user('main/pulls', 'grace')).toEqual({ key: 'main/pulls', username: 'grace', user: grace, error: null })
+    expect(asked).toEqual(['grace'])
+  })
+
+  it('reads a person again after a failure, and keeps a person the forge does not know', async () => {
+    let fails = true
+    const { items, asked } = withForge(async username => {
+      if (fails) {
+        fails = false
+        throw new ForgeError(502, 'unavailable')
+      }
+      return username === 'ghost' ? null : { username }
+    })
+
+    const failed = await items.user('main/pulls', 'ghost')
+    expect(failed.user).toBeNull()
+    expect(failed.error).toContain('unavailable')
+    expect(await items.user('main/pulls', 'ghost')).toMatchObject({ user: null, error: null })
+    expect(await items.user('main/pulls', 'ghost')).toMatchObject({ user: null, error: null })
+    expect(asked).toEqual(['ghost', 'ghost'])
+  })
+
+  it('refuses what is no username, and an integration it does not know, without asking the forge', async () => {
+    const { items, asked } = withForge(async () => null)
+
+    expect(await items.user('main/pulls', '../user')).toMatchObject({ user: null, error: '../user is not a username' })
+    expect(await items.user('main/pulls', 42)).toMatchObject({ username: '', user: null, error: ' is not a username' })
+    expect(await items.user('main/other', 'grace')).toMatchObject({ user: null, error: 'no integration main/other' })
+    expect(asked).toEqual([])
+  })
+})
+
 /**
  * Starts a read that answers through a callback, and gives every answer it sent.
  * @param read Starts the read with the callback.

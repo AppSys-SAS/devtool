@@ -132,6 +132,7 @@ async function save (body: string): Promise<string | null> {
       <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
         <a
           :href="note.author?.url ?? undefined"
+          :data-forge-user="note.author?.username"
           target="_blank"
           rel="noopener noreferrer"
           class="text-sm font-semibold text-foreground hover:underline"

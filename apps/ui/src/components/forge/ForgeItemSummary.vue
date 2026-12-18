@@ -120,7 +120,7 @@ async function copyBranch (): Promise<void> {
     <template v-if="entry.item.author">
       ·&#32;<span
         class="text-foreground"
-        :title="`@${entry.item.author.username}`"
+        :data-forge-user="entry.item.author.username"
       >{{ entry.item.author.name }}</span>&#32;{{ action }}
     </template>
     <template v-if="pullRequest">

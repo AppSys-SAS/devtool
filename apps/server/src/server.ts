@@ -443,6 +443,11 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'forgeUserRead') {
+      await this.http.sendToWsConnections('forgeUser', await this.forgeItems.user(message.data.key, message.data.username), ws)
+      return
+    }
+
     if (message.type === 'forgeMarkdownRead') {
       await this.http.sendToWsConnections('forgeMarkdown', await this.forgeItems.markdown(message.data.key, message.data.id, String(message.data.text)), ws)
       return

@@ -1,7 +1,7 @@
 import type { ForgeCommit, ForgeItemBase, ForgePendingComment, ForgeItemState, ForgeKind, ForgeUser, GitFileChange } from '@appsys-sas/devtool-shared'
 import { DEFAULT_FORGE_LIST_QUERY } from '@appsys-sas/devtool-shared'
 import { absoluteUrl, BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, countPatchLines, ForgeError, forgeFile, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
-import { checkState, countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, queryGitlab, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions } from './items.js'
+import { checkState, countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, type GitlabUserNode, queryGitlab, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions, userOf } from './items.js'
 import { gitlabAct } from './actions.js'
 import { readGitlabJobLog, readGitlabPipelines } from './pipelines.js'
 import { readGitlabReferences } from './references.js'
@@ -94,6 +94,19 @@ export interface GitlabCommit {
   committed_date: string
   parent_ids?: string[]
   web_url?: string
+}
+
+/** The query reading what GitLab tells of a person. */
+const USER_CARD_QUERY = 'query ($username: String!) { user(username: $username) { username name avatarUrl webUrl bio location jobTitle organization pronouns status { message } } }'
+
+/** What GitLab tells of a person, as {@link USER_CARD_QUERY} reads it. */
+interface GitlabUserCardNode extends GitlabUserNode {
+  bio: string | null
+  location: string | null
+  jobTitle: string | null
+  organization: string | null
+  pronouns: string | null
+  status: { message: string | null } | null
 }
 
 /** A comment of the review of the person waiting to be submitted, as the REST API of GitLab lists it. */
@@ -419,6 +432,23 @@ export const gitlab: GitForge = {
     const { project, init } = projectApi(repository, token)
     const listed = await readPages(async read => requestJson<{ name: string }[]>('GitLab', `${project}/protected_branches?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), CHANGE_PAGES.commits)
     return listed.entries.map(branch => branch.name)
+  },
+
+  async user (repository, token, username) {
+    const answer = await queryGitlab<{ user: GitlabUserCardNode | null }>(repository, token, () => USER_CARD_QUERY, { username })
+    const user = answer.user
+    if (!user) {
+      return null
+    }
+    const origin = new URL(repository.webUrl).origin
+    return {
+      ...userOf(user, origin),
+      bio: user.bio || null,
+      work: [user.jobTitle, user.organization].filter(Boolean).join(' at ') || null,
+      location: user.location || null,
+      pronouns: user.pronouns || null,
+      status: user.status?.message || null
+    }
   },
 
   async avatars (repository, token, authors) {

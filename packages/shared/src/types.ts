@@ -394,6 +394,28 @@ export interface ForgeUser {
   url: string | null
 }
 
+/** What a forge tells of a person, shown when the pointer rests on their name. */
+export interface ForgeUserCard extends ForgeUser {
+  bio: string | null
+  /** Their job and their organization, as one line, null for none. */
+  work: string | null
+  location: string | null
+  pronouns: string | null
+  /** The status they set, null for none. */
+  status: string | null
+}
+
+/** What a forge tells of a person, read when asked for. */
+export interface ForgeUserPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  username: string
+  /** The person, null when the forge knows no such person or could not be read. */
+  user: ForgeUserCard | null
+  /** Why it could not be read, null when it was. */
+  error: string | null
+}
+
 /** Where the review of a person asked to review a pull request stands. */
 export type ForgeReviewerState = 'approved' | 'changesRequested' | 'commented' | 'pending'
 

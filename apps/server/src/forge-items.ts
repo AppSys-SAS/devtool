@@ -15,6 +15,7 @@ import type {
   ForgeMarkdownPayload,
   ForgeUploadPayload,
   ForgePipelinesPayload,
+  ForgeUserPayload,
   ForgeItemsPayload,
   ForgeItemState,
   ForgeKind,
@@ -49,6 +50,12 @@ const KEPT_LISTS = 20
 const STALE_ITEMS_MS = 30_000
 /** How many items read alone, and timelines, the server keeps, to answer them at once. */
 const KEPT_READS = 100
+/** How many persons the server keeps as read, to answer them at once. */
+const KEPT_USERS = 200
+/** How long a person read stays kept before it is read again, in milliseconds. */
+const USER_KEPT_MS = 60 * MINUTE_MS
+/** A username GitLab or GitHub accepts. */
+const USERNAME = /^[\w.-]{1,255}$/
 /** A link of a text of GitLab to a file uploaded to its project: the secret of its folder, then its name. */
 const UPLOAD_LINK = /\/uploads\/([\da-f]{32})\/([^\s)"'<>\]]+)/g
 
@@ -174,6 +181,9 @@ export class DevtoolForgeItems {
   /** The pipelines of the pull requests read last, by `<integration>#<number>`. */
   private readonly _pipelines = new Map<string, ForgePipelinesPayload>()
 
+  /** The persons read last and when, by `<integration>\0<username>`. */
+  private readonly _users = new Map<string, { at: number, payload: ForgeUserPayload }>()
+
   /**
    * @param _host What the items of the forges need from the server.
    */
@@ -211,6 +221,7 @@ export class DevtoolForgeItems {
     this._items.clear()
     this._timelines.clear()
     this._pipelines.clear()
+    this._users.clear()
     const states = new Map<string, ForgeItemsPayload>()
     for (const [key, source] of this._sources) {
       const kept = readsAlike(previous.get(key), source) ? this._states.get(key) : undefined
@@ -814,6 +825,46 @@ export class DevtoolForgeItems {
     } catch (error) {
       throw new Error(this.failure(key, error, used), { cause: error })
     }
+  }
+
+  /**
+   * Reads what the forge of an integration tells of a person, kept {@link USER_KEPT_MS} once read, a failure never kept.
+   * @param key The integration.
+   * @param username The username of the person.
+   * @returns The person, or why it could not be read.
+   */
+  async user (key: string, username: unknown): Promise<ForgeUserPayload> {
+    const name = typeof username === 'string' ? username : ''
+    const answer = { key, username: name }
+    if (!USERNAME.test(name)) {
+      return { ...answer, user: null, error: `${name} is not a username` }
+    }
+    const kept = this._users.get(`${key}\0${name}`)
+    if (kept && Date.now() - kept.at < USER_KEPT_MS) {
+      return kept.payload
+    }
+    const source = this._sources.get(key)
+    if (!source) {
+      return { ...answer, user: null, error: `no integration ${key}` }
+    }
+    let used: Promise<string | null> | null = null
+    let payload: ForgeUserPayload
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      payload = { ...answer, user: await forge.user(repository, await used, name), error: null }
+    } catch (error) {
+      return { ...answer, user: null, error: this.failure(key, error, used) }
+    }
+    this._users.delete(`${key}\0${name}`)
+    this._users.set(`${key}\0${name}`, { at: Date.now(), payload })
+    for (const oldest of this._users.keys()) {
+      if (this._users.size <= KEPT_USERS) {
+        break
+      }
+      this._users.delete(oldest)
+    }
+    return payload
   }
 
   /**

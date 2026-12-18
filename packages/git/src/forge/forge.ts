@@ -16,6 +16,7 @@ import type {
   ForgeTimelinePage,
   ForgeTimelinePart,
   ForgeUser,
+  ForgeUserCard,
   GitAvatarAuthor,
   GitFileChange,
   IssuePayload,
@@ -311,6 +312,15 @@ export interface GitForge {
    * @throws {ForgeError} When the forge refuses or fails.
    */
   avatars(repository: ForgeRepository, token: string | null, authors: readonly GitAvatarAuthor[]): Promise<Record<string, string | null>>
+  /**
+   * Reads what the forge tells of a person.
+   * @param repository The repository, which gives the forge.
+   * @param token The access token, null to read as an anonymous person.
+   * @param username The username of the person.
+   * @returns The person, null when the forge knows no such person.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  user(repository: ForgeRepository, token: string | null, username: string): Promise<ForgeUserCard | null>
 }
 
 /**

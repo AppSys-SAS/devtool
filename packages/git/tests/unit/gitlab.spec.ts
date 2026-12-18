@@ -732,3 +732,33 @@ describe('the detail of a GitLab issue', () => {
     expect(queries[1]).toMatch(/issue\(iid: \$iid\) \{[^}]*awardEmoji/)
   })
 })
+
+describe('a person of GitLab', () => {
+  it('tells who the person is, with an address for the picture', async () => {
+    const variables: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      variables.push((JSON.parse(init.body as string) as { variables: unknown }).variables)
+      return Response.json({ data: { user: { username: 'grace', name: 'Grace', avatarUrl: '/uploads/grace.png', webUrl: 'https://gitlab.example.dev/grace', bio: 'Compilers', location: 'Paris', jobTitle: 'Engineer', organization: 'Acme', pronouns: 'she/her', status: { message: 'On leave' } } } })
+    }))
+
+    expect(await gitlab.user(REPOSITORY, 'token', 'grace')).toEqual({
+      username: 'grace',
+      name: 'Grace',
+      avatarUrl: 'https://gitlab.example.dev/uploads/grace.png',
+      url: 'https://gitlab.example.dev/grace',
+      bio: 'Compilers',
+      work: 'Engineer at Acme',
+      location: 'Paris',
+      pronouns: 'she/her',
+      status: 'On leave'
+    })
+    expect(variables).toEqual([{ username: 'grace' }])
+  })
+
+  it('tells of no person when GitLab knows none, and leaves out what the person did not fill', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => Response.json({ data: { user: (init.body as string).includes('ghost') ? null : { username: 'ada', name: 'Ada', avatarUrl: null, webUrl: null, bio: '', location: '', jobTitle: '', organization: 'Acme', pronouns: null, status: null } } })))
+
+    expect(await gitlab.user(REPOSITORY, 'token', 'ghost')).toBeNull()
+    expect(await gitlab.user(REPOSITORY, 'token', 'ada')).toMatchObject({ bio: null, work: 'Acme', location: null, pronouns: null, status: null })
+  })
+})

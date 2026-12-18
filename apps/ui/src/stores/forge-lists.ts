@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload } from '@appsys-sas/devtool-shared'
 import { MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
 import wsStore from './ws'
 
@@ -56,6 +56,11 @@ class ForgeListsStore {
   views = shallowRef<Record<string, ForgeListView>>({})
 
   items = shallowRef<Record<string, ForgeItemPayload>>({})
+
+  /** What the forges told of persons, by `<integration>\0<username>`. */
+  users = shallowRef<Record<string, ForgeUserPayload>>({})
+  /** The persons asked of the server and not told yet, by `<integration>\0<username>`. */
+  private readonly _userReads = new Set<string>()
 
   options = shallowRef<Record<string, ForgeOptionsPayload>>({})
 
@@ -256,6 +261,40 @@ class ForgeListsStore {
    */
   readItem (key: string, number: number): void {
     wsStore.send('forgeItemRead', { key, number })
+  }
+
+  /**
+   * Asks the forge of an integration what it tells of a person, unless it told it already.
+   * @param key The integration.
+   * @param username The username of the person.
+   */
+  readUser (key: string, username: string): void {
+    const name = `${key}\0${username}`
+    const known = this.users.value[name] as ForgeUserPayload | undefined
+    if (known?.error !== null && !this._userReads.has(name)) {
+      this._userReads.add(name)
+      wsStore.send('forgeUserRead', { key, username })
+    }
+  }
+
+  /**
+   * Takes what the forge of an integration told of a person.
+   * @param payload The person, or why it could not be read.
+   */
+  loadUser (payload: ForgeUserPayload): void {
+    const name = `${payload.key}\0${payload.username}`
+    this._userReads.delete(name)
+    this.users.value = { ...this.users.value, [name]: payload }
+  }
+
+  /**
+   * Gives what the forge of an integration told of a person.
+   * @param key The integration.
+   * @param username The username of the person.
+   * @returns The person, or why it could not be read; null before the forge answered.
+   */
+  userOf (key: string, username: string): ForgeUserPayload | null {
+    return this.users.value[`${key}\0${username}`] ?? null
   }
 
   /**
@@ -483,6 +522,7 @@ class ForgeListsStore {
    */
   disconnected (): void {
     this._pending.clear()
+    this._userReads.clear()
     this._optionReads.clear()
     this.optionsReading.value = {}
     this._actions.forEach(resolve => resolve('The connection to the devtool closed before the forge answered'))

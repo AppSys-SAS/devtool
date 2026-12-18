@@ -13,6 +13,7 @@ import ForgeCommitsView from '@/components/forge/ForgeCommitsView.vue'
 import ForgeComposer, { type ForgeComposerOptions } from '@/components/forge/ForgeComposer.vue'
 import ForgeImageViewer from '@/components/forge/ForgeImageViewer.vue'
 import ForgeCodeMenu from '@/components/forge/ForgeCodeMenu.vue'
+import ForgeHoverCard from '@/components/forge/ForgeHoverCard.vue'
 import ForgeItemActions from '@/components/forge/ForgeItemActions.vue'
 import ForgeItemMenu from '@/components/forge/ForgeItemMenu.vue'
 import ForgeItemSidebar from '@/components/forge/ForgeItemSidebar.vue'
@@ -200,6 +201,7 @@ async function goToThread (which: 'first' | 'next' | 'previous'): Promise<void> 
   setTimeout(() => shown.classList.remove('ring-2', 'ring-primary'), THREAD_FRAME_MS)
 }
 const description = useTemplateRef<HTMLElement>('description')
+const page = useTemplateRef<HTMLElement>('page')
 const sidebar = useTemplateRef<InstanceType<typeof ForgeItemSidebar>>('sidebar')
 const editingTitle = ref(false)
 const editingDescription = ref(false)
@@ -499,7 +501,17 @@ const closeLabel = computed(() => {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col">
+  <div
+    ref="page"
+    class="flex min-h-0 flex-1 flex-col"
+  >
+    <ForgeHoverCard
+      :root="page"
+      :forge-key="forgeKey"
+      :kind="integration.type === 'issues' ? 'issues' : 'pullRequests'"
+      :provider="provider"
+      :base-url="integration.url"
+    />
     <div
       class="w-full shrink-0 space-y-4 px-4 pt-4"
       :class="!pullRequest && 'pb-3'"

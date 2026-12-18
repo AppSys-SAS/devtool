@@ -434,3 +434,32 @@ describe('a comment of the timeline of GitHub', () => {
     expect(open).toMatchObject({ discussion: { notes: [{ canReact: true }] } })
   })
 })
+
+describe('a person of GitHub', () => {
+  it('tells who the person is', async () => {
+    const variables: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      variables.push((JSON.parse(init.body as string) as { variables: unknown }).variables)
+      return Response.json({ data: { user: { ...user('grace'), bio: 'Compilers', company: 'Acme', location: 'Paris', pronouns: 'she/her', status: { message: 'On leave' } } } })
+    }))
+
+    expect(await github.user(REPOSITORY, 'token', 'grace')).toEqual({
+      username: 'grace',
+      name: 'GRACE',
+      avatarUrl: 'https://avatars.example.dev/grace',
+      url: 'https://github.com/grace',
+      bio: 'Compilers',
+      work: 'Acme',
+      location: 'Paris',
+      pronouns: 'she/her',
+      status: 'On leave'
+    })
+    expect(variables).toEqual([{ login: 'grace' }])
+  })
+
+  it('tells of no person when GitHub knows none', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: { user: null }, errors: [{ type: 'NOT_FOUND', message: 'Could not resolve to a User' }] })))
+
+    expect(await github.user(REPOSITORY, 'token', 'ghost')).toBeNull()
+  })
+})

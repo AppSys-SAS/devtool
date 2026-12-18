@@ -214,6 +214,22 @@ export interface GithubDiffEntry {
   patch?: string
 }
 
+/** The query reading what GitHub tells of a person. */
+const USER_CARD_QUERY = 'query ($login: String!) { user(login: $login) { login name avatarUrl url bio company location pronouns status { message } } }'
+
+/** What GitHub tells of a person, as {@link USER_CARD_QUERY} reads it. */
+interface GithubUserCardNode {
+  login: string
+  name: string | null
+  avatarUrl: string | null
+  url: string | null
+  bio: string | null
+  company: string | null
+  location: string | null
+  pronouns: string | null
+  status: { message: string | null } | null
+}
+
 /** The files of a pull request GitHub gives with whether the person viewed them. */
 const FILE_STATES_QUERY = `query ($owner: String!, $name: String!, $number: Int!, $after: String) { viewer { login } repository(owner: $owner, name: $name) { item: pullRequest(number: $number) {
   files(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { path viewerViewedState } }
@@ -487,6 +503,25 @@ export const github: GitForge = {
 
   async protectedBranches (repository, token) {
     return (await readRestList(repository, token, 'branches?protected=true', CHANGE_PAGES.commits, (answer: { name: string }[]) => answer)).entries.map(branch => branch.name)
+  },
+
+  async user (repository, token, username) {
+    const answer = await queryGithub<{ user: GithubUserCardNode | null }>(repository, token, USER_CARD_QUERY, { login: username }, true)
+    const user = answer.user
+    if (!user) {
+      return null
+    }
+    return {
+      username: user.login,
+      name: user.name || user.login,
+      avatarUrl: user.avatarUrl || null,
+      url: user.url || null,
+      bio: user.bio || null,
+      work: user.company || null,
+      location: user.location || null,
+      pronouns: user.pronouns || null,
+      status: user.status?.message || null
+    }
   },
 
   async avatars (repository, token, authors) {

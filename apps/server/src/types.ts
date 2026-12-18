@@ -174,6 +174,10 @@ export type ConnectionMessage
     data: { key: string, id: number, text: string }
   }
   | {
+    type: 'forgeUserRead'
+    data: { key: string, username: string }
+  }
+  | {
     type: 'forgeUpload'
     /** `data`: the content of the file, in base64. */
     data: { key: string, id: number, name: string, mime: string, data: string }

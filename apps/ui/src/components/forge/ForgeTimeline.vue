@@ -130,7 +130,10 @@ const entries = computed(() => {
               :url="entry.event.actor.avatarUrl"
               :size="16"
             />
-            <span class="font-medium text-foreground">{{ entry.event.actor?.name ?? "Someone" }}</span>
+            <span
+              class="font-medium text-foreground"
+              :data-forge-user="entry.event.actor?.username"
+            >{{ entry.event.actor?.name ?? "Someone" }}</span>
             <Badge
               variant="outline"
               :class="REVIEWS[entry.event.state].class"
@@ -175,7 +178,10 @@ const entries = computed(() => {
             :size="16"
           />
           <div class="min-w-0 flex-1">
-            <span class="font-medium text-foreground">{{ entry.event.actor?.name ?? "Someone" }}</span>
+            <span
+              class="font-medium text-foreground"
+              :data-forge-user="entry.event.actor?.username"
+            >{{ entry.event.actor?.name ?? "Someone" }}</span>
             {{ " " }}
             <!-- eslint-disable vue/no-v-html -- sanitized by DOMPurify -->
             <span
