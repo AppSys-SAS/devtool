@@ -780,7 +780,7 @@ function showModels (): void {
   const before = monaco.Uri.file(`/${instance}/${encodeURIComponent(key)}/before/${props.path}`)
   const after = monaco.Uri.file(`/${instance}/${encodeURIComponent(key)}/after/${props.path}`)
   const previous = editor.getModel()
-  if (previous && previous.original.uri.toString() === before.toString() && previous.modified.uri.toString() === after.toString()) {
+  if (previous && previous.original.uri.toString() === before.toString() && previous.modified.uri.toString() === after.toString() && (previous.original.getValue() === props.before || edited())) {
     if (swapped) {
       setSwapping(false)
     }
@@ -813,7 +813,7 @@ function showModels (): void {
   pending = models
   setSwapping(true)
   void Promise.all([monaco.colorAhead(models.original), monaco.colorAhead(models.modified)])
-    .then(async () => (asked === showing ? ahead?.compute(models, MAX_AHEAD_MS) : undefined))
+    .then(async () => (asked === showing ? ahead?.compute(models, MAX_AHEAD_MS, props.ignoreWhitespace ?? false) : undefined))
     .catch(() => undefined)
     .then(() => {
       if (asked !== showing || !editor) {
