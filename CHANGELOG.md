@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.5.0](https://github.com/AppSys-SAS/devtool/compare/v1.4.0...v1.5.0) (2026-12-18)
+
+
+### Features
+
+* **forge:** redesign the pull request pages and grow the Git page ([#62](https://github.com/AppSys-SAS/devtool/issues/62)) ([6fdab25](https://github.com/AppSys-SAS/devtool/commit/6fdab256e32ca79b1f653e4b697b2daf7d70b7be))
+* **git:** checkout history, editable and media diffs, faster diffs ([#61](https://github.com/AppSys-SAS/devtool/issues/61)) ([ec5598d](https://github.com/AppSys-SAS/devtool/commit/ec5598d105d9cafff6c25420fc938e62303710b3))
+
+
+### Miscellaneous Chores
+
+* release 1.5.0 ([3c79df0](https://github.com/AppSys-SAS/devtool/commit/3c79df070398861e0725be7a58a4c5e9f56bfdaa))
+
 ## [1.4.0](https://github.com/AppSys-SAS/devtool/compare/v1.3.3...v1.4.0) (2026-12-16)
 
 
