@@ -901,7 +901,21 @@ export interface ForgeItemDetail {
     threads: { resolved: number, resolvable: number } | null
     /** How it was merged, null while it is not. */
     merged: ForgeMerged | null
+    /** How it was closed without being merged, null while it is open or once merged. */
+    closed: ForgeClosed | null
+    /** Whether its source branch belongs to another repository, which the devtool neither deletes nor restores. */
+    fromFork: boolean
   } | null
+}
+
+/** How a pull request was closed without being merged. */
+export interface ForgeClosed {
+  /** Who closed it, null when unknown. */
+  by: ForgeUser | null
+  /** When, in ISO format, null when unknown. */
+  at: string | null
+  /** Whether its source branch still exists. */
+  sourceBranchExists: boolean
 }
 
 /** How a pull request was merged into its target branch. */

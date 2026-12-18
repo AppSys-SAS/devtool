@@ -113,6 +113,15 @@ interface GitlabRestUser {
 }
 
 /**
+ * Reads a person as the REST API of GitLab gives it.
+ * @param user The person.
+ * @returns The person.
+ */
+function restUserOf (user: GitlabRestUser): ForgeUser {
+  return { username: user.username, name: user.name || user.username, avatarUrl: user.avatar_url, url: user.web_url }
+}
+
+/**
  * Reads a comment of the review of the person waiting to be submitted.
  * @param draft The comment, as GitLab gives it.
  * @param author The person writing it, null when unknown.
@@ -286,7 +295,7 @@ export const gitlab: GitForge = {
                 return null
               })
             : null
-          const author = user ? { username: user.username, name: user.name || user.username, avatarUrl: user.avatar_url, url: user.web_url } : null
+          const author = user ? restUserOf(user) : null
           return list.map(draft => pendingOf(draft, author))
         })
       : Promise.resolve([])
@@ -301,6 +310,14 @@ export const gitlab: GitForge = {
       return detail
     }
     const merged = detail.pullRequest.merged
+    const ended = detail.pullRequest.closed
+    if (ended) {
+      const request = await requestJson<{ closed_by: GitlabRestUser | null }>('GitLab', `${project}/merge_requests/${number}`, init).catch((error: unknown) => {
+        kept(error)
+        return null
+      })
+      return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, pending, closed: { ...ended, by: request?.closed_by ? restUserOf(request.closed_by) : null } } }
+    }
     if (!merged) {
       return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, pending, merge: { ...detail.pullRequest.merge, fastForward: found?.merge_method === 'ff' } } }
     }

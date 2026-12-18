@@ -300,7 +300,10 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
     }
     case 'sourceBranch': {
       const init = restInit(token)
-      const { head } = await requestJson<{ head: { ref: string, sha: string } }>('GitHub', `${restApi(repository)}/pulls/${number}`, init)
+      const { head, base } = await requestJson<{ head: { ref: string, sha: string, repo: { full_name: string } | null }, base: { repo: { full_name: string } } }>('GitHub', `${restApi(repository)}/pulls/${number}`, init)
+      if (head.repo?.full_name !== base.repo.full_name) {
+        throw new ForgeError(400, 'GitHub: the head branch belongs to a fork, which the devtool neither deletes nor restores')
+      }
       await (action.exists
         ? requestJson('GitHub', `${restApi(repository)}/git/refs`, { ...init, method: 'POST', headers: { ...init.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ ref: `refs/heads/${head.ref}`, sha: head.sha }) })
         : requestJson('GitHub', `${restApi(repository)}/git/refs/heads/${head.ref.split('/').map(encodeURIComponent).join('/')}`, { ...init, method: 'DELETE' }))

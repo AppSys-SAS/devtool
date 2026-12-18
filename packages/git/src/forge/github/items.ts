@@ -238,6 +238,7 @@ const PULL_REQUEST_DETAIL = `id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS
   latestOpinionatedReviews(first: 50) { nodes { state author { ${USER_FIELDS} } } }
   reviewThreads(first: 100) { totalCount nodes { isResolved } }
   mergedAt mergedBy { ${USER_FIELDS} } mergeCommit { oid } headRef { name } closingIssuesReferences(first: 20) { nodes { number title url } }
+  closedAt isCrossRepository closedEvents: timelineItems(itemTypes: CLOSED_EVENT, last: 1) { nodes { ... on ClosedEvent { actor { ${USER_FIELDS} } } } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename
     ... on CheckRun { databaseId name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber: $number) checkSuite { workflowRun { workflow { name } } } }
     ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) } } } } } } }`
@@ -331,6 +332,9 @@ export interface GithubDetailAnswer {
       mergeCommit?: { oid: string } | null
       headRef?: { name: string } | null
       closingIssuesReferences?: { nodes: { number: number, title: string, url: string | null }[] }
+      closedAt?: string | null
+      isCrossRepository?: boolean
+      closedEvents?: { nodes: { actor?: GithubActor | null }[] }
     } | null
   } | null
 }
@@ -447,6 +451,7 @@ export function githubDetail (answer: GithubDetailAnswer, pullRequests: boolean)
   const rollup = item.commits?.nodes[0]?.commit.statusCheckRollup ?? null
   const approvedBy = (item.latestOpinionatedReviews?.nodes ?? []).flatMap(review => (review.state === 'APPROVED' && review.author ? [userOf(review.author)] : []))
   const threads = item.reviewThreads
+  const closer = item.closedEvents?.nodes.at(-1)?.actor ?? null
   const mergeState = item.mergeStateStatus ?? 'UNKNOWN'
   const mergeable = item.mergeable === 'MERGEABLE' && !UNMERGEABLE_STATES.has(mergeState)
   const allowed: ForgeMergeMethod[] = [
@@ -529,7 +534,15 @@ export function githubDetail (answer: GithubDetailAnswer, pullRequests: boolean)
                 closedIssues: item.closingIssuesReferences?.nodes ?? [],
                 cherryPickable: false
               }
-            : null
+            : null,
+          closed: item.closedAt && !item.mergedAt
+            ? {
+                by: closer ? userOf(closer) : null,
+                at: item.closedAt,
+                sourceBranchExists: Boolean(item.headRef)
+              }
+            : null,
+          fromFork: item.isCrossRepository === true
         }
       : null
   }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
-import { Ban, ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleMinus, CircleX, FlaskConical, GitMerge, LoaderCircle, MessagesSquare, RotateCw, ShieldAlert, ShieldCheck, Sparkles, TriangleAlert } from '@lucide/vue'
+import { Ban, ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleMinus, CircleX, FlaskConical, GitMerge, GitPullRequestClosed, LoaderCircle, MessagesSquare, RotateCw, ShieldAlert, ShieldCheck, Sparkles, TriangleAlert } from '@lucide/vue'
 import type { ForgeAction, ForgeCheck, ForgeCheckState, ForgeItemDetail, ForgeMergeCheck, ForgeMergeCheckState, ForgeMergeMethod, PullRequestPayload } from '@appsys-sas/devtool-shared'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import ForgeAvatars from '@/components/forge/ForgeAvatars.vue'
@@ -117,6 +117,8 @@ const pickOpen = computed({
 })
 
 const merge = computed(() => props.detail.merge)
+/** How the pull request ended, merged or closed without being merged, null while it is open. */
+const ended = computed(() => props.detail.merged ?? props.detail.closed)
 const checks = computed(() => props.detail.checks)
 const open = computed(() => props.item.state === 'open')
 const failing = computed(() => merge.value.checks.filter(check => check.state === 'failure'))
@@ -778,26 +780,33 @@ async function requestChanges (body: string): Promise<string | null> {
       </div>
     </div>
     <div
-      v-else-if="detail.merged"
+      v-else-if="ended"
       class="space-y-3 px-4 py-3 text-sm"
     >
       <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <GitMerge class="size-5 shrink-0 text-violet-600 dark:text-violet-400" />
+        <GitMerge
+          v-if="detail.merged"
+          class="size-5 shrink-0 text-violet-600 dark:text-violet-400"
+        />
+        <GitPullRequestClosed
+          v-else
+          class="size-5 shrink-0 text-destructive"
+        />
         <span class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          Merged by
+          {{ detail.merged ? "Merged by" : "Closed by" }}
           <ForgeAvatars
-            v-if="detail.merged.by"
-            :users="[detail.merged.by]"
-            role="Merged by"
+            v-if="ended.by"
+            :users="[ended.by]"
+            :role="detail.merged ? 'Merged by' : 'Closed by'"
           />
-          <strong>{{ detail.merged.by?.name ?? "someone" }}</strong>
+          <strong>{{ ended.by?.name ?? "someone" }}</strong>
           <span
-            v-if="detail.merged.at"
+            v-if="ended.at"
             class="text-muted-foreground"
-            :title="new Date(detail.merged.at).toLocaleString()"
-          >{{ formatRelativeDate(detail.merged.at) }}</span>
+            :title="new Date(ended.at).toLocaleString()"
+          >{{ formatRelativeDate(ended.at) }}</span>
         </span>
-        <template v-if="context && permissions.merge && detail.merged.commit">
+        <template v-if="context && permissions.merge && detail.merged?.commit">
           <Button
             size="sm"
             variant="outline"
@@ -820,7 +829,7 @@ async function requestChanges (body: string): Promise<string | null> {
         </template>
       </div>
       <ForgePickDialog
-        v-if="context"
+        v-if="context && detail.merged"
         v-model:open="pickOpen"
         :type="picking ?? 'revert'"
         :integration="context.forgeKey"
@@ -834,23 +843,31 @@ async function requestChanges (body: string): Promise<string | null> {
         @pick="pick"
       />
       <div class="space-y-1.5 rounded-md bg-muted/30 px-3 py-2 text-xs">
-        <p class="font-medium text-foreground">
-          Merge details
-        </p>
-        <p class="text-muted-foreground">
-          Changes merged into <code class="text-foreground">{{ merge.target }}</code>
-          <template v-if="detail.merged.commit">
-            with <code class="text-foreground">{{ shortHash(detail.merged.commit) }}</code>
-          </template>
-          <template v-if="detail.merged.squashed">
-            (commits were squashed)
-          </template>.
+        <template v-if="detail.merged">
+          <p class="font-medium text-foreground">
+            Merge details
+          </p>
+          <p class="text-muted-foreground">
+            Changes merged into <code class="text-foreground">{{ merge.target }}</code>
+            <template v-if="detail.merged.commit">
+              with <code class="text-foreground">{{ shortHash(detail.merged.commit) }}</code>
+            </template>
+            <template v-if="detail.merged.squashed">
+              (commits were squashed)
+            </template>.
+          </p>
+        </template>
+        <p
+          v-else
+          class="text-muted-foreground"
+        >
+          The changes were not merged into <code class="text-foreground">{{ merge.target }}</code>.
         </p>
         <p class="flex flex-wrap items-center gap-2 text-muted-foreground">
-          <template v-if="detail.merged.sourceBranchExists">
+          <template v-if="ended.sourceBranchExists">
             The source branch <code class="text-foreground">{{ item.branch }}</code> still exists.
             <Button
-              v-if="context && permissions.merge"
+              v-if="context && permissions.merge && !detail.fromFork"
               size="sm"
               variant="outline"
               class="h-6 px-2 text-xs"
@@ -863,7 +880,7 @@ async function requestChanges (body: string): Promise<string | null> {
           <template v-else>
             The source branch <code class="text-foreground">{{ item.branch }}</code> has been deleted.
             <Button
-              v-if="context && permissions.merge && !detail.merged.cherryPickable"
+              v-if="context && permissions.merge && !detail.fromFork"
               size="sm"
               variant="outline"
               class="h-6 px-2 text-xs"
@@ -875,7 +892,7 @@ async function requestChanges (body: string): Promise<string | null> {
           </template>
         </p>
         <p
-          v-if="detail.merged.closedIssues.length"
+          v-if="detail.merged?.closedIssues.length"
           class="text-muted-foreground"
         >
           Closed issues

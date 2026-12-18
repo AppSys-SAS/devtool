@@ -333,6 +333,44 @@ describe('a review thread of GitHub', () => {
   })
 })
 
+describe('a pull request of GitHub closed without being merged', () => {
+  /**
+   * Reads the detail of a pull request with the fields given.
+   * @param fields What the pull request holds besides what every one does.
+   * @returns The part only a pull request has.
+   */
+  function detailOf (fields: Record<string, unknown>): NonNullable<ReturnType<typeof githubDetail>>['pullRequest'] {
+    return githubDetail({
+      viewer: { login: 'ada' },
+      repository: {
+        viewerPermission: 'WRITE',
+        mergeCommitAllowed: true,
+        squashMergeAllowed: false,
+        rebaseMergeAllowed: false,
+        deleteBranchOnMerge: false,
+        item: { id: 'PR_1', bodyHTML: '', reactionGroups: [], viewerSubscription: null, viewerCanSubscribe: true, participants: { nodes: [] }, locked: false, viewerCanUpdate: true, viewerCanReact: true, viewerCanClose: true, viewerCanReopen: true, commits: { nodes: [] }, ...fields }
+      }
+    }, true)?.pullRequest ?? null
+  }
+
+  it('tells who closed it, when, and whether its branch still exists, from a fork or not', () => {
+    const closed = detailOf({ closedAt: '2026-12-15T01:54:22Z', mergedAt: null, headRef: null, isCrossRepository: true, closedEvents: { nodes: [{ actor: user('grace') }] } })
+
+    expect(closed?.closed).toEqual({ by: { username: 'grace', name: 'GRACE', avatarUrl: 'https://avatars.example.dev/grace', url: 'https://github.com/grace' }, at: '2026-12-15T01:54:22Z', sourceBranchExists: false })
+    expect(closed?.fromFork).toBe(true)
+  })
+
+  it('tells no closer when GitHub gives no event of the closing, the branch kept', () => {
+    expect(detailOf({ closedAt: '2026-12-15T01:54:22Z', mergedAt: null, headRef: { name: 'feature' }, isCrossRepository: false, closedEvents: { nodes: [] } })?.closed)
+      .toEqual({ by: null, at: '2026-12-15T01:54:22Z', sourceBranchExists: true })
+  })
+
+  it('tells nothing of a closing once the pull request is merged or while it is open', () => {
+    expect(detailOf({ closedAt: '2026-12-15T01:54:22Z', mergedAt: '2026-12-15T01:54:22Z', headRef: { name: 'feature' }, isCrossRepository: false })?.closed).toBeNull()
+    expect(detailOf({ closedAt: null, headRef: { name: 'feature' }, isCrossRepository: false })).toMatchObject({ closed: null, fromFork: false })
+  })
+})
+
 describe('the review of the person on a pull request of GitHub', () => {
   it('lists the comments of the pending review of the person only, with where each stands', () => {
     interface Comment { id: string, body: string, path: string | null, line: number | null, subjectType: string, replyTo: { id: string } | null }

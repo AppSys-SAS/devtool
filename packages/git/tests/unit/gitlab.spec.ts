@@ -640,6 +640,49 @@ describe('the detail of a GitLab merge request', () => {
     expect(detail?.pullRequest?.pending).toEqual([{ id: '5', author: null, body: 'Later', path: null, file: false, line: null, side: 'new', reply: false, discussionId: null }])
   })
 
+  it('tells who closed a merge request not merged, when, whether its branch still exists, and whether it comes from a fork', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/graphql')) {
+        return Response.json({
+          data: {
+            currentUser: { username: 'ada' },
+            project: { item: { id: 'gid://gitlab/MergeRequest/7', descriptionHtml: '', targetBranch: 'main', commitCount: 1, subscribed: false, discussionLocked: false, timeEstimate: 0, totalTimeSpent: 0, userPermissions: { updateMergeRequest: true, createNote: true }, state: 'closed', closedAt: '2026-12-16T11:54:01+01:00', sourceBranchExists: false, sourceProjectId: 9, targetProjectId: 7 } }
+          }
+        })
+      }
+      if (url.endsWith('/merge_requests/7')) {
+        return Response.json({ closed_by: { username: 'grace', name: 'Grace', avatar_url: 'https://closed.example.dev/grace.png', web_url: 'https://closed.example.dev/grace' } })
+      }
+      return Response.json(url.includes('/draft_notes') ? [] : { merge_method: 'merge' })
+    }))
+
+    const detail = await gitlab.detail({ ...REPOSITORY, webUrl: 'https://closed.example.dev/team/api' }, 'token', 'pullRequests', 7)
+
+    expect(detail?.pullRequest?.closed).toEqual({ by: { username: 'grace', name: 'Grace', avatarUrl: 'https://closed.example.dev/grace.png', url: 'https://closed.example.dev/grace' }, at: '2026-12-16T11:54:01+01:00', sourceBranchExists: false })
+    expect(detail?.pullRequest?.fromFork).toBe(true)
+  })
+
+  it('takes a merge request whose fork was deleted for one from a fork, and tells no closer GitLab refuses to give', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/graphql')) {
+        return Response.json({
+          data: {
+            currentUser: { username: 'ada' },
+            project: { item: { id: 'gid://gitlab/MergeRequest/7', descriptionHtml: '', targetBranch: 'main', commitCount: 1, subscribed: false, discussionLocked: false, timeEstimate: 0, totalTimeSpent: 0, userPermissions: { updateMergeRequest: true, createNote: true }, state: 'closed', closedAt: null, sourceBranchExists: false, sourceProjectId: null, targetProjectId: 7 } }
+          }
+        })
+      }
+      if (url.endsWith('/merge_requests/7')) {
+        return new Response('{}', { status: 403 })
+      }
+      return Response.json(url.includes('/draft_notes') ? [] : { merge_method: 'merge' })
+    }))
+
+    const detail = await gitlab.detail({ ...REPOSITORY, webUrl: 'https://deleted-fork.example.dev/team/api' }, 'token', 'pullRequests', 7)
+
+    expect(detail?.pullRequest).toMatchObject({ closed: { by: null, at: null, sourceBranchExists: false }, fromFork: true })
+  })
+
   it('reads no person when no comment waits in the review', async () => {
     const urls = answerDrafts([])
 

@@ -156,7 +156,7 @@ describe('the changes of a merged merge request of GitLab', () => {
 
   it('deletes the source branch, or makes it again at the last commit', async () => {
     const calls = answer({
-      'GET merge_requests/3': () => Response.json({ source_branch: 'feature/login', sha: SHA }),
+      'GET merge_requests/3': () => Response.json({ source_branch: 'feature/login', sha: SHA, source_project_id: 7, target_project_id: 7 }),
       'DELETE repository/branches': () => new Response(null, { status: 204 }),
       'POST repository/branches': () => Response.json({})
     })
@@ -166,6 +166,14 @@ describe('the changes of a merged merge request of GitLab', () => {
 
     expect(calls[1]).toMatchObject({ method: 'DELETE', url: `${PROJECT}/repository/branches/feature%2Flogin` })
     expect(calls[3]).toMatchObject({ method: 'POST', body: { branch: 'feature/login', ref: SHA } })
+  })
+
+  it('leaves the source branch of a fork alone', async () => {
+    const calls = answer({ 'GET merge_requests/3': () => Response.json({ source_branch: 'main', sha: SHA, source_project_id: 9, target_project_id: 7 }) })
+
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'sourceBranch', exists: false })).rejects.toThrow('fork')
+
+    expect(calls.map(call => call.method)).toEqual(['GET'])
   })
 })
 
@@ -218,7 +226,7 @@ describe('the comments and merged pull requests of GitHub', () => {
 
   it('deletes the head branch, or restores it at its last commit', async () => {
     const calls = answer({
-      'GET pulls/3': () => Response.json({ head: { ref: 'feature/login', sha: SHA } }),
+      'GET pulls/3': () => Response.json({ head: { ref: 'feature/login', sha: SHA, repo: { full_name: 'acme/api' } }, base: { repo: { full_name: 'acme/api' } } }),
       'DELETE git/refs': () => new Response(null, { status: 204 }),
       'POST git/refs': () => Response.json({})
     })
@@ -228,6 +236,17 @@ describe('the comments and merged pull requests of GitHub', () => {
 
     expect(calls[1]).toMatchObject({ method: 'DELETE', url: 'https://api.github.com/repos/acme/api/git/refs/heads/feature/login' })
     expect(calls[3]).toMatchObject({ method: 'POST', url: 'https://api.github.com/repos/acme/api/git/refs', body: { ref: 'refs/heads/feature/login', sha: SHA } })
+  })
+
+  it('leaves the head branch of a fork, or of a fork deleted since, alone', async () => {
+    const forked = { head: { ref: 'main', sha: SHA, repo: { full_name: 'someone/api' } }, base: { repo: { full_name: 'acme/api' } } }
+    const answers = [forked, { ...forked, head: { ...forked.head, repo: null } }]
+    const calls = answer({ 'GET pulls/3': () => Response.json(answers.shift()) })
+
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'sourceBranch', exists: false })).rejects.toThrow('fork')
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'sourceBranch', exists: true })).rejects.toThrow('fork')
+
+    expect(calls.map(call => call.method)).toEqual(['GET', 'GET'])
   })
 })
 

@@ -366,7 +366,10 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
       return pickChanges(repository, token, number, sha, action)
     }
     case 'sourceBranch': {
-      const request = await rest<{ source_branch: string, sha: string }>(repository, token, 'GET', `merge_requests/${number}`)
+      const request = await rest<{ source_branch: string, sha: string, source_project_id: number, target_project_id: number }>(repository, token, 'GET', `merge_requests/${number}`)
+      if (request.source_project_id !== request.target_project_id) {
+        throw new ForgeError(400, 'GitLab: the source branch belongs to a fork, which the devtool neither deletes nor restores')
+      }
       await (action.exists
         ? rest(repository, token, 'POST', 'repository/branches', { branch: request.source_branch, ref: request.sha })
         : rest(repository, token, 'DELETE', `repository/branches/${encodeURIComponent(request.source_branch)}`))

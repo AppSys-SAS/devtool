@@ -543,6 +543,10 @@ interface GitlabDetailNode extends GitlabAwarded {
   mergeUser?: GitlabUserNode | null
   mergeCommitSha?: string | null
   sourceBranchExists?: boolean
+  state?: string
+  closedAt?: string | null
+  sourceProjectId?: number | null
+  targetProjectId?: number | null
   availableAutoMergeStrategies?: string[] | null
   headPipeline?: {
     id: string
@@ -589,7 +593,7 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
   const fields = (refused: ReadonlySet<string>): string => (mergeRequest
     ? `id descriptionHtml ${AWARD_FIELDS} diffHeadSha detailedMergeStatus conflicts squash squashOnMerge squashReadOnly shouldRemoveSourceBranch forceRemoveSourceBranch autoMergeEnabled
        resolvableDiscussionsCount resolvedDiscussionsCount defaultMergeCommitMessage defaultSquashCommitMessage commitCount targetBranch shouldBeRebased rebaseInProgress
-       mergedAt mergeUser { ${USER_FIELDS} } mergeCommitSha sourceBranchExists
+       mergedAt mergeUser { ${USER_FIELDS} } mergeCommitSha sourceBranchExists state closedAt sourceProjectId targetProjectId
        ${optionalField(refused, 'approvedBy')} ${optionalField(refused, 'approvalState')} ${optionalField(refused, 'mergeabilityChecks')} ${optionalField(refused, 'availableAutoMergeStrategies')}
        headPipeline { id iid sha createdAt warnings status path stages { nodes { name jobs { nodes { id name status duration allowFailure detailedStatus { detailsPath } } } } }
          testReportSummary { total { count failed skipped error } } ${optionalField(refused, 'codeQualityReportSummary')} ${optionalField(refused, 'securityReportSummary')} }
@@ -710,7 +714,11 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
                 closedIssues: [],
                 cherryPickable: true
               }
-            : null
+            : null,
+          closed: item.state === 'closed'
+            ? { by: null, at: item.closedAt ?? null, sourceBranchExists: item.sourceBranchExists !== false }
+            : null,
+          fromFork: item.targetProjectId != null && (item.sourceProjectId ?? null) !== item.targetProjectId
         }
       : null
   }
