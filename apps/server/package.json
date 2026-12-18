@@ -60,6 +60,7 @@
     "@iconify/types": "^2.0.0",
     "@iconify/utils": "^3.1.7",
     "@lydell/node-pty": "^1.1.0",
+    "@parcel/watcher": "^2.6.0",
     "@xterm/headless": "^6.0.0",
     "croner": "^11.0.1",
     "dns-packet": "^5.6.1",

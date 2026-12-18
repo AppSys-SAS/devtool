@@ -630,7 +630,8 @@ class WsStore {
   }
 
   /**
-   * Asks the server for the order of the whole history of a repository, for its graph to be placed from the first page.
+   * Asks the server for the order of the whole history of a repository, for the graph of the commits shown to be placed
+   * from the whole history.
    * @param repository The identifier of the repository.
    * @param request The number of the request, given back with the order.
    * @param filter Which commits are read.

@@ -176,6 +176,8 @@ export interface GitRepositoryPayload {
   stashAction: GitActionState | null
   /** The email it commits as, `user.email`, null when none is set. */
   me: string | null
+  /** Names its references as read, as the pages of its history name them, null when they could not be read. */
+  refs: string | null
   /** Why it could not be read, null when it was. */
   error: string | null
 }
@@ -510,7 +512,10 @@ export interface GitTreePayload {
   error: string | null
 }
 
-/** The order of the whole history of a repository, as its pages list it, for its graph to be placed from the first page. */
+/**
+ * The order of the whole history of a repository, as its pages list it, for the graph of the commits shown to be
+ * placed from the whole history.
+ */
 export interface GitTreeOrderPayload {
   repository: string
   /** The number of the request, given back. */

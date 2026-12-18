@@ -33,6 +33,8 @@ export interface LaneSegment {
 export interface LaneRow {
   lane: number
   segments: LaneSegment[]
+  /** The most lanes the row uses. */
+  width: number
 }
 
 /** The graph of a list of commits. */
@@ -40,20 +42,6 @@ export interface LaneLayout {
   rows: LaneRow[]
   /** The most lanes a row uses. */
   width: number
-  /** The commit each lane waits for once the last row is placed, null for a free lane. */
-  lanes: (string | null)[]
-  /** What the commits read next carry the graph on from, the rows placed so far left as they are. */
-  state: LaneState
-}
-
-/** Where a graph stands once its last row is placed, for the commits read next to carry it on. */
-export interface LaneState {
-  /** The line each lane holds, null for a free lane. */
-  lines: readonly (LaneLine | null)[]
-  /** The lines cut short whose parent is not placed yet, with the commit they leave. */
-  cut: readonly { line: LaneLine, child: string }[]
-  /** How many rows are placed. */
-  rows: number
 }
 
 /** How lines between commits far apart are cut short: shown only near their two ends, their lane free in between. */
@@ -74,17 +62,6 @@ export const SHORT_LONG_EDGES: LongEdges = { long: 30, part: 1, arrow: Infinity 
  */
 export const SHOWN_LONG_EDGES: LongEdges = { long: 1000, part: 250, arrow: SHORT_LONG_EDGES.long }
 
-/**
- * Tells whether two commits are placed alike on the graph: the same hash, parents and parents reached through a dotted
- * line.
- * @param commit A commit.
- * @param other Another commit.
- * @returns Whether they are placed alike.
- */
-export function sameLaneCommit (commit: LaneCommit, other: LaneCommit | undefined): boolean {
-  return commit.hash === other?.hash && commit.parents.join(' ') === other.parents.join(' ') && (commit.dotted ?? []).join(' ') === (other.dotted ?? []).join(' ')
-}
-
 /** How many rows of the graph its recommended width is measured on. */
 const WIDTH_SAMPLE = 20_000
 /** The weight of the last row measured against the first one, the weights falling evenly in between. */
@@ -93,8 +70,8 @@ const WIDTH_WEIGHT_FALL = 0.1
 /**
  * Gives the width a graph is drawn at least, in lanes, as JetBrains IDEs measure it: each row counts the most of the
  * lines entering it with the lines starting at its arrows pointing up and the lines leaving it with the lines stopping
- * at its arrows pointing down; the counts of
- * the first rows, the top ones weighing most, give their weighted mean plus their weighted deviation, rounded.
+ * at its arrows pointing down; the counts of the first rows, the top ones weighing most, give their weighted mean plus
+ * their weighted deviation, rounded.
  * @param rows The rows of the graph.
  * @returns The width, in lanes, 0 for no row.
  */
@@ -118,7 +95,7 @@ export function recommendedWidth (rows: readonly LaneRow[]): number {
 }
 
 /** A lane taken by a line waiting for a commit. */
-export interface LaneLine {
+interface LaneLine {
   /** The commit it waits for. */
   hash: string
   color: number
@@ -139,51 +116,40 @@ export interface LaneLine {
  * it, else the first free lane, else a new one; the other lanes waiting for it join it in the top half of its row and
  * are freed; a lane passing a row without reaching its commit stays straight in its own lane; its first parent goes on
  * in its lane, each other parent goes to the lane already waiting for it, else to a free or new lane, drawn from the
- * commit in the bottom half of its row; free lanes at the end are dropped. A parent not listed yet keeps its lane
- * waiting, so that the commits read next carry the graph on from the lanes given back. With long edges, a line to a
- * parent at least `long` rows below, or not listed while that many rows follow, is shown only on the `part` rows
- * below its commit, ending with an arrow, and on the `part` rows above its parent, starting with an arrow, in the
- * first lane free there: its lane is free in between; a line spanning at least `arrow` rows shows an arrow on the row
- * below its commit and on the row above its parent. The lanes given back are then those of the lines drawn whole.
- * A line to a parent reached through a dotted line is dotted all along, and never shares a lane with a plain one.
- * Placed after the commits read before, from where their graph stands, the rows read before are left as they are: a
- * line already drawn whole or cut short stays so, a line cut short entering above its parent no higher than the first
- * row placed now.
- * Given the row each commit not read yet takes once read, a line is placed from the first page as it is once every
- * page is read.
+ * commit in the bottom half of its row; free lanes at the end are dropped. With long edges, a line to a parent at
+ * least `long` rows below, or not listed while that many rows follow, is shown only on the `part` rows below its
+ * commit, ending with an arrow, and on the `part` rows above its parent, starting with an arrow, in the first lane free
+ * there: its lane is free in between; a line spanning at least `arrow` rows shows an arrow on the row below its commit
+ * and on the row above its parent. A line to a parent reached through a dotted line is dotted all along, and never
+ * shares a lane with a plain one. Given the row of the commits not listed, as the whole history places them, each row
+ * is placed from the rows above it and the rows of the parents alone, so the rows of the first commits of a history
+ * are placed alike however many of its commits are listed.
  * @param commits The commits.
- * @param from Where the graph of the commits read before stands, null for the first commits.
  * @param longEdges How lines far apart are cut short, null to draw every line whole.
- * @param rowAhead Gives the row a commit not among these takes once read, undefined when unknown.
- * @returns The rows, the width of the graph, the lanes waiting after the last row and where the graph stands.
+ * @param rowAhead Gives the row a commit not listed takes in the whole history, undefined when unknown.
+ * @returns The rows and the width of the graph.
  */
-export function layoutLanes (commits: readonly LaneCommit[], from: LaneState | null = null, longEdges: LongEdges | null = null, rowAhead: (hash: string) => number | undefined = () => undefined): LaneLayout {
-  const offset = from?.rows ?? 0
-  const end = offset + commits.length
-  const rowOf = new Map(commits.map((commit, row) => [commit.hash, offset + row]))
+export function layoutLanes (commits: readonly LaneCommit[], longEdges: LongEdges | null = null, rowAhead: (hash: string) => number | undefined = () => undefined): LaneLayout {
+  const end = commits.length
+  const rowOf = new Map(commits.map((commit, row) => [commit.hash, row]))
   const entering = new Map<number, { line: LaneLine, child: string }[]>()
-  const cut: { line: LaneLine, child: string }[] = []
 
   /**
-   * Makes a line cut short enter the graph above its parent, once its parent is placed now, or keeps it waiting.
+   * Makes a line cut short enter the graph above its parent, when its parent is listed or its row known.
    * @param pending The line, with the commit it leaves.
    * @param part How many rows above its parent it is shown on.
    */
   const enter = (pending: { line: LaneLine, child: string }, part: number): void => {
     const down = rowOf.get(pending.line.hash) ?? rowAhead(pending.line.hash)
     if (down === undefined || down - part >= end) {
-      cut.push(pending)
       return
     }
-    const start = Math.max(offset, down - part)
+    const start = down - part
     entering.set(start, [...(entering.get(start) ?? []), pending])
   }
 
-  for (const pending of from?.cut ?? []) {
-    enter(pending, longEdges?.part ?? 0)
-  }
-  let lanes: (LaneLine | null)[] = [...from?.lines ?? []]
-  let width = Math.max(lanes.length, 1)
+  let lanes: (LaneLine | null)[] = []
+  let width = 1
 
   /**
    * Gives the line from a commit to one of its parents, cut short when it is long, the line above its parent then
@@ -229,8 +195,7 @@ export function layoutLanes (commits: readonly LaneCommit[], from: LaneState | n
    */
   const dotted = (segment: LaneSegment, folded: string | null): LaneSegment => (folded === null ? segment : { ...segment, folded })
 
-  const rows = commits.map((commit, index): LaneRow => {
-    const row = offset + index
+  const rows = commits.map((commit, row): LaneRow => {
     const before = [...lanes]
     const arriving = new Map<number, string>()
     for (const { line, child } of entering.get(row) ?? []) {
@@ -289,9 +254,10 @@ export function layoutLanes (commits: readonly LaneCommit[], from: LaneState | n
     while (after.length && after.at(-1) === null) {
       after.pop()
     }
-    width = Math.max(width, before.length, after.length, lane + 1)
+    const used = Math.max(before.length, after.length, lane + 1)
+    width = Math.max(width, used)
     lanes = after
-    return { lane, segments }
+    return { lane, segments, width: used }
   })
-  return { rows, width, lanes: lanes.map(line => line?.hash ?? null), state: { lines: lanes, cut, rows: end } }
+  return { rows, width }
 }

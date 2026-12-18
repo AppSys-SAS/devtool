@@ -34,8 +34,8 @@ import { isStringList, isText, isTextOrNull, useKeptState } from '@/composables/
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { collapseLinearBranches, foldCommits, type LinearFragment } from '@/lib/git-collapse'
-import { type LaneCommit, type LaneLayout, type LaneSegment, layoutLanes, type LongEdges, recommendedWidth, sameLaneCommit, SHORT_LONG_EDGES, SHOWN_LONG_EDGES } from '@/lib/git-lanes'
-import { GitTreeLoader } from '@/lib/git-tree'
+import { type LaneCommit, type LaneLayout, type LaneSegment, layoutLanes, type LongEdges, recommendedWidth, SHORT_LONG_EDGES, SHOWN_LONG_EDGES } from '@/lib/git-lanes'
+import { GitTreeLoader, KEPT_COMMITS } from '@/lib/git-tree'
 import { authorHue, authorInitials, commitDate, shortHash } from '@/lib/git'
 import { FILE_HISTORY } from '@/lib/file-history'
 import { cn } from '@/lib/utils'
@@ -247,10 +247,16 @@ const foldable = computed(() => {
   const { text, authors, since, until, noMerges, path, firstParent } = loader.filtered.value
   return !text.trim() && !authors.length && since === null && until === null && !noMerges && !path.trim() && !firstParent
 })
+/** The order of the whole history, once it lists first the commits loaded, as the pages list them. */
+const wholeOrder = computed(() => {
+  const whole = loader.order.value
+  const commits = loader.commits.value
+  return whole !== null && commits.length <= whole.hashes.length && commits.every((commit, place) => whole.hashes[place] === commit.hash) ? whole : null
+})
 /**
  * The commits the graph joins: as git gives them, or, once a filter leaves out commits without rewriting the parents
- * of those shown, joined only between the commits shown, or along the first parents only once they alone are
- * followed.
+ * of those shown, joined only to the commits the history read holds, as the order of the whole history tells, else to
+ * the commits loaded, or along the first parents only once they alone are followed.
  */
 const joined = computed(() => {
   const commits = loader.commits.value
@@ -259,50 +265,87 @@ const joined = computed(() => {
   if (!text.trim() && !authors.length && since === null && until === null && !noMerges) {
     return followed
   }
-  const shown = new Set(commits.map(commit => commit.hash))
-  return followed.map(commit => ({ hash: commit.hash, parents: commit.parents.filter(parent => shown.has(parent)) }))
+  const held = wholeOrder.value?.placeOf ?? new Set(commits.map(commit => commit.hash))
+  return followed.map(commit => ({ hash: commit.hash, parents: commit.parents.filter(parent => held.has(parent)) }))
 })
 /** The commits the graph shows: the linear branches folded left out, a dotted line standing for each. */
 const graph = computed(() => foldCommits(joined.value, foldable.value ? folded.value : []))
-/** The graph placed last, with what it was placed from, so that the pages read next place only their own rows. */
-let placed: { commits: LaneCommit[], edges: LongEdges, order: ReadonlyMap<string, number> | null, layout: LaneLayout } | null = null
 /**
- * The graph of the commits shown, the lines between commits far apart cut short, the changes not committed yet on top,
- * joined to their commit only while it is shown. As IntelliJ places its log, the order of the whole history places the
- * lines to the commits not read yet as they are once read, and the rows placed before stay as they are while the next
- * pages are read; the graph is placed again from the top only when its top changes.
+ * Names what the graph of some commits is placed from, so that the graph kept for the session is shown only for the
+ * same commits, references and lines.
+ * @param list The commits, the changes not committed yet first.
+ * @param edges How lines far apart are cut short.
+ * @param version Names the references the commits were read with.
+ * @returns The name.
  */
-const layout = computed((): LaneLayout => {
+function graphKey (list: readonly LaneCommit[], edges: LongEdges, version: string | null): string {
+  return JSON.stringify([version, edges, list.map(commit => [commit.hash, commit.parents, commit.dotted ?? []])])
+}
+
+/** The graph of the top of the history kept across a reload, placed from the order of the whole history. */
+const keptGraph = computed(() => gitStore.treeGraphs.value[repositoryId] ?? null)
+/** The commits the graph is placed from: the changes not committed yet on top, then the commits shown. */
+const graphList = computed((): LaneCommit[] => {
   const commits = graph.value.commits
   const shown = new Set(commits.map(commit => commit.hash))
-  const top = wip.value ? [{ hash: WIP, parents: wip.value.parents.filter(parent => shown.has(parent)) }] : []
-  const list: LaneCommit[] = [...top, ...commits]
+  const loaded = new Set(loader.commits.value.map(commit => commit.hash))
+  const whole = wholeOrder.value?.placeOf ?? new Set(keptGraph.value?.held ?? [])
+  const held = (parent: string): boolean => shown.has(parent) || (!loaded.has(parent) && whole.has(parent))
+  return [...(wip.value ? [{ hash: WIP, parents: wip.value.parents.filter(held) }] : []), ...commits]
+})
+/**
+ * The graph of the commits shown, the lines between commits far apart cut short, the changes not committed yet on top,
+ * joined to their commit once it is shown or not loaded yet in the order of the whole history, never to a commit
+ * folded or left out. As IntelliJ reads its whole log before placing it, the order of the whole history gives the row
+ * of every commit not loaded yet, so the rows shown are placed as they are once every page is loaded; until it is
+ * read, the graph kept for the session is shown when it was placed from the same commits, else the commits loaded
+ * alone place it.
+ */
+const layout = computed((): LaneLayout => {
+  const list = graphList.value
   const edges = view.value.longEdges ? SHOWN_LONG_EDGES : SHORT_LONG_EDGES
-  const order = loader.order.value
-  const lastPlace = order?.get(list.at(-1)?.hash ?? '')
+  const whole = wholeOrder.value
+  if (whole === null) {
+    const kept = keptGraph.value
+    if (kept !== null && kept.key === graphKey(list.slice(0, kept.rows.length), edges, loader.version) && kept.rows.length === list.length) {
+      return { rows: kept.rows, width: kept.width }
+    }
+    return layoutLanes(list, edges)
+  }
+  const loaded = new Set(loader.commits.value.map(commit => commit.hash))
+  const ahead = list.length - loader.commits.value.length
 
   /**
-   * Gives the row a commit not read yet takes once read, from its place in the order of the whole history.
+   * Gives the row a commit not loaded yet takes, from its place in the order of the whole history.
    * @param hash The commit.
-   * @returns The row, undefined when the order is not read or does not hold it.
+   * @returns The row, undefined when the commit is loaded or the history read does not hold it.
    */
   const rowAhead = (hash: string): number | undefined => {
-    const place = order?.get(hash)
-    return place === undefined || lastPlace === undefined ? undefined : list.length - 1 + place - lastPlace
+    const place = whole.placeOf.get(hash)
+    return place === undefined || loaded.has(hash) ? undefined : place + ahead
   }
 
-  const kept = placed
-  const follows = kept !== null && kept.edges === edges && kept.order === order && kept.commits.length <= list.length && kept.commits.every((commit, index) => sameLaneCommit(commit, list[index]))
-  let laidOut: LaneLayout
-  if (follows) {
-    const next = layoutLanes(list.slice(kept.commits.length), kept.layout.state, edges, rowAhead)
-    laidOut = { rows: [...kept.layout.rows, ...next.rows], width: Math.max(kept.layout.width, next.width), lanes: next.lanes, state: next.state }
-  } else {
-    laidOut = layoutLanes(list, null, edges, rowAhead)
-  }
-  placed = { commits: list, edges, order, layout: laidOut }
-  return laidOut
+  return layoutLanes(list, edges, rowAhead)
 })
+
+watch(layout, laidOut => {
+  if (wholeOrder.value === null) {
+    return
+  }
+  const kept = new Set(loader.commits.value.slice(0, KEPT_COMMITS).map(commit => commit.hash))
+  const end = graphList.value.findIndex(commit => commit.hash !== WIP && !kept.has(commit.hash))
+  const count = end === -1 ? graphList.value.length : end
+  const edges = view.value.longEdges ? SHOWN_LONG_EDGES : SHORT_LONG_EDGES
+  const key = graphKey(graphList.value.slice(0, count), edges, loader.version)
+  if (keptGraph.value?.key === key) {
+    return
+  }
+  const rows = laidOut.rows.slice(0, count)
+  const loaded = new Set(loader.commits.value.map(commit => commit.hash))
+  const top = graphList.value[0]
+  const held = top?.hash === WIP ? top.parents.filter(parent => !loaded.has(parent)) : []
+  gitStore.keepTreeGraph(repositoryId, { key, rows, width: Math.max(1, ...rows.map(row => row.width)), held })
+}, { immediate: true })
 /** The fewest lanes a row of the graph is drawn on: the width recommended for the graph, at most {@link MIN_GRAPH_LANES}. */
 const graphFloor = computed(() => Math.min(MIN_GRAPH_LANES, recommendedWidth(layout.value.rows)))
 /** The parts folded, by the commit above them. */
@@ -589,8 +632,11 @@ const onCurrentBranch = computed(() => {
   }
   return reached
 })
-/** What the history depends on: where each checkout is and the last change of the branches, read again once it changes. */
-const heads = computed(() => [...props.repository.checkouts.map(checkout => `${checkout.path}:${checkout.head}:${checkout.branch}`), props.repository.branchAction?.endedAt ?? ''].join('\n'))
+/**
+ * What the history depends on: where each checkout is, the last change of the branches and the references read, such as
+ * the tags once read after the branches; the history is read again once it changes.
+ */
+const heads = computed(() => [...props.repository.checkouts.map(checkout => `${checkout.path}:${checkout.head}:${checkout.branch}`), props.repository.branchAction?.endedAt ?? '', props.repository.refs ?? ''].join('\n'))
 
 watch(checkouts, value => {
   if (!value.some(checkout => checkout.path === place.value)) {

@@ -238,7 +238,7 @@ watch(deletable, branches => {
 })
 /** Whether the tab is shown: its branches are read again only then, and each time it is shown again. */
 const shown = ref(false)
-watch(() => [props.repository.branchAction?.status, props.repository.branchAction?.startedAt, main.value?.action?.status, ...props.repository.checkouts.map(checkout => `${checkout.path}:${checkout.head}:${checkout.branch}`)], (now, before) => {
+watch(() => [props.repository.branchAction?.status, props.repository.branchAction?.startedAt, main.value?.action?.status, props.repository.refs, ...props.repository.checkouts.map(checkout => `${checkout.path}:${checkout.head}:${checkout.branch}`)], (now, before) => {
   if (shown.value && now.join('\0') !== before.join('\0') && now[0] !== 'running' && now[2] !== 'running') {
     wsStore.gitBranchListRead(props.repository.id)
   }

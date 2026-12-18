@@ -476,7 +476,7 @@ watch(() => forgeChangesTargetName(target.value), () => {
   picked.value = new Set()
 })
 watch([() => forgeChangesTargetName(target.value), wsStore.ready], ([, ready]) => {
-  if (ready && target.value !== null && !changes.value) {
+  if (ready && target.value !== null) {
     wsStore.forgeChangesRead(props.forgeKey, props.number, target.value)
   }
 }, { immediate: true })

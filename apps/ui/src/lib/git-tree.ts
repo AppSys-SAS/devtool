@@ -1,11 +1,33 @@
 import { shallowRef } from 'vue'
 import type { GitTreeCommit, GitTreeFilter, GitTreeOrderPayload, GitTreePayload } from '@appsys-sas/devtool-shared'
 import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
+import type { LaneRow } from '@/lib/git-lanes'
 
 /** How close to the end of the commits loaded the list may come before the next page is asked for. */
 export const TREE_PREFETCH_ROWS = 50
 /** How many commits of the top of a history are kept for the session of the browser tab. */
-const KEPT_COMMITS = 200
+export const KEPT_COMMITS = 200
+
+/** The graph of the top of a history kept across a reload, with what it was placed from. */
+export interface KeptTreeGraph {
+  /** Names what it was placed from. */
+  key: string
+  rows: LaneRow[]
+  /** The most lanes its rows use. */
+  width: number
+  /** The commits not loaded the changes not committed yet were joined to, the order of the whole history holding them. */
+  held: string[]
+}
+
+/** The order of the whole history of a repository, as its pages list it. */
+export interface TreeOrder {
+  /** The hash of every commit, in order. */
+  hashes: readonly string[]
+  /** The place of each commit in {@link TreeOrder.hashes}, by its hash. */
+  placeOf: ReadonlyMap<string, number>
+  /** Names the references the order was read with, null when unknown. */
+  version: string | null
+}
 
 /**
  * Loads the history of a repository page by page as its list comes near the end of what is loaded: one page asked at a
@@ -23,8 +45,8 @@ export class GitTreeLoader {
   readonly error = shallowRef<string | null>(null)
   /** Which commits are read. */
   readonly filtered = shallowRef<GitTreeFilter>(NO_TREE_FILTER)
-  /** The place of every commit of the whole history in the order of the pages, null until it is read for the filter. */
-  readonly order = shallowRef<ReadonlyMap<string, number> | null>(null)
+  /** The order of the whole history, null until it is read for the filter. */
+  readonly order = shallowRef<TreeOrder | null>(null)
   private _closed = false
   /** The number of the last page asked for. */
   private _asked = 0
@@ -35,14 +57,21 @@ export class GitTreeLoader {
   private _top: 'replace' | 'check' | null = null
   /** Names the references every commit loaded was read with, null when the pages were read with different ones. */
   private _version: string | null = null
+
+  /**
+   * Names the references every commit loaded was read with.
+   * @returns The name, null when the pages were read with different ones.
+   */
+  get version (): string | null {
+    return this._version
+  }
+
   /** Whether a next page asked for was cut short by a first page, then asked for again once that one is read. */
   private _resume = false
   /** Whether a next page was refused while the top of the history was read, asked for once the commits shown stay. */
   private _refused = false
   /** The number of the last request of the order of the whole history. */
   private _orderAsked = 0
-  /** Names the references the order of the whole history was read with, null when unknown. */
-  private _orderVersion: string | null = null
 
   /**
    * @param repository The identifier of the repository.
@@ -108,7 +137,6 @@ export class GitTreeLoader {
   filter (filter: GitTreeFilter): void {
     this.filtered.value = filter
     this.order.value = null
-    this._orderVersion = null
     this.readTop('replace')
   }
 
@@ -160,11 +188,10 @@ export class GitTreeLoader {
     if (this._closed || payload.repository !== this.repository || payload.request !== this._orderAsked || payload.error !== null || JSON.stringify(payload.filter) !== JSON.stringify(this.filtered.value)) {
       return
     }
-    if (payload.version !== null && payload.version === this._orderVersion && this.order.value !== null) {
+    if (payload.version !== null && payload.version === this.order.value?.version) {
       return
     }
-    this._orderVersion = payload.version
-    this.order.value = new Map(payload.hashes.map((hash, index) => [hash, index]))
+    this.order.value = { hashes: payload.hashes, placeOf: new Map(payload.hashes.map((hash, place) => [hash, place])), version: payload.version }
   }
 
   /**

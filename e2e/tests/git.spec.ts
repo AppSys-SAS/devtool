@@ -210,6 +210,59 @@ test.describe('the Git page', () => {
     await expect(page.getByRole('button', { name: 'New worktree' })).toBeVisible()
   })
 
+  test('shows a file changed and a commit made outside the page without reading the repositories again', async ({ page }) => {
+    const start = git('rev-parse', 'HEAD')
+    const main = await openTools(page)
+    await expect(main.getByText('No change to commit.')).toBeVisible()
+    try {
+      await writeFile(path.join(tools, 'outside.txt'), 'changed outside the page\n')
+      await expect(main.getByRole('button', { name: /^1 file changed/ })).toBeVisible({ timeout: 10_000 })
+
+      git('add', 'outside.txt')
+      git('commit', '-q', '-m', 'e2e outside the page')
+      await expect(main.getByText('No change to commit.')).toBeVisible({ timeout: 10_000 })
+      await page.getByRole('link', { name: 'Tree', exact: true }).click()
+      await expect(page.getByTestId('git-tree').getByText('e2e outside the page')).toBeVisible({ timeout: 10_000 })
+    } finally {
+      git('reset', '-q', '--hard', start)
+      await rm(path.join(tools, 'outside.txt'), { force: true })
+    }
+  })
+
+  test('keeps where the history is scrolled to once another tab is shown and the history again', async ({ page }) => {
+    const start = git('rev-parse', 'HEAD')
+    for (let index = 0; index < 60; index++) {
+      git('commit', '-q', '--allow-empty', '-m', `e2e scroll ${index}`)
+    }
+    try {
+      await page.goto('/git/tools/tree')
+      await page.getByRole('button', { name: 'Read the repositories again' }).click()
+      const tree = page.getByTestId('git-tree')
+      await expect(tree.getByText('e2e scroll 59')).toBeVisible()
+      const scrolled = async (top: number | null): Promise<number> => tree.locator('[data-commit]').first().evaluate((row, wanted) => {
+        let target = row.parentElement
+        while (target && !(target.scrollHeight > target.clientHeight && /auto|scroll/.test(getComputedStyle(target).overflowY))) {
+          target = target.parentElement
+        }
+        if (target && wanted !== null) {
+          target.dispatchEvent(new WheelEvent('wheel'))
+          target.scrollTop = wanted
+          target.dispatchEvent(new Event('scroll'))
+        }
+        return target?.scrollTop ?? -1
+      }, top)
+      expect(await scrolled(600)).toBe(600)
+      await expect.poll(async () => page.evaluate(() => Object.keys(sessionStorage).some(key => key.includes('git-tree:') && key.endsWith(':history')))).toBe(true)
+
+      await page.getByRole('link', { name: 'Checkouts', exact: true }).click()
+      await expect(page.getByRole('button', { name: 'New worktree' })).toBeVisible()
+      await page.getByRole('link', { name: 'Tree', exact: true }).click()
+      await expect.poll(async () => scrolled(null)).toBe(600)
+    } finally {
+      git('reset', '-q', '--hard', start)
+    }
+  })
+
   test('cuts a branch line far from its fork point short with arrows leading to its other end, drawn whole from the view options', async ({ page }) => {
     const start = git('rev-parse', 'HEAD')
     git('branch', 'e2e-long')

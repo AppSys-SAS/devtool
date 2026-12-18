@@ -51,7 +51,8 @@ describe('GitTreeLoader', () => {
 
     loader.receiveOrder(order(2, ['b', 'a'], 'refs-2'))
     loader.receiveOrder(order(1, ['a'], 'refs-1'))
-    expect([...loader.order.value ?? []]).toEqual([['b', 0], ['a', 1]])
+    expect(loader.order.value).toMatchObject({ hashes: ['b', 'a'], version: 'refs-2' })
+    expect([...loader.order.value?.placeOf ?? []]).toEqual([['b', 0], ['a', 1]])
 
     const taken = loader.order.value
     loader.start()
@@ -59,7 +60,7 @@ describe('GitTreeLoader', () => {
     expect(loader.order.value).toBe(taken)
     loader.start()
     loader.receiveOrder(order(4, ['c', 'b', 'a'], 'refs-3'))
-    expect([...loader.order.value ?? []]).toEqual([['c', 0], ['b', 1], ['a', 2]])
+    expect(loader.order.value).toMatchObject({ hashes: ['c', 'b', 'a'], version: 'refs-3' })
   })
 
   it('asks for a next page refused while the top is read again once the commits shown stay, never when they are replaced', () => {

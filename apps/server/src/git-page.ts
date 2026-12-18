@@ -56,6 +56,8 @@ import {
   readRevisionSides,
   readWorkingSide,
   readTreeOrder,
+  keptRefsVersion,
+  onTagsRead,
   readTreePage,
   removeFromIndex,
   repositoryName,
@@ -113,6 +115,7 @@ import type {
 } from '@appsys-sas/devtool-shared'
 import { applyLineChanges, AVATARS_PER_REQUEST, GIT_OPEN_TARGETS, GIT_OPTIMIZE_OPTIONS, gitIntegrationKey, integrationKey, invertLineChange, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, sortKeys, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
 import type { GitMediaShelf } from './git-media.js'
+import { GitWatchers } from './git-watch.js'
 import { openPlace } from './open-place.js'
 import { isInFolder, realPathOf } from './utils.js'
 
@@ -480,6 +483,12 @@ export class DevtoolGitPage {
   private readonly _changing = new Set<string>()
   /** The search of the repositories running, shared by the calls made meanwhile. */
   private _finding: Promise<FoundRepository[]> | null = null
+  /** The repositories found last, with the folders of the configuration they were found from. */
+  private _found: { leads: string, repositories: FoundRepository[] } | null = null
+  /** The watching of the repositories found, each read again and published once it changes on disk. */
+  private readonly _watchers = new GitWatchers(id => this.refreshRepository(id))
+  /** Stops telling the page once the tags of a repository are read. */
+  private readonly _stopTags: () => void
   /** The reads of the repositories, one at a time so that a read never replaces a later one with older data. */
   private _reads: Promise<unknown> = Promise.resolve()
   /** The branches the forge of each integration protects, with when they were read, by integration. */
@@ -488,9 +497,18 @@ export class DevtoolGitPage {
   private readonly _forgeAvatars = new Map<string, Map<string, ForgeAvatar>>()
 
   /**
+   * Publishes a repository read again once its tags are read after its branches, its references then naming another
+   * version, after the reads running, a repository found but not read yet included.
    * @param _host What the Git page needs from the server.
    */
-  constructor (private readonly _host: GitPageHost) {}
+  constructor (private readonly _host: GitPageHost) {
+    this._stopTags = onTagsRead(folder => {
+      const repository = this._found?.repositories.find(candidate => candidate.path === folder || candidate.worktrees.some(worktree => worktree.path === folder))
+      if (repository) {
+        void this.publishChange(repository.id)
+      }
+    })
+  }
 
   /**
    * Lists the folders leading to repositories: the projects whose `git` is true, their sections, used for their
@@ -528,12 +546,57 @@ export class DevtoolGitPage {
    * @returns The repositories, in the order of the configuration.
    */
   private async findNow (): Promise<FoundRepository[]> {
+    const leads = JSON.stringify(this.leads())
+    const repositories = await this.findFrom(this.leads())
+    this._found = { leads, repositories }
+    this._watchers.watch(repositories.filter(repository => repository.error === null && repository.commonDir !== '').map(repository => ({
+      id: repository.id,
+      gitFolder: repository.commonDir,
+      folders: [repository.commonDir, ...repository.worktrees.filter(worktree => !worktree.bare && !worktree.prunable).map(worktree => worktree.path)]
+    })))
+    return repositories
+  }
+
+  /**
+   * Stops watching the repositories and their tags read, for good.
+   */
+  async close (): Promise<void> {
+    this._stopTags()
+    await this._watchers.close()
+  }
+
+  /**
+   * Reads a repository changed on disk again, after the reads running, and publishes the repositories when the pages
+   * show something else, once a page read them.
+   * @param id The identifier of the repository.
+   */
+  private refreshRepository (id: string): void {
+    if (this._read === null) {
+      return
+    }
+    this.inTurn(async () => {
+      const before = JSON.stringify(this._read)
+      const read = await this.readRepositoryAgain(id)
+      if (JSON.stringify(read.repositories) !== before) {
+        await this._host.publish(read)
+      }
+    }).catch((error: unknown) => {
+      logger.warn('Git', 'repositories', messageOf(error))
+    })
+  }
+
+  /**
+   * Finds the repositories some folders lead to, as {@link findNow} tells it.
+   * @param leads The folders.
+   * @returns The repositories, in the order of the folders.
+   */
+  private async findFrom (leads: Lead[]): Promise<FoundRepository[]> {
     const ignored = new Set(await Promise.all(this._host.config().adt.git.ignore.map(async folder => {
       const found = await readGitFolder(folder).catch(() => null)
       return found ? realPathOf(found.commonDir) : ''
     })))
     ignored.delete('')
-    const resolved = await Promise.all(this.leads().map(async lead => {
+    const resolved = await Promise.all(leads.map(async lead => {
       if (lead.declared && !existsSync(lead.folder)) {
         return { lead, commonDir: null, error: null }
       }
@@ -813,13 +876,14 @@ export class DevtoolGitPage {
       branchAction: this._actions.get(branchesSlot(repository.id))?.state ?? null,
       stashAction: this._actions.get(stashSlot(repository.id))?.state ?? null,
       me: null,
+      refs: null,
       error: repository.error
     }
     if (missing || repository.error !== null) {
       return payload
     }
     try {
-      [payload.name, payload.me] = await Promise.all([repositoryName(repository.path), readCommitterEmail(repository.path)])
+      [payload.name, payload.me, payload.refs] = await Promise.all([repositoryName(repository.path), readCommitterEmail(repository.path), keptRefsVersion(repository.path).catch(() => null)])
     } catch (error) {
       payload.error = messageOf(error)
     }
@@ -860,13 +924,17 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Finds a repository of the page by its identifier, as the configuration and git tell it now.
+   * Finds a repository of the page by its identifier, as the configuration and git tell it now, or, for a read that
+   * needs only where it lies, as found last while the configuration leads to the same folders and its folder is there.
    * @param id The identifier.
+   * @param known Whether the repository found last does, for a read that needs only where it lies.
    * @returns The repository.
    * @throws {Error} When the page shows no such repository, or it cannot be read.
    */
-  private async repository (id: string): Promise<FoundRepository> {
-    const repository = (await this.find()).find(candidate => candidate.id === id)
+  private async repository (id: string, known = false): Promise<FoundRepository> {
+    const found = this._found
+    const kept = known && found?.leads === JSON.stringify(this.leads()) ? found.repositories.find(candidate => candidate.id === id) : undefined
+    const repository = kept?.error === null && kept.commonDir !== '' && existsSync(kept.path) ? kept : (await this.find()).find(candidate => candidate.id === id)
     if (!repository) {
       throw new Error(`no repository ${id}`)
     }
@@ -877,20 +945,24 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Finds a checkout of a repository of the page by its folder, among the worktrees git lists now.
+   * Finds a checkout of a repository of the page by its folder, among the worktrees git lists now, or, for a read that
+   * needs only its folder, among the worktrees found last while its folder is there, else among those git lists now.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout, as the page shows it.
+   * @param known Whether the worktrees found last do, for a read that needs only the folder of the checkout.
    * @returns The repository and the checkout.
    * @throws {Error} When the repository has no such checkout, or its folder is gone.
    */
-  private async checkout (id: string, folder: string): Promise<{ repository: FoundRepository, worktree: GitWorktree, main: boolean }> {
-    const repository = await this.repository(id)
-    const index = repository.worktrees.findIndex(candidate => !candidate.bare && candidate.path === folder)
-    const worktree = repository.worktrees[index] as GitWorktree | undefined
-    if (!worktree || worktree.prunable || !existsSync(worktree.path)) {
-      throw new Error(`${folder} is not a checkout of ${id}`)
+  private async checkout (id: string, folder: string, known = false): Promise<{ repository: FoundRepository, worktree: GitWorktree, main: boolean }> {
+    for (const kept of known ? [true, false] : [false]) {
+      const repository = await this.repository(id, kept)
+      const index = repository.worktrees.findIndex(candidate => !candidate.bare && candidate.path === folder)
+      const worktree = repository.worktrees[index] as GitWorktree | undefined
+      if (worktree && !worktree.prunable && existsSync(worktree.path)) {
+        return { repository, worktree, main: index === 0 && worktree.path === repository.path }
+      }
     }
-    return { repository, worktree, main: index === 0 && worktree.path === repository.path }
+    throw new Error(`${folder} is not a checkout of ${id}`)
   }
 
   /**
@@ -966,7 +1038,7 @@ export class DevtoolGitPage {
         if (typeof target.commit !== 'string' || typeof target.from !== 'string' || !target.from) {
           throw new Error('not a version of a file to compare with the disk')
         }
-        const { worktree } = await this.checkout(target.repository, target.worktree)
+        const { worktree } = await this.checkout(target.repository, target.worktree, true)
         this.checkInside(worktree.path, target.path)
         const commit = await resolveCommit(worktree.path, target.commit)
         if (!commit) {
@@ -977,7 +1049,7 @@ export class DevtoolGitPage {
         return { target, content: diffOf(before, after), seen: null, error: null }
       }
       if ('checkout' in target) {
-        const { worktree } = await this.checkout(target.repository, target.checkout)
+        const { worktree } = await this.checkout(target.repository, target.checkout, true)
         const keep = target.staged ? isStaged : isUnstaged
         const shown = this._statuses.get(worktree.path)
         const listed = shown?.changes.some(candidate => candidate.path === target.path && keep(candidate))
@@ -989,7 +1061,7 @@ export class DevtoolGitPage {
         const written = onDisk && content.kind === 'text' && !content.after.includes(String.fromCharCode(0xfffd)) ? fingerprint(content.after) : null
         return { target, content, seen: fingerprint(JSON.stringify(content)), written, error: null }
       }
-      const repository = await this.repository(target.repository)
+      const repository = await this.repository(target.repository, true)
       if ('stash' in target) {
         await this.stashOf(repository.path, target.stash)
         return { target, content: this._host.media.publish(await readStashDiff(repository.path, target.stash, target.path)), seen: null, error: null }
@@ -1114,7 +1186,7 @@ export class DevtoolGitPage {
    */
   async commitFiles (id: string, base: string | null, tip: string): Promise<GitCommitFilesPayload> {
     try {
-      const repository = await this.repository(id)
+      const repository = await this.repository(id, true)
       const range = await this.range(repository.path, base, tip)
       return { repository: id, base, tip, files: await listCommitFiles(repository.path, range.base, range.tip), error: null }
     } catch (error) {
@@ -1187,8 +1259,8 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Reads the order of the whole history of a repository, as its pages list it, for its graph to be placed from the
-   * first page.
+   * Reads the order of the whole history of a repository, as its pages list it, for the graph of the commits shown to
+   * be placed from the whole history.
    * @param id The identifier of the repository.
    * @param request The number of the request, given back.
    * @param filter Which commits are read.
@@ -1215,15 +1287,10 @@ export class DevtoolGitPage {
    * @throws When the repository or the checkout is not known.
    */
   private async treeFolder (id: string, filter: GitTreeFilter): Promise<string> {
-    const repository = await this.repository(id)
     if (filter.branches !== 'head' || filter.checkout === null) {
-      return repository.path
+      return (await this.repository(id, true)).path
     }
-    const checkout = repository.worktrees.find(worktree => !worktree.bare && worktree.path === filter.checkout)
-    if (!checkout) {
-      throw new Error(`${filter.checkout} is not a checkout of the repository`)
-    }
-    return checkout.path
+    return (await this.checkout(id, filter.checkout, true)).worktree.path
   }
 
   /**
@@ -1277,7 +1344,7 @@ export class DevtoolGitPage {
     const none = (asked: Iterable<string>): GitAvatarsPayload => ({ repository: id, avatars: Object.fromEntries([...asked].map(email => [email, null])) })
     let key: string | undefined
     try {
-      key = (await this.repository(id)).integrations[0]?.key
+      key = (await this.repository(id, true)).integrations[0]?.key
     } catch {
       return none(invalid)
     }
@@ -1331,7 +1398,7 @@ export class DevtoolGitPage {
    */
   async authors (id: string): Promise<GitAuthorsPayload> {
     try {
-      const repository = await this.repository(id)
+      const repository = await this.repository(id, true)
       return { repository: id, ...(await listAuthors(repository.path)), error: null }
     } catch (error) {
       return { repository: id, authors: [], me: null, error: messageOf(error) }
@@ -1346,7 +1413,7 @@ export class DevtoolGitPage {
    */
   async reflog (id: string, folder: string): Promise<GitReflogPayload> {
     try {
-      const { worktree } = await this.checkout(id, folder)
+      const { worktree } = await this.checkout(id, folder, true)
       return { repository: id, checkout: folder, entries: await readReflog(worktree.path), error: null }
     } catch (error) {
       return { repository: id, checkout: folder, entries: [], error: messageOf(error) }
@@ -2413,7 +2480,7 @@ export class DevtoolGitPage {
    */
   async branchList (id: string): Promise<GitBranchListPayload> {
     try {
-      const repository = await this.repository(id)
+      const repository = await this.repository(id, true)
       return { repository: id, ...(await listBranchDetails(repository.path, await this.forgeProtected(repository))), error: null }
     } catch (error) {
       return { repository: id, base: null, local: [], remote: [], tags: [], error: messageOf(error) }
@@ -2428,7 +2495,7 @@ export class DevtoolGitPage {
    */
   async branchLost (id: string, branches: string[]): Promise<GitBranchLostPayload> {
     try {
-      const repository = await this.repository(id)
+      const repository = await this.repository(id, true)
       const { local } = await listBranches(repository.path)
       const unknown = branches.find(branch => !local.includes(branch))
       if (unknown !== undefined) {
@@ -2448,7 +2515,7 @@ export class DevtoolGitPage {
    */
   async stashList (id: string): Promise<GitStashListPayload> {
     try {
-      const repository = await this.repository(id)
+      const repository = await this.repository(id, true)
       return { repository: id, stashes: await listStashes(repository.path), error: null }
     } catch (error) {
       return { repository: id, stashes: [], error: messageOf(error) }
@@ -2500,7 +2567,7 @@ export class DevtoolGitPage {
         throw new Error('no file to blame')
       }
       if (commit !== null) {
-        const repository = await this.repository(id)
+        const repository = await this.repository(id, true)
         const hash = typeof commit === 'string' ? await resolveCommit(repository.path, commit) : null
         if (!hash) {
           throw new Error(`${String(commit)} is not a commit of the repository`)
@@ -2510,7 +2577,7 @@ export class DevtoolGitPage {
       if (typeof folder !== 'string') {
         throw new Error('no checkout to blame the file in')
       }
-      const { worktree } = await this.checkout(id, folder)
+      const { worktree } = await this.checkout(id, folder, true)
       this.checkInside(worktree.path, file)
       return { ...told, ...await readBlame(worktree.path, file), error: null }
     } catch (error) {
@@ -2535,13 +2602,13 @@ export class DevtoolGitPage {
       if (typeof file !== 'string' || !file) {
         throw new Error('not a history of a file to read')
       }
-      const repository = await this.repository(id)
+      const repository = await this.repository(id, true)
       const checkout = typeof start === 'object' && start !== null && 'checkout' in start && typeof start.checkout === 'string' ? start.checkout : null
       const commit = typeof start === 'object' && start !== null && 'commit' in start && typeof start.commit === 'string' ? start.commit : null
       if (checkout === null && commit === null) {
         throw new Error('not a place to read the history of a file from')
       }
-      const folder = checkout === null ? repository.path : (await this.checkout(id, checkout)).worktree.path
+      const folder = checkout === null ? repository.path : (await this.checkout(id, checkout, true)).worktree.path
       if (after !== null) {
         return { ...empty, ...await readFileHistory(folder, await this.historyCursor(folder, after)) }
       }
@@ -2588,7 +2655,7 @@ export class DevtoolGitPage {
    */
   async stashFiles (id: string, hash: string): Promise<GitStashFilesPayload> {
     try {
-      const repository = await this.repository(id)
+      const repository = await this.repository(id, true)
       await this.stashOf(repository.path, hash)
       return { repository: id, stash: hash, files: await listStashFiles(repository.path, hash), error: null }
     } catch (error) {

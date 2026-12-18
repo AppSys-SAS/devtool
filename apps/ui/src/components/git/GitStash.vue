@@ -172,7 +172,7 @@ const takenCount = computed(() => {
 
 /** Whether the tab is shown: its stashes are read again only then, and each time it is shown again. */
 const shown = ref(false)
-watch([() => props.repository.stashAction?.status, () => props.repository.stashAction?.startedAt], ([status]) => status !== 'running' && shown.value && wsStore.gitStashListRead(props.repository.id))
+watch([() => props.repository.stashAction?.status, () => props.repository.stashAction?.startedAt, () => props.repository.refs], ([status]) => status !== 'running' && shown.value && wsStore.gitStashListRead(props.repository.id))
 watch(gitStore.reading, reading => !reading && shown.value && wsStore.gitStashListRead(props.repository.id))
 onActivated(() => {
   shown.value = true
