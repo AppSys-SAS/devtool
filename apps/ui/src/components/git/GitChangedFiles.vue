@@ -2,7 +2,7 @@
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useRouter } from 'vue-router'
-import { ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Search, Undo2, X } from '@lucide/vue'
+import { Archive, ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Search, Undo2, X } from '@lucide/vue'
 import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreKind, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
 import { isConflict, isNewFile, isStaged, isUnstaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -274,10 +274,12 @@ function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: b
             ...(extension ? [{ label: `Ignore every .${extension} file`, icon: EyeOff, disabled: props.busy, run: () => ignore('extension') }] : [])
           ]
         : []
+  const paths = [...new Set(changes.map(change => change.path))]
   return [
     inIndex
       ? { label: folder ? 'Unstage the folder' : 'Unstage', icon: Minus, run: () => stage(changes, false) }
       : { label: folder ? 'Stage the folder' : 'Stage', icon: Plus, run: () => stage(changes, true) },
+    { label: folder ? 'Stash the folder' : 'Stash the file', icon: Archive, disabled: !paths.length || stashRefusal(paths) !== null, run: () => stashFiles(paths) },
     ...(inIndex
       ? []
       : [{ label: folder ? 'Discard the changes of the folder' : removed ? 'Remove the file' : 'Discard the changes', icon: Undo2, destructive: true, disabled: !thrown.length, run: () => askDiscard(thrown) }]),
@@ -324,6 +326,81 @@ function stage (changes: GitChange[], stage: boolean): void {
   if (changes.length) {
     wsStore.gitStage(props.repository, props.checkout.path, changes.map(change => change.path), stage)
   }
+}
+
+/** The changes chosen for an action, each as the prefix of its group then its path. */
+const picked = ref(new Set<string>())
+/** The changes chosen in the index, among those the list shows. */
+const chosenStaged = computed(() => shownStaged.value.filter(change => picked.value.has(`${groupOf(true)}${change.path}`)))
+/** The changes chosen in the working tree, among those the list shows. */
+const chosenUnstaged = computed(() => shownUnstaged.value.filter(change => picked.value.has(`${groupOf(false)}${change.path}`)))
+/** The changes chosen in the working tree that may be thrown away. */
+const chosenDiscardable = computed(() => chosenUnstaged.value.filter(change => !isConflict(change)))
+/** The paths of the files chosen, each once. */
+const chosenPaths = computed(() => [...new Set([...chosenStaged.value, ...chosenUnstaged.value].map(change => change.path))])
+
+watch(() => props.checkout.path, () => {
+  picked.value = new Set()
+})
+watch(() => props.checkout.changes, () => {
+  const current = new Set([...staged.value.map(change => `${groupOf(true)}${change.path}`), ...unstaged.value.map(change => `${groupOf(false)}${change.path}`)])
+  if ([...picked.value].some(key => !current.has(key))) {
+    picked.value = new Set([...picked.value].filter(key => current.has(key)))
+  }
+})
+
+/**
+ * Tells whether changes of a group are chosen: all of them, some of them, or none.
+ * @param inIndex Whether they are in the group of the changes in the index.
+ * @param changes The changes.
+ * @returns True for all, `indeterminate` for some, false for none.
+ */
+function choiceOf (inIndex: boolean, changes: GitChange[]): boolean | 'indeterminate' {
+  const count = changes.filter(change => picked.value.has(`${groupOf(inIndex)}${change.path}`)).length
+  return count === 0 ? false : count === changes.length ? true : 'indeterminate'
+}
+
+/**
+ * Chooses changes of a group for an action, or leaves them out.
+ * @param inIndex Whether they are in the group of the changes in the index.
+ * @param changes The changes.
+ * @param on Whether they are chosen.
+ */
+function setChosen (inIndex: boolean, changes: GitChange[], on: boolean): void {
+  const next = new Set(picked.value)
+  for (const change of changes) {
+    const key = `${groupOf(inIndex)}${change.path}`
+    if (on) {
+      next.add(key)
+    } else {
+      next.delete(key)
+    }
+  }
+  picked.value = next
+}
+
+/**
+ * Tells why files cannot be stashed now: a command running in the checkout, or edits of one of them not saved.
+ * @param paths The paths of the files.
+ * @returns Why, null when they can be.
+ */
+function stashRefusal (paths: string[]): string | null {
+  if (props.busy) {
+    return 'A git command runs in the checkout'
+  }
+  const unsaved = paths.find(path => drafts.value[draftOf(path)])
+  return unsaved ? `Save or throw away the edits of ${unsaved} first` : null
+}
+
+/**
+ * Puts the whole changes of files aside in a stash, the other changes of the checkout kept as they are.
+ * @param paths The paths of the files.
+ */
+function stashFiles (paths: string[]): void {
+  if (!paths.length || stashRefusal(paths)) {
+    return
+  }
+  wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'stashPush', message: '', untracked: false, paths })
 }
 
 /**
@@ -616,6 +693,67 @@ const discardTitle = computed(() => {
               </button>
             </div>
             <div
+              v-if="chosenPaths.length"
+              class="flex shrink-0 items-center gap-1 border-b bg-accent/40 px-2 py-1 text-xs"
+            >
+              <span class="shrink-0 font-medium tabular-nums">{{ chosenPaths.length }}</span>
+              <span class="min-w-0 flex-1 truncate">{{ chosenPaths.length === 1 ? 'file' : 'files' }} selected</span>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-6"
+                title="Stage the files selected"
+                aria-label="Stage the files selected"
+                :disabled="!chosenUnstaged.length"
+                @click="stage(chosenUnstaged, true)"
+              >
+                <Plus class="size-3.5" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-6"
+                title="Unstage the files selected"
+                aria-label="Unstage the files selected"
+                :disabled="!chosenStaged.length"
+                @click="stage(chosenStaged, false)"
+              >
+                <Minus class="size-3.5" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-6"
+                :title="stashRefusal(chosenPaths) ?? 'Stash the files selected, the other changes kept'"
+                aria-label="Stash the files selected"
+                :disabled="stashRefusal(chosenPaths) !== null"
+                @click="stashFiles(chosenPaths)"
+              >
+                <Archive class="size-3.5" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-6 text-destructive"
+                title="Discard the changes of the files selected"
+                aria-label="Discard the changes of the files selected"
+                :disabled="!chosenDiscardable.length"
+                @click="askDiscard(chosenDiscardable)"
+              >
+                <Undo2 class="size-3.5" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-6"
+                title="Clear the selection"
+                aria-label="Clear the selection"
+                @click="picked = new Set()"
+              >
+                <X class="size-3.5" />
+              </Button>
+            </div>
+            <div
               v-bind="containerProps"
               class="min-h-0 flex-1 p-1 outline-none"
               tabindex="-1"
@@ -631,7 +769,25 @@ const discardTitle = computed(() => {
                     v-if="entry.kind === 'header'"
                     class="flex h-7 items-center gap-1 px-2 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase"
                   >
+                    <Checkbox
+                      class="mr-1"
+                      :model-value="choiceOf(entry.staged, entry.staged ? shownStaged : shownUnstaged)"
+                      :disabled="!(entry.staged ? shownStaged : shownUnstaged).length"
+                      :aria-label="entry.staged ? 'Select the staged files shown' : 'Select the unstaged files shown'"
+                      @update:model-value="on => setChosen(entry.staged, entry.staged ? shownStaged : shownUnstaged, on === true)"
+                    />
                     <span class="flex-1 truncate">{{ entry.staged ? 'Staged' : 'Unstaged' }} · {{ entry.count }}</span>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      class="size-5"
+                      :title="stashRefusal((entry.staged ? shownStaged : shownUnstaged).map(change => change.path)) ?? (entry.staged ? 'Stash the staged files shown, with their whole changes' : 'Stash the unstaged files shown, with their whole changes')"
+                      :aria-label="entry.staged ? 'Stash the staged files' : 'Stash the unstaged files'"
+                      :disabled="!(entry.staged ? shownStaged : shownUnstaged).length || stashRefusal((entry.staged ? shownStaged : shownUnstaged).map(change => change.path)) !== null"
+                      @click="stashFiles([...new Set((entry.staged ? shownStaged : shownUnstaged).map(change => change.path))])"
+                    >
+                      <Archive class="size-3.5" />
+                    </Button>
                     <Button
                       v-if="entry.staged"
                       size="icon"
@@ -671,14 +827,14 @@ const discardTitle = computed(() => {
                     :entries="menuOf(entry.staged, changesUnder(entry.staged, entry.row.key), entry.row.key, true)"
                   >
                     <div
-                      class="flex h-7 items-center gap-1.5 rounded pr-2 text-xs text-muted-foreground hover:bg-accent/50"
+                      class="group/folder flex h-7 items-center gap-1.5 rounded pr-2 text-xs text-muted-foreground hover:bg-accent/50"
                       :style="{ paddingLeft: `${entry.row.depth * INDENT + 8}px` }"
                       @click.self="toggleFolder(entry.staged, entry.row.key)"
                     >
                       <Checkbox
-                        :model-value="entry.staged"
-                        :aria-label="entry.staged ? `Unstage the folder ${entry.row.key}` : `Stage the folder ${entry.row.key}`"
-                        @update:model-value="stage(changesUnder(entry.staged, entry.row.key), !entry.staged)"
+                        :model-value="choiceOf(entry.staged, changesUnder(entry.staged, entry.row.key))"
+                        :aria-label="`Select the folder ${entry.row.key}`"
+                        @update:model-value="on => setChosen(entry.staged, changesUnder(entry.staged, entry.row.key), on === true)"
                       />
                       <button
                         type="button"
@@ -699,6 +855,19 @@ const discardTitle = computed(() => {
                         <span class="min-w-0 flex-1 truncate font-mono">{{ entry.row.label }}</span>
                         <span class="shrink-0 tabular-nums">{{ entry.row.count }}</span>
                       </button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        class="size-5 opacity-0 group-hover/folder:opacity-100 focus-visible:opacity-100"
+                        :title="entry.staged ? `Unstage the folder ${entry.row.key}` : `Stage the folder ${entry.row.key}`"
+                        :aria-label="entry.staged ? `Unstage the folder ${entry.row.key}` : `Stage the folder ${entry.row.key}`"
+                        @click="stage(changesUnder(entry.staged, entry.row.key), !entry.staged)"
+                      >
+                        <component
+                          :is="entry.staged ? Minus : Plus"
+                          class="size-3"
+                        />
+                      </Button>
                     </div>
                   </ContextMenu>
                   <ContextMenu
@@ -711,10 +880,10 @@ const discardTitle = computed(() => {
                       @click.self="choose({ path: entry.row.item!.path, staged: entry.staged })"
                     >
                       <Checkbox
-                        :model-value="entry.staged"
+                        :model-value="choiceOf(entry.staged, [entry.row.item])"
                         :disabled="!entry.staged && isDraftedOnly(entry.row.item.path)"
-                        :aria-label="entry.staged ? `Unstage ${entry.row.item.path}` : `Stage ${entry.row.item.path}`"
-                        @update:model-value="stage([entry.row.item!], !entry.staged)"
+                        :aria-label="`Select ${entry.row.item.path}`"
+                        @update:model-value="on => setChosen(entry.staged, [entry.row.item!], on === true)"
                       />
                       <button
                         type="button"
@@ -731,6 +900,20 @@ const discardTitle = computed(() => {
                           aria-label="Edits not saved"
                         />
                       </button>
+                      <Button
+                        v-if="entry.staged || !isDraftedOnly(entry.row.item.path)"
+                        size="icon"
+                        variant="ghost"
+                        class="size-5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                        :title="entry.staged ? `Unstage ${entry.row.item.path}` : `Stage ${entry.row.item.path}`"
+                        :aria-label="entry.staged ? `Unstage ${entry.row.item.path}` : `Stage ${entry.row.item.path}`"
+                        @click="stage([entry.row.item!], !entry.staged)"
+                      >
+                        <component
+                          :is="entry.staged ? Minus : Plus"
+                          class="size-3"
+                        />
+                      </Button>
                       <Button
                         v-if="!entry.staged && isDraftedOnly(entry.row.item.path)"
                         size="icon"

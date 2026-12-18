@@ -145,6 +145,8 @@ const FORGE_AVATARS_TTL_MS = 60 * 60 * 1000
 const FORGE_AVATARS_KEPT = 5000
 /** How many characters of the name of an author are given to the forge to find its picture. */
 const AVATAR_NAME_LENGTH = 200
+/** The most files a stash of some files of a checkout takes, each given to git as one argument. */
+const MAX_STASHED_FILES = 1000
 
 /** The picture of an author asked of a forge: when, and its address once read, undefined when the read failed. */
 interface ForgeAvatar {
@@ -879,6 +881,44 @@ export class DevtoolGitPage {
     } catch (error) {
       return { target, content: null, seen: null, error: messageOf(error) }
     }
+  }
+
+  /**
+   * Checks files of a checkout can be stashed apart from its other changes: not too many, inside the checkout, among its
+   * changes, none whose rename, copy, deletion or addition then deletion is in the index nor with a conflict, which git
+   * stashes then fails to take away, and no file of the checkout added with intent to add, which keeps git from stashing.
+   * @param folder The folder of the checkout.
+   * @param files The paths of the files, from the root of the checkout.
+   * @returns The paths, each once.
+   * @throws When the files are not paths, or one lies outside the checkout, is not among its changes or cannot be stashed apart.
+   */
+  private async stashedPaths (folder: string, files: unknown): Promise<string[]> {
+    if (!Array.isArray(files) || !files.length || !files.every(file => typeof file === 'string' && file.length > 0)) {
+      throw new Error('not files to stash')
+    }
+    const paths = [...new Set(files as string[])]
+    if (paths.length > MAX_STASHED_FILES) {
+      throw new Error(`${paths.length} files are more than a stash of some files takes (${MAX_STASHED_FILES}): stash the whole checkout`)
+    }
+    paths.forEach(file => this.checkInside(folder, file))
+    const status = await readCheckoutStatus(folder)
+    const intended = status.changes.find(change => change.status === ' A')
+    if (intended) {
+      throw new Error(`${intended.path} is added with intent to add, which keeps git from stashing: stage it or unstage it first`)
+    }
+    for (const change of this.changesOf(status, paths, () => true)) {
+      const reason = change.status.includes('U') || change.status === 'AA' || change.status === 'DD'
+        ? 'has a conflict'
+        : /^[RC]/.test(change.status)
+          ? 'is renamed or copied in the index'
+          : change.status.startsWith('D')
+            ? 'is deleted in the index'
+            : change.status === 'AD' ? 'is added in the index then deleted' : null
+      if (reason) {
+        throw new Error(`${change.path} ${reason}: git cannot stash it apart from the other changes, stash the whole checkout or unstage it first`)
+      }
+    }
+    return paths
   }
 
   /**
@@ -2031,6 +2071,12 @@ export class DevtoolGitPage {
    * @throws {Error} When the stash moved or is gone, the stash holds no such file, or changes would be lost unasked.
    */
   private async stashCommands (request: Extract<GitActionRequest, { action: 'stashPush' | 'stashApply' | 'stashDrop' | 'stashRestoreFiles' }>, folder: string): Promise<string[][]> {
+    if (request.action === 'stashPush' && request.paths !== undefined) {
+      if (request.staged === true || request.keepIndex === true || request.include !== undefined) {
+        throw new Error('files are stashed with their whole changes, nothing else asked')
+      }
+      return [['--literal-pathspecs', 'stash', 'push', '--include-untracked', ...(request.message.trim() ? ['-m', request.message.trim()] : []), '--', ...await this.stashedPaths(folder, request.paths)]]
+    }
     if (request.action === 'stashPush') {
       if (request.include !== undefined && request.staged !== true) {
         throw new Error('files are put in the index again only for a stash of the index')
