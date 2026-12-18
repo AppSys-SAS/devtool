@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onDeactivated, ref } from 'vue'
 import { TooltipContent, TooltipPortal, TooltipProvider, TooltipRoot, TooltipTrigger } from 'reka-ui'
 
 defineProps<{
@@ -9,6 +10,13 @@ defineProps<{
   /** The side of the element the hint shows on, above by default. */
   side?: 'top' | 'right' | 'bottom' | 'left'
 }>()
+
+/** Whether the hint shows, closed when the view holding its element is kept aside, its element then off the page. */
+const open = ref(false)
+
+onDeactivated(() => {
+  open.value = false
+})
 </script>
 
 <template>
@@ -16,7 +24,7 @@ defineProps<{
     :delay-duration="300"
     :skip-delay-duration="300"
   >
-    <TooltipRoot>
+    <TooltipRoot v-model:open="open">
       <TooltipTrigger as-child>
         <slot />
       </TooltipTrigger>

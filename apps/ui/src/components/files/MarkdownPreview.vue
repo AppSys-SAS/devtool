@@ -323,10 +323,16 @@ const rendered = computedAsync(
   cursor: pointer;
 }
 .markdown-preview :deep(li.task-list-item) {
+  position: relative;
   list-style: none;
 }
-.markdown-preview :deep(li.task-list-item input) {
-  margin: 0 0.4em 0 -1.4em;
-  vertical-align: middle;
+.markdown-preview :deep(li.task-list-item > input),
+.markdown-preview :deep(li.task-list-item > p:first-child > input:first-child) {
+  position: absolute;
+  top: calc(0.5lh - 0.5em);
+  left: -1.4em;
+  width: 1em;
+  height: 1em;
+  margin: 0;
 }
 </style>
