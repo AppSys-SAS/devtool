@@ -313,10 +313,9 @@ function choiceLabel (field: ForgeChoiceField, chosen: string[], none: string): 
         >
           {{ form.error }}
         </p>
-        <form
+        <div
           v-else
           class="-mx-1 grid min-h-0 flex-1 gap-x-6 gap-y-4 overflow-y-auto px-1 text-sm sm:grid-cols-[minmax(0,1fr)_16rem] sm:grid-rows-[minmax(0,1fr)_auto] sm:overflow-hidden"
-          @submit.prevent="create"
         >
           <div class="-m-1 flex min-h-0 min-w-0 flex-col gap-4 p-1 sm:overflow-y-auto">
             <ul
@@ -741,9 +740,10 @@ function choiceLabel (field: ForgeChoiceField, chosen: string[], none: string): 
                 Cancel
               </Button>
               <Button
-                type="submit"
+                type="button"
                 class="gap-1.5"
                 :disabled="creating || blocked !== null"
+                @click="create"
               >
                 <LoaderCircle
                   v-if="creating"
@@ -753,7 +753,7 @@ function choiceLabel (field: ForgeChoiceField, chosen: string[], none: string): 
               </Button>
             </div>
           </div>
-        </form>
+        </div>
         <div
           v-if="!created && (!form || form.error)"
           class="flex justify-end"

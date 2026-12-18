@@ -398,10 +398,9 @@ function show (pullRequest: { number: number, url: string }): void {
             </Button>
           </div>
         </div>
-        <form
+        <div
           v-else-if="form"
           class="-mx-1 grid min-h-0 flex-1 gap-x-6 gap-y-4 overflow-y-auto px-1 text-sm sm:grid-cols-[minmax(0,1fr)_16rem] sm:grid-rows-[minmax(0,1fr)_auto] sm:overflow-hidden"
-          @submit.prevent="create"
         >
           <div class="-m-1 flex min-h-0 min-w-0 flex-col gap-4 p-1 sm:overflow-y-auto">
             <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -658,9 +657,10 @@ function show (pullRequest: { number: number, url: string }): void {
                 Cancel
               </Button>
               <Button
-                type="submit"
+                type="button"
                 class="gap-1.5"
                 :disabled="creating || blocked !== null"
+                @click="create"
               >
                 <LoaderCircle
                   v-if="creating"
@@ -670,7 +670,7 @@ function show (pullRequest: { number: number, url: string }): void {
               </Button>
             </div>
           </div>
-        </form>
+        </div>
       </DialogContent>
     </DialogPortal>
     <ConfirmDialog
