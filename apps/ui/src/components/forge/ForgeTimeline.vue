@@ -174,8 +174,9 @@ const entries = computed(() => {
             :url="entry.event.actor.avatarUrl"
             :size="16"
           />
-          <span class="shrink-0 font-medium text-foreground">{{ entry.event.actor?.name ?? "Someone" }}</span>
           <div class="min-w-0 flex-1">
+            <span class="font-medium text-foreground">{{ entry.event.actor?.name ?? "Someone" }}</span>
+            {{ " " }}
             <!-- eslint-disable vue/no-v-html -- sanitized by DOMPurify -->
             <span
               class="forge-event"

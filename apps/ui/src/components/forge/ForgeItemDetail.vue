@@ -508,14 +508,17 @@ const closeLabel = computed(() => {
           as-child
           size="sm"
           variant="ghost"
-          class="mr-auto gap-1.5"
+          class="gap-1.5"
         >
           <RouterLink :to="backRoute">
             <ArrowLeft class="size-3.5" />
             {{ integration.name }}
           </RouterLink>
         </Button>
-        <template v-if="entry">
+        <div
+          v-if="entry"
+          class="ml-auto flex items-center gap-1.5"
+        >
           <template v-if="detail && entry.item.state !== 'merged'">
             <Button
               v-if="pullRequest && entry.item.state === 'open' && detail.permissions.update"
@@ -550,7 +553,7 @@ const closeLabel = computed(() => {
             :detail="detail"
             @error="message => { error = message }"
           />
-        </template>
+        </div>
       </div>
       <p
         v-if="!entry && alone?.error"

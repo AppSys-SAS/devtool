@@ -131,241 +131,243 @@ useIntervalFn(() => {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 overflow-hidden rounded-lg border bg-card">
-    <aside class="flex w-72 shrink-0 flex-col border-r">
-      <div class="flex items-center gap-2 border-b px-3 py-2 text-xs text-muted-foreground">
-        <span class="flex-1 font-medium text-foreground">Pipelines</span>
-        <Button
-          size="icon"
-          variant="ghost"
-          class="size-6"
-          title="Read again"
-          aria-label="Read the pipelines again"
-          @click="refresh"
-        >
-          <RefreshCw class="size-3.5" />
-        </Button>
-      </div>
-      <div class="min-h-0 flex-1 overflow-auto">
-        <LoadingRows
-          v-if="!read"
-          label="Reading the pipelines"
-          :rows="4"
-          icon
-          two-lines
-        />
-        <p
-          v-else-if="read.error"
-          class="m-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
-        >
-          {{ read.error }}
-        </p>
-        <p
-          v-else-if="!pipelines.length"
-          class="p-3 text-sm text-muted-foreground"
-        >
-          No pipeline ran for it.
-        </p>
-        <button
-          v-for="entry in pipelines"
-          :key="entry.id"
-          type="button"
-          class="flex w-full items-start gap-2 border-b px-3 py-2 text-left hover:bg-accent/60"
-          :class="entry.id === pipeline?.id && 'bg-accent'"
-          @click="pipelineId = entry.id; jobId = null"
-        >
-          <component
-            :is="FORGE_CHECK_STATES[entry.state].icon"
-            class="mt-0.5 size-4 shrink-0"
-            :class="FORGE_CHECK_STATES[entry.state].class"
-          />
-          <span class="min-w-0 flex-1">
-            <span class="flex items-center gap-1.5 text-sm">
-              <span class="font-medium">{{ entry.label }}</span>
-              <span class="truncate text-muted-foreground">{{ entry.name ?? entry.source ?? "" }}</span>
-            </span>
-            <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <code v-if="entry.sha">{{ entry.sha.slice(0, 8) }}</code>
-              <span :title="new Date(entry.createdAt).toLocaleString()">{{ formatRelativeDate(entry.createdAt) }}</span>
-              <span v-if="entry.duration !== null">· {{ formatDuration(entry.duration) }}</span>
-            </span>
-          </span>
-        </button>
-      </div>
-    </aside>
-    <section
-      v-if="pipeline"
-      class="flex min-w-0 flex-1 flex-col"
-    >
-      <header class="flex min-w-0 items-center gap-2 border-b px-4 py-2.5 whitespace-nowrap *:shrink-0">
-        <Button
-          v-if="job"
-          size="icon"
-          variant="ghost"
-          class="size-7"
-          title="Back to the jobs"
-          aria-label="Back to the jobs"
-          @click="jobId = null"
-        >
-          <ArrowLeft class="size-4" />
-        </Button>
-        <component
-          :is="FORGE_CHECK_STATES[(job ?? pipeline).state].icon"
-          class="size-4 shrink-0"
-          :class="FORGE_CHECK_STATES[(job ?? pipeline).state].class"
-        />
-        <span
-          class="truncate text-sm font-semibold"
-          :class="job && 'min-w-12 shrink!'"
-          :title="job ? job.name : undefined"
-        >{{ job ? job.name : `Pipeline ${pipeline.label}` }}</span>
-        <Badge
-          variant="outline"
-          class="text-[11px]"
-        >
-          {{ FORGE_CHECK_STATES[(job ?? pipeline).state].label }}
-        </Badge>
-        <span
-          v-if="!job"
-          class="flex min-w-0 shrink! items-center gap-1.5 overflow-hidden text-xs text-muted-foreground"
-        >
-          <GitAuthorAvatar
-            v-if="pipeline.author"
-            :name="pipeline.author.name"
-            :email="pipeline.author.username"
-            :url="pipeline.author.avatarUrl"
-            :size="16"
-          />
-          <span
-            v-if="pipeline.author"
-            class="text-foreground"
-          >{{ pipeline.author.name }}</span>
-          <span
-            v-if="pipeline.ref"
-            class="min-w-0 truncate"
-            :title="pipeline.ref"
-          >on <code>{{ pipeline.ref }}</code></span>
-          <span
-            v-if="pipeline.duration !== null"
-            class="shrink-0"
-          >· {{ formatDuration(pipeline.duration) }}</span>
-        </span>
-        <span
-          v-else
-          class="min-w-0 shrink! truncate text-xs text-muted-foreground"
-        >
-          <span v-if="job.stage">{{ job.stage }}</span>
-          <span v-if="job.duration !== null"> · {{ formatDuration(job.duration) }}</span>
-          <span v-if="job.allowFailure"> · allowed to fail</span>
-        </span>
-        <span class="flex-1" />
-        <div
-          v-if="job && log?.sections?.some(section => section.title !== null)"
-          class="flex rounded-md border p-0.5"
-          role="group"
-          aria-label="How the log is shown"
-        >
-          <button
-            v-for="choice in [false, true]"
-            :key="String(choice)"
-            type="button"
-            class="rounded-sm px-2 py-0.5 text-xs"
-            :class="bySteps === choice ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground'"
-            :aria-pressed="bySteps === choice"
-            @click="bySteps = choice"
-          >
-            {{ choice ? "Steps" : "Terminal" }}
-          </button>
-        </div>
-        <template v-if="context">
+  <div class="@container/pipelines flex min-h-0 flex-1 flex-col">
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card @3xl/pipelines:flex-row">
+      <aside class="flex max-h-56 w-full shrink-0 flex-col border-b @3xl/pipelines:max-h-none @3xl/pipelines:w-72 @3xl/pipelines:border-r @3xl/pipelines:border-b-0">
+        <div class="flex items-center gap-2 border-b px-3 py-2 text-xs text-muted-foreground">
+          <span class="flex-1 font-medium text-foreground">Pipelines</span>
           <Button
-            v-for="operation in (job ? job.operations : pipeline.operations)"
-            :key="operation"
-            size="sm"
-            variant="outline"
-            class="h-7 gap-1.5"
-            :disabled="busy !== null"
-            @click="act(job ? { job } : { pipeline }, operation)"
+            size="icon"
+            variant="ghost"
+            class="size-6"
+            title="Read again"
+            aria-label="Read the pipelines again"
+            @click="refresh"
+          >
+            <RefreshCw class="size-3.5" />
+          </Button>
+        </div>
+        <div class="min-h-0 flex-1 overflow-auto">
+          <LoadingRows
+            v-if="!read"
+            label="Reading the pipelines"
+            :rows="4"
+            icon
+            two-lines
+          />
+          <p
+            v-else-if="read.error"
+            class="m-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+          >
+            {{ read.error }}
+          </p>
+          <p
+            v-else-if="!pipelines.length"
+            class="p-3 text-sm text-muted-foreground"
+          >
+            No pipeline ran for it.
+          </p>
+          <button
+            v-for="entry in pipelines"
+            :key="entry.id"
+            type="button"
+            class="flex w-full items-start gap-2 border-b px-3 py-2 text-left hover:bg-accent/60"
+            :class="entry.id === pipeline?.id && 'bg-accent'"
+            @click="pipelineId = entry.id; jobId = null"
           >
             <component
-              :is="OPERATIONS[operation].icon"
-              class="size-3.5"
+              :is="FORGE_CHECK_STATES[entry.state].icon"
+              class="mt-0.5 size-4 shrink-0"
+              :class="FORGE_CHECK_STATES[entry.state].class"
             />
-            {{ OPERATIONS[operation].label }}{{ job ? "" : operation === "retry" ? " failed jobs" : " pipeline" }}
-          </Button>
-        </template>
-        <Button
-          v-if="(job ?? pipeline).url"
-          as-child
-          size="sm"
-          variant="ghost"
-          class="h-7 gap-1.5"
-        >
-          <a
-            :href="(job ?? pipeline).url ?? undefined"
-            target="_blank"
-            rel="noopener noreferrer"
-            :title="`Open on ${forge}`"
-            :aria-label="`Open on ${forge}`"
+            <span class="min-w-0 flex-1">
+              <span class="flex items-center gap-1.5 text-sm">
+                <span class="font-medium">{{ entry.label }}</span>
+                <span class="truncate text-muted-foreground">{{ entry.name ?? entry.source ?? "" }}</span>
+              </span>
+              <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <code v-if="entry.sha">{{ entry.sha.slice(0, 8) }}</code>
+                <span :title="new Date(entry.createdAt).toLocaleString()">{{ formatRelativeDate(entry.createdAt) }}</span>
+                <span v-if="entry.duration !== null">· {{ formatDuration(entry.duration) }}</span>
+              </span>
+            </span>
+          </button>
+        </div>
+      </aside>
+      <section
+        v-if="pipeline"
+        class="flex min-h-0 min-w-0 flex-1 flex-col"
+      >
+        <header class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-4 py-2.5 whitespace-nowrap *:shrink-0">
+          <Button
+            v-if="job"
+            size="icon"
+            variant="ghost"
+            class="size-7"
+            title="Back to the jobs"
+            aria-label="Back to the jobs"
+            @click="jobId = null"
           >
-            <ExternalLink class="size-3.5" />
-            <span class="hidden 2xl:inline">{{ forge }}</span>
-          </a>
-        </Button>
-      </header>
-      <p
-        v-if="error"
-        class="border-b bg-destructive/5 px-4 py-1.5 text-xs text-destructive"
-      >
-        {{ error }}
-      </p>
-      <template v-if="job">
+            <ArrowLeft class="size-4" />
+          </Button>
+          <component
+            :is="FORGE_CHECK_STATES[(job ?? pipeline).state].icon"
+            class="size-4 shrink-0"
+            :class="FORGE_CHECK_STATES[(job ?? pipeline).state].class"
+          />
+          <span
+            class="truncate text-sm font-semibold"
+            :class="job && 'min-w-12 shrink!'"
+            :title="job ? job.name : undefined"
+          >{{ job ? job.name : `Pipeline ${pipeline.label}` }}</span>
+          <Badge
+            variant="outline"
+            class="text-[11px]"
+          >
+            {{ FORGE_CHECK_STATES[(job ?? pipeline).state].label }}
+          </Badge>
+          <span
+            v-if="!job"
+            class="flex min-w-0 shrink! items-center gap-1.5 overflow-hidden text-xs text-muted-foreground"
+          >
+            <GitAuthorAvatar
+              v-if="pipeline.author"
+              :name="pipeline.author.name"
+              :email="pipeline.author.username"
+              :url="pipeline.author.avatarUrl"
+              :size="16"
+            />
+            <span
+              v-if="pipeline.author"
+              class="text-foreground"
+            >{{ pipeline.author.name }}</span>
+            <span
+              v-if="pipeline.ref"
+              class="min-w-0 truncate"
+              :title="pipeline.ref"
+            >on <code>{{ pipeline.ref }}</code></span>
+            <span
+              v-if="pipeline.duration !== null"
+              class="shrink-0"
+            >· {{ formatDuration(pipeline.duration) }}</span>
+          </span>
+          <span
+            v-else
+            class="min-w-0 shrink! truncate text-xs text-muted-foreground"
+          >
+            <span v-if="job.stage">{{ job.stage }}</span>
+            <span v-if="job.duration !== null"> · {{ formatDuration(job.duration) }}</span>
+            <span v-if="job.allowFailure"> · allowed to fail</span>
+          </span>
+          <span class="flex-1" />
+          <div
+            v-if="job && log?.sections?.some(section => section.title !== null)"
+            class="flex rounded-md border p-0.5"
+            role="group"
+            aria-label="How the log is shown"
+          >
+            <button
+              v-for="choice in [false, true]"
+              :key="String(choice)"
+              type="button"
+              class="rounded-sm px-2 py-0.5 text-xs"
+              :class="bySteps === choice ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground'"
+              :aria-pressed="bySteps === choice"
+              @click="bySteps = choice"
+            >
+              {{ choice ? "Steps" : "Terminal" }}
+            </button>
+          </div>
+          <template v-if="context">
+            <Button
+              v-for="operation in (job ? job.operations : pipeline.operations)"
+              :key="operation"
+              size="sm"
+              variant="outline"
+              class="h-7 gap-1.5"
+              :disabled="busy !== null"
+              @click="act(job ? { job } : { pipeline }, operation)"
+            >
+              <component
+                :is="OPERATIONS[operation].icon"
+                class="size-3.5"
+              />
+              {{ OPERATIONS[operation].label }}{{ job ? "" : operation === "retry" ? " failed jobs" : " pipeline" }}
+            </Button>
+          </template>
+          <Button
+            v-if="(job ?? pipeline).url"
+            as-child
+            size="sm"
+            variant="ghost"
+            class="h-7 gap-1.5"
+          >
+            <a
+              :href="(job ?? pipeline).url ?? undefined"
+              target="_blank"
+              rel="noopener noreferrer"
+              :title="`Open on ${forge}`"
+              :aria-label="`Open on ${forge}`"
+            >
+              <ExternalLink class="size-3.5" />
+              <span class="hidden 2xl:inline">{{ forge }}</span>
+            </a>
+          </Button>
+        </header>
         <p
-          v-if="log?.truncated"
-          class="border-b px-4 py-1.5 text-xs text-muted-foreground"
+          v-if="error"
+          class="border-b bg-destructive/5 px-4 py-1.5 text-xs text-destructive"
         >
-          The log is long: only its end is shown.
+          {{ error }}
         </p>
-        <p
-          v-if="log?.error"
-          class="m-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
-        >
-          {{ log.error }}
-        </p>
-        <LoadingRows
-          v-else-if="!log"
-          class="p-4"
-          label="Reading the log"
-          :rows="6"
-        />
-        <p
-          v-else-if="!log.sections?.length"
-          class="p-4 text-sm text-muted-foreground"
-        >
-          The job wrote nothing yet.
-        </p>
-        <ForgeJobSections
-          v-else-if="bySteps"
-          :key="job.id"
-          :sections="log.sections"
-        />
-        <ForgeJobLog
+        <template v-if="job">
+          <p
+            v-if="log?.truncated"
+            class="border-b px-4 py-1.5 text-xs text-muted-foreground"
+          >
+            The log is long: only its end is shown.
+          </p>
+          <p
+            v-if="log?.error"
+            class="m-4 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+          >
+            {{ log.error }}
+          </p>
+          <LoadingRows
+            v-else-if="!log"
+            class="p-4"
+            label="Reading the log"
+            :rows="6"
+          />
+          <p
+            v-else-if="!log.sections?.length"
+            class="p-4 text-sm text-muted-foreground"
+          >
+            The job wrote nothing yet.
+          </p>
+          <ForgeJobSections
+            v-else-if="bySteps"
+            :key="job.id"
+            :sections="log.sections"
+          />
+          <ForgeJobLog
+            v-else
+            :log="logText"
+          />
+        </template>
+        <div
           v-else
-          :log="logText"
-        />
-      </template>
-      <div
-        v-else
-        class="min-h-0 flex-1 overflow-auto p-4"
-      >
-        <ForgePipelineGraph
-          :jobs="pipeline.jobs"
-          :operable="context !== null"
-          :busy="busy !== null"
-          @open="id => jobId = id"
-          @act="(entry, operation) => act({ job: entry }, operation)"
-        />
-      </div>
-    </section>
+          class="min-h-0 flex-1 overflow-auto p-4"
+        >
+          <ForgePipelineGraph
+            :jobs="pipeline.jobs"
+            :operable="context !== null"
+            :busy="busy !== null"
+            @open="id => jobId = id"
+            @act="(entry, operation) => act({ job: entry }, operation)"
+          />
+        </div>
+      </section>
+    </div>
   </div>
 </template>

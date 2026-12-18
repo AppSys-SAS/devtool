@@ -246,7 +246,7 @@ const note = computed(() => {
 
 <template>
   <div class="flex size-full min-h-0 flex-col">
-    <div class="flex h-8 shrink-0 items-center gap-2 border-b px-2">
+    <div class="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 border-b px-2 py-0.5">
       <Button
         v-if="area?.expanded.value && area.sideHidden"
         size="icon"
@@ -266,7 +266,7 @@ const note = computed(() => {
         />
       </Button>
       <span
-        class="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
+        class="min-w-24 flex-1 truncate font-mono text-xs text-muted-foreground"
         :title="path ?? undefined"
       >{{ path ?? 'Choose a file' }}</span>
       <slot name="actions" />
