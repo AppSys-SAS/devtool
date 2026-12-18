@@ -1,10 +1,21 @@
-import type { ForgeAction, ForgeCodeTarget, ForgeItemDetail, ForgeKind, ForgeReviewEvent } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeCodeTarget, ForgeHideReason, ForgeItemDetail, ForgeKind, ForgeReviewEvent } from '@appsys-sas/devtool-shared'
 import { ForgeError, requestJson } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 import { queryGithub, restApi, restInit } from './api.js'
 
 /** The method of a merge of GitHub, by the way of merging of the devtool. */
 const MERGE_METHODS = { merge: 'MERGE', squash: 'SQUASH', rebase: 'REBASE' }
+
+/** The classifier GitHub hides a comment with, by the reason of the devtool. */
+const HIDE_CLASSIFIERS: Record<ForgeHideReason, string> = {
+  spam: 'SPAM',
+  abuse: 'ABUSE',
+  offTopic: 'OFF_TOPIC',
+  outdated: 'OUTDATED',
+  duplicate: 'DUPLICATE',
+  resolved: 'RESOLVED',
+  lowQuality: 'LOW_QUALITY'
+}
 
 /**
  * Runs a mutation of the GraphQL API of GitHub.
@@ -162,6 +173,10 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
         throw new ForgeError(400, 'GitHub keeps a review once submitted')
       }
       return mutate(repository, token, action.noteId.startsWith('PRRC_') ? 'deletePullRequestReviewComment' : 'deleteIssueComment', { id: action.noteId })
+    case 'hideNote':
+      return mutate(repository, token, 'minimizeComment', { subjectId: action.noteId, classifier: HIDE_CLASSIFIERS[action.reason] })
+    case 'unhideNote':
+      return mutate(repository, token, 'unminimizeComment', { subjectId: action.noteId })
     case 'resolve':
       return mutate(repository, token, action.resolved ? 'resolveReviewThread' : 'unresolveReviewThread', { threadId: action.discussionId })
     case 'resolveWithIssue':

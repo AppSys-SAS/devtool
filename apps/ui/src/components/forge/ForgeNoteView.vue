@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { inject, ref, useTemplateRef, watch } from 'vue'
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
-import { EllipsisVertical, Pencil, Reply, Trash2 } from '@lucide/vue'
-import type { ForgeNote } from '@appsys-sas/devtool-shared'
+import { computed, inject, ref, useTemplateRef, watch } from 'vue'
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
+import { ChevronRight, EllipsisVertical, EyeOff, LoaderCircle, Pencil, Reply, Trash2 } from '@lucide/vue'
+import { FORGE_HIDE_REASONS, type ForgeHideReason, type ForgeNote } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import Hint from '@/components/Hint.vue'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
 import ForgeComposer from '@/components/forge/ForgeComposer.vue'
+import ForgeNewIssueDialog from '@/components/forge/ForgeNewIssueDialog.vue'
 import ForgeReactionPicker from '@/components/forge/ForgeReactionPicker.vue'
 import ForgeReactions from '@/components/forge/ForgeReactions.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
@@ -13,6 +15,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import { formatRelativeDate } from '@/lib/format'
+import forgeListsStore from '@/stores/forge-lists'
+import gitStore from '@/stores/git'
 
 const props = defineProps<{
   note: ForgeNote
@@ -58,6 +62,77 @@ async function remove (): Promise<void> {
   busy.value = false
 }
 
+/** How each reason to hide a comment is named. */
+const HIDE_LABELS: Record<ForgeHideReason, string> = {
+  spam: 'Spam',
+  abuse: 'Abuse',
+  offTopic: 'Off-topic',
+  outdated: 'Outdated',
+  duplicate: 'Duplicate',
+  resolved: 'Resolved',
+  lowQuality: 'Low quality'
+}
+
+/** The longest title an issue opened from a comment takes from its first line. */
+const ISSUE_TITLE_LENGTH = 80
+
+/** Whether the person chose to see the note once hidden. */
+const revealed = ref(false)
+const folded = computed(() => props.note.hidden !== null && !revealed.value)
+
+/** The version of the note shown among its versions, null for none. */
+const chosen = ref<number | null>(null)
+const versions = computed(() => (context ? forgeListsStore.noteVersions.value[`${context.forgeKey}\0${props.note.id}`] ?? null : null))
+
+/**
+ * Reads again the versions of the note when their list opens.
+ * @param shown Whether the list opens.
+ */
+function readVersions (shown: boolean): void {
+  chosen.value = null
+  if (shown && context) {
+    forgeListsStore.readNoteVersions(context.forgeKey, props.note.id)
+  }
+}
+
+/** The integration listing the issues of the repository, null when it lists none. */
+const issuesKey = computed(() => (context ? gitStore.integrationBeside(context.forgeKey, 'issues', context.kind) : null))
+const newIssue = ref(false)
+const issueTitle = computed(() => {
+  const line = props.note.body.split('\n').map(text => text.replace(/^[\s#>*-]+/, '').replace(/\*\*|__|`/g, '').trim()).find(Boolean) ?? ''
+  return line.length > ISSUE_TITLE_LENGTH ? `${line.slice(0, ISSUE_TITLE_LENGTH - 1)}…` : line
+})
+const issueBody = computed(() => {
+  const author = props.note.author ? ` by @${props.note.author.username}` : ''
+  return `${quoteOf(props.note.body)}_Originally posted${author} in ${props.note.url ?? ''}_\n`
+})
+
+/**
+ * Hides the note for everyone, for a reason.
+ * @param reason Why it is hidden.
+ */
+async function hide (reason: ForgeHideReason): Promise<void> {
+  if (!context || busy.value) {
+    return
+  }
+  busy.value = true
+  error.value = await context.act({ type: 'hideNote', noteId: props.note.id, reason })
+  busy.value = false
+}
+
+/**
+ * Shows the note hidden again for everyone.
+ */
+async function unhide (): Promise<void> {
+  if (!context || busy.value) {
+    return
+  }
+  busy.value = true
+  error.value = await context.act({ type: 'unhideNote', noteId: props.note.id })
+  busy.value = false
+  revealed.value = false
+}
+
 /**
  * Copies the address of the note on the forge, telling why when the clipboard refuses it.
  */
@@ -90,7 +165,16 @@ async function applySuggestion (id: string): Promise<void> {
  * Asks to reply quoting the text of the note, each of its lines marked as quoted.
  */
 function quote (): void {
-  emit('quote', `${props.note.body.trim().split('\n').map(line => (line ? `> ${line}` : '>')).join('\n')}\n\n`)
+  emit('quote', quoteOf(props.note.body))
+}
+
+/**
+ * Writes a text as a quote, each of its lines marked as quoted, followed by an empty line.
+ * @param text The text, in Markdown.
+ * @returns The quote, in Markdown.
+ */
+function quoteOf (text: string): string {
+  return `${text.trim().split('\n').map(line => (line ? `> ${line}` : '>')).join('\n')}\n\n`
 }
 
 /**
@@ -116,6 +200,15 @@ async function save (body: string): Promise<string | null> {
     >
       {{ note.pending ? "It is taken out of your review." : "The forge deletes it for everyone." }}
     </ConfirmDialog>
+    <ForgeNewIssueDialog
+      v-if="issuesKey"
+      v-model:open="newIssue"
+      :issues-key="issuesKey"
+      :provider="context?.provider ?? null"
+      :initial-title="issueTitle"
+      :initial-body="issueBody"
+      @open="url => context?.openLink(url)"
+    />
     <GitAuthorAvatar
       v-if="note.author"
       class="mt-0.5"
@@ -142,7 +235,98 @@ async function save (body: string): Promise<string | null> {
           <span>·</span>
           <span :title="new Date(note.createdAt).toLocaleString()">{{ formatRelativeDate(note.createdAt) }}</span>
         </template>
-        <span v-if="note.edited">· edited</span>
+        <template v-if="note.edited">
+          <span>·</span>
+          <PopoverRoot
+            v-if="note.edited.versions && context"
+            @update:open="readVersions"
+          >
+            <PopoverTrigger class="rounded-sm hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+              edited
+            </PopoverTrigger>
+            <PopoverPortal>
+              <PopoverContent
+                align="start"
+                :side-offset="6"
+                :collision-padding="8"
+                class="z-50 flex max-h-96 w-96 flex-col rounded-lg border bg-popover text-sm text-popover-foreground shadow-md"
+              >
+                <p class="border-b px-3 py-2 text-xs font-medium">
+                  Edited {{ versions?.versions.length ? `${versions.versions.length} time${versions.versions.length === 1 ? "" : "s"}` : "" }}
+                </p>
+                <p
+                  v-if="!versions"
+                  class="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground"
+                >
+                  <LoaderCircle class="size-3.5 animate-spin" />
+                  Reading the versions
+                </p>
+                <p
+                  v-else-if="versions.error"
+                  class="px-3 py-2 text-xs text-destructive"
+                >
+                  {{ versions.error }}
+                </p>
+                <div
+                  v-else
+                  class="flex min-h-0 flex-col overflow-y-auto"
+                >
+                  <template
+                    v-for="(version, index) in versions.versions"
+                    :key="`${version.at}:${index}`"
+                  >
+                    <button
+                      type="button"
+                      class="flex items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-accent"
+                      :class="chosen === index && 'bg-accent'"
+                      @click="chosen = chosen === index ? null : index"
+                    >
+                      <GitAuthorAvatar
+                        v-if="version.editor"
+                        :name="version.editor.name"
+                        :email="version.editor.username"
+                        :url="version.editor.avatarUrl"
+                        :size="16"
+                      />
+                      <span class="min-w-0 flex-1 truncate">
+                        <span class="font-medium">{{ version.editor?.name ?? "Someone" }}</span>
+                        {{ index === versions.versions.length - 1 && version.at === note.createdAt ? "created" : "edited" }}
+                      </span>
+                      <span
+                        class="shrink-0 text-muted-foreground"
+                        :title="new Date(version.at).toLocaleString()"
+                      >{{ formatRelativeDate(version.at) }}</span>
+                    </button>
+                    <div
+                      v-if="chosen === index"
+                      class="border-y bg-muted/40 px-3 py-2"
+                    >
+                      <p
+                        v-if="version.body === null"
+                        class="text-xs text-muted-foreground italic"
+                      >
+                        This version was deleted.
+                      </p>
+                      <MarkdownPreview
+                        v-else
+                        compact
+                        :source="version.body"
+                        :base-url="baseUrl"
+                        :media="media"
+                      />
+                    </div>
+                  </template>
+                </div>
+              </PopoverContent>
+            </PopoverPortal>
+          </PopoverRoot>
+          <Hint
+            v-else
+            :label="`Edited${note.edited.by ? ` by ${note.edited.by.name}` : ''} ${formatRelativeDate(note.edited.at)}`"
+          >
+            <span tabindex="0">edited</span>
+          </Hint>
+        </template>
         <Badge
           v-if="note.pending"
           variant="outline"
@@ -251,6 +435,41 @@ async function save (body: string): Promise<string | null> {
                   Quote reply
                 </DropdownMenuItem>
                 <DropdownMenuItem
+                  v-if="issuesKey && note.url"
+                  class="cursor-default rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
+                  @select="newIssue = true"
+                >
+                  Reference in new issue
+                </DropdownMenuItem>
+                <DropdownMenuSub v-if="note.canHide">
+                  <DropdownMenuSubTrigger class="flex cursor-default items-center justify-between gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent data-[state=open]:bg-accent">
+                    Hide
+                    <ChevronRight class="size-3.5 text-muted-foreground" />
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuPortal>
+                    <DropdownMenuSubContent
+                      :side-offset="4"
+                      class="z-50 min-w-36 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+                    >
+                      <DropdownMenuItem
+                        v-for="reason in FORGE_HIDE_REASONS"
+                        :key="reason"
+                        class="cursor-default rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
+                        @select="hide(reason)"
+                      >
+                        {{ HIDE_LABELS[reason] }}
+                      </DropdownMenuItem>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuPortal>
+                </DropdownMenuSub>
+                <DropdownMenuItem
+                  v-if="note.canUnhide"
+                  class="cursor-default rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
+                  @select="unhide"
+                >
+                  Unhide
+                </DropdownMenuItem>
+                <DropdownMenuItem
                   v-if="note.url"
                   as="a"
                   :href="note.url"
@@ -265,8 +484,23 @@ async function save (body: string): Promise<string | null> {
           </DropdownMenuRoot>
         </div>
       </div>
+      <p
+        v-if="folded"
+        class="mt-1 flex items-center gap-2 rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground"
+      >
+        <EyeOff class="size-3.5 shrink-0" />
+        <span class="min-w-0 flex-1">This comment was hidden{{ note.hidden?.reason ? ` as ${HIDE_LABELS[note.hidden.reason].toLowerCase()}` : "" }}.</span>
+        <Button
+          size="sm"
+          variant="ghost"
+          class="h-6 px-2 text-xs"
+          @click="revealed = true"
+        >
+          Show
+        </Button>
+      </p>
       <ForgeComposer
-        v-if="editing"
+        v-else-if="editing"
         class="mt-2"
         submit-label="Save"
         :initial="note.body"
@@ -286,7 +520,7 @@ async function save (body: string): Promise<string | null> {
         :suggestions="note.suggestions"
       />
       <ul
-        v-if="context && note.suggestions.length"
+        v-if="context && note.suggestions.length && !folded"
         class="mt-1 space-y-1"
       >
         <li
@@ -338,6 +572,7 @@ async function save (body: string): Promise<string | null> {
         {{ error }}
       </p>
       <ForgeReactions
+        v-if="!folded"
         ref="reactions"
         class="mt-1"
         :reactions="note.reactions"

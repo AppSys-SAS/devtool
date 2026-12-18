@@ -2,6 +2,7 @@ import { type ShallowRef, shallowRef, watch } from 'vue'
 import type {
   ForgeChangesPayload,
   ForgeDiffPayload,
+  ForgeKind,
   GitBranchesPayload,
   GitBranchListPayload,
   GitBranchLostPayload,
@@ -239,6 +240,20 @@ class GitStore {
    */
   repositoryShowing (key: string): GitRepositoryPayload | null {
     return this.repositories.value?.find(repository => repository.integrations.some(integration => integration.key === key)) ?? null
+  }
+
+  /**
+   * Gives the integration listing the items of a kind in the repository of an integration.
+   * @param key The integration.
+   * @param kind The kind of the items.
+   * @param own The kind the integration itself lists.
+   * @returns The integration, itself when it lists that kind, null when the repository lists none of it.
+   */
+  integrationBeside (key: string, kind: ForgeKind, own: ForgeKind): string | null {
+    if (kind === own) {
+      return key
+    }
+    return this.repositoryShowing(key)?.integrations.find(entry => entry.integration.type === kind)?.key ?? null
   }
 
   /**

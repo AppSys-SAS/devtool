@@ -105,7 +105,7 @@ describe('the timeline of a GitLab merge request', () => {
       notes: {
         nodes: [
           gitlabNote('n1', { position, userPermissions: { adminNote: true, awardEmoji: true }, awardEmoji: { nodes: [{ name: 'thumbsup', emoji: 'x', user: { username: 'grace' } }, { name: 'thumbsup', emoji: 'x', user: { username: 'bob' } }] } }),
-          gitlabNote('n2', { internal: true, lastEditedAt: '2026-12-02T10:00:00Z', position })
+          gitlabNote('n2', { internal: true, lastEditedAt: '2026-12-02T10:00:00Z', lastEditedBy: { username: 'ada', name: 'Ada', avatarUrl: null, webUrl: null }, position })
         ]
       }
     }]))
@@ -123,8 +123,8 @@ describe('the timeline of a GitLab merge request', () => {
         canResolve: true,
         position: { path: 'src/app.ts', line: 3, startLine: null, side: 'new', outdated: true, diffHunk: '@@ -1,2 +1,3 @@\n import a\n+const y = 3' },
         notes: [
-          { id: 'n1', canEdit: true, canReact: true, internal: false, edited: false, reactions: [{ name: 'thumbsup', count: 2, mine: true }] },
-          { id: 'n2', canEdit: false, canReact: false, internal: true, edited: true, reactions: [] }
+          { id: 'n1', canEdit: true, canReact: true, internal: false, edited: null, hidden: null, canHide: false, canUnhide: false, reactions: [{ name: 'thumbsup', count: 2, mine: true }] },
+          { id: 'n2', canEdit: false, canReact: false, internal: true, edited: { at: '2026-12-02T10:00:00Z', by: { username: 'ada', name: 'Ada' }, versions: false }, reactions: [] }
         ]
       }
     }])
@@ -730,6 +730,23 @@ describe('the detail of a GitLab issue', () => {
     expect(detail?.reactions).toEqual([{ name: 'thumbsup', emoji: '👍', count: 2, mine: false }])
     expect(queries[1]).not.toContain('workItems')
     expect(queries[1]).toMatch(/issue\(iid: \$iid\) \{[^}]*awardEmoji/)
+  })
+})
+
+describe('an issue opened on GitLab', () => {
+  it('opens the issue with its title and description, and gives its number and address', async () => {
+    const sent: { url: string, method: string | undefined, body: unknown }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      sent.push({ url, method: init.method, body: JSON.parse(init.body as string) })
+      return Response.json({ iid: 12, web_url: 'https://gitlab.example.dev/team/api/-/issues/12' })
+    }))
+
+    expect(await gitlab.createIssue(REPOSITORY, 'token', 'Broken link', '> quote')).toEqual({ number: 12, url: 'https://gitlab.example.dev/team/api/-/issues/12' })
+    expect(sent).toEqual([{ url: 'https://gitlab.example.dev/api/v4/projects/team%2Fapi/issues', method: 'POST', body: { title: 'Broken link', description: '> quote' } }])
+  })
+
+  it('refuses to read the versions of a comment, which GitLab does not keep', async () => {
+    await expect(gitlab.noteVersions(REPOSITORY, 'token', 'gid://gitlab/Note/1')).rejects.toThrow('GitLab keeps no versions of a comment')
   })
 })
 

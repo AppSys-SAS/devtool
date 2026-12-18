@@ -214,6 +214,23 @@ export interface GithubDiffEntry {
   patch?: string
 }
 
+/** The query reading the versions GitHub keeps of a comment. */
+const NOTE_VERSIONS_QUERY = 'query ($id: ID!) { node(id: $id) { ... on Comment { userContentEdits(first: 100) { nodes { editedAt deletedAt diff editor { login avatarUrl url ... on User { name } } } } } } }'
+
+/** A version of a comment, as {@link NOTE_VERSIONS_QUERY} reads it. */
+interface GithubEditNode {
+  editedAt: string
+  deletedAt: string | null
+  diff: string | null
+  editor: { login: string, avatarUrl: string | null, url: string | null, name?: string | null } | null
+}
+
+/** The query reading the identifier of the repository. */
+const REPOSITORY_ID_QUERY = 'query ($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } }'
+
+/** The mutation opening an issue. */
+const CREATE_ISSUE_MUTATION = 'mutation ($input: CreateIssueInput!) { result: createIssue(input: $input) { issue { number url } } }'
+
 /** The query reading what GitHub tells of a person. */
 const USER_CARD_QUERY = 'query ($login: String!) { user(login: $login) { login name avatarUrl url bio company location pronouns status { message } } }'
 
@@ -503,6 +520,26 @@ export const github: GitForge = {
 
   async protectedBranches (repository, token) {
     return (await readRestList(repository, token, 'branches?protected=true', CHANGE_PAGES.commits, (answer: { name: string }[]) => answer)).entries.map(branch => branch.name)
+  },
+
+  async noteVersions (repository, token, noteId) {
+    const answer = await queryGithub<{ node: { userContentEdits?: { nodes: GithubEditNode[] } } | null }>(repository, token, NOTE_VERSIONS_QUERY, { id: noteId })
+    return (answer.node?.userContentEdits?.nodes ?? [])
+      .map(edit => ({
+        editor: edit.editor ? { username: edit.editor.login, name: edit.editor.name || edit.editor.login, avatarUrl: edit.editor.avatarUrl || null, url: edit.editor.url || null } : null,
+        at: edit.editedAt,
+        body: edit.deletedAt ? null : edit.diff
+      }))
+      .sort((first, second) => second.at.localeCompare(first.at))
+  },
+
+  async createIssue (repository, token, title, body) {
+    const found = (await queryGithub<{ repository: { id: string } | null }>(repository, token, REPOSITORY_ID_QUERY)).repository
+    if (!found) {
+      throw new ForgeError(404, `GitHub: no repository ${repository.path}`)
+    }
+    const answer = await queryGithub<{ result: { issue: { number: number, url: string } } }>(repository, token, CREATE_ISSUE_MUTATION, { input: { repositoryId: found.id, title, body } })
+    return answer.result.issue
   },
 
   async user (repository, token, username) {

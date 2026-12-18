@@ -9,6 +9,11 @@ export interface ForgeItemContext {
    * @returns Why the forge refused it or could not be reached, null once done.
    */
   act: (action: ForgeAction) => Promise<string | null>
+  /**
+   * Opens a link of the forge: in the devtool when it shows what it leads to, else in a new window.
+   * @param href The address of the link.
+   */
+  openLink: (href: string) => void
   /** The name of the forge, telling what it allows, such as internal notes on GitLab. */
   provider: string | null
   /** The integration the item belongs to, `<section>[/<project>]/<slug>`. */

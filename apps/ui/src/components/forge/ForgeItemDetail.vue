@@ -265,6 +265,7 @@ const context: ForgeItemContext = reactive({
   suggestionBatch,
   toggleSuggestion,
   act,
+  openLink,
   provider,
   forgeKey: computed(() => props.forgeKey),
   kind: computed((): ForgeKind => (props.integration.type === 'issues' ? 'issues' : 'pullRequests')),
@@ -373,37 +374,59 @@ function followLink (event: MouseEvent): void {
     return
   }
   const anchor = target?.closest('a')
-  const link = anchor ? forgeLink(anchor.href, props.integration.url) : null
+  if (anchor && showLink(anchor.href)) {
+    event.preventDefault()
+  }
+}
+
+/**
+ * Shows in the devtool what a link of the forge leads to: a commit of the pull request in the Files tab, a pull request
+ * or an issue of the repository on its page.
+ * @param href The address of the link.
+ * @returns Whether the devtool shows it, the link then not to be followed.
+ */
+function showLink (href: string): boolean {
+  const link = forgeLink(href, props.integration.url)
   if (!link) {
-    return
+    return false
   }
   if (link.type === 'commit') {
-    if (pullRequest.value && openCommit(link.sha)) {
-      event.preventDefault()
-    }
-    return
+    return Boolean(pullRequest.value) && openCommit(link.sha)
   }
   if (link.type === 'changes') {
-    if (pullRequest.value && (link.number === null || link.number === props.number)) {
-      event.preventDefault()
-      filesTarget.value = link.target
-      tab.value = 'files'
+    if (!pullRequest.value || (link.number !== null && link.number !== props.number)) {
+      return false
     }
-    return
+    filesTarget.value = link.target
+    tab.value = 'files'
+    return true
   }
   const kind = props.integration.type === 'issues' ? 'issues' : 'pullRequests'
   if (link.kind === kind && link.number === props.number) {
-    event.preventDefault()
-    if (anchor?.href.includes('/diffs') || anchor?.href.includes('/files')) {
+    if (href.includes('/diffs') || href.includes('/files')) {
       filesTarget.value = null
       tab.value = 'files'
     }
-  } else if (link.kind === kind) {
-    event.preventDefault()
+    return true
+  }
+  if (link.kind === kind) {
     void router.push({ name: route.name ?? undefined, params: { ...route.params, number: String(link.number) } })
-  } else if (route.name === 'git') {
-    event.preventDefault()
+    return true
+  }
+  if (route.name === 'git') {
     void router.push({ name: 'git', params: { ...route.params, tab: link.kind === 'pullRequests' ? 'pulls' : 'issues', number: String(link.number) } })
+    return true
+  }
+  return false
+}
+
+/**
+ * Opens a link of the forge: in the devtool when it shows what it leads to, else in a new window.
+ * @param href The address of the link.
+ */
+function openLink (href: string): void {
+  if (!showLink(href)) {
+    window.open(href, '_blank', 'noopener,noreferrer')
   }
 }
 

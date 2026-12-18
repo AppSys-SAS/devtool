@@ -689,6 +689,8 @@ export type ForgeAction = (
   | { type: 'comment', body: string, internal: boolean, discussionId: string | null, thread: boolean, pending: boolean, resolve: boolean | null }
   | { type: 'editNote', noteId: string, body: string }
   | { type: 'deleteNote', noteId: string }
+  | { type: 'hideNote', noteId: string, reason: ForgeHideReason }
+  | { type: 'unhideNote', noteId: string }
   | { type: 'resolve', discussionId: string, resolved: boolean }
   | { type: 'resolveWithIssue', discussionId: string }
   | { type: 'react', subjectId: string, name: string, add: boolean }
@@ -1005,6 +1007,55 @@ export interface ForgeReaction {
   mine: boolean
 }
 
+/** The last change of a comment. */
+export interface ForgeNoteEdit {
+  /** When, in ISO format. */
+  at: string
+  /** Who changed it, null when the forge does not tell. */
+  by: ForgeUser | null
+  /** Whether the forge keeps its versions, to be read apart. */
+  versions: boolean
+}
+
+/** A version of a comment the forge keeps. */
+export interface ForgeNoteVersion {
+  /** Who wrote it, null when the forge does not tell. */
+  editor: ForgeUser | null
+  /** When, in ISO format. */
+  at: string
+  /** Its text in Markdown, null once the forge deleted it. */
+  body: string | null
+}
+
+/** The versions of a comment, read when asked for. */
+export interface ForgeNoteVersionsPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  noteId: string
+  /** The versions, the last first. */
+  versions: ForgeNoteVersion[]
+  /** Why they could not be read, null when they were. */
+  error: string | null
+}
+
+/** Why a comment is hidden. */
+export type ForgeHideReason = 'spam' | 'abuse' | 'offTopic' | 'outdated' | 'duplicate' | 'resolved' | 'lowQuality'
+
+/** Every reason to hide a comment, in the order they are offered. */
+export const FORGE_HIDE_REASONS: readonly ForgeHideReason[] = ['spam', 'abuse', 'offTopic', 'outdated', 'duplicate', 'resolved', 'lowQuality']
+
+/** The end of the creation of an issue. */
+export interface ForgeIssueCreatedPayload {
+  /** The integration of the issues, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the creation. */
+  id: number
+  /** The issue created, null when the forge refused it. */
+  issue: { number: number, url: string } | null
+  /** Why it was not created, null when it was. */
+  error: string | null
+}
+
 /** A comment of an item of a forge. */
 export interface ForgeNote {
   /** Its identifier for the forge, given back to change it. */
@@ -1016,11 +1067,17 @@ export interface ForgeNote {
   body: string
   /** When it was written, in ISO format. */
   createdAt: string
-  /** Whether it was changed since it was written. */
-  edited: boolean
+  /** Its last change since it was written, null when it never changed. */
+  edited: ForgeNoteEdit | null
   /** Whether only the members of the project see it. */
   internal: boolean
   reactions: ForgeReaction[]
+  /** Whether it is hidden and why, the reason null when the forge gives none the devtool knows; null when shown. */
+  hidden: { reason: ForgeHideReason | null } | null
+  /** Whether the person may hide it. */
+  canHide: boolean
+  /** Whether the person may show it again once hidden. */
+  canUnhide: boolean
   /** Whether the person may change or delete it. */
   canEdit: boolean
   /** Whether the person may give a reaction to it, or take one back. */

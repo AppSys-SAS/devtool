@@ -45,6 +45,7 @@ interface GitlabNoteNode extends GitlabAwarded {
   internal: boolean | null
   createdAt: string
   lastEditedAt: string | null
+  lastEditedBy?: GitlabUserNode | null
   author: GitlabUserNode | null
   url: string | null
   maxAccessLevelOfAuthor: string | null
@@ -96,7 +97,7 @@ function timelineQuery (kind: ForgeKind): string {
           ${mergeRequest ? 'truncatedDiffLines { text oldLine newLine }' : ''}
           notes(first: 100) {
             nodes {
-              id body bodyHtml system systemNoteIconName internal createdAt lastEditedAt author { ${USER_FIELDS} } url maxAccessLevelOfAuthor authorIsContributor
+              id body bodyHtml system systemNoteIconName internal createdAt lastEditedAt lastEditedBy { ${USER_FIELDS} } author { ${USER_FIELDS} } url maxAccessLevelOfAuthor authorIsContributor
               ${AWARD_FIELDS}
               userPermissions { adminNote awardEmoji }
               position { positionType filePath newPath oldPath newLine oldLine diffRefs { headSha } }
@@ -124,9 +125,14 @@ function noteOf (note: GitlabNoteNode, viewer: string | null, origin: string, su
     html: note.bodyHtml ?? '',
     body: note.body,
     createdAt: note.createdAt,
-    edited: note.lastEditedAt !== null && note.lastEditedAt !== note.createdAt,
+    edited: note.lastEditedAt !== null && note.lastEditedAt !== note.createdAt
+      ? { at: note.lastEditedAt, by: note.lastEditedBy ? userOf(note.lastEditedBy, origin) : null, versions: false }
+      : null,
     internal: note.internal === true,
     reactions: reactionsOf(note, viewer),
+    hidden: null,
+    canHide: false,
+    canUnhide: false,
     canEdit: note.userPermissions.adminNote,
     canReact: note.userPermissions.awardEmoji,
     role: note.maxAccessLevelOfAuthor ?? (note.authorIsContributor ? 'Contributor' : null),

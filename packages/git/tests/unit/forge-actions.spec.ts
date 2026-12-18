@@ -344,6 +344,26 @@ describe('the comments waiting in the review of the person', () => {
       ['deletePullRequestReviewComment', { input: { id: 'PRRC_1' } }]
     ])
   })
+
+  it('hides a comment on GitHub for a reason, and shows it again', async () => {
+    const calls = answer({ 'POST graphql': githubDone })
+
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'hideNote', noteId: 'IC_1', reason: 'offTopic' })
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'unhideNote', noteId: 'IC_1' })
+
+    expect(calls.map(call => [/result: (\w+)/.exec(String(call.body?.query))?.[1], call.body?.variables])).toEqual([
+      ['minimizeComment', { input: { subjectId: 'IC_1', classifier: 'OFF_TOPIC' } }],
+      ['unminimizeComment', { input: { subjectId: 'IC_1' } }]
+    ])
+  })
+
+  it('refuses to hide a comment on GitLab, without asking it', async () => {
+    const calls = answer({})
+
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'hideNote', noteId: 'n1', reason: 'spam' })).rejects.toThrow('GitLab does not hide comments')
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'unhideNote', noteId: 'n1' })).rejects.toThrow('GitLab does not hide comments')
+    expect(calls).toEqual([])
+  })
 })
 
 describe('the messages of a merge', () => {

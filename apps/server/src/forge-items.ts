@@ -14,6 +14,8 @@ import type {
   ForgeJobLogPayload,
   ForgeMarkdownPayload,
   ForgeUploadPayload,
+  ForgeIssueCreatedPayload,
+  ForgeNoteVersionsPayload,
   ForgePipelinesPayload,
   ForgeUserPayload,
   ForgeItemsPayload,
@@ -865,6 +867,60 @@ export class DevtoolForgeItems {
       this._users.delete(oldest)
     }
     return payload
+  }
+
+  /**
+   * Reads the versions the forge of an integration keeps of a comment, read again each time.
+   * @param key The integration.
+   * @param noteId The identifier of the comment.
+   * @returns The versions, or why they could not be read.
+   */
+  async noteVersions (key: string, noteId: unknown): Promise<ForgeNoteVersionsPayload> {
+    const id = typeof noteId === 'string' ? noteId : ''
+    const answer = { key, noteId: id, versions: [] }
+    const source = this._sources.get(key)
+    if (!id || !source) {
+      return { ...answer, error: id ? `no integration ${key}` : 'no comment' }
+    }
+    let used: Promise<string | null> | null = null
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      return { ...answer, versions: await forge.noteVersions(repository, await used, id), error: null }
+    } catch (error) {
+      return { ...answer, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
+   * Opens an issue in the repository of an integration listing issues, then reads its items again.
+   * @param key The integration.
+   * @param id The number the interface gave the creation.
+   * @param title The title of the issue.
+   * @param body Its description, in Markdown.
+   * @returns The issue opened, or why it was not.
+   */
+  async createIssue (key: string, id: number, title: unknown, body: unknown): Promise<ForgeIssueCreatedPayload> {
+    const answer = { key, id, issue: null }
+    const source = this._sources.get(key)
+    if (source?.kind !== 'issues') {
+      return { ...answer, error: `no integration ${key} listing issues` }
+    }
+    const named = typeof title === 'string' ? title.trim() : ''
+    if (!named || typeof body !== 'string') {
+      return { ...answer, error: 'An issue needs a title' }
+    }
+    let used: Promise<string | null> | null = null
+    let created: ForgeIssueCreatedPayload
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      created = { ...answer, issue: await forge.createIssue(repository, await used, named, body), error: null }
+    } catch (error) {
+      return { ...answer, error: this.failure(key, error, used) }
+    }
+    void this.refresh(key)
+    return created
   }
 
   /**

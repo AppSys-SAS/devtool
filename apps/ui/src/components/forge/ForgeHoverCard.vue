@@ -38,18 +38,6 @@ let openTimer: ReturnType<typeof setTimeout> | undefined
 let closeTimer: ReturnType<typeof setTimeout> | undefined
 
 /**
- * Gives the integration listing the items of a kind of the repository of the item shown.
- * @param kind The kind.
- * @returns The integration, null when the repository lists none of that kind.
- */
-function keyOf (kind: ForgeKind): string | null {
-  if (kind === props.kind) {
-    return props.forgeKey
-  }
-  return gitStore.repositoryShowing(props.forgeKey)?.integrations.find(entry => entry.integration.type === kind)?.key ?? null
-}
-
-/**
  * Tells what a card shows for an element: the person a name or a mention is, or the item of the repository a link
  * leads to.
  * @param element The element under the pointer.
@@ -69,7 +57,7 @@ function shownFor (element: Element): { element: HTMLElement, shown: Shown } | n
     return username ? { element: link, shown: { type: 'user', username } } : null
   }
   const found = forgeLink(link.href, props.baseUrl)
-  const key = found?.type === 'item' ? keyOf(found.kind) : null
+  const key = found?.type === 'item' ? gitStore.integrationBeside(props.forgeKey, found.kind, props.kind) : null
   return found?.type === 'item' && key ? { element: link, shown: { type: 'item', key, kind: found.kind, number: found.number } } : null
 }
 

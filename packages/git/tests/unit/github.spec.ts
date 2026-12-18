@@ -433,6 +433,54 @@ describe('a comment of the timeline of GitHub', () => {
     expect(locked).toMatchObject({ type: 'discussion', discussion: { canReply: false, notes: [{ id: 'IC_1', canReact: false }] } })
     expect(open).toMatchObject({ discussion: { notes: [{ canReact: true }] } })
   })
+
+  it('tells who changed it last, why it is hidden, and whether the person may hide it or show it again', () => {
+    const comment = { __typename: 'IssueComment', id: 'IC_1', author: null, body: 'Why?', bodyHTML: '<p>Why?</p>', createdAt: '2026-12-01T10:00:00Z', lastEditedAt: null, viewerCanUpdate: false, viewerCanReact: true, reactionGroups: [] }
+
+    const shown = githubTimelineEvent({ ...comment, isMinimized: false, minimizedReason: null, viewerCanMinimize: true, viewerCanUnminimize: false }, new Map())
+    const hidden = githubTimelineEvent({ ...comment, lastEditedAt: '2026-12-02T10:00:00Z', editor: user('ada') as never, isMinimized: true, minimizedReason: 'off-topic', viewerCanMinimize: true, viewerCanUnminimize: true }, new Map())
+
+    expect(shown).toMatchObject({ discussion: { notes: [{ edited: null, hidden: null, canHide: true, canUnhide: false }] } })
+    expect(hidden).toMatchObject({ discussion: { notes: [{ edited: { at: '2026-12-02T10:00:00Z', by: { username: 'ada' }, versions: true }, hidden: { reason: 'offTopic' }, canHide: false, canUnhide: true }] } })
+    expect(githubTimelineEvent({ ...comment, isMinimized: true, minimizedReason: 'something-new' }, new Map())).toMatchObject({ discussion: { notes: [{ hidden: { reason: null } }] } })
+  })
+})
+
+describe('the versions of a comment of GitHub', () => {
+  it('reads them the last first, a deleted one without its text', async () => {
+    const variables: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      variables.push((JSON.parse(init.body as string) as { variables: unknown }).variables)
+      return Response.json({ data: { node: { userContentEdits: { nodes: [
+        { editedAt: '2026-12-01T10:00:00Z', deletedAt: null, diff: 'First', editor: user('ada') },
+        { editedAt: '2026-12-03T10:00:00Z', deletedAt: '2026-12-04T10:00:00Z', diff: 'Secret', editor: null },
+        { editedAt: '2026-12-02T10:00:00Z', deletedAt: null, diff: 'Second', editor: user('grace') }
+      ] } } } })
+    }))
+
+    expect(await github.noteVersions(REPOSITORY, 'token', 'IC_1')).toEqual([
+      { editor: null, at: '2026-12-03T10:00:00Z', body: null },
+      { editor: { username: 'grace', name: 'GRACE', avatarUrl: 'https://avatars.example.dev/grace', url: 'https://github.com/grace' }, at: '2026-12-02T10:00:00Z', body: 'Second' },
+      { editor: { username: 'ada', name: 'ADA', avatarUrl: 'https://avatars.example.dev/ada', url: 'https://github.com/ada' }, at: '2026-12-01T10:00:00Z', body: 'First' }
+    ])
+    expect(variables).toEqual([{ id: 'IC_1' }])
+  })
+})
+
+describe('an issue opened on GitHub', () => {
+  it('opens the issue in the repository read first, and gives its number and address', async () => {
+    const bodies: { query: string, variables: Record<string, unknown> }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string) as { query: string, variables: Record<string, unknown> }
+      bodies.push(body)
+      return Response.json(body.query.includes('createIssue')
+        ? { data: { result: { issue: { number: 12, url: 'https://github.com/example/api/issues/12' } } } }
+        : { data: { repository: { id: 'R_1' } } })
+    }))
+
+    expect(await github.createIssue(REPOSITORY, 'token', 'Broken link', '> quote')).toEqual({ number: 12, url: 'https://github.com/example/api/issues/12' })
+    expect(bodies.map(body => body.variables)).toEqual([{ owner: 'example', name: 'api' }, { input: { repositoryId: 'R_1', title: 'Broken link', body: '> quote' } }])
+  })
 })
 
 describe('a person of GitHub', () => {

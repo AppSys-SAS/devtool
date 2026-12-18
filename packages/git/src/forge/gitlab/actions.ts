@@ -208,6 +208,9 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
       return mutate(repository, token, 'updateNote', { id: action.noteId, body: action.body })
     case 'deleteNote':
       return mutate(repository, token, 'destroyNote', { id: action.noteId })
+    case 'hideNote':
+    case 'unhideNote':
+      throw new ForgeError(400, 'GitLab does not hide comments')
     case 'resolve':
       return mutate(repository, token, 'discussionToggleResolve', { id: action.discussionId, resolve: action.resolved })
     case 'resolveWithIssue': {

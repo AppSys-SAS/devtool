@@ -720,6 +720,79 @@ describe('a person of the forge', () => {
   })
 })
 
+describe('an issue opened from the devtool', () => {
+  /**
+   * Builds the items of a repository listing pull requests and issues, whose forge opens issues with a function.
+   * @param createIssue What the forge does when asked to open an issue.
+   * @returns The items, and the issues the forge was asked to open.
+   */
+  function withForge (createIssue: () => Promise<unknown>): { items: DevtoolForgeItems, asked: unknown[][] } {
+    const integration = (slug: string, type: string): IntegrationDefinition => ({ slug, name: slug, type, url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 }) as unknown as IntegrationDefinition
+    const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [integration('pulls', 'pullRequests'), integration('issues', 'issues')], directories: {} } } } as unknown as RuntimeConfig
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
+    items.configure(config, {}, { 'main/pulls': 'token', 'main/issues': 'token' })
+    const asked: unknown[][] = []
+    vi.spyOn(items, 'refresh').mockResolvedValue()
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: { createIssue: async (...args: unknown[]) => (asked.push(args.slice(2)), createIssue()) }
+    })
+    return { items, asked }
+  }
+
+  it('opens the issue with its title trimmed, then reads the issues again', async () => {
+    const { items, asked } = withForge(async () => ({ number: 12, url: 'https://github.com/example/api/issues/12' }))
+
+    expect(await items.createIssue('main/issues', 3, '  Broken link ', '> quote')).toEqual({ key: 'main/issues', id: 3, issue: { number: 12, url: 'https://github.com/example/api/issues/12' }, error: null })
+    expect(asked).toEqual([['Broken link', '> quote']])
+    expect(items.refresh).toHaveBeenCalledWith('main/issues')
+  })
+
+  it('tells why the forge refused the issue, without reading the issues again', async () => {
+    const { items } = withForge(async () => {
+      throw new ForgeError(403, 'forbidden')
+    })
+
+    const refused = await items.createIssue('main/issues', 3, 'Broken link', '')
+    expect(refused.issue).toBeNull()
+    expect(refused.error).toContain('forbidden')
+    expect(items.refresh).not.toHaveBeenCalled()
+  })
+
+  it('refuses an issue with no title, or on an integration listing no issues, without asking the forge', async () => {
+    const { items, asked } = withForge(async () => ({ number: 1, url: '' }))
+
+    expect(await items.createIssue('main/issues', 1, '  ', 'body')).toMatchObject({ issue: null, error: 'An issue needs a title' })
+    expect(await items.createIssue('main/issues', 2, 'Title', 42)).toMatchObject({ issue: null, error: 'An issue needs a title' })
+    expect(await items.createIssue('main/pulls', 3, 'Title', 'body')).toMatchObject({ issue: null, error: 'no integration main/pulls listing issues' })
+    expect(asked).toEqual([])
+  })
+})
+
+describe('the versions of a comment', () => {
+  it('reads them each time, and tells why they could not be read', async () => {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
+    items.configure(config, {}, { 'main/pulls': 'token' })
+    const version = { editor: null, at: '2026-12-01T10:00:00Z', body: 'First' }
+    let reads = 0
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: { noteVersions: async () => (reads += 1) === 3 ? Promise.reject(new ForgeError(502, 'unavailable')) : [version] }
+    })
+
+    expect(await items.noteVersions('main/pulls', 'IC_1')).toEqual({ key: 'main/pulls', noteId: 'IC_1', versions: [version], error: null })
+    expect(await items.noteVersions('main/pulls', 'IC_1')).toEqual({ key: 'main/pulls', noteId: 'IC_1', versions: [version], error: null })
+    const failed = await items.noteVersions('main/pulls', 'IC_1')
+    expect(failed.versions).toEqual([])
+    expect(failed.error).toContain('unavailable')
+    expect(await items.noteVersions('main/pulls', 7)).toMatchObject({ noteId: '', error: 'no comment' })
+    expect(await items.noteVersions('main/other', 'IC_1')).toMatchObject({ error: 'no integration main/other' })
+    expect(reads).toBe(3)
+  })
+})
+
 /**
  * Starts a read that answers through a callback, and gives every answer it sent.
  * @param read Starts the read with the callback.

@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload } from '@appsys-sas/devtool-shared'
 import { MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
 import wsStore from './ws'
 
@@ -120,6 +120,61 @@ class ForgeListsStore {
   loadAction (payload: ForgeActionPayload): void {
     this._actions.get(payload.id)?.(payload.error)
     this._actions.delete(payload.id)
+  }
+
+  private readonly _creations = new Map<number, (payload: ForgeIssueCreatedPayload) => void>()
+
+  /**
+   * Opens an issue in the repository of an integration listing issues.
+   * @param key The integration.
+   * @param title The title of the issue.
+   * @param body Its description, in Markdown.
+   * @returns The issue opened, or why it was not.
+   */
+  createIssue (key: string, title: string, body: string): Promise<ForgeIssueCreatedPayload> {
+    this._lastId += 1
+    const id = this._lastId
+    if (!wsStore.ready.value) {
+      return Promise.resolve({ key, id, issue: null, error: 'The devtool is not connected' })
+    }
+    return new Promise(resolve => {
+      this._creations.set(id, resolve)
+      wsStore.send('forgeIssueCreate', { key, id, title, body })
+    })
+  }
+
+  /**
+   * Takes the end of the creation of an issue sent by the server.
+   * @param payload The end of the creation.
+   */
+  loadIssueCreated (payload: ForgeIssueCreatedPayload): void {
+    this._creations.get(payload.id)?.(payload)
+    this._creations.delete(payload.id)
+  }
+
+  /** The versions of comments read last, by `<integration>\0<comment>`, null while they are read. */
+  noteVersions = shallowRef<Record<string, ForgeNoteVersionsPayload | null>>({})
+
+  /**
+   * Reads again the versions the forge keeps of a comment.
+   * @param key The integration.
+   * @param noteId The identifier of the comment.
+   */
+  readNoteVersions (key: string, noteId: string): void {
+    if (!wsStore.ready.value) {
+      this.loadNoteVersions({ key, noteId, versions: [], error: 'The devtool is not connected' })
+      return
+    }
+    this.noteVersions.value = { ...this.noteVersions.value, [`${key}\0${noteId}`]: null }
+    wsStore.send('forgeNoteVersionsRead', { key, noteId })
+  }
+
+  /**
+   * Takes the versions of a comment sent by the server.
+   * @param payload The versions, or why they could not be read.
+   */
+  loadNoteVersions (payload: ForgeNoteVersionsPayload): void {
+    this.noteVersions.value = { ...this.noteVersions.value, [`${payload.key}\0${payload.noteId}`]: payload }
   }
 
   private readonly _answers = new Map<number, (payload: ForgeMarkdownPayload | ForgeUploadPayload) => void>()
@@ -527,6 +582,12 @@ class ForgeListsStore {
     this.optionsReading.value = {}
     this._actions.forEach(resolve => resolve('The connection to the devtool closed before the forge answered'))
     this._actions.clear()
+    this._creations.forEach((resolve, id) => resolve({ key: '', id, issue: null, error: 'The connection to the devtool closed before the forge answered' }))
+    this._creations.clear()
+    this.noteVersions.value = Object.fromEntries(Object.entries(this.noteVersions.value).map(([name, payload]) => {
+      const [key, noteId] = name.split('\0')
+      return [name, payload ?? { key, noteId, versions: [], error: 'The connection to the devtool closed before the forge answered' }]
+    }))
     this._answers.forEach(resolve => resolve({ key: '', id: 0, html: null, media: {}, markdown: null, error: 'The connection to the devtool closed before the forge answered' }))
     this._answers.clear()
     this.views.value = Object.fromEntries(Object.entries(this.views.value).map(([name, view]) => [name, { ...view, loading: false, loadingMore: false }]))

@@ -1,11 +1,22 @@
-import type { ForgeDiscussion, ForgeEventKind, ForgeKind, ForgeNote, ForgeReaction, ForgeReviewState, ForgeTimelineEvent, ForgeUser } from '@appsys-sas/devtool-shared'
+import type { ForgeDiscussion, ForgeEventKind, ForgeHideReason, ForgeKind, ForgeNote, ForgeReaction, ForgeReviewState, ForgeTimelineEvent, ForgeUser } from '@appsys-sas/devtool-shared'
 import { escapeHtml, labelColor } from '../forge.js'
 
 const USER_FIELDS = 'login avatarUrl url ... on User { name }'
 
 export const REACTION_FIELDS = 'reactionGroups { content viewerHasReacted reactors { totalCount } }'
 
-const NOTE_FIELDS = `id author { ${USER_FIELDS} } body bodyHTML createdAt lastEditedAt viewerCanUpdate viewerCanReact url authorAssociation ${REACTION_FIELDS}`
+const NOTE_FIELDS = `id author { ${USER_FIELDS} } body bodyHTML createdAt lastEditedAt editor { ${USER_FIELDS} } isMinimized minimizedReason viewerCanMinimize viewerCanUnminimize viewerCanUpdate viewerCanReact url authorAssociation ${REACTION_FIELDS}`
+
+/** Why GitHub hid a comment, by the reason it gives in lower case without its separators. */
+const HIDE_REASONS: Record<string, ForgeHideReason> = {
+  spam: 'spam',
+  abuse: 'abuse',
+  offtopic: 'offTopic',
+  outdated: 'outdated',
+  duplicate: 'duplicate',
+  resolved: 'resolved',
+  lowquality: 'lowQuality'
+}
 
 /** What the author of a comment is to the repository, in words, by the association GitHub gives. */
 const ROLES: Record<string, string> = {
@@ -117,6 +128,11 @@ export interface GithubNoteNode {
   bodyHTML: string
   createdAt: string
   lastEditedAt: string | null
+  editor?: GithubActor | null
+  isMinimized?: boolean
+  minimizedReason?: string | null
+  viewerCanMinimize?: boolean
+  viewerCanUnminimize?: boolean
   viewerCanUpdate: boolean
   viewerCanReact: boolean
   url?: string | null
@@ -188,9 +204,12 @@ function noteOf (note: GithubNoteNode): ForgeNote {
     html: note.bodyHTML,
     body: note.body,
     createdAt: note.createdAt,
-    edited: note.lastEditedAt !== null,
+    edited: note.lastEditedAt ? { at: note.lastEditedAt, by: note.editor ? userOf(note.editor) : null, versions: true } : null,
     internal: false,
     reactions: reactionsOf(note.reactionGroups),
+    hidden: note.isMinimized ? { reason: HIDE_REASONS[(note.minimizedReason ?? '').toLowerCase().replace(/[^a-z]/g, '')] ?? null } : null,
+    canHide: note.isMinimized !== true && note.viewerCanMinimize === true,
+    canUnhide: note.isMinimized === true && note.viewerCanUnminimize === true,
     canEdit: note.viewerCanUpdate,
     canReact: note.viewerCanReact,
     role: ROLES[note.authorAssociation ?? ''] ?? null,

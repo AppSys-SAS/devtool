@@ -451,6 +451,19 @@ export const gitlab: GitForge = {
     }
   },
 
+  noteVersions () {
+    return Promise.reject(new ForgeError(400, 'GitLab keeps no versions of a comment'))
+  },
+
+  async createIssue (repository, token, title, body) {
+    const issue = await requestJson<{ iid: number, web_url: string }>('GitLab', `${projectApi(repository, token).project}/issues`, {
+      method: 'POST',
+      headers: { ...(token ? { 'PRIVATE-TOKEN': token } : {}), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, description: body })
+    })
+    return { number: issue.iid, url: issue.web_url }
+  },
+
   async avatars (repository, token, authors) {
     const { project, init } = projectApi(repository, token)
     const members = (await readPages(async read => requestJson<GitlabMember[]>('GitLab', `${project}/members/all?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), AVATAR_MEMBER_PAGES)).entries

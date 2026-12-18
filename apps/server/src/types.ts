@@ -178,6 +178,14 @@ export type ConnectionMessage
     data: { key: string, username: string }
   }
   | {
+    type: 'forgeNoteVersionsRead'
+    data: { key: string, noteId: string }
+  }
+  | {
+    type: 'forgeIssueCreate'
+    data: { key: string, id: number, title: string, body: string }
+  }
+  | {
     type: 'forgeUpload'
     /** `data`: the content of the file, in base64. */
     data: { key: string, id: number, name: string, mime: string, data: string }

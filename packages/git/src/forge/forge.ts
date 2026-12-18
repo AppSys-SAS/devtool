@@ -10,6 +10,7 @@ import type {
   ForgeKind,
   ForgeLabel,
   ForgeListQuery,
+  ForgeNoteVersion,
   ForgeOptionField,
   ForgePipeline,
   ForgeReference,
@@ -321,6 +322,25 @@ export interface GitForge {
    * @throws {ForgeError} When the forge refuses or fails.
    */
   user(repository: ForgeRepository, token: string | null, username: string): Promise<ForgeUserCard | null>
+  /**
+   * Reads the versions the forge keeps of a comment.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param noteId The identifier of the comment.
+   * @returns The versions, the last first.
+   * @throws {ForgeError} When the forge keeps no versions of comments, refuses or fails.
+   */
+  noteVersions(repository: ForgeRepository, token: string | null, noteId: string): Promise<ForgeNoteVersion[]>
+  /**
+   * Opens an issue in the repository.
+   * @param repository The repository.
+   * @param token The access token.
+   * @param title The title of the issue.
+   * @param body Its description, in Markdown.
+   * @returns The number of the issue and its address.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  createIssue(repository: ForgeRepository, token: string | null, title: string, body: string): Promise<{ number: number, url: string }>
 }
 
 /**
