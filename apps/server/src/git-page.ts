@@ -914,13 +914,15 @@ export class DevtoolGitPage {
   /**
    * Checks files of a checkout can be stashed apart from its other changes: not too many, inside the checkout, among its
    * changes, none whose rename, copy, deletion or addition then deletion is in the index nor with a conflict, which git
-   * stashes then fails to take away, and no file of the checkout added with intent to add, which keeps git from stashing.
+   * stashes then fails to take away, no file of the checkout added with intent to add, which keeps git from stashing, and
+   * no untracked file when the index is kept, which git stashes then fails to put back.
    * @param folder The folder of the checkout.
    * @param files The paths of the files, from the root of the checkout.
+   * @param keepIndex Whether the changes of the index stay in the checkout once stashed.
    * @returns The paths, each once.
    * @throws When the files are not paths, or one lies outside the checkout, is not among its changes or cannot be stashed apart.
    */
-  private async stashedPaths (folder: string, files: unknown): Promise<string[]> {
+  private async stashedPaths (folder: string, files: unknown, keepIndex: boolean): Promise<string[]> {
     if (!Array.isArray(files) || !files.length || !files.every(file => typeof file === 'string' && file.length > 0)) {
       throw new Error('not files to stash')
     }
@@ -942,6 +944,9 @@ export class DevtoolGitPage {
           : change.status.startsWith('D')
             ? 'is deleted in the index'
             : change.status === 'AD' ? 'is added in the index then deleted' : null
+      if (keepIndex && change.status === '??') {
+        throw new Error(`${change.path} is not tracked: git cannot stash it while keeping the index, leave it out or do not keep the index`)
+      }
       if (reason) {
         throw new Error(`${change.path} ${reason}: git cannot stash it apart from the other changes, stash the whole checkout or unstage it first`)
       }
@@ -1538,7 +1543,8 @@ export class DevtoolGitPage {
             return [command]
           }
           const push = request.push === true ? [await this.command({ repository: request.repository, checkout: request.checkout, action: 'push' }, worktree, main, repository)] : []
-          return [...await this.includedIn(worktree.path, request.include), command, ...push]
+          const everything = request.all === 'everything' ? [['add', '--all']] : []
+          return [...await this.includedIn(worktree.path, request.include), ...everything, command, ...push]
         }
       }
     }
@@ -1778,10 +1784,23 @@ export class DevtoolGitPage {
         if (!request.message.trim()) {
           throw new Error('the message of the commit is empty')
         }
+        if (request.all !== undefined && (request.amend === true || (request.all !== 'everything' && request.all !== 'tracked'))) {
+          throw new Error('every change is committed only in a new commit, of every file or of the tracked ones')
+        }
+        if (request.all !== undefined) {
+          const [status, operation] = await Promise.all([readCheckoutStatus(worktree.path), readOperation(worktree.path)])
+          const conflict = status.changes.find(isConflict)
+          if (conflict) {
+            throw new Error(`${conflict.path} has a conflict: resolve it before committing every change`)
+          }
+          if (operation || status.changes.some(isStaged)) {
+            throw new Error('every change is committed only when nothing is staged and no merge, rebase or pick goes on')
+          }
+        }
         if (request.amend) {
           await this.checkHead(worktree.path, request.head ?? null)
         }
-        return ['commit', ...(request.amend ? ['--amend'] : []), ...(request.all === true ? ['--all'] : []), ...(request.signOff === true ? ['--signoff'] : []), ...(request.noVerify === true ? ['--no-verify'] : []), '-m', request.message]
+        return ['commit', ...(request.amend ? ['--amend'] : []), ...(request.all === 'tracked' ? ['--all'] : []), ...(request.signOff === true ? ['--signoff'] : []), ...(request.noVerify === true ? ['--no-verify'] : []), '-m', request.message]
       case 'cherryPick':
       case 'revert':
       case 'checkoutCommit':
@@ -2127,10 +2146,11 @@ export class DevtoolGitPage {
    */
   private async stashCommands (request: Extract<GitActionRequest, { action: 'stashPush' | 'stashApply' | 'stashDrop' | 'stashRestoreFiles' }>, folder: string): Promise<string[][]> {
     if (request.action === 'stashPush' && request.paths !== undefined) {
-      if (request.staged === true || request.keepIndex === true || request.include !== undefined) {
+      if (request.staged === true || request.include !== undefined) {
         throw new Error('files are stashed with their whole changes, nothing else asked')
       }
-      return [['--literal-pathspecs', 'stash', 'push', '--include-untracked', ...(request.message.trim() ? ['-m', request.message.trim()] : []), '--', ...await this.stashedPaths(folder, request.paths)]]
+      const keepIndex = request.keepIndex === true
+      return [['--literal-pathspecs', 'stash', 'push', '--include-untracked', ...(keepIndex ? ['--keep-index'] : []), ...(request.message.trim() ? ['-m', request.message.trim()] : []), '--', ...await this.stashedPaths(folder, request.paths, keepIndex)]]
     }
     if (request.action === 'stashPush') {
       if (request.include !== undefined && request.staged !== true) {

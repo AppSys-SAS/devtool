@@ -3,7 +3,7 @@ import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from 'reka-ui'
-import { Archive, Check, ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Search, Undo2, Upload, UserPlus, X } from '@lucide/vue'
+import { Archive, ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Search, Undo2, Upload, UserPlus, X } from '@lucide/vue'
 import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreKind, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
 import { isConflict, isNewFile, isStaged, isUnstaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -13,7 +13,7 @@ import GitExpandable from '@/components/git/GitExpandable.vue'
 import GitFilesViewToggle from '@/components/git/GitFilesViewToggle.vue'
 import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
+import { CheckMark, Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { useArrowKeys } from '@/composables/useArrowKeys'
@@ -72,14 +72,39 @@ const message = ref('')
 const amend = ref(false)
 /** Whether commits carry the line of the person signing them off, kept in this browser as VS Code keeps it. */
 const signOff = useLocalStorage('devtool-git-commit-signoff', false)
+/** Whether a commit of every change, nothing being staged, leaves the untracked files out, kept in this browser. */
+const commitAllTracked = useLocalStorage('devtool-git-commit-all-tracked', false)
 /** Whether the next commit skips the hooks of the repository. */
 const noVerify = ref(false)
 /** Whether the next commit is pushed once made. */
 const pushAfter = ref(false)
 /** The people the next commit is written with, each written as a `Co-authored-by` line of its message. */
 const coAuthors = ref<{ name: string, email: string }[]>([])
+/** What the list of the authors to add as co-authors is narrowed to, by name or email. */
+const coAuthorSearch = ref('')
+/** Whether the list of the authors to add as co-authors is open. */
+const coAuthorMenuOpen = ref(false)
+const coAuthorSearchField = useTemplateRef<HTMLInputElement>('coAuthorSearchField')
+watch(coAuthorMenuOpen, shown => {
+  if (shown) {
+    coAuthorSearch.value = ''
+    setTimeout(() => coAuthorSearchField.value?.focus(), 0)
+  }
+})
+
+/**
+ * Keeps the keys typed in the search of the co-authors in it, the menu taking only those moving or closing it.
+ * @param event The key pressed.
+ */
+function keepSearchKeys (event: KeyboardEvent): void {
+  if (!['Escape', 'ArrowDown', 'ArrowUp', 'Tab'].includes(event.key)) {
+    event.stopPropagation()
+  }
+}
 /** The last commit when the commit asked last started, to tell it was made even when the push after it failed. */
 let committedFrom: string | undefined
+/** Whether the window confirming a commit asked with Enter is open. */
+const commitConfirmOpen = ref(false)
 /** While a commit of the form is awaited, when the action of the checkout before it started, 0 for none. */
 const committedAfter = ref<number | null>(null)
 /** Whether a change of lines was sent, the diff then read again once the checkout is. */
@@ -112,22 +137,25 @@ const closed = ref(new Set<string>())
 
 const staged = computed(() => props.checkout.changes.filter(isStaged))
 const unstaged = computed(() => props.checkout.changes.filter(isUnstaged))
-/** How many tracked files have changes in the working tree, which a commit of every change takes when nothing is staged. */
-const trackedChanges = computed(() => unstaged.value.filter(change => change.status !== '??' && !isConflict(change)).length)
 /**
- * Whether the next commit takes every tracked change: nothing staged, no amend, no merge, rebase or pick going on and
- * no file in conflict.
+ * How many files a commit of every change takes when nothing is staged: those of the working tree, the untracked ones
+ * left out when asked.
  */
-const commitAll = computed(() => !amend.value && !staged.value.length && !props.checkout.operation && trackedChanges.value > 0 && !props.checkout.changes.some(isConflict))
+const allChanges = computed(() => unstaged.value.filter(change => !isConflict(change) && !(commitAllTracked.value && change.status === '??')).length)
+/**
+ * Whether the next commit takes every change: nothing staged, no amend, no merge, rebase or pick going on and no file in
+ * conflict.
+ */
+const commitAll = computed(() => !amend.value && !staged.value.length && !props.checkout.operation && allChanges.value > 0 && !props.checkout.changes.some(isConflict))
 /** Whether a commit can be made now: a message, and something to commit or a commit to amend. */
 const canCommit = computed(() => !props.busy && !savingForCommit.value && !!message.value.trim() && (amend.value ? !!props.checkout.lastCommit : staged.value.length > 0 || commitAll.value))
-/** What the button committing says: an amend, the files staged, or every tracked change when nothing is staged. */
+/** What the button committing says: an amend, the files staged, or every change when nothing is staged. */
 const commitLabel = computed(() => {
   if (amend.value) {
     return 'Amend the last commit'
   }
-  const count = commitAll.value ? trackedChanges.value : staged.value.length
-  return `${commitAll.value ? 'Commit all tracked' : 'Commit'} · ${count} ${count === 1 ? 'file' : 'files'}`
+  const count = commitAll.value ? allChanges.value : staged.value.length
+  return `${commitAll.value ? (commitAllTracked.value ? 'Commit all tracked' : 'Commit all') : 'Commit'} · ${count} ${count === 1 ? 'file' : 'files'}`
 })
 /** Whether the authors of the repository were read. */
 const authorsRead = computed(() => props.repository in gitStore.authors.value)
@@ -149,14 +177,18 @@ function readAuthors (shown: boolean): void {
 const coAuthorChoices = computed(() => {
   const read = gitStore.authors.value[props.repository]
   const taken = new Set([read?.me?.toLowerCase(), ...coAuthors.value.map(author => author.email.toLowerCase())])
-  return (read?.authors ?? []).filter(author => {
+  const text = coAuthorSearch.value.trim().toLowerCase()
+  const byEmail = new Map<string, { author: { name: string, email: string }, names: string }>()
+  for (const author of read?.authors ?? []) {
     const email = author.email.toLowerCase()
-    if (taken.has(email)) {
-      return false
+    const known = byEmail.get(email)
+    if (known) {
+      known.names += ` ${author.name}`
+    } else if (!taken.has(email)) {
+      byEmail.set(email, { author, names: author.name })
     }
-    taken.add(email)
-    return true
-  })
+  }
+  return [...byEmail.entries()].filter(([email, entry]) => !text || `${entry.names} ${email}`.toLowerCase().includes(text)).map(([, entry]) => entry.author)
 })
 const discardable = computed(() => unstaged.value.filter(change => !isConflict(change)))
 /**
@@ -463,15 +495,47 @@ function stashRefusal (paths: string[]): string | null {
   return unsaved ? `Save or throw away the edits of ${unsaved} first` : null
 }
 
+/** The files the window naming a stash puts aside, null when it is closed. */
+const stashing = ref<string[] | null>(null)
+/** The message of the stash being named, git's own when empty. */
+const stashMessage = ref('')
+/** Whether the staged changes of the files stashed stay in the index and on disk. */
+const stashKeepIndex = ref(false)
+/** The first untracked file among those stashed, which git cannot stash while keeping the index. */
+const stashUntracked = computed(() => stashing.value?.find(path => props.checkout.changes.some(change => change.path === path && change.status === '??')) ?? null)
+/** Whether the window naming a stash is open, the files it puts aside kept until it is confirmed or opened again. */
+const stashOpen = ref(false)
+/** How many files the window naming a stash was opened for, kept while it closes. */
+const stashCount = ref(0)
+
 /**
- * Puts the whole changes of files aside in a stash, the other changes of the checkout kept as they are.
+ * Asks the message of a stash of files, as VS Code does, before putting them aside.
  * @param paths The paths of the files.
  */
 function stashFiles (paths: string[]): void {
   if (!paths.length || stashRefusal(paths)) {
     return
   }
-  wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'stashPush', message: '', untracked: false, paths })
+  stashMessage.value = ''
+  stashKeepIndex.value = false
+  stashing.value = paths
+  stashCount.value = paths.length
+  stashOpen.value = true
+}
+
+/**
+ * Puts the whole changes of the files asked aside in a stash with the message given, their staged changes kept when
+ * asked, the other changes of the checkout kept as they are; asked once per opening of the window.
+ */
+function stash (): void {
+  const paths = stashing.value
+  const keepIndex = stashKeepIndex.value && !stashUntracked.value
+  stashing.value = null
+  stashOpen.value = false
+  if (!paths || stashRefusal(paths)) {
+    return
+  }
+  wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'stashPush', message: stashMessage.value.trim(), untracked: false, ...(keepIndex ? { keepIndex } : {}), paths })
 }
 
 /**
@@ -649,7 +713,7 @@ watch(() => props.checkout, () => {
 })
 
 /**
- * Commits what the index holds, every tracked change when it holds nothing, or replaces the last commit with it and the
+ * Commits what the index holds, every change when it holds nothing, or replaces the last commit with it and the
  * message given, with its co-authors and options, pushed after when asked; its outcome shown on the checkout, the form
  * emptied once it succeeds.
  * @param include The files whose content on disk goes in the index with the commit.
@@ -668,7 +732,7 @@ function commit (include: string[] = []): void {
     head: props.checkout.lastCommit?.hash,
     signOff: signOff.value,
     noVerify: noVerify.value,
-    all: commitAll.value,
+    ...(commitAll.value ? { all: commitAllTracked.value ? 'tracked' as const : 'everything' as const } : {}),
     push: pushAfter.value,
     ...(include.length ? { include } : {})
   })
@@ -708,6 +772,20 @@ async function saveAndCommit (): Promise<void> {
     }
   } finally {
     savingForCommit.value = false
+  }
+}
+
+/**
+ * Asks to confirm a commit asked with Enter in its message, when it can be made.
+ * @param event The key pressed.
+ */
+function confirmCommit (event: KeyboardEvent): void {
+  if (event.isComposing) {
+    return
+  }
+  event.preventDefault()
+  if (canCommit.value) {
+    commitConfirmOpen.value = true
   }
 }
 
@@ -1057,15 +1135,13 @@ const discardTitle = computed(() => {
         </ResizablePanel>
       </ResizablePanelGroup>
     </GitExpandable>
-    <form
-      class="flex flex-wrap gap-2"
-      @submit.prevent="askCommit()"
-    >
+    <div class="flex flex-wrap gap-2">
       <Input
         v-model="message"
         class="h-8 min-w-48 flex-1 text-sm"
         placeholder="Message of the commit"
         aria-label="Message of the commit"
+        @keydown.enter="confirmCommit"
       />
       <label
         class="flex items-center gap-1.5 text-xs"
@@ -1080,10 +1156,11 @@ const discardTitle = computed(() => {
       </label>
       <div class="flex">
         <Button
-          type="submit"
+          type="button"
           size="sm"
           class="rounded-r-none"
           :disabled="!canCommit"
+          @click="askCommit()"
         >
           {{ commitLabel }}
         </Button>
@@ -1124,10 +1201,7 @@ const discardTitle = computed(() => {
                 class="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
                 @select.prevent
               >
-                <Check
-                  class="size-3.5 shrink-0"
-                  :class="!signOff && 'invisible'"
-                />
+                <CheckMark :checked="signOff" />
                 Sign off the commit
               </DropdownMenuCheckboxItem>
               <DropdownMenuCheckboxItem
@@ -1135,36 +1209,58 @@ const discardTitle = computed(() => {
                 class="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
                 @select.prevent
               >
-                <Check
-                  class="size-3.5 shrink-0"
-                  :class="!noVerify && 'invisible'"
-                />
+                <CheckMark :checked="noVerify" />
                 Skip the hooks
               </DropdownMenuCheckboxItem>
+              <DropdownMenuCheckboxItem
+                v-if="!amend && !staged.length"
+                v-model="commitAllTracked"
+                class="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
+                @select.prevent
+              >
+                <CheckMark
+                  class="mt-0.5 self-start"
+                  :checked="commitAllTracked"
+                />
+                <span class="min-w-0 flex-1">
+                  <span class="block">Commit all: tracked files only</span>
+                  <span class="block text-xs text-muted-foreground">When nothing is staged, leave the untracked files out.</span>
+                </span>
+              </DropdownMenuCheckboxItem>
               <DropdownMenuSeparator class="my-1 h-px bg-border" />
-              <DropdownMenuSub>
+              <DropdownMenuSub v-model:open="coAuthorMenuOpen">
                 <DropdownMenuSubTrigger class="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent">
                   <UserPlus class="size-3.5 shrink-0" />
                   <span class="flex-1">Add a co-author</span>
                   <ChevronRight class="size-3.5" />
                 </DropdownMenuSubTrigger>
                 <DropdownMenuPortal>
-                  <DropdownMenuSubContent class="z-50 max-h-72 w-64 overflow-y-auto rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
-                    <p
-                      v-if="!coAuthorChoices.length"
-                      class="px-2 py-1.5 text-xs text-muted-foreground"
+                  <DropdownMenuSubContent class="z-50 flex max-h-80 w-64 flex-col rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
+                    <input
+                      ref="coAuthorSearchField"
+                      v-model="coAuthorSearch"
+                      class="mb-1 h-7 w-full shrink-0 rounded-sm border bg-transparent px-2 text-sm outline-none"
+                      placeholder="Search authors"
+                      aria-label="Search authors"
+                      @keydown="keepSearchKeys"
                     >
-                      {{ authorsRead ? 'No other author.' : 'Reading the authors…' }}
-                    </p>
-                    <DropdownMenuItem
-                      v-for="author in coAuthorChoices"
-                      :key="author.email"
-                      class="flex cursor-default flex-col rounded-sm px-2 py-1 outline-none data-highlighted:bg-accent"
-                      @select="coAuthors = [...coAuthors, { name: author.name, email: author.email }]"
-                    >
-                      <span class="truncate">{{ author.name }}</span>
-                      <span class="truncate text-xs text-muted-foreground">{{ author.email }}</span>
-                    </DropdownMenuItem>
+                    <div class="min-h-0 overflow-y-auto">
+                      <p
+                        v-if="!coAuthorChoices.length"
+                        class="px-2 py-1.5 text-xs text-muted-foreground"
+                      >
+                        {{ !authorsRead ? 'Reading the authors…' : coAuthorSearch.trim() ? 'No author matches.' : 'No other author.' }}
+                      </p>
+                      <DropdownMenuItem
+                        v-for="author in coAuthorChoices"
+                        :key="author.email"
+                        class="flex cursor-default flex-col rounded-sm px-2 py-1 outline-none data-highlighted:bg-accent"
+                        @select="coAuthors = [...coAuthors, { name: author.name, email: author.email }]"
+                      >
+                        <span class="truncate">{{ author.name }}</span>
+                        <span class="truncate text-xs text-muted-foreground">{{ author.email }}</span>
+                      </DropdownMenuItem>
+                    </div>
                   </DropdownMenuSubContent>
                 </DropdownMenuPortal>
               </DropdownMenuSub>
@@ -1172,7 +1268,7 @@ const discardTitle = computed(() => {
           </DropdownMenuPortal>
         </DropdownMenuRoot>
       </div>
-    </form>
+    </div>
     <div
       v-if="coAuthors.length || signOff || noVerify"
       class="flex flex-wrap items-center gap-1.5 text-xs"
@@ -1207,6 +1303,59 @@ const discardTitle = computed(() => {
     >
       The last commit is on {{ checkout.upstream }} already: once amended, pushing it replaces it there, which others may have pulled.
     </p>
+    <ConfirmDialog
+      v-model:open="commitConfirmOpen"
+      :title="`${commitLabel}?`"
+      confirm-label="Commit"
+      safe
+      enter-confirms
+      :disabled="!canCommit"
+      @confirm="askCommit()"
+    >
+      <p class="font-mono text-xs whitespace-pre-wrap text-foreground">
+        {{ message.trim() }}
+      </p>
+      <p
+        v-if="coAuthors.length || signOff || noVerify"
+        class="mt-2 text-xs"
+      >
+        {{ [...coAuthors.map(author => `Co-authored-by ${author.name}`), ...(signOff ? ['signed off'] : []), ...(noVerify ? ['hooks skipped'] : [])].join(' · ') }}
+      </p>
+      <p class="mt-3 text-xs">
+        Enter commits, Escape cancels.
+      </p>
+    </ConfirmDialog>
+    <ConfirmDialog
+      v-model:open="stashOpen"
+      :title="`Stash ${stashCount} ${stashCount === 1 ? 'file' : 'files'}`"
+      confirm-label="Stash"
+      safe
+      enter-confirms
+      @confirm="stash"
+    >
+      <p>Their changes are put aside in a stash; the other changes of the checkout stay as they are.</p>
+      <Input
+        v-model="stashMessage"
+        class="mt-3 h-8 text-sm"
+        placeholder="Message of the stash (optional)"
+        aria-label="Message of the stash"
+      />
+      <label
+        class="mt-3 flex items-start gap-2 text-xs"
+        :class="stashUntracked ? 'opacity-60' : 'cursor-pointer'"
+      >
+        <Checkbox
+          class="mt-px"
+          :model-value="stashKeepIndex && !stashUntracked"
+          :disabled="!!stashUntracked"
+          @update:model-value="value => stashKeepIndex = value === true"
+        />
+        <span>
+          <span class="block text-foreground">Keep the staged changes in the index</span>
+          <span class="block">{{ stashUntracked ? `${stashUntracked} is not tracked: git cannot stash it while keeping the index.` : 'They are stashed too, and stay staged and on disk.' }}</span>
+        </span>
+      </label>
+    </ConfirmDialog>
     <ConfirmDialog
       v-model:open="discardOpen"
       :title="discardTitle"

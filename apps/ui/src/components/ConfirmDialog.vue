@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref, watch } from 'vue'
 import {
   AlertDialogAction,
   AlertDialogCancel,
@@ -11,7 +12,7 @@ import {
 import { buttonVariants } from '@/components/ui/button'
 import { DialogPortal } from '@/components/ui/dialog'
 
-defineProps<{
+const props = defineProps<{
   title: string
   confirmLabel: string
   /** Whether the action cannot be confirmed now. */
@@ -22,6 +23,8 @@ defineProps<{
   safe?: boolean
   /** The words of the button closing it without acting, Cancel by default. */
   cancelLabel?: string
+  /** Whether Enter confirms wherever the focus is, Escape still closing it. */
+  enterConfirms?: boolean
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
@@ -30,6 +33,48 @@ const emit = defineEmits<{
   confirm: []
   alternate: []
 }>()
+
+/** Whether the focus was moved with Tab since the window opened, Enter then acting on the button reached. */
+const tabbed = ref(false)
+watch(open, () => {
+  tabbed.value = false
+})
+
+/**
+ * Notes that the focus moves with Tab.
+ * @param event The key pressed.
+ */
+function noteTab (event: KeyboardEvent): void {
+  if (event.key === 'Tab') {
+    tabbed.value = true
+  }
+}
+
+/**
+ * Confirms on Enter when the window asks it and the action can be confirmed, as its confirm button would; a key held
+ * down, or Enter on a button reached with Tab, is left alone.
+ * @param event The key pressed.
+ */
+function confirmOnEnter (event: KeyboardEvent): void {
+  if (!props.enterConfirms || !open.value || event.isComposing || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) {
+    return
+  }
+  if (tabbed.value && event.target instanceof HTMLButtonElement) {
+    return
+  }
+  if (event.repeat) {
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  if (props.disabled) {
+    return
+  }
+  emit('confirm')
+  open.value = false
+}
 </script>
 
 <template>
@@ -38,6 +83,8 @@ const emit = defineEmits<{
       <AlertDialogOverlay class="data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/50" />
       <AlertDialogContent
         class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto] gap-4 rounded-lg border p-6 wrap-anywhere shadow-lg sm:max-w-lg"
+        @keydown.capture="noteTab"
+        @keydown.enter.capture="confirmOnEnter"
       >
         <AlertDialogTitle class="text-lg font-semibold">
           {{ title }}

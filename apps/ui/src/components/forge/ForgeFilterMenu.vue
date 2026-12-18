@@ -9,6 +9,7 @@ import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import LoadMore from '@/components/LoadMore.vue'
 import { Button } from '@/components/ui/button'
+import { CheckMark } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
 import forgeListsStore from '@/stores/forge-lists'
 
@@ -210,7 +211,12 @@ function toggle (value: string): void {
             class="flex w-full min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent"
             @click="toggle(entry.value)"
           >
+            <CheckMark
+              v-if="multiple"
+              :checked="chosen.includes(entry.value)"
+            />
             <Check
+              v-else
               class="size-3.5 shrink-0"
               :class="chosen.includes(entry.value) ? 'opacity-100' : 'opacity-0'"
             />
