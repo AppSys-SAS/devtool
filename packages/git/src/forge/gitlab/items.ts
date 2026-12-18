@@ -548,6 +548,7 @@ interface GitlabDetailNode extends GitlabAwarded {
   rebaseInProgress?: boolean
   mergedAt?: string | null
   mergeUser?: GitlabUserNode | null
+  author?: { username: string } | null
   mergeCommitSha?: string | null
   sourceBranchExists?: boolean
   state?: string
@@ -565,6 +566,7 @@ interface GitlabDetailNode extends GitlabAwarded {
     warnings: boolean
     status: string
     path: string | null
+    userPermissions?: { updatePipeline: boolean } | null
     stages: { nodes: { name: string, jobs: { nodes: { id: string, name: string, status: string | null, duration: number | null, allowFailure: boolean | null, detailedStatus: { detailsPath: string | null } | null }[] } | null }[] } | null
     testReportSummary?: { total: { count: number | null, failed: number | null, skipped: number | null, error: number | null } } | null
     codeQualityReportSummary?: { count: number | null } | null
@@ -576,7 +578,20 @@ interface GitlabDetailNode extends GitlabAwarded {
   participants: { nodes: GitlabUserNode[] } | null
   timeEstimate: number
   totalTimeSpent: number
-  userPermissions: { updateMergeRequest?: boolean, updateIssue?: boolean, createNote: boolean, canMerge?: boolean, canApprove?: boolean, reopenIssue?: boolean }
+  userPermissions: {
+    updateMergeRequest?: boolean
+    adminMergeRequest?: boolean
+    updateIssue?: boolean
+    adminIssue?: boolean
+    createNote: boolean
+    canMerge?: boolean
+    canApprove?: boolean
+    reopenIssue?: boolean
+    pushToSourceBranch?: boolean
+    removeSourceBranch?: boolean
+    revertOnCurrentMergeRequest?: boolean
+    cherryPickOnCurrentMergeRequest?: boolean
+  }
 }
 
 /**
@@ -602,18 +617,19 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
   const fields = (refused: ReadonlySet<string>): string => (mergeRequest
     ? `id descriptionHtml ${AWARD_FIELDS} diffHeadSha detailedMergeStatus conflicts squash squashOnMerge squashReadOnly shouldRemoveSourceBranch forceRemoveSourceBranch autoMergeEnabled
        resolvableDiscussionsCount resolvedDiscussionsCount defaultMergeCommitMessage defaultSquashCommitMessage commitCount targetBranch shouldBeRebased rebaseInProgress
-       mergedAt mergeUser { ${USER_FIELDS} } mergeCommitSha sourceBranchExists state closedAt sourceProjectId targetProjectId
+       mergedAt mergeUser { ${USER_FIELDS} } author { username } mergeCommitSha sourceBranchExists state closedAt sourceProjectId targetProjectId
        ${optionalField(refused, 'approvedBy')} ${optionalField(refused, 'approvalState')} ${optionalField(refused, 'mergeabilityChecks')} ${optionalField(refused, 'availableAutoMergeStrategies')} ${optionalField(refused, 'mergeTrainCar')} ${optionalField(refused, 'autoMergeStrategy')}
-       headPipeline { id iid sha createdAt warnings status path stages { nodes { name jobs { nodes { id name status duration allowFailure detailedStatus { detailsPath } } } } }
+       headPipeline { id iid sha createdAt warnings status path userPermissions { updatePipeline } stages { nodes { name jobs { nodes { id name status duration allowFailure detailedStatus { detailsPath } } } } }
          testReportSummary { total { count failed skipped error } } ${optionalField(refused, 'codeQualityReportSummary')} ${optionalField(refused, 'securityReportSummary')} }
-       ${FOLLOW_FIELDS} userPermissions { updateMergeRequest createNote canMerge canApprove }`
-    : `id descriptionHtml ${refused.has('workItems') ? AWARD_FIELDS : ''} ${FOLLOW_FIELDS} userPermissions { updateIssue createNote reopenIssue }`)
-  const answer = await queryGitlab<{ currentUser: { username: string } | null, project: { onlyAllowMergeIfPipelineSucceeds?: boolean | null, mergeTrains?: { nodes: { targetBranch: string, cars: { count: number } | null }[] } | null, item: GitlabDetailNode | null, workItems?: { nodes: { widgets: Partial<GitlabAwarded>[] }[] } | null } | null }>(
+       ${FOLLOW_FIELDS} userPermissions { updateMergeRequest adminMergeRequest createNote canMerge canApprove pushToSourceBranch removeSourceBranch revertOnCurrentMergeRequest cherryPickOnCurrentMergeRequest }`
+    : `id descriptionHtml ${refused.has('workItems') ? AWARD_FIELDS : ''} ${FOLLOW_FIELDS} userPermissions { updateIssue adminIssue createNote reopenIssue }`)
+  const answer = await queryGitlab<{ currentUser: { username: string } | null, project: { userPermissions?: { createIssue: boolean, adminIssue: boolean, pushCode: boolean } | null, onlyAllowMergeIfPipelineSucceeds?: boolean | null, mergeTrains?: { nodes: { targetBranch: string, cars: { count: number } | null }[] } | null, item: GitlabDetailNode | null, workItems?: { nodes: { widgets: Partial<GitlabAwarded>[] }[] } | null } | null }>(
     repository,
     token,
     refused => `query ($path: ID!, $iid: String!) {
   currentUser { username }
   project(fullPath: $path) {
+    userPermissions { createIssue adminIssue pushCode }
     ${mergeRequest ? `onlyAllowMergeIfPipelineSucceeds ${optionalField(refused, 'mergeTrains')}` : ''}
     item: ${mergeRequest ? 'mergeRequest' : 'issue'}(iid: $iid) { ${fields(refused)} }
     ${mergeRequest || refused.has('workItems') ? '' : `workItems(iid: $iid, first: 1) { nodes { widgets { ... on WorkItemWidgetAwardEmoji { ${AWARD_FIELDS} } } } }`}
@@ -629,6 +645,7 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
     return null
   }
   const permissions = item.userPermissions
+  const metadata = (permissions.adminMergeRequest ?? permissions.adminIssue) === true
   const viewer = answer.currentUser?.username ?? null
   const status = item.detailedMergeStatus ?? ''
   const strategies = new Set((item.availableAutoMergeStrategies ?? []).map(strategy => strategy.toLowerCase()))
@@ -683,7 +700,21 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
       react: permissions.createNote,
       close: (permissions.updateMergeRequest ?? permissions.updateIssue ?? permissions.reopenIssue) === true,
       approve: permissions.canApprove === true,
-      merge: permissions.canMerge === true
+      merge: permissions.canMerge === true,
+      cancelAutoMerge: permissions.canMerge === true || (viewer !== null && item.author?.username === viewer),
+      labels: metadata,
+      assign: metadata,
+      triage: metadata,
+      lock: metadata,
+      // GitLab gives mark_note_as_internal to the roles that have admin_issue on the project (Planner, Reporter and up).
+      internal: answer.project.userPermissions?.adminIssue === true,
+      push: permissions.pushToSourceBranch === true,
+      createBranch: answer.project.userPermissions?.pushCode === true,
+      deleteBranch: permissions.removeSourceBranch === true,
+      revert: permissions.revertOnCurrentMergeRequest === true,
+      cherryPick: permissions.cherryPickOnCurrentMergeRequest === true,
+      pipelines: pipeline?.userPermissions ? pipeline.userPermissions.updatePipeline : answer.project.userPermissions?.pushCode === true,
+      createIssue: answer.project.userPermissions?.createIssue === true
     },
     pullRequest: mergeRequest
       ? {

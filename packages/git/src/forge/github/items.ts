@@ -231,6 +231,7 @@ const PARTICIPANT_FIELDS = 'participants(first: 30) { nodes { login avatarUrl ur
 
 const PULL_REQUEST_DETAIL = `id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS} viewerSubscription viewerCanSubscribe headRefOid locked mergeable mergeStateStatus viewerCanUpdate viewerCanReact viewerCanClose viewerCanReopen viewerDidAuthor
   reviewDecision baseRefName viewerCanUpdateBranch viewerCanEnableAutoMerge viewerCanMergeAsAdmin commitCount: commits { totalCount }
+  viewerCanLabel viewerCanAssign viewerCanDeleteHeadRef viewerCanDisableAutoMerge
   mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE) mergeBody: viewerMergeBodyText(mergeType: MERGE)
   squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH) squashBody: viewerMergeBodyText(mergeType: SQUASH)
   autoMergeRequest { mergeMethod } viewerLatestReview { state }
@@ -259,8 +260,8 @@ export function githubDetailQuery (pullRequests: boolean, queue: boolean): strin
   return `query ($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
-    viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed deleteBranchOnMerge viewerDefaultMergeMethod autoMergeAllowed
-    item: ${pullRequests ? `pullRequest(number: $number) { ${PULL_REQUEST_DETAIL} ${queue ? QUEUE_FIELDS : ''} }` : `issue(number: $number) { id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS} viewerSubscription viewerCanSubscribe locked viewerCanUpdate viewerCanReact viewerCanClose viewerCanReopen }`}
+    viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed deleteBranchOnMerge viewerDefaultMergeMethod autoMergeAllowed viewerCanCreateIssues
+    item: ${pullRequests ? `pullRequest(number: $number) { ${PULL_REQUEST_DETAIL} ${queue ? QUEUE_FIELDS : ''} }` : `issue(number: $number) { id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS} viewerSubscription viewerCanSubscribe locked viewerCanUpdate viewerCanReact viewerCanClose viewerCanReopen viewerCanLabel viewerCanAssign }`}
   }
 }`
 }
@@ -292,6 +293,11 @@ interface GithubCheckNode {
   targetUrl?: string | null
 }
 
+/** The roles of a repository of GitHub allowed to triage its items: milestones, reviewers, locks. */
+const TRIAGE_ROLES = new Set(['TRIAGE', 'WRITE', 'MAINTAIN', 'ADMIN'])
+/** The roles of a repository of GitHub allowed to push to it, merge into it and run its workflows. */
+const WRITE_ROLES = new Set(['WRITE', 'MAINTAIN', 'ADMIN'])
+
 /** What the page of a pull request or an issue of GitHub shows besides its row, as {@link githubDetailQuery} reads it. */
 export interface GithubDetailAnswer {
   viewer: { login: string }
@@ -303,12 +309,17 @@ export interface GithubDetailAnswer {
     deleteBranchOnMerge: boolean
     viewerDefaultMergeMethod?: string | null
     autoMergeAllowed?: boolean
+    viewerCanCreateIssues?: boolean
     item: {
       id: string
       bodyHTML: string
       reactionGroups: GithubNoteNode['reactionGroups']
       viewerSubscription: string | null
       viewerCanSubscribe: boolean
+      viewerCanLabel?: boolean
+      viewerCanAssign?: boolean
+      viewerCanDeleteHeadRef?: boolean
+      viewerCanDisableAutoMerge?: boolean
       participants: { nodes: GithubActor[] }
       locked: boolean
       viewerCanUpdate: boolean
@@ -464,6 +475,8 @@ export function githubDetail (answer: GithubDetailAnswer, pullRequests: boolean)
   const approvedBy = (item.latestOpinionatedReviews?.nodes ?? []).flatMap(review => (review.state === 'APPROVED' && review.author ? [userOf(review.author)] : []))
   const threads = item.reviewThreads
   const closer = item.closedEvents?.nodes.at(-1)?.actor ?? null
+  const triage = TRIAGE_ROLES.has(repository.viewerPermission ?? '')
+  const write = WRITE_ROLES.has(repository.viewerPermission ?? '')
   const mergeState = item.mergeStateStatus ?? 'UNKNOWN'
   const mergeable = item.mergeable === 'MERGEABLE' && !UNMERGEABLE_STATES.has(mergeState)
   const allowed: ForgeMergeMethod[] = [
@@ -483,11 +496,25 @@ export function githubDetail (answer: GithubDetailAnswer, pullRequests: boolean)
     time: null,
     permissions: {
       update: item.viewerCanUpdate,
-      comment: !item.locked || ['TRIAGE', 'WRITE', 'MAINTAIN', 'ADMIN'].includes(repository.viewerPermission ?? ''),
+      comment: !item.locked || triage,
       react: item.viewerCanReact,
       close: item.viewerCanClose || item.viewerCanReopen,
       approve: pullRequests && item.viewerDidAuthor === false,
-      merge: ['WRITE', 'MAINTAIN', 'ADMIN'].includes(repository.viewerPermission ?? '')
+      merge: write,
+      cancelAutoMerge: item.viewerCanDisableAutoMerge === true,
+      labels: item.viewerCanLabel === true,
+      assign: item.viewerCanAssign === true,
+      triage,
+      // GitHub gives the lock of pull requests to Write and up, of issues to Moderate, a role viewerPermission never names.
+      lock: write,
+      internal: false,
+      push: write || item.viewerCanUpdateBranch === true,
+      createBranch: write,
+      deleteBranch: item.viewerCanDeleteHeadRef === true,
+      revert: write,
+      cherryPick: write,
+      pipelines: write,
+      createIssue: repository.viewerCanCreateIssues === true
     },
     pullRequest: pullRequests
       ? {

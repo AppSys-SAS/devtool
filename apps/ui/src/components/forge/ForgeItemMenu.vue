@@ -77,7 +77,7 @@ const groups = computed((): Entry[][] => {
       ? { label: 'Mark the to-do item as done', icon: Check, run: () => act({ type: 'todo', done: todo }) }
       : { label: 'Add a to-do item', icon: ListTodo, run: () => act({ type: 'todo', done: null }) })
   }
-  if (detail?.permissions.update) {
+  if (detail?.permissions.lock) {
     follow.push(detail.locked
       ? { label: 'Unlock the discussion', icon: LockOpen, run: () => act({ type: 'lock', locked: false }) }
       : { label: 'Lock the discussion', icon: Lock, run: () => act({ type: 'lock', locked: true }) })

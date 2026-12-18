@@ -289,7 +289,7 @@ useIntervalFn(() => {
               {{ choice ? "Steps" : "Terminal" }}
             </button>
           </div>
-          <template v-if="context">
+          <template v-if="context?.permissions?.pipelines">
             <Hint
               v-for="operation in (job ? job.operations : pipeline.operations)"
               :key="operation"
@@ -379,7 +379,7 @@ useIntervalFn(() => {
         >
           <ForgePipelineGraph
             :jobs="pipeline.jobs"
-            :operable="context !== null"
+            :operable="context?.permissions?.pipelines === true"
             :busy="busy !== null"
             @open="id => jobId = id"
             @act="(entry, operation) => act({ job: entry }, operation)"

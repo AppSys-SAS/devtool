@@ -5,7 +5,7 @@ const USER_FIELDS = 'login avatarUrl url ... on User { name }'
 
 export const REACTION_FIELDS = 'reactionGroups { content viewerHasReacted reactors { totalCount } }'
 
-const NOTE_FIELDS = `id author { ${USER_FIELDS} } body bodyHTML createdAt lastEditedAt editor { ${USER_FIELDS} } isMinimized minimizedReason viewerCanMinimize viewerCanUnminimize viewerCanUpdate viewerCanReact url authorAssociation ${REACTION_FIELDS}`
+const NOTE_FIELDS = `id author { ${USER_FIELDS} } body bodyHTML createdAt lastEditedAt editor { ${USER_FIELDS} } isMinimized minimizedReason viewerCanMinimize viewerCanUnminimize viewerCanUpdate viewerCanDelete viewerCanReact url authorAssociation ${REACTION_FIELDS}`
 
 /** Why GitHub hid a comment, by the reason it gives in lower case without its separators. */
 const HIDE_REASONS: Record<string, ForgeHideReason> = {
@@ -134,6 +134,7 @@ export interface GithubNoteNode {
   viewerCanMinimize?: boolean
   viewerCanUnminimize?: boolean
   viewerCanUpdate: boolean
+  viewerCanDelete?: boolean
   viewerCanReact: boolean
   url?: string | null
   authorAssociation?: string | null
@@ -211,6 +212,7 @@ function noteOf (note: GithubNoteNode): ForgeNote {
     canHide: note.isMinimized !== true && note.viewerCanMinimize === true,
     canUnhide: note.isMinimized === true && note.viewerCanUnminimize === true,
     canEdit: note.viewerCanUpdate,
+    canDelete: note.viewerCanDelete === true,
     canReact: note.viewerCanReact,
     role: ROLES[note.authorAssociation ?? ''] ?? null,
     url: note.url ?? null,

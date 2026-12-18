@@ -283,6 +283,21 @@ function fixLabel (fix: NonNullable<ForgeMergeCheck['fix']>): string {
 }
 
 /**
+ * Tells whether the person may meet a condition of the merge from the page.
+ * @param fix What meets it.
+ * @returns Whether its button shows.
+ */
+function fixAllowed (fix: NonNullable<ForgeMergeCheck['fix']>): boolean {
+  if (fix === 'update') {
+    return merge.value.update !== null && props.permissions.push
+  }
+  if (fix === 'reviewers') {
+    return props.permissions.triage
+  }
+  return fix === 'threads' || props.permissions.update
+}
+
+/**
  * Meets a condition of the merge from the page.
  * @param fix What meets it.
  */
@@ -374,7 +389,7 @@ async function requestChanges (body: string): Promise<string | null> {
           />
         </template>
       </div>
-      <template v-if="context && checks.id">
+      <template v-if="context && checks.id && permissions.pipelines">
         <Button
           v-if="checksActive"
           size="sm"
@@ -571,7 +586,7 @@ async function requestChanges (body: string): Promise<string | null> {
           </Button>
         </template>
         <Button
-          v-if="permissions.update"
+          v-if="permissions.triage"
           size="sm"
           variant="ghost"
           class="h-7"
@@ -665,7 +680,7 @@ async function requestChanges (body: string): Promise<string | null> {
           />
           <span class="min-w-0 flex-1">{{ check.label }}</span>
           <div
-            v-if="context && check.fix && check.state !== 'success' && (check.fix !== 'update' || merge.update)"
+            v-if="context && check.fix && check.state !== 'success' && fixAllowed(check.fix)"
             class="flex shrink-0 items-center"
           >
             <Button
@@ -806,7 +821,7 @@ async function requestChanges (body: string): Promise<string | null> {
             size="sm"
             variant="outline"
             class="h-8"
-            :disabled="busy !== null"
+            :disabled="busy !== null || !permissions.cancelAutoMerge"
             @click="run('cancelAuto', { type: 'cancelAutoMerge' })"
           >
             Cancel auto-merge
@@ -897,8 +912,9 @@ async function requestChanges (body: string): Promise<string | null> {
             :title="new Date(ended.at).toLocaleString()"
           >{{ formatRelativeDate(ended.at) }}</span>
         </span>
-        <template v-if="context && permissions.merge && detail.merged?.commit">
+        <template v-if="context && detail.merged?.commit">
           <Button
+            v-if="permissions.revert"
             size="sm"
             variant="outline"
             class="h-7"
@@ -908,7 +924,7 @@ async function requestChanges (body: string): Promise<string | null> {
             Revert
           </Button>
           <Button
-            v-if="detail.merged.cherryPickable"
+            v-if="permissions.cherryPick && detail.merged.cherryPickable"
             size="sm"
             variant="outline"
             class="h-7"
@@ -958,7 +974,7 @@ async function requestChanges (body: string): Promise<string | null> {
           <template v-if="ended.sourceBranchExists">
             The source branch <code class="text-foreground">{{ item.branch }}</code> still exists.
             <Button
-              v-if="context && permissions.merge && !detail.fromFork"
+              v-if="context && permissions.deleteBranch && !detail.fromFork"
               size="sm"
               variant="outline"
               class="h-6 px-2 text-xs"
@@ -971,7 +987,7 @@ async function requestChanges (body: string): Promise<string | null> {
           <template v-else>
             The source branch <code class="text-foreground">{{ item.branch }}</code> has been deleted.
             <Button
-              v-if="context && permissions.merge && !detail.fromFork"
+              v-if="context && permissions.createBranch && !detail.fromFork"
               size="sm"
               variant="outline"
               class="h-6 px-2 text-xs"

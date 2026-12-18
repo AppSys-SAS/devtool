@@ -19,6 +19,7 @@ export function pendingNote (comment: ForgePendingComment): ForgeNote {
     canHide: false,
     canUnhide: false,
     canEdit: true,
+    canDelete: true,
     canReact: false,
     role: null,
     url: null,

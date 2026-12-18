@@ -123,8 +123,8 @@ describe('the timeline of a GitLab merge request', () => {
         canResolve: true,
         position: { path: 'src/app.ts', line: 3, startLine: null, side: 'new', outdated: true, diffHunk: '@@ -1,2 +1,3 @@\n import a\n+const y = 3' },
         notes: [
-          { id: 'n1', canEdit: true, canReact: true, internal: false, edited: null, hidden: null, canHide: false, canUnhide: false, reactions: [{ name: 'thumbsup', count: 2, mine: true }] },
-          { id: 'n2', canEdit: false, canReact: false, internal: true, edited: { at: '2026-12-02T10:00:00Z', by: { username: 'ada', name: 'Ada' }, versions: false }, reactions: [] }
+          { id: 'n1', canEdit: true, canDelete: true, canReact: true, internal: false, edited: null, hidden: null, canHide: false, canUnhide: false, reactions: [{ name: 'thumbsup', count: 2, mine: true }] },
+          { id: 'n2', canEdit: false, canDelete: false, canReact: false, internal: true, edited: { at: '2026-12-02T10:00:00Z', by: { username: 'ada', name: 'Ada' }, versions: false }, reactions: [] }
         ]
       }
     }])
@@ -595,6 +595,43 @@ describe('the detail of a GitLab merge request', () => {
     expect((await gitlab.detail(REPOSITORY, 'token', 'pullRequests', 7))?.pullRequest?.merge).toMatchObject({ autoMergeAvailable: true })
     answerWith([])
     expect((await gitlab.detail(REPOSITORY, 'token', 'pullRequests', 7))?.pullRequest?.merge).toMatchObject({ autoMergeAvailable: false })
+  })
+
+  describe('the rights of the person', () => {
+    /** Every right read from GitLab, all false. */
+    const NONE = { update: false, merge: false, cancelAutoMerge: false, labels: false, assign: false, triage: false, lock: false, internal: false, push: false, createBranch: false, deleteBranch: false, revert: false, cherryPick: false, pipelines: false, createIssue: false }
+
+    /**
+     * Reads the rights of the person on a merge request whose GitLab answer holds the permissions given.
+     * @param item What the merge request tells besides, its permissions included.
+     * @param project The permissions of the person on the project.
+     * @returns The rights.
+     */
+    const rightsOf = async (item: Record<string, unknown>, project: Record<string, boolean> = {}): Promise<unknown> => {
+      const pipeline = { id: 'p', iid: '1', sha: null, createdAt: null, warnings: false, status: 'SUCCESS', path: null, userPermissions: { updatePipeline: false }, stages: null }
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => (url.endsWith('/graphql')
+        ? Response.json({ data: { currentUser: { username: 'ada' }, project: { userPermissions: { createIssue: false, adminIssue: false, pushCode: false, ...project }, item: { id: 'gid://gitlab/MergeRequest/7', descriptionHtml: '', targetBranch: 'main', commitCount: 1, subscribed: false, discussionLocked: false, timeEstimate: 0, totalTimeSpent: 0, headPipeline: pipeline, author: { username: 'bob' }, ...item, userPermissions: { createNote: false, ...(item.userPermissions as object | undefined) } } } } })
+        : Response.json(url.includes('/draft_notes') ? [] : { merge_method: 'merge' }))))
+      return (await gitlab.detail(REPOSITORY, 'token', 'pullRequests', 7))?.permissions
+    }
+
+    it.each([
+      [{ userPermissions: { updateMergeRequest: true } }, {}, { update: true, close: true }],
+      [{ userPermissions: { canMerge: true } }, {}, { merge: true, cancelAutoMerge: true }],
+      [{ author: { username: 'ada' } }, {}, { cancelAutoMerge: true }],
+      [{ userPermissions: { adminMergeRequest: true } }, {}, { labels: true, assign: true, triage: true, lock: true }],
+      [{}, { adminIssue: true }, { internal: true }],
+      [{ userPermissions: { pushToSourceBranch: true } }, {}, { push: true }],
+      [{}, { pushCode: true }, { createBranch: true }],
+      [{ userPermissions: { removeSourceBranch: true } }, {}, { deleteBranch: true }],
+      [{ userPermissions: { revertOnCurrentMergeRequest: true } }, {}, { revert: true }],
+      [{ userPermissions: { cherryPickOnCurrentMergeRequest: true } }, {}, { cherryPick: true }],
+      [{ headPipeline: { id: 'p', iid: '1', sha: null, createdAt: null, warnings: false, status: 'SUCCESS', path: null, userPermissions: { updatePipeline: true }, stages: null } }, {}, { pipelines: true }],
+      [{ headPipeline: null }, { pushCode: true }, { pipelines: true, createBranch: true }],
+      [{}, { createIssue: true }, { createIssue: true }]
+    ])('gives the right GitLab tells, and that one alone (%#)', async (item, project, given) => {
+      expect(await rightsOf(item, project)).toMatchObject({ ...NONE, ...given })
+    })
   })
 
   it('tells the place of the merge request in the merge train, and when it may be merged immediately', async () => {

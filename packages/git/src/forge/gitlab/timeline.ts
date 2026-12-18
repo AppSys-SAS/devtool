@@ -134,6 +134,7 @@ function noteOf (note: GitlabNoteNode, viewer: string | null, origin: string, su
     canHide: false,
     canUnhide: false,
     canEdit: note.userPermissions.adminNote,
+    canDelete: note.userPermissions.adminNote,
     canReact: note.userPermissions.awardEmoji,
     role: note.maxAccessLevelOfAuthor ?? (note.authorIsContributor ? 'Contributor' : null),
     url: note.url,

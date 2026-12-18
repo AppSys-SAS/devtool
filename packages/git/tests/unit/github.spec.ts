@@ -318,6 +318,40 @@ describe('the merge of a pull request of GitHub', () => {
   })
 })
 
+describe('the rights of the person on a pull request of GitHub', () => {
+  /**
+   * Reads the rights of the person on a pull request.
+   * @param role The role of the person in the repository.
+   * @param fields What the pull request tells besides.
+   * @returns The rights.
+   */
+  const rightsOf = (role: string, fields: Record<string, unknown> = {}): unknown => githubDetail({
+    viewer: { login: 'ada' },
+    repository: {
+      viewerPermission: role,
+      mergeCommitAllowed: true,
+      squashMergeAllowed: false,
+      rebaseMergeAllowed: false,
+      deleteBranchOnMerge: false,
+      viewerCanCreateIssues: true,
+      item: { id: 'PR_1', bodyHTML: '', reactionGroups: [], viewerSubscription: null, viewerCanSubscribe: true, participants: { nodes: [] }, locked: false, viewerCanUpdate: true, viewerCanReact: true, viewerCanClose: false, viewerCanReopen: false, ...fields }
+    }
+  }, true)?.permissions
+
+  it('gives a reader nothing beyond what GitHub tells, and triage its own rights', () => {
+    expect(rightsOf('READ')).toMatchObject({ merge: false, triage: false, lock: false, push: false, createBranch: false, revert: false, cherryPick: false, pipelines: false, labels: false, assign: false, deleteBranch: false, cancelAutoMerge: false, internal: false, createIssue: true })
+    expect(rightsOf('TRIAGE', { viewerCanLabel: true, viewerCanAssign: true })).toMatchObject({ triage: true, labels: true, assign: true, lock: false, merge: false, push: false })
+  })
+
+  it('lets the author of a pull request from a fork update its branch without writing to the repository', () => {
+    expect(rightsOf('READ', { viewerCanUpdateBranch: true })).toMatchObject({ push: true, merge: false, createBranch: false })
+  })
+
+  it('gives a writer the rights of pushing, merging and running the workflows, and the rest as GitHub tells', () => {
+    expect(rightsOf('WRITE', { viewerCanDeleteHeadRef: true, viewerCanDisableAutoMerge: true })).toMatchObject({ merge: true, lock: true, push: true, createBranch: true, revert: true, cherryPick: true, pipelines: true, deleteBranch: true, cancelAutoMerge: true })
+  })
+})
+
 describe('the page of a pull request of GitHub', () => {
   it('is read again without its merge queue when GitHub refuses its fields, and fails on any other refusal', async () => {
     const queries: string[] = []
@@ -492,7 +526,8 @@ describe('a comment of the timeline of GitHub', () => {
     const shown = githubTimelineEvent({ ...comment, isMinimized: false, minimizedReason: null, viewerCanMinimize: true, viewerCanUnminimize: false }, new Map())
     const hidden = githubTimelineEvent({ ...comment, lastEditedAt: '2026-12-02T10:00:00Z', editor: user('ada') as never, isMinimized: true, minimizedReason: 'off-topic', viewerCanMinimize: true, viewerCanUnminimize: true }, new Map())
 
-    expect(shown).toMatchObject({ discussion: { notes: [{ edited: null, hidden: null, canHide: true, canUnhide: false }] } })
+    expect(shown).toMatchObject({ discussion: { notes: [{ edited: null, hidden: null, canHide: true, canUnhide: false, canDelete: false }] } })
+    expect(githubTimelineEvent({ ...comment, viewerCanDelete: true }, new Map())).toMatchObject({ discussion: { notes: [{ canEdit: false, canDelete: true }] } })
     expect(hidden).toMatchObject({ discussion: { notes: [{ edited: { at: '2026-12-02T10:00:00Z', by: { username: 'ada' }, versions: true }, hidden: { reason: 'offTopic' }, canHide: false, canUnhide: true }] } })
     expect(githubTimelineEvent({ ...comment, isMinimized: true, minimizedReason: 'something-new' }, new Map())).toMatchObject({ discussion: { notes: [{ hidden: { reason: null } }] } })
   })

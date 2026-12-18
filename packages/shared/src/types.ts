@@ -688,8 +688,34 @@ export interface ForgePermissions {
   close: boolean
   /** Approve a pull request. */
   approve: boolean
-  /** Merge a pull request. */
+  /** Merge a pull request, take it out of the queue of its target. */
   merge: boolean
+  /** Stop a pull request from merging by itself once its checks pass. */
+  cancelAutoMerge: boolean
+  /** Change its labels. */
+  labels: boolean
+  /** Change its assignees. */
+  assign: boolean
+  /** Change its milestone and its reviewers, track its time. */
+  triage: boolean
+  /** Lock or unlock its discussion. */
+  lock: boolean
+  /** Write comments only the members of the project see. */
+  internal: boolean
+  /** Push to the branch of a pull request: bring it up to date, apply suggestions. */
+  push: boolean
+  /** Create branches in its repository, such as the deleted branch of a pull request restored. */
+  createBranch: boolean
+  /** Delete the branch of a pull request. */
+  deleteBranch: boolean
+  /** Revert the changes of a merged pull request. */
+  revert: boolean
+  /** Pick the changes of a merged pull request onto another branch. */
+  cherryPick: boolean
+  /** Retry or cancel the pipelines and the jobs of a pull request. */
+  pipelines: boolean
+  /** Open an issue in its repository. */
+  createIssue: boolean
 }
 
 /** The pull request opened with the changes of a merged pull request reverted or picked onto a branch. */
@@ -1110,8 +1136,10 @@ export interface ForgeNote {
   canHide: boolean
   /** Whether the person may show it again once hidden. */
   canUnhide: boolean
-  /** Whether the person may change or delete it. */
+  /** Whether the person may change it. */
   canEdit: boolean
+  /** Whether the person may delete it. */
+  canDelete: boolean
   /** Whether the person may give a reaction to it, or take one back. */
   canReact: boolean
   /** What its author is to the project, such as Owner or Maintainer, null when the forge does not tell. */

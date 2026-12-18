@@ -1040,7 +1040,7 @@ const closeLabel = computed(() => {
               ref="mainComposer"
               :class="!newestFirst && 'order-last'"
               submit-label="Comment"
-              :internal="provider === 'gitlab'"
+              :internal="provider === 'gitlab' && detail.permissions.internal"
               :threadable="provider === 'gitlab'"
               :close-label="closeLabel"
               :review-label="provider === 'gitlab' && pullRequest ? (context.pendingComments ? 'Add to review' : 'Start a review') : undefined"

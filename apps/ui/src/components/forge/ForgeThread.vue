@@ -206,7 +206,7 @@ const colored = computedAsync(async () => {
         ref="composer"
         :submit-label="reviewLabel ? 'Add comment now' : 'Reply'"
         placeholder="Reply"
-        :internal="context.provider === 'gitlab'"
+        :internal="context.provider === 'gitlab' && context.permissions?.internal === true"
         :review-label="reviewLabel"
         :draft-slot="replySlot"
         cancellable
@@ -305,7 +305,7 @@ const colored = computedAsync(async () => {
         class="min-w-0 flex-1"
         :submit-label="reviewLabel ? 'Add comment now' : 'Reply'"
         placeholder="Reply"
-        :internal="context.provider === 'gitlab'"
+        :internal="context.provider === 'gitlab' && context.permissions?.internal === true"
         :review-label="reviewLabel"
         :resolve-label="discussion.canResolve ? (discussion.resolved ? 'Unresolve thread' : 'Resolve thread') : undefined"
         :draft-slot="replySlot"

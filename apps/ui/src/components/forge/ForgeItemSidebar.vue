@@ -58,7 +58,8 @@ const REVIEWER_STATES: Record<ForgeReviewerState, { icon: typeof Check, class: s
 }
 
 const context = inject(FORGE_ITEM_CONTEXT, null)
-const editable = computed(() => context?.permissions?.update === true)
+/** Whether the person may track the time of the item. */
+const timeEditable = computed(() => context?.permissions?.triage === true)
 const pullRequest = computed(() => (props.entry.kind === 'pullRequests' ? props.entry.item : null))
 const error = ref<string | null>(null)
 
@@ -69,6 +70,8 @@ interface Field {
   multiple: boolean
   /** The values it holds now. */
   current: string[]
+  /** Whether the person may change it. */
+  editable: boolean
   /**
    * Writes the change sent to the forge.
    * @param values The values chosen.
@@ -80,6 +83,7 @@ interface Field {
 
 const fields = computed((): Field[] => {
   const item = props.entry.item
+  const allowed = context?.permissions
   return [
     ...(pullRequest.value
       ? [{
@@ -87,12 +91,13 @@ const fields = computed((): Field[] => {
           field: 'users' as const,
           multiple: true,
           current: pullRequest.value.reviewers.map(user => user.username),
+          editable: allowed?.triage === true,
           action: (values: string[], current: string[]): ForgeAction => ({ type: 'reviewers', add: values.filter(value => !current.includes(value)), remove: current.filter(value => !values.includes(value)) })
         }]
       : []),
-    { name: 'Assignees', field: 'users', multiple: true, current: item.assignees.map(user => user.username), action: values => ({ type: 'assignees', usernames: values }) },
-    { name: 'Labels', field: 'labels', multiple: true, current: item.labels.map(label => label.name), action: values => ({ type: 'labels', labels: values }) },
-    { name: 'Milestone', field: 'milestones', multiple: false, current: item.milestone ? [item.milestone] : [], action: values => ({ type: 'milestone', title: values[0] ?? null }) }
+    { name: 'Assignees', field: 'users', multiple: true, current: item.assignees.map(user => user.username), editable: allowed?.assign === true, action: values => ({ type: 'assignees', usernames: values }) },
+    { name: 'Labels', field: 'labels', multiple: true, current: item.labels.map(label => label.name), editable: allowed?.labels === true, action: values => ({ type: 'labels', labels: values }) },
+    { name: 'Milestone', field: 'milestones', multiple: false, current: item.milestone ? [item.milestone] : [], editable: allowed?.triage === true, action: values => ({ type: 'milestone', title: values[0] ?? null }) }
   ]
 })
 
@@ -171,7 +176,7 @@ function people (name: string): (ForgeUser & { state?: ForgeReviewerState })[] {
       <div class="flex items-center justify-between text-xs font-semibold text-muted-foreground">
         {{ field.name }}
         <ForgeFilterMenu
-          v-if="editable"
+          v-if="field.editable"
           v-model="chosen[field.name]"
           :integration="forgeKey"
           :field="field.field"
@@ -218,7 +223,7 @@ function people (name: string): (ForgeUser & { state?: ForgeReviewerState })[] {
             :title="`@${person.username}`"
           >{{ person.name }}</span>
           <button
-            v-if="editable && person.state && person.state !== 'pending'"
+            v-if="field.editable && person.state && person.state !== 'pending'"
             type="button"
             class="rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
             :title="`Ask ${person.name} for a review again`"
@@ -277,7 +282,7 @@ function people (name: string): (ForgeUser & { state?: ForgeReviewerState })[] {
         />
       </div>
       <form
-        v-if="editable"
+        v-if="timeEditable"
         class="flex flex-wrap items-center gap-1.5"
         @submit.prevent="saveTime"
       >

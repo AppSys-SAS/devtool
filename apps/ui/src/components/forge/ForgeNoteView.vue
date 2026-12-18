@@ -342,7 +342,6 @@ async function save (body: string): Promise<string | null> {
         >
           Internal
         </Badge>
-        <span class="flex-1" />
         <Badge
           v-if="note.author && note.author.username === context?.author"
           variant="outline"
@@ -359,6 +358,7 @@ async function save (body: string): Promise<string | null> {
         >
           {{ note.role }}
         </Badge>
+        <span class="flex-1" />
         <div
           v-if="context"
           class="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/note:opacity-100 focus-within:opacity-100"
@@ -379,29 +379,29 @@ async function save (body: string): Promise<string | null> {
             :reactions="note.reactions"
             @pick="(name, add) => reactions?.react(name, add)"
           />
-          <template v-if="note.canEdit">
-            <Button
-              size="icon"
-              variant="ghost"
-              class="size-6"
-              title="Edit"
-              aria-label="Edit"
-              @click="editing = true"
-            >
-              <Pencil class="size-3.5" />
-            </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              class="size-6 hover:text-destructive"
-              title="Delete"
-              aria-label="Delete"
-              :disabled="busy"
-              @click="confirming = true"
-            >
-              <Trash2 class="size-3.5" />
-            </Button>
-          </template>
+          <Button
+            v-if="note.canEdit"
+            size="icon"
+            variant="ghost"
+            class="size-6"
+            title="Edit"
+            aria-label="Edit"
+            @click="editing = true"
+          >
+            <Pencil class="size-3.5" />
+          </Button>
+          <Button
+            v-if="note.canDelete"
+            size="icon"
+            variant="ghost"
+            class="size-6 hover:text-destructive"
+            title="Delete"
+            aria-label="Delete"
+            :disabled="busy"
+            @click="confirming = true"
+          >
+            <Trash2 class="size-3.5" />
+          </Button>
           <DropdownMenuRoot>
             <DropdownMenuTrigger as-child>
               <Button
@@ -435,7 +435,7 @@ async function save (body: string): Promise<string | null> {
                   Quote reply
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  v-if="issuesKey && note.url"
+                  v-if="issuesKey && note.url && context?.permissions?.createIssue"
                   class="cursor-default rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
                   @select="newIssue = true"
                 >
@@ -539,7 +539,7 @@ async function save (body: string): Promise<string | null> {
           >
             Applied
           </Badge>
-          <template v-else-if="suggestion.appliable">
+          <template v-else-if="suggestion.appliable && context.permissions?.push">
             <Button
               size="sm"
               variant="outline"
@@ -560,7 +560,7 @@ async function save (body: string): Promise<string | null> {
             </Button>
           </template>
           <span
-            v-else
+            v-else-if="!suggestion.appliable"
             class="text-muted-foreground"
           >It cannot be applied anymore.</span>
         </li>
