@@ -775,6 +775,7 @@ export type ForgeAction = (
   | { type: 'milestone', title: string | null }
   | { type: 'job', jobId: string, operation: ForgeJobOperation }
   | { type: 'pipeline', pipelineId: string, operation: ForgePipelineOperation }
+  | { type: 'runPipeline' }
 )
 
 /** A line of one version of a file of a pull request, with where it stands in the other version. */
@@ -808,8 +809,44 @@ export type ForgeReviewEvent = 'comment' | 'approve' | 'requestChanges'
 /** What may be done to a job of a pipeline. */
 export type ForgeJobOperation = 'retry' | 'play' | 'cancel'
 
-/** What may be done to a pipeline as a whole. */
-export type ForgePipelineOperation = 'retry' | 'cancel'
+/** What may be done to a pipeline as a whole: run its failed jobs again, run every job again, or cancel it. */
+export type ForgePipelineOperation = 'retry' | 'rerun' | 'cancel'
+
+/** A file a pipeline kept: the archive of a job of GitLab, an artifact of a workflow run of GitHub. */
+export interface ForgeArtifact {
+  /** Its identifier for the forge, given back to download it: on GitLab, that of the job holding it. */
+  id: string
+  name: string
+  /** Its size in bytes, null when unknown. */
+  size: number | null
+  /** The job that made it, null when the forge tells none. */
+  job: string | null
+  /** Whether the forge no longer keeps it. */
+  expired: boolean
+}
+
+/** The files a pipeline of a pull request kept, read when asked for. */
+export interface ForgeArtifactsPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the read. */
+  id: number
+  artifacts: ForgeArtifact[]
+  /** Why they could not be read, null when they were. */
+  error: string | null
+}
+
+/** The address the devtool serves a file kept by a pipeline at, made when asked for. */
+export interface ForgeArtifactAddressPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the request. */
+  id: number
+  /** The address, null when the file cannot be served. */
+  address: string | null
+  /** Why it cannot be served, null when it can. */
+  error: string | null
+}
 
 /** A job of a pipeline: a job of GitLab, a job of a workflow run of GitHub. */
 export interface ForgeJob {

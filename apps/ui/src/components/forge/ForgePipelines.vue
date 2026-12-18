@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue'
+import { computed, inject, ref, useTemplateRef, watch } from 'vue'
 import { useIntervalFn, useLocalStorage } from '@vueuse/core'
-import { ArrowLeft, Ban, ExternalLink, Play, RefreshCw, RotateCw } from '@lucide/vue'
-import type { ForgeCheckState, ForgeJob, ForgeJobOperation, ForgePipeline, ForgePipelineOperation } from '@appsys-sas/devtool-shared'
+import { ArrowLeft, Download, ExternalLink, LoaderCircle, Play, RefreshCw } from '@lucide/vue'
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
+import type { ForgeAction, ForgeArtifact, ForgeArtifactsPayload, ForgeCheckState, ForgeJob, ForgeJobOperation, ForgePipeline, ForgePipelineOperation } from '@appsys-sas/devtool-shared'
 import Hint from '@/components/Hint.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import ForgeJobLog from '@/components/forge/ForgeJobLog.vue'
@@ -12,8 +13,8 @@ import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
-import { FORGE_CHECK_STATES } from '@/lib/forge'
-import { formatDuration, formatRelativeDate } from '@/lib/format'
+import { FORGE_CHECK_STATES, forgeOperation } from '@/lib/forge'
+import { formatBytes, formatDuration, formatRelativeDate } from '@/lib/format'
 import forgeListsStore from '@/stores/forge-lists'
 import wsStore from '@/stores/ws'
 
@@ -24,6 +25,8 @@ const props = defineProps<{
   number: number
   /** The name of the forge, in the words of the links to its pages. */
   forge: string
+  /** Whether the branch of the pull request comes from a fork. */
+  fork?: boolean
 }>()
 
 /** The pipeline shown, by its identifier, null for the one holding the job shown, else the last one. */
@@ -38,13 +41,6 @@ const ACTIVE: ReadonlySet<ForgeCheckState> = new Set(['running', 'pending'])
 /** The seconds between two reads of the pipelines, then of a log, while they run. */
 const PIPELINES_EVERY = 10_000
 const LOG_EVERY = 4000
-
-/** The words and icon of each operation on a job or a pipeline. */
-const OPERATIONS: Record<ForgeJobOperation, { label: string, icon: typeof Play }> = {
-  retry: { label: 'Retry', icon: RotateCw },
-  play: { label: 'Run', icon: Play },
-  cancel: { label: 'Cancel', icon: Ban }
-}
 
 const context = inject(FORGE_ITEM_CONTEXT, null)
 const busy = ref<string | null>(null)
@@ -101,17 +97,7 @@ function refreshLog (): void {
 }
 
 /**
- * Names an operation on the job shown, or on the pipeline shown when no job is.
- * @param operation The operation.
- * @returns Its words, such as `Retry failed jobs`.
- */
-function operationLabel (operation: ForgeJobOperation | ForgePipelineOperation): string {
-  const suffix = job.value ? '' : operation === 'retry' ? ' failed jobs' : ' pipeline'
-  return `${OPERATIONS[operation].label}${suffix}`
-}
-
-/**
- * Does something to a job or to the pipeline shown.
+ * Does something to a job or to the pipeline shown, the operation being one the forge offers it.
  * @param target What is acted on: a job, or the pipeline.
  * @param operation What is done.
  */
@@ -119,12 +105,88 @@ async function act (target: { job: ForgeJob } | { pipeline: ForgePipeline }, ope
   if (!context || busy.value) {
     return
   }
-  const id = 'job' in target ? target.job.id : target.pipeline.id
-  busy.value = `${id}:${operation}`
-  error.value = await context.act('job' in target
-    ? { type: 'job', jobId: id, operation }
-    : { type: 'pipeline', pipelineId: id, operation: operation === 'cancel' ? 'cancel' : 'retry' })
+  const action: ForgeAction | null = 'job' in target
+    ? (target.job.operations.find(entry => entry === operation) ? { type: 'job', jobId: target.job.id, operation: operation as ForgeJobOperation } : null)
+    : (target.pipeline.operations.find(entry => entry === operation) ? { type: 'pipeline', pipelineId: target.pipeline.id, operation: operation as ForgePipelineOperation } : null)
+  if (!action) {
+    return
+  }
+  busy.value = `${'job' in target ? target.job.id : target.pipeline.id}:${operation}`
+  error.value = await context.act(action)
   busy.value = null
+}
+
+/**
+ * Runs a new pipeline for the pull request, once the person confirms it when its branch comes from a fork, whose
+ * code then runs in the project.
+ */
+async function runPipeline (): Promise<void> {
+  if (!context || busy.value) {
+    return
+  }
+  if (props.fork && !await context.confirm({
+    title: 'Run a pipeline for this fork?',
+    body: 'Its jobs run the code of the fork in the project, with the variables and secrets of the project.',
+    confirmLabel: 'Run pipeline'
+  })) {
+    return
+  }
+  busy.value = 'run'
+  error.value = await context.act({ type: 'runPipeline' })
+  busy.value = null
+  refresh()
+}
+
+/** The files the pipeline shown kept, null until they are read when the menu opens. */
+const artifacts = ref<ForgeArtifactsPayload | null>(null)
+
+/** The files offered: those of the pipeline, or the archive of the job shown, which GitLab lists under the job. */
+const offered = computed(() => (artifacts.value?.artifacts ?? []).filter(artifact => !job.value || artifact.id === job.value.id))
+
+/** Whether files are offered where the pipeline or job shown stands: GitHub keeps them by run only. */
+const artifactsShown = computed(() => !job.value || context?.provider === 'gitlab')
+
+const artifactsTrigger = useTemplateRef<{ $el: HTMLElement }>('artifactsTrigger')
+/** The button the menu of the files opens from, which the hint around it hides from the menu. */
+const artifactsAnchor = computed(() => artifactsTrigger.value?.$el)
+
+/**
+ * Reads the files the pipeline shown kept, each time their menu opens.
+ * @param open Whether the menu opens.
+ */
+async function readArtifacts (open: boolean): Promise<void> {
+  const shown = pipeline.value
+  if (!open || !shown) {
+    return
+  }
+  artifacts.value = null
+  const read = await forgeListsStore.readArtifacts(props.forgeKey, props.number, shown.id)
+  if (pipeline.value?.id === shown.id) {
+    artifacts.value = read
+  }
+}
+
+/**
+ * Downloads a file the pipeline shown kept, through the devtool, which reads it from the forge as it is downloaded.
+ * @param artifact The file.
+ */
+async function download (artifact: ForgeArtifact): Promise<void> {
+  const shown = pipeline.value
+  if (!shown || busy.value) {
+    return
+  }
+  busy.value = `artifact:${artifact.id}`
+  const answer = await forgeListsStore.artifactAddress(props.forgeKey, shown.id, artifact.id)
+  busy.value = null
+  error.value = answer.error
+  if (answer.address) {
+    const link = document.createElement('a')
+    link.href = answer.address
+    link.download = `${artifact.job ? `${artifact.job}-` : ''}${artifact.name}${artifact.name.toLowerCase().endsWith('.zip') ? '' : '.zip'}`
+    document.body.append(link)
+    link.click()
+    link.remove()
+  }
 }
 
 watch([() => props.forgeKey, () => props.number, wsStore.ready], refresh, { immediate: true })
@@ -147,6 +209,28 @@ useIntervalFn(() => {
       <aside class="flex max-h-56 w-full shrink-0 flex-col border-b @3xl/pipelines:max-h-none @3xl/pipelines:w-72 @3xl/pipelines:border-r @3xl/pipelines:border-b-0">
         <div class="flex items-center gap-2 border-b px-3 py-2 text-xs text-muted-foreground">
           <span class="flex-1 font-medium text-foreground">Pipelines</span>
+          <Hint
+            v-if="context?.provider === 'gitlab' && context.permissions?.pipelines"
+            label="Run pipeline"
+          >
+            <Button
+              size="icon"
+              variant="ghost"
+              class="size-6"
+              aria-label="Run pipeline"
+              :disabled="busy !== null"
+              @click="runPipeline"
+            >
+              <LoaderCircle
+                v-if="busy === 'run'"
+                class="size-3.5 animate-spin"
+              />
+              <Play
+                v-else
+                class="size-3.5"
+              />
+            </Button>
+          </Hint>
           <Button
             size="icon"
             variant="ghost"
@@ -289,25 +373,94 @@ useIntervalFn(() => {
               {{ choice ? "Steps" : "Terminal" }}
             </button>
           </div>
+          <DropdownMenuRoot
+            v-if="artifactsShown"
+            @update:open="readArtifacts"
+          >
+            <Hint label="Download artifacts">
+              <DropdownMenuTrigger as-child>
+                <Button
+                  ref="artifactsTrigger"
+                  size="sm"
+                  variant="outline"
+                  class="h-7 gap-1.5"
+                  aria-label="Download artifacts"
+                >
+                  <LoaderCircle
+                    v-if="busy?.startsWith('artifact:')"
+                    class="size-3.5 animate-spin"
+                  />
+                  <Download
+                    v-else
+                    class="size-3.5"
+                  />
+                  <span class="hidden @4xl/pipelines:inline">Artifacts</span>
+                </Button>
+              </DropdownMenuTrigger>
+            </Hint>
+            <DropdownMenuPortal>
+              <DropdownMenuContent
+                :reference="artifactsAnchor"
+                align="end"
+                :side-offset="4"
+                :collision-padding="8"
+                class="z-50 max-h-80 w-72 overflow-y-auto rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+              >
+                <p class="px-2 pt-1 pb-1.5 text-xs font-semibold">
+                  Download artifacts
+                </p>
+                <p
+                  v-if="!artifacts"
+                  class="flex items-center gap-2 px-2 py-1.5 text-muted-foreground"
+                >
+                  <LoaderCircle class="size-3.5 animate-spin" />
+                  Reading the artifacts
+                </p>
+                <p
+                  v-else-if="artifacts.error"
+                  class="px-2 py-1.5 text-destructive"
+                >
+                  {{ artifacts.error }}
+                </p>
+                <p
+                  v-else-if="!offered.length"
+                  class="px-2 py-1.5 text-muted-foreground"
+                >
+                  No artifacts found
+                </p>
+                <DropdownMenuItem
+                  v-for="artifact in offered"
+                  :key="artifact.id"
+                  class="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-disabled:opacity-50 data-highlighted:bg-accent"
+                  :disabled="artifact.expired || busy !== null"
+                  @select="download(artifact)"
+                >
+                  <Download class="size-3.5 shrink-0 text-muted-foreground" />
+                  <span class="min-w-0 flex-1 truncate">{{ artifact.job ?? artifact.name }}</span>
+                  <span class="shrink-0 text-xs text-muted-foreground">{{ artifact.expired ? "expired" : artifact.size === null ? "" : formatBytes(artifact.size) }}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenuRoot>
           <template v-if="context?.permissions?.pipelines">
             <Hint
               v-for="operation in (job ? job.operations : pipeline.operations)"
               :key="operation"
-              :label="operationLabel(operation)"
+              :label="forgeOperation(operation, job).label"
             >
               <Button
                 size="sm"
                 variant="outline"
                 class="h-7 gap-1.5"
-                :aria-label="operationLabel(operation)"
+                :aria-label="forgeOperation(operation, job).label"
                 :disabled="busy !== null"
                 @click="act(job ? { job } : { pipeline }, operation)"
               >
                 <component
-                  :is="OPERATIONS[operation].icon"
+                  :is="forgeOperation(operation, job).icon"
                   class="size-3.5"
                 />
-                <span class="hidden @4xl/pipelines:inline">{{ operationLabel(operation) }}</span>
+                <span class="hidden @4xl/pipelines:inline">{{ forgeOperation(operation, job).label }}</span>
               </Button>
             </Hint>
           </template>

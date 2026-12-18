@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeIssueBranchPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeArtifactAddressPayload, ForgeArtifactsPayload, ForgeIssueBranchPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
 import { MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
 import wsStore from './ws'
 
@@ -301,6 +301,66 @@ class ForgeListsStore {
       this._pullRequestCreations.set(id, resolve)
       wsStore.send('forgePullRequestCreate', { key, id, input, number })
     })
+  }
+
+  private readonly _artifactReads = new Map<number, (payload: ForgeArtifactsPayload) => void>()
+
+  /**
+   * Lists the files a pipeline of a pull request kept.
+   * @param key The integration listing the pull requests.
+   * @param number The number of the pull request.
+   * @param pipelineId The identifier of the pipeline.
+   * @returns The files, or why they could not be read.
+   */
+  readArtifacts (key: string, number: number, pipelineId: string): Promise<ForgeArtifactsPayload> {
+    this._lastId += 1
+    const id = this._lastId
+    if (!wsStore.ready.value) {
+      return Promise.resolve({ key, id, artifacts: [], error: 'The devtool is not connected' })
+    }
+    return new Promise(resolve => {
+      this._artifactReads.set(id, resolve)
+      wsStore.send('forgeArtifactsRead', { key, id, number, pipelineId })
+    })
+  }
+
+  /**
+   * Takes the files of a pipeline sent by the server.
+   * @param payload The files, or why they could not be read.
+   */
+  loadArtifacts (payload: ForgeArtifactsPayload): void {
+    this._artifactReads.get(payload.id)?.(payload)
+    this._artifactReads.delete(payload.id)
+  }
+
+  private readonly _artifactAddresses = new Map<number, (payload: ForgeArtifactAddressPayload) => void>()
+
+  /**
+   * Gives the address the devtool serves a file kept by a pipeline at.
+   * @param key The integration listing the pull requests.
+   * @param pipelineId The identifier of the pipeline.
+   * @param artifactId The identifier of the file, as the pipeline listed it last.
+   * @returns The address, or why the file cannot be served.
+   */
+  artifactAddress (key: string, pipelineId: string, artifactId: string): Promise<ForgeArtifactAddressPayload> {
+    this._lastId += 1
+    const id = this._lastId
+    if (!wsStore.ready.value) {
+      return Promise.resolve({ key, id, address: null, error: 'The devtool is not connected' })
+    }
+    return new Promise(resolve => {
+      this._artifactAddresses.set(id, resolve)
+      wsStore.send('forgeArtifactAddressRead', { key, id, pipelineId, artifactId })
+    })
+  }
+
+  /**
+   * Takes the address of a file of a pipeline sent by the server.
+   * @param payload The address, or why the file cannot be served.
+   */
+  loadArtifactAddress (payload: ForgeArtifactAddressPayload): void {
+    this._artifactAddresses.get(payload.id)?.(payload)
+    this._artifactAddresses.delete(payload.id)
   }
 
   private readonly _issueBranches = new Map<number, (payload: ForgeIssueBranchPayload) => void>()
@@ -779,6 +839,10 @@ class ForgeListsStore {
     this._pullRequestCreations.clear()
     this._issueBranches.forEach((resolve, id) => resolve({ key: '', id, branch: null, created: false, error: 'The connection to the devtool closed before the forge answered' }))
     this._issueBranches.clear()
+    this._artifactReads.forEach((resolve, id) => resolve({ key: '', id, artifacts: [], error: 'The connection to the devtool closed before the forge answered' }))
+    this._artifactReads.clear()
+    this._artifactAddresses.forEach((resolve, id) => resolve({ key: '', id, address: null, error: 'The connection to the devtool closed before the forge answered' }))
+    this._artifactAddresses.clear()
     this._commitReads.forEach((resolve, id) => resolve({ key: '', id, sha: '', numbers: [], error: 'The connection to the devtool closed before the forge answered' }))
     this._commitReads.clear()
     this.issueForms.value = Object.fromEntries(Object.entries(this.issueForms.value).map(([key, form]) => [key, form ?? unreadIssueForm(key, 0, 'The connection to the devtool closed before the forge answered')]))

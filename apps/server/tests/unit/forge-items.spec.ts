@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { ForgeError, type MediaChange } from '@appsys-sas/devtool-git'
+import { ForgeError, type MediaChange, type MediaSource } from '@appsys-sas/devtool-git'
 import type { ForgeItemPayload, ForgeItemsPayload, ForgeListPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, DEFAULT_FORGE_LIST_QUERY, FORGE_COMPARED_BRANCHES, forgeComparisonTarget, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -427,6 +427,47 @@ describe('the files of a pull request', () => {
     expect(forge.pullRequestChanges).toHaveBeenLastCalledWith({ host: 'github.com', path: 'example/api' }, null, 7, version)
     expect((await items.diff(key, 7, { ...version }, 'new.ts')).target).toEqual(version)
     expect((await items.changes('main/issues', 7, null)).error).toMatch(/no integration of pull requests/)
+  })
+
+  it('lists the files of a pipeline read last and serves only those listed and still kept, never once the integration changed', async () => {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    const config = { adt: { git: { repositories: [{ path: folder, integrations: [pulls], restore: null }], ignore: [] } }, projects: {} } as unknown as RuntimeConfig
+    const shelf = new GitMediaShelf()
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: shelf })
+    const key = `git:${folder}:pulls`
+    items.configure(config, {}, { [key]: 'first' })
+    const kept = { id: '51', name: 'coverage', size: 2, job: null, expired: false }
+    const forge = {
+      detail: async () => ({ pullRequest: { head: 'h1' } }),
+      pipelines: async () => [{ id: '5' }],
+      pipelineArtifacts: vi.fn(async () => [kept, { ...kept, id: '52', expired: true }]),
+      artifactFile: vi.fn(async () => new Response('PK'))
+    }
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({ repository: { host: 'github.com', path: 'example/api' }, forge })
+    let offered: MediaSource | null = null
+    vi.spyOn(shelf, 'address').mockImplementation(source => {
+      offered = source
+      return '/git-media/artifact'
+    })
+
+    expect(await items.artifacts(key, 1, 7, '5')).toMatchObject({ id: 1, artifacts: [], error: expect.stringMatching(/not among the pipelines read last/) as unknown })
+    expect(items.artifactAddress(key, 2, '5', '51')).toMatchObject({ id: 2, address: null, error: expect.stringMatching(/not among the files listed last/) as unknown })
+    await answers(reply => items.pipelines(key, 7, reply))
+    expect(await items.artifacts(key, 3, 7, '5')).toEqual({ key, id: 3, artifacts: [kept, { ...kept, id: '52', expired: true }], error: null })
+    expect(forge.pipelineArtifacts).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, 'first', '5')
+    expect(items.artifactAddress(key, 4, '5', '52')).toMatchObject({ address: null, error: expect.stringMatching(/no longer kept/) as unknown })
+    expect(items.artifactAddress(key, 5, '5', '51')).toEqual({ key, id: 5, address: '/git-media/artifact', error: null })
+    const source = offered as MediaSource | null
+    if (source?.kind !== 'stream') {
+      throw new Error('no file offered')
+    }
+    expect(source.size).toBe(2)
+    expect(Buffer.concat(await (await source.open())!.toArray() as Buffer[]).toString()).toBe('PK')
+    expect(forge.artifactFile).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, 'first', kept)
+
+    items.configure(config, {}, { [key]: 'second' })
+    expect(await source.open()).toBeNull()
+    expect(items.artifactAddress(key, 6, '5', '51')).toMatchObject({ address: null })
   })
 
   it('opens a medium of a pull request with the token of the integration as it reads now, forgetting a token refused, and never once the integration changed or left', async () => {

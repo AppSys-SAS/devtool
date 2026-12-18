@@ -1,7 +1,7 @@
 import type { Component } from 'vue'
 import type { LocationQuery, LocationQueryValue, RouteLocationRaw } from 'vue-router'
-import { Circle, CircleArrowRight, CircleCheck, CircleDashed, Contrast, CircleDot, CircleMinus, CirclePlay, CircleSlash, CircleX, GitMerge, GitPullRequest, GitPullRequestClosed, LoaderCircle } from '@lucide/vue'
-import type { AgentDefinition, ForgeAgentAction, ForgeChangesTarget, ForgeCheckState, ForgeEntry, ForgeIssueStatusState, ForgeItemState, ForgeKind, ForgeListQuery, ForgePersonFilter } from '@appsys-sas/devtool-shared'
+import { Ban, Circle, CircleArrowRight, CircleCheck, CircleDashed, Contrast, CircleDot, CircleMinus, CirclePlay, CircleSlash, CircleX, GitMerge, GitPullRequest, GitPullRequestClosed, LoaderCircle, Play, RotateCcw, RotateCw } from '@lucide/vue'
+import type { AgentDefinition, ForgeAgentAction, ForgeChangesTarget, ForgeCheckState, ForgeEntry, ForgeIssueStatusState, ForgeItemState, ForgeJob, ForgeJobOperation, ForgeKind, ForgeListQuery, ForgePersonFilter, ForgePipelineOperation } from '@appsys-sas/devtool-shared'
 import { agentPrompt, DEFAULT_FORGE_LIST_QUERY, forgeListQuery } from '@appsys-sas/devtool-shared'
 import { type AgentPlace, startAgent } from '@/lib/agents'
 
@@ -14,6 +14,29 @@ export const PULL_REQUEST_CHECKS = {
   pending: { icon: LoaderCircle, class: 'text-amber-500', title: 'Checks running' },
   failure: { icon: CircleX, class: 'text-destructive', title: 'Checks failed' }
 } as const
+
+/** The words and icon of each operation on a job or on a pipeline as a whole. */
+const OPERATIONS: Record<ForgeJobOperation | ForgePipelineOperation, { job: string, pipeline: string, icon: Component }> = {
+  retry: { job: 'Retry', pipeline: 'Retry failed jobs', icon: RotateCw },
+  rerun: { job: 'Run again', pipeline: 'Re-run all jobs', icon: RotateCcw },
+  play: { job: 'Run', pipeline: 'Run', icon: Play },
+  cancel: { job: 'Cancel', pipeline: 'Cancel pipeline', icon: Ban }
+}
+
+/**
+ * Gives the words and icon of an operation on a job or on a pipeline, a job that passed being run again rather than
+ * retried.
+ * @param operation The operation.
+ * @param job The job acted on, null for the pipeline as a whole.
+ * @returns The words and the icon.
+ */
+export function forgeOperation (operation: ForgeJobOperation | ForgePipelineOperation, job: ForgeJob | null): { label: string, icon: Component } {
+  const entry = OPERATIONS[operation]
+  if (!job) {
+    return { label: entry.pipeline, icon: entry.icon }
+  }
+  return operation === 'retry' && job.state === 'success' ? { label: OPERATIONS.rerun.job, icon: OPERATIONS.rerun.icon } : { label: entry.job, icon: entry.icon }
+}
 
 /** The icon of a status of an issue, by where an issue in it stands. */
 export const FORGE_STATUS_ICONS: Record<ForgeIssueStatusState, Component> = {

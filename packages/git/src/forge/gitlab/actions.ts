@@ -386,7 +386,16 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
     case 'job':
       return mutate(repository, token, JOB_MUTATIONS[action.operation], { id: action.jobId })
     case 'pipeline':
+      if (action.operation === 'rerun') {
+        throw new ForgeError(400, 'GitLab runs every job again through a new pipeline')
+      }
       return mutate(repository, token, action.operation === 'retry' ? 'pipelineRetry' : 'pipelineCancel', { id: action.pipelineId })
+    case 'runPipeline':
+      if (!mergeRequests) {
+        throw new ForgeError(400, 'GitLab: only a merge request runs a pipeline')
+      }
+      await rest(repository, token, 'POST', `merge_requests/${number}/pipelines`)
+      return
     case 'revert':
     case 'cherryPick': {
       const sha = detail.pullRequest?.merged?.commit

@@ -333,6 +333,36 @@ describe('the comments waiting in the review of the person', () => {
     ])
   })
 
+  it('runs a new pipeline for a merge request on GitLab, and refuses it for an issue or on GitHub', async () => {
+    const calls = answer({ 'POST /merge_requests/3/pipelines': () => Response.json({ id: 9 }, { status: 201 }) })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'runPipeline' })
+
+    expect(calls).toEqual([{ method: 'POST', url: `${PROJECT}/merge_requests/3/pipelines`, body: null }])
+    await expect(gitlabAct(GITLAB, 'token', 'issues', 3, detail(null), { type: 'runPipeline' })).rejects.toThrow('only a merge request')
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'runPipeline' })).rejects.toThrow('only when its branch changes')
+    expect(calls).toHaveLength(1)
+  })
+
+  it('runs every job of a workflow run again, or its failed jobs, or cancels it, on GitHub', async () => {
+    const calls = answer({ 'POST /actions/runs/5/': () => new Response(null, { status: 201 }) })
+
+    for (const operation of ['rerun', 'retry', 'cancel'] as const) {
+      await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'pipeline', pipelineId: '5', operation })
+    }
+
+    expect(calls.map(call => call.url)).toEqual(['rerun', 'rerun-failed-jobs', 'cancel'].map(route => `https://api.github.com/repos/acme/api/actions/runs/5/${route}`))
+  })
+
+  it('retries the failed jobs of a pipeline on GitLab, and refuses to run all of them again', async () => {
+    const calls = answer({ 'POST pipelineRetry': gitlabDone })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'pipeline', pipelineId: 'gid://gitlab/Ci::Pipeline/7', operation: 'retry' })
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'pipeline', pipelineId: 'gid://gitlab/Ci::Pipeline/7', operation: 'rerun' })).rejects.toThrow('new pipeline')
+
+    expect(calls.map(call => call.body?.variables)).toEqual([{ input: { id: 'gid://gitlab/Ci::Pipeline/7' } }])
+  })
+
   it('changes or deletes a pending review comment on GitHub', async () => {
     const calls = answer({ 'POST graphql': githubDone })
 

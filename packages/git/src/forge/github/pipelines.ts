@@ -1,11 +1,13 @@
-import type { ForgeCheckState, ForgeJob, ForgeJobLogSection, ForgePipeline } from '@appsys-sas/devtool-shared'
+import type { ForgeArtifact, ForgeCheckState, ForgeJob, ForgeJobLogSection, ForgePipeline } from '@appsys-sas/devtool-shared'
 import { parse } from 'yaml'
-import { readLogTail, requestFile, requestJson } from '../forge.js'
+import { CHANGE_PAGE_SIZE, readLogTail, readPages, requestFile, requestJson, requestStream } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 import { restApi, restInit } from './api.js'
 
 /** The most workflow runs of a commit read, the last first. */
 const RUNS = 20
+/** The most pages of artifacts read for a workflow run. */
+const ARTIFACT_PAGES = 5
 
 /** A person of the REST API of GitHub. */
 interface GithubRestUser {
@@ -144,7 +146,7 @@ export async function readGithubPipelines (repository: ForgeRepository, token: s
       createdAt: run.created_at,
       duration: completed ? seconds(run.run_started_at ?? run.created_at, run.updated_at) : null,
       url: run.html_url,
-      operations: completed ? (RETRIED.has(run.conclusion ?? '') ? ['retry' as const] : []) : ['cancel' as const],
+      operations: completed ? ['rerun' as const, ...(RETRIED.has(run.conclusion ?? '') ? ['retry' as const] : [])] : ['cancel' as const],
       jobs: jobs.map(job => ({ ...jobOf(job), needs: needs.get(job.id) ?? [] }))
     }
   }))
@@ -354,4 +356,38 @@ export async function readGithubJobLog (repository: ForgeRepository, token: stri
   ])
   const { log, truncated } = response ? await readLogTail(response) : { log: '', truncated: false }
   return { sections: githubLogSections(log, read.steps ?? [], truncated), truncated }
+}
+
+/** An artifact of a workflow run of GitHub, as the REST API lists it. */
+interface GithubArtifact {
+  id: number
+  name: string
+  size_in_bytes: number
+  expired: boolean
+}
+
+/**
+ * Lists the artifacts a workflow run of GitHub kept.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param run The number of the workflow run.
+ * @returns The artifacts.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+export async function readGithubArtifacts (repository: ForgeRepository, token: string | null, run: string): Promise<ForgeArtifact[]> {
+  const listed = await readPages(async page => (await requestJson<{ artifacts: GithubArtifact[] }>('GitHub', `${restApi(repository)}/actions/runs/${encodeURIComponent(run)}/artifacts?per_page=${CHANGE_PAGE_SIZE}&page=${page}`, restInit(token))).artifacts, ARTIFACT_PAGES)
+  return listed.entries.map(artifact => ({ id: String(artifact.id), name: artifact.name, size: artifact.size_in_bytes, job: null, expired: artifact.expired }))
+}
+
+/**
+ * Opens an artifact of a workflow run of GitHub, which GitHub serves as a zip archive from a short-lived address it
+ * redirects to.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param artifact The artifact, as {@link readGithubArtifacts} listed it.
+ * @returns The answer, null when GitHub no longer holds the artifact.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+export async function openGithubArtifact (repository: ForgeRepository, token: string | null, artifact: ForgeArtifact): Promise<Response | null> {
+  return requestStream('GitHub', `${restApi(repository)}/actions/artifacts/${encodeURIComponent(artifact.id)}/zip`, restInit(token))
 }

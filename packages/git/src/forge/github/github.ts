@@ -31,7 +31,7 @@ import type { ForgeRepository } from '../../repository.js'
 import { githubAct } from './actions.js'
 import { createGithubIssue, readGithubChoices, readGithubIssueForm } from './creation.js'
 import { createGithubIssueBranch, createGithubPullRequest, readGithubPullRequestForm } from './pull-request-creation.js'
-import { readGithubJobLog, readGithubPipelines } from './pipelines.js'
+import { openGithubArtifact, readGithubArtifacts, readGithubJobLog, readGithubPipelines } from './pipelines.js'
 import { readGithubReferences } from './references.js'
 import { queryGithub, restApi, restInit } from './api.js'
 
@@ -435,6 +435,14 @@ export const github: GitForge = {
 
   pipelines (repository, token, _number, head) {
     return head ? readGithubPipelines(repository, token, head) : Promise.resolve([])
+  },
+
+  pipelineArtifacts (repository, token, pipelineId) {
+    return readGithubArtifacts(repository, token, pipelineId)
+  },
+
+  artifactFile (repository, token, artifact) {
+    return openGithubArtifact(repository, token, artifact)
   },
 
   jobLog (repository, token, job) {

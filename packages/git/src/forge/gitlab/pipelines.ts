@@ -1,10 +1,12 @@
-import type { ForgeCheckState, ForgeJob, ForgeJobLogSection, ForgeJobOperation, ForgePipeline, ForgePipelineOperation } from '@appsys-sas/devtool-shared'
-import { absoluteUrl, ForgeError, readLogTail, requestFile, requestJson } from '../forge.js'
+import type { ForgeArtifact, ForgeCheckState, ForgeJob, ForgeJobLogSection, ForgeJobOperation, ForgePipeline, ForgePipelineOperation } from '@appsys-sas/devtool-shared'
+import { absoluteUrl, CHANGE_PAGE_SIZE, ForgeError, readLogTail, readPages, requestFile, requestJson, requestStream } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 import { checkState, type GitlabUserNode, queryGitlab, USER_FIELDS, userOf } from './items.js'
 
 /** The most pipelines of a merge request read, the last first. */
 const PIPELINES = 20
+/** The most pages of jobs read for the archives of a pipeline. */
+const ARTIFACT_PAGES = 5
 
 /** The global identifier of a job of GitLab, holding its number. */
 const JOB_ID = /^gid:\/\/gitlab\/Ci::(?:Build|Bridge|Processable)\/(\d+)$/
@@ -237,4 +239,54 @@ export async function readGitlabJobLog (repository: ForgeRepository, token: stri
   }
   const { log, truncated } = await readLogTail(response)
   return { sections: gitlabLogSections(log, checkState(read.status?.toUpperCase() ?? null)), truncated }
+}
+
+/** The global identifier of a pipeline of GitLab, its number for the REST API captured. */
+const PIPELINE_ID = /^gid:\/\/gitlab\/Ci::Pipeline\/(\d+)$/
+
+/** A job of a pipeline of GitLab with its archive, as the REST API lists it. */
+interface GitlabArtifactJob {
+  id: number
+  name: string
+  artifacts_file: { filename: string, size: number } | null
+  artifacts_expire_at: string | null
+}
+
+/**
+ * Lists the archives the jobs of a pipeline of GitLab kept, one per job that made one.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param pipelineId The global identifier of the pipeline.
+ * @param now The present time, in milliseconds, the archives kept until before it being expired.
+ * @returns The archives, by job.
+ * @throws {ForgeError} For an identifier that is not one of a pipeline, or when GitLab refuses or fails.
+ */
+export async function readGitlabArtifacts (repository: ForgeRepository, token: string | null, pipelineId: string, now = Date.now()): Promise<ForgeArtifact[]> {
+  const number = PIPELINE_ID.exec(pipelineId)?.[1]
+  if (!number) {
+    throw new ForgeError(400, `GitLab: ${pipelineId} is not a pipeline`)
+  }
+  const project = `${new URL(repository.webUrl).origin}/api/v4/projects/${encodeURIComponent(repository.path)}`
+  const init = token ? { headers: { 'PRIVATE-TOKEN': token } } : {}
+  const jobs = await readPages(async page => requestJson<GitlabArtifactJob[]>('GitLab', `${project}/pipelines/${number}/jobs?include_retried=false&per_page=${CHANGE_PAGE_SIZE}&page=${page}`, init), ARTIFACT_PAGES)
+  return jobs.entries.flatMap(job => (job.artifacts_file
+    ? [{ id: `gid://gitlab/Ci::Build/${job.id}`, name: job.artifacts_file.filename, size: job.artifacts_file.size, job: job.name, expired: job.artifacts_expire_at !== null && Date.parse(job.artifacts_expire_at) < now }]
+    : []))
+}
+
+/**
+ * Opens the archive a job of GitLab kept.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param artifact The archive, as {@link readGitlabArtifacts} listed it, under the global identifier of its job.
+ * @returns The answer of GitLab, null when it no longer holds the archive.
+ * @throws {ForgeError} For an identifier that is not one of a job, or when GitLab refuses or fails.
+ */
+export async function openGitlabArtifact (repository: ForgeRepository, token: string | null, artifact: ForgeArtifact): Promise<Response | null> {
+  const number = JOB_ID.exec(artifact.id)?.[1]
+  if (!number) {
+    throw new ForgeError(400, `GitLab: ${artifact.id} is not a job`)
+  }
+  const project = `${new URL(repository.webUrl).origin}/api/v4/projects/${encodeURIComponent(repository.path)}`
+  return requestStream('GitLab', `${project}/jobs/${number}/artifacts`, token ? { headers: { 'PRIVATE-TOKEN': token } } : {})
 }

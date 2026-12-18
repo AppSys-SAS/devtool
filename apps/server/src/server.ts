@@ -475,6 +475,18 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'forgeArtifactsRead') {
+      const { key, id, number, pipelineId } = message.data
+      await this.http.sendToWsConnections('forgeArtifacts', await this.forgeItems.artifacts(key, Number(id), Number(number), String(pipelineId)), ws)
+      return
+    }
+
+    if (message.type === 'forgeArtifactAddressRead') {
+      const { key, id, pipelineId, artifactId } = message.data
+      await this.http.sendToWsConnections('forgeArtifactAddress', this.forgeItems.artifactAddress(key, Number(id), String(pipelineId), String(artifactId)), ws)
+      return
+    }
+
     if (message.type === 'forgeIssueBranchCreate') {
       const { key, id, number } = message.data
       await this.http.sendToWsConnections('forgeIssueBranchCreated', await this.forgeItems.createIssueBranch(key, Number(id), number), ws)

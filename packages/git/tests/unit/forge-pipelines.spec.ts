@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MAX_LOG_BYTES, readLogTail } from '../../src/forge/forge.js'
-import { gitlabLogSections, readGitlabJobLog, readGitlabPipelines } from '../../src/forge/gitlab/pipelines.js'
-import { githubLogSections, type GithubStep, jobNeeds, readGithubJobLog, readGithubPipelines, workflowJobs } from '../../src/forge/github/pipelines.js'
+import { gitlabLogSections, openGitlabArtifact, readGitlabArtifacts, readGitlabJobLog, readGitlabPipelines } from '../../src/forge/gitlab/pipelines.js'
+import { githubLogSections, type GithubStep, jobNeeds, openGithubArtifact, readGithubArtifacts, readGithubJobLog, readGithubPipelines, workflowJobs } from '../../src/forge/github/pipelines.js'
 import type { ForgeRepository } from '../../src/repository.js'
 
 const GITLAB: ForgeRepository = { host: 'gitlab.example.dev', path: 'team/api', webUrl: 'https://gitlab.example.dev/team/api' }
@@ -332,13 +332,99 @@ describe('readGithubPipelines', () => {
 
     expect(called[0]).toBe(`https://api.github.com/repos/acme/api/actions/runs?head_sha=${'b'.repeat(40)}&per_page=20`)
     expect(pipelines.map(pipeline => [pipeline.label, pipeline.state, pipeline.duration, pipeline.operations])).toEqual([
-      ['#12', 'failure', 120, ['retry']],
+      ['#12', 'failure', 120, ['rerun', 'retry']],
       ['#3', 'running', null, ['cancel']]
     ])
     expect(pipelines[0].jobs[0]).toMatchObject({ id: '51', state: 'failure', duration: 60, operations: ['retry'], needs: [] })
     expect(pipelines[0].jobs[1]).toMatchObject({ id: '52', state: 'skipped', needs: ['51'] })
     expect(called).toContain(`https://api.github.com/repos/acme/api/contents/.github/workflows/ci.yml?ref=${'b'.repeat(40)}`)
     expect(pipelines[1].jobs[0]).toMatchObject({ state: 'running', duration: null, operations: [] })
+  })
+})
+
+describe('readGitlabArtifacts', () => {
+  it('lists the archive of each job of a pipeline that kept one, expired once its date passed', async () => {
+    const called = answer({
+      '/pipelines/7/jobs': () => Response.json([
+        { id: 71, name: 'build', artifacts_file: { filename: 'artifacts.zip', size: 2048 }, artifacts_expire_at: '2026-12-20T00:00:00Z' },
+        { id: 72, name: 'lint', artifacts_file: null, artifacts_expire_at: null },
+        { id: 73, name: 'report', artifacts_file: { filename: 'artifacts.zip', size: 10 }, artifacts_expire_at: '2026-12-01T00:00:00Z' },
+        { id: 74, name: 'kept', artifacts_file: { filename: 'artifacts.zip', size: 5 }, artifacts_expire_at: null }
+      ])
+    })
+
+    expect(await readGitlabArtifacts(GITLAB, 'token', 'gid://gitlab/Ci::Pipeline/7', Date.parse('2026-12-18T00:00:00Z'))).toEqual([
+      { id: 'gid://gitlab/Ci::Build/71', name: 'artifacts.zip', size: 2048, job: 'build', expired: false },
+      { id: 'gid://gitlab/Ci::Build/73', name: 'artifacts.zip', size: 10, job: 'report', expired: true },
+      { id: 'gid://gitlab/Ci::Build/74', name: 'artifacts.zip', size: 5, job: 'kept', expired: false }
+    ])
+    expect(called).toEqual(['https://gitlab.example.dev/api/v4/projects/team%2Fapi/pipelines/7/jobs?include_retried=false&per_page=100&page=1'])
+  })
+
+  it('follows GitLab to the storage it redirects an archive to, its token sent to GitLab only', async () => {
+    const calls: { url: string, headers: unknown, redirect: unknown }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, headers: init.headers, redirect: init.redirect })
+      if (url.includes('storage.example.dev/second')) {
+        return new Response('PK')
+      }
+      return new Response(null, { status: 302, headers: { location: url.includes('storage') ? '/second' : 'https://storage.example.dev/first' } })
+    }))
+
+    const answer = await openGitlabArtifact(GITLAB, 'secret', { id: 'gid://gitlab/Ci::Build/71', name: 'artifacts.zip', size: 2, job: 'build', expired: false })
+
+    expect(await answer?.text()).toBe('PK')
+    expect(calls).toEqual([
+      { url: 'https://gitlab.example.dev/api/v4/projects/team%2Fapi/jobs/71/artifacts', headers: { 'PRIVATE-TOKEN': 'secret' }, redirect: 'manual' },
+      { url: 'https://storage.example.dev/first', headers: undefined, redirect: 'manual' },
+      { url: 'https://storage.example.dev/second', headers: undefined, redirect: 'manual' }
+    ])
+  })
+
+  it('keeps the token of a request GitLab redirects on its own origin, and refuses an invalid redirect', async () => {
+    const calls: { url: string, headers: unknown }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, headers: init.headers })
+      return url.endsWith('/moved') ? new Response('PK') : new Response(null, { status: 303, headers: { location: '/moved' } })
+    }))
+    const artifact = { id: 'gid://gitlab/Ci::Build/71', name: 'artifacts.zip', size: 2, job: 'build', expired: false }
+
+    expect(await (await openGitlabArtifact(GITLAB, 'secret', artifact))?.text()).toBe('PK')
+    expect(calls[1]).toEqual({ url: 'https://gitlab.example.dev/moved', headers: { 'PRIVATE-TOKEN': 'secret' } })
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 302, headers: { location: 'http://[bad' } })))
+    await expect(openGitlabArtifact(GITLAB, 'secret', artifact)).rejects.toThrow('invalid address')
+  })
+
+  it('refuses an identifier that names no pipeline', async () => {
+    answer({})
+
+    await expect(readGitlabArtifacts(GITLAB, 'token', 'gid://gitlab/Ci::Build/7')).rejects.toThrow('is not a pipeline')
+  })
+
+  it('opens the archive of a job, null once GitLab no longer holds it', async () => {
+    const called = answer({ '/jobs/71/artifacts': () => new Response('PK') })
+    const artifact = { id: 'gid://gitlab/Ci::Build/71', name: 'artifacts.zip', size: 2, job: 'build', expired: false }
+
+    expect(await (await openGitlabArtifact(GITLAB, 'token', artifact))?.text()).toBe('PK')
+    expect(called).toEqual(['https://gitlab.example.dev/api/v4/projects/team%2Fapi/jobs/71/artifacts'])
+    expect(await openGitlabArtifact(GITLAB, 'token', { ...artifact, id: 'gid://gitlab/Ci::Build/72' })).toBeNull()
+    await expect(openGitlabArtifact(GITLAB, 'token', { ...artifact, id: '../71' })).rejects.toThrow('is not a job')
+  })
+})
+
+describe('readGithubArtifacts', () => {
+  it('lists the artifacts of a workflow run and opens one as its archive', async () => {
+    const called = answer({
+      '/actions/runs/5/artifacts': () => Response.json({ total_count: 2, artifacts: [{ id: 51, name: 'coverage', size_in_bytes: 1359, expired: false }, { id: 52, name: 'old', size_in_bytes: 4, expired: true }] }),
+      '/actions/artifacts/51/zip': () => new Response('PK')
+    })
+
+    const artifacts = await readGithubArtifacts(GITHUB, 'token', '5')
+
+    expect(artifacts).toEqual([{ id: '51', name: 'coverage', size: 1359, job: null, expired: false }, { id: '52', name: 'old', size: 4, job: null, expired: true }])
+    expect(await (await openGithubArtifact(GITHUB, 'token', artifacts[0]))?.text()).toBe('PK')
+    expect(called).toEqual(['https://api.github.com/repos/acme/api/actions/runs/5/artifacts?per_page=100&page=1', 'https://api.github.com/repos/acme/api/actions/artifacts/51/zip'])
   })
 })
 

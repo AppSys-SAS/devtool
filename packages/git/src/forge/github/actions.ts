@@ -1,4 +1,4 @@
-import type { ForgeAction, ForgeCodeTarget, ForgeHideReason, ForgeItemDetail, ForgeKind, ForgeReviewEvent } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeCodeTarget, ForgeHideReason, ForgeItemDetail, ForgeKind, ForgePipelineOperation, ForgeReviewEvent } from '@appsys-sas/devtool-shared'
 import { ForgeError, requestJson } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 import { queryGithub, restApi, restInit } from './api.js'
@@ -73,6 +73,9 @@ function threadOf (target: ForgeCodeTarget): Record<string, unknown> {
   const side = target.side === 'new' ? 'RIGHT' : 'LEFT'
   return { path: target.path, line: target.end.line, side, ...(target.start ? { startLine: target.start.line, startSide: side } : {}) }
 }
+
+/** The route of the REST API of GitHub acting on a workflow run in each way. */
+const RUN_OPERATIONS: Record<ForgePipelineOperation, string> = { retry: 'rerun-failed-jobs', rerun: 'rerun', cancel: 'cancel' }
 
 /** The event of GitHub ending a review in each way. */
 const REVIEW_EVENTS: Record<ForgeReviewEvent, string> = { comment: 'COMMENT', approve: 'APPROVE', requestChanges: 'REQUEST_CHANGES' }
@@ -307,8 +310,10 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       await requestJson('GitHub', `${restApi(repository)}/actions/jobs/${encodeURIComponent(action.jobId)}/rerun`, { ...restInit(token), method: 'POST' })
       return
     case 'pipeline':
-      await requestJson('GitHub', `${restApi(repository)}/actions/runs/${encodeURIComponent(action.pipelineId)}/${action.operation === 'retry' ? 'rerun-failed-jobs' : 'cancel'}`, { ...restInit(token), method: 'POST' })
+      await requestJson('GitHub', `${restApi(repository)}/actions/runs/${encodeURIComponent(action.pipelineId)}/${RUN_OPERATIONS[action.operation]}`, { ...restInit(token), method: 'POST' })
       return
+    case 'runPipeline':
+      throw new ForgeError(400, 'GitHub runs the workflows of a pull request only when its branch changes')
     case 'cherryPick':
       throw new ForgeError(400, 'GitHub cannot pick the changes of a pull request onto another branch')
     case 'revert': {

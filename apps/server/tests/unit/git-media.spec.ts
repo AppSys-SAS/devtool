@@ -87,6 +87,15 @@ describe('the media of the diffs', () => {
     await expect(answer.arrayBuffer()).rejects.toThrow()
   })
 
+  it('serves every byte of a version of known size past the limit of unknown sizes, and nothing past its size', async () => {
+    const chunk = Buffer.alloc(1024 * 1024)
+    const size = MAX_MEDIA_BYTES + chunk.length
+    const whole = shelf.address({ kind: 'stream', identity: 'artifact:big', size, open: async () => Readable.from(Array.from({ length: size / chunk.length }, () => chunk)) }, 'application/zip')
+    expect((await (await fetch(`${origin}${whole}`)).arrayBuffer()).byteLength).toBe(size)
+    const longer = shelf.address({ kind: 'stream', identity: 'artifact:longer', size: 4, open: async () => Readable.from([Buffer.from('abcdefgh')]) }, 'application/zip')
+    await expect(fetch(`${origin}${longer}`).then(async answer => answer.arrayBuffer())).rejects.toThrow()
+  })
+
   it('reads the single range browsers send, every byte for anything else', () => {
     expect(rangeOf(undefined, 10)).toBeNull()
     expect(rangeOf('bytes=0-', 10)).toEqual({ start: 0, end: 9 })

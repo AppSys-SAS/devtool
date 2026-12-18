@@ -1,5 +1,6 @@
 import type {
   ForgeAction,
+  ForgeArtifact,
   ForgeChangesTarget,
   ForgeCommit,
   ForgeFileChange,
@@ -180,6 +181,24 @@ export interface GitForge {
    * @throws {ForgeError} When the forge refuses or fails.
    */
   pipelines(repository: ForgeRepository, token: string | null, number: number, head: string | null): Promise<ForgePipeline[]>
+  /**
+   * Lists the files a pipeline kept: the archives of the jobs of GitLab, the artifacts of a workflow run of GitHub.
+   * @param repository The repository.
+   * @param token The access token.
+   * @param pipelineId The identifier of the pipeline.
+   * @returns The files.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  pipelineArtifacts(repository: ForgeRepository, token: string | null, pipelineId: string): Promise<ForgeArtifact[]>
+  /**
+   * Opens a file a pipeline kept, its body read as long as it takes.
+   * @param repository The repository.
+   * @param token The access token.
+   * @param artifact The file, as the forge listed it.
+   * @returns The answer of the forge, null when it no longer holds the file.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  artifactFile(repository: ForgeRepository, token: string | null, artifact: ForgeArtifact): Promise<Response | null>
   /**
    * Reads the end of the log of a job of a pipeline.
    * @param repository The repository.
@@ -476,11 +495,54 @@ export async function readBodySide (response: Response): Promise<ChangeSide> {
  * @throws {ForgeError} When the forge cannot be reached or answers another error.
  */
 export async function requestFile (label: string, url: string, init: RequestInit): Promise<Response | null> {
+  return fileAnswer(label, url, init, AbortSignal.timeout(REQUEST_TIMEOUT))
+}
+
+/** The most redirects followed for a file. */
+const MAX_REDIRECTS = 5
+
+/** The statuses of a redirect. */
+const REDIRECTS: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
+
+/**
+ * Asks a forge for a file, following its redirects, the headers of the request, its credentials among them, sent only
+ * to the origin of the forge, never to the storage it may redirect to.
+ * @param label The name of the forge, in the messages.
+ * @param url The address called.
+ * @param init The other request options.
+ * @param signal Stops the request.
+ * @returns The answer, null when the forge holds no such file.
+ * @throws {ForgeError} When the forge cannot be reached, redirects too often, or answers another error.
+ */
+async function fileAnswer (label: string, url: string, init: RequestInit, signal: AbortSignal): Promise<Response | null> {
+  const origin = new URL(url).origin
+  let address = url
+  let request = init
+  let onForge = true
   let response: Response
-  try {
-    response = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT) })
-  } catch (error) {
-    throw new ForgeError(0, `${label} unreachable: ${error instanceof Error ? error.message : String(error)}`)
+  for (let redirects = 0; ; redirects += 1) {
+    try {
+      response = await fetch(address, { ...request, redirect: 'manual', signal })
+    } catch (error) {
+      throw new ForgeError(0, `${label} unreachable: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    const location = REDIRECTS.has(response.status) ? response.headers.get('location') : null
+    if (location === null) {
+      break
+    }
+    await response.body?.cancel()
+    if (redirects === MAX_REDIRECTS) {
+      throw new ForgeError(508, `${label}: more than ${MAX_REDIRECTS} redirects`)
+    }
+    try {
+      address = new URL(location, address).href
+    } catch {
+      throw new ForgeError(502, `${label}: a redirect to an invalid address`)
+    }
+    const toGet = response.status === 303 && !['GET', 'HEAD'].includes(request.method ?? 'GET')
+    const method = toGet ? 'GET' : request.method
+    onForge = onForge && new URL(address).origin === origin
+    request = onForge ? { ...init, method, ...(toGet ? { body: undefined } : {}) } : { method }
   }
   if (response.status === 404) {
     await response.body?.cancel()
@@ -491,6 +553,25 @@ export async function requestFile (label: string, url: string, init: RequestInit
     throw new ForgeError(response.status, `${label} ${response.status}: ${response.statusText}`)
   }
   return response
+}
+
+/**
+ * Asks a forge for a file of any size: its answer must start within the time a request is given, its body is then
+ * read as long as it takes.
+ * @param label The name of the forge, in errors.
+ * @param url The address of the file.
+ * @param init The request options.
+ * @returns The answer, its body not read yet, null when the forge holds no such file.
+ * @throws {ForgeError} When the forge cannot be reached in time, refuses or fails.
+ */
+export async function requestStream (label: string, url: string, init: RequestInit): Promise<Response | null> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new Error(`no answer within ${REQUEST_TIMEOUT / 1000} seconds`)), REQUEST_TIMEOUT)
+  try {
+    return await fileAnswer(label, url, init, controller.signal)
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** The most bytes of the log of a job kept, its end. */

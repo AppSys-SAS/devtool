@@ -95,8 +95,9 @@ export class GitMediaShelf {
   }
 
   /**
-   * Answers a request for a version: all its bytes or the range asked for, read as they are sent; a version opened
-   * for a request whose connection closed, or that cannot be sent, is closed.
+   * Answers a request for a version: all its bytes or the range asked for, read as they are sent, never more than its
+   * size, or than {@link MAX_MEDIA_BYTES} for a version of unknown size; a version opened for a request whose
+   * connection closed, or that cannot be sent, is closed.
    * @param req The request.
    * @param res The answer.
    * @throws When the version cannot be opened.
@@ -146,7 +147,7 @@ export class GitMediaShelf {
       return
     }
     try {
-      pipeline(stream, limitTo(MAX_MEDIA_BYTES), res, () => undefined)
+      pipeline(stream, limitTo(length ?? MAX_MEDIA_BYTES), res, () => undefined)
     } catch (error) {
       stream.destroy()
       throw error

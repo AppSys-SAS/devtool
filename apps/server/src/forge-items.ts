@@ -6,6 +6,9 @@ import { promisify } from 'node:util'
 import type {
   ForgeAction,
   ForgeActionPayload,
+  ForgeArtifact,
+  ForgeArtifactAddressPayload,
+  ForgeArtifactsPayload,
   ForgeChangesPayload,
   ForgeChangesTarget,
   ForgeDiffPayload,
@@ -194,6 +197,9 @@ export class DevtoolForgeItems {
   /** The pipelines of the pull requests read last, by `<integration>#<number>`. */
   private readonly _pipelines = new Map<string, ForgePipelinesPayload>()
 
+  /** The files each pipeline kept, as listed last, by `<integration>#<pipeline>`: only these are served. */
+  private readonly _artifacts = new Map<string, ForgeArtifact[]>()
+
   /** The persons read last and when, by `<integration>\0<username>`. */
   private readonly _users = new Map<string, { at: number, payload: ForgeUserPayload }>()
 
@@ -234,6 +240,7 @@ export class DevtoolForgeItems {
     this._items.clear()
     this._timelines.clear()
     this._pipelines.clear()
+    this._artifacts.clear()
     this._users.clear()
     const states = new Map<string, ForgeItemsPayload>()
     for (const [key, source] of this._sources) {
@@ -517,6 +524,88 @@ export class DevtoolForgeItems {
       this.keep(this._pipelines, name, read)
     }
     await reply(read)
+  }
+
+  /**
+   * Lists the files a pipeline of a pull request of an integration kept, the pipeline being one read last for it.
+   * @param key The integration.
+   * @param id The number the interface gave the read.
+   * @param number The number of the pull request.
+   * @param pipelineId The identifier of the pipeline.
+   * @returns The files, or why they could not be read.
+   */
+  async artifacts (key: string, id: number, number: number, pipelineId: string): Promise<ForgeArtifactsPayload> {
+    const answer = { key, id, artifacts: [] }
+    let used: Promise<string | null> | null = null
+    try {
+      const source = this.pullRequestSource(key)
+      if (!this._pipelines.get(`${key}#${number}`)?.pipelines.some(pipeline => pipeline.id === pipelineId)) {
+        throw new Error(`${pipelineId} is not among the pipelines read last, read them again`)
+      }
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      const artifacts = await forge.pipelineArtifacts(repository, await used, pipelineId)
+      this.keep(this._artifacts, `${key}#${pipelineId}`, artifacts)
+      return { ...answer, artifacts, error: null }
+    } catch (error) {
+      return { ...answer, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
+   * Gives the address the devtool serves a file kept by a pipeline at, the file read from the forge each time the
+   * address is opened and never kept; only a file listed last for the pipeline is served.
+   * @param key The integration.
+   * @param id The number the interface gave the request.
+   * @param pipelineId The identifier of the pipeline.
+   * @param artifactId The identifier of the file.
+   * @returns The address, or why the file cannot be served.
+   */
+  artifactAddress (key: string, id: number, pipelineId: string, artifactId: string): ForgeArtifactAddressPayload {
+    const answer = { key, id }
+    try {
+      const source = this.pullRequestSource(key)
+      const artifact = this._artifacts.get(`${key}#${pipelineId}`)?.find(entry => entry.id === artifactId)
+      if (!artifact) {
+        throw new Error(`${artifactId} is not among the files listed last, list them again`)
+      }
+      if (artifact.expired) {
+        throw new Error(`${artifact.name} is no longer kept by the forge`)
+      }
+      const address = this._host.media.address({
+        kind: 'stream',
+        identity: `artifact:${key}:${pipelineId}:${artifact.id}`,
+        size: artifact.size,
+        open: async () => this.openArtifact(key, source, artifact)
+      }, 'application/zip')
+      return { ...answer, address, error: null }
+    } catch (error) {
+      return { ...answer, address: null, error: this.failure(key, error, null) }
+    }
+  }
+
+  /**
+   * Opens a file kept by a pipeline as a stream, while the integration still reads the same repository.
+   * @param key The integration.
+   * @param source The integration as it was when the file was listed.
+   * @param artifact The file.
+   * @returns The stream, null when the integration changed or the forge no longer holds the file.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  private async openArtifact (key: string, source: ForgeSource, artifact: ForgeArtifact): Promise<Readable | null> {
+    const current = this._sources.get(key)
+    if (!current || !readsAlike(source, current)) {
+      return null
+    }
+    const { repository, forge } = this.forgeOf(current)
+    const used = this.token(key, current)
+    try {
+      const body = (await forge.artifactFile(repository, await used, artifact))?.body
+      return body ? Readable.fromWeb(body as WebReadableStream<Uint8Array>) : null
+    } catch (error) {
+      this.failure(key, error, used)
+      throw error
+    }
   }
 
   /**

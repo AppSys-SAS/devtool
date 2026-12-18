@@ -209,6 +209,14 @@ export type ConnectionMessage
     data: { key: string, id: number, number: unknown }
   }
   | {
+    type: 'forgeArtifactsRead'
+    data: { key: string, id: number, number: number, pipelineId: string }
+  }
+  | {
+    type: 'forgeArtifactAddressRead'
+    data: { key: string, id: number, pipelineId: string, artifactId: string }
+  }
+  | {
     type: 'forgeUpload'
     /** `data`: the content of the file, in base64. */
     data: { key: string, id: number, name: string, mime: string, data: string }

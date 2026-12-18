@@ -166,6 +166,12 @@ class WsStore {
           case 'forgeIssueBranchCreated':
             forgeListsStore.loadIssueBranch(payload.data as never)
             break
+          case 'forgeArtifacts':
+            forgeListsStore.loadArtifacts(payload.data as never)
+            break
+          case 'forgeArtifactAddress':
+            forgeListsStore.loadArtifactAddress(payload.data as never)
+            break
           case 'forgeCommitRequests':
             forgeListsStore.loadCommitRequests(payload.data as never)
             break

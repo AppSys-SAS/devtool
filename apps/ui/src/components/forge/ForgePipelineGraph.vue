@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { type Component, computed, ref, useTemplateRef, watch } from 'vue'
 import { useLocalStorage, useResizeObserver } from '@vueuse/core'
-import { Ban, CircleAlert, Play, RotateCw } from '@lucide/vue'
+import { CircleAlert } from '@lucide/vue'
 import type { ForgeCheckState, ForgeJob, ForgeJobOperation } from '@appsys-sas/devtool-shared'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { FORGE_CHECK_STATES } from '@/lib/forge'
+import { FORGE_CHECK_STATES, forgeOperation } from '@/lib/forge'
 import { formatDuration } from '@/lib/format'
 
 const props = defineProps<{
@@ -23,13 +23,6 @@ const emit = defineEmits<{
   /** Asks to do something to a job. */
   act: [job: ForgeJob, operation: ForgeJobOperation]
 }>()
-
-/** The words and icon of each operation on a job. */
-const OPERATIONS: Record<ForgeJobOperation, { label: string, icon: typeof Play }> = {
-  retry: { label: 'Retry', icon: RotateCw },
-  play: { label: 'Run', icon: Play },
-  cancel: { label: 'Cancel', icon: Ban }
-}
 
 /** How the jobs are grouped when the forge gives stages: by stage, or by the jobs they wait for. */
 const grouping = useLocalStorage<'stage' | 'needs'>('devtool-forge-pipeline-grouping', 'stage')
@@ -259,13 +252,13 @@ useResizeObserver(graph, drawLinks)
                 size="icon"
                 variant="secondary"
                 class="size-7 shrink-0 rounded-full"
-                :title="`${OPERATIONS[operation].label} ${job.name}`"
-                :aria-label="`${OPERATIONS[operation].label} ${job.name}`"
+                :title="`${forgeOperation(operation, job).label} ${job.name}`"
+                :aria-label="`${forgeOperation(operation, job).label} ${job.name}`"
                 :disabled="busy"
                 @click="emit('act', job, operation)"
               >
                 <component
-                  :is="OPERATIONS[operation].icon"
+                  :is="forgeOperation(operation, job).icon"
                   class="size-3.5"
                 />
               </Button>

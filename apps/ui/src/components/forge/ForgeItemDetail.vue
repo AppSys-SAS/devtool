@@ -910,6 +910,7 @@ const closeLabel = computed(() => {
         :forge-key="forgeKey"
         :number="number"
         :forge="forgeLabel"
+        :fork="detail?.pullRequest?.fromFork ?? false"
       />
     </div>
     <div
