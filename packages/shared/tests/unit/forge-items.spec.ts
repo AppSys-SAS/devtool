@@ -93,11 +93,14 @@ describe('forgeCriteriaKeep', () => {
     expect(forgeCriteriaKeep(toFix, pullRequest({ mine: true }))).toBe(false)
   })
 
-  it('gives the pull requests the tabs Open, Review requested, Mine and Draft by default', () => {
+  it('gives by default the tabs of each state and All, then Mine and Review requested for pull requests, Assigned and Mine for issues', () => {
     const tabs = (entry: ForgeEntry): string[] => DEFAULT_FORGE_FILTERS[entry.kind].filter(filter => forgeCriteriaKeep(filter.criteria, entry)).map(filter => filter.name)
-    expect(tabs(pullRequest({ reviewRequested: true, mine: true, draft: true }))).toEqual(['Open', 'Review requested', 'Mine', 'Draft'])
-    expect(tabs(issue({ assigned: true, mine: true }))).toEqual(['Open', 'Assigned', 'Mine'])
-    expect(tabs(pullRequest({ state: 'closed', reviewRequested: true }))).toEqual([])
+    expect(DEFAULT_FORGE_FILTERS.pullRequests.map(filter => filter.name)).toEqual(['Open', 'Merged', 'Closed', 'All', 'Mine', 'Review requested'])
+    expect(DEFAULT_FORGE_FILTERS.issues.map(filter => filter.name)).toEqual(['Open', 'Closed', 'All', 'Assigned', 'Mine'])
+    expect(tabs(pullRequest({ reviewRequested: true, mine: true }))).toEqual(['Open', 'All', 'Mine', 'Review requested'])
+    expect(tabs(pullRequest({ state: 'merged' }))).toEqual(['Merged', 'All'])
+    expect(tabs(pullRequest({ state: 'closed', reviewRequested: true }))).toEqual(['Closed', 'All'])
+    expect(tabs(issue({ state: 'closed', assigned: true }))).toEqual(['Closed', 'All'])
   })
 })
 

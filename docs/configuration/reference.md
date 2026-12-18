@@ -191,7 +191,7 @@ Also under `sections.<slug>.integrations.<slug>`, `projects.<slug>.integrations.
 | `token`, `opAccount` | string | none | [Integrations](/configuration/integrations#pull-requests-and-issues) |
 | `refresh` | number | `5` | [Integrations](/configuration/integrations#what-you-see) |
 | `badge` | boolean | `true` | [Integrations](/configuration/integrations#tabs-and-the-sidebar-count) |
-| `filters.<slug>` | filter | Open, Review requested or Assigned, Mine, Draft | [Integrations](/configuration/integrations#filter) |
+| `filters.<slug>` | filter | Open, Merged, Closed, All, Mine, Review requested; for issues Open, Closed, All, Assigned, Mine | [Integrations](/configuration/integrations#filter) |
 | `filters.<slug>.name`, `.badge` | string, boolean | required, `false` | [Integrations](/configuration/integrations#filter) |
 | `filters.<slug>.state`, `.labels`, `.author`, `.reviewer`, `.assignee`, `.draft` | criteria | `state: open` | [Integrations](/configuration/integrations#filter) |
 | `agentActions` | `true`, `false` or map of actions | none | [Integrations](/configuration/integrations#action-of-agents) |

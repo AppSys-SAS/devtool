@@ -14,12 +14,16 @@ export const OPEN_ITEMS: ForgeCriteria = { states: ['open'], labels: [], author:
 export const DEFAULT_FORGE_FILTERS: Record<ForgeKind, readonly ForgeFilter[]> = {
   pullRequests: [
     { slug: 'open', name: 'Open', badge: false, criteria: OPEN_ITEMS },
-    { slug: 'review-requested', name: 'Review requested', badge: true, criteria: { ...OPEN_ITEMS, reviewer: true } },
+    { slug: 'merged', name: 'Merged', badge: false, criteria: { ...OPEN_ITEMS, states: ['merged'] } },
+    { slug: 'closed', name: 'Closed', badge: false, criteria: { ...OPEN_ITEMS, states: ['closed'] } },
+    { slug: 'all', name: 'All', badge: false, criteria: { ...OPEN_ITEMS, states: ['open', 'merged', 'closed'] } },
     { slug: 'mine', name: 'Mine', badge: false, criteria: { ...OPEN_ITEMS, author: true } },
-    { slug: 'draft', name: 'Draft', badge: false, criteria: { ...OPEN_ITEMS, draft: true } }
+    { slug: 'review-requested', name: 'Review requested', badge: true, criteria: { ...OPEN_ITEMS, reviewer: true } }
   ],
   issues: [
     { slug: 'open', name: 'Open', badge: false, criteria: OPEN_ITEMS },
+    { slug: 'closed', name: 'Closed', badge: false, criteria: { ...OPEN_ITEMS, states: ['closed'] } },
+    { slug: 'all', name: 'All', badge: false, criteria: { ...OPEN_ITEMS, states: ['open', 'closed'] } },
     { slug: 'assigned', name: 'Assigned', badge: true, criteria: { ...OPEN_ITEMS, assignee: true } },
     { slug: 'mine', name: 'Mine', badge: false, criteria: { ...OPEN_ITEMS, author: true } }
   ]
