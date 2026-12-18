@@ -20,6 +20,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { refVisibilityEntries, useGitRefVisibility } from '@/composables/useGitRefVisibility'
+import { useRangePick } from '@/composables/useRangePick'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { type BranchNode, branchFolderKeys, branchTree, HEAD } from '@/lib/git'
 import { formatRelativeDate } from '@/lib/format'
@@ -222,20 +223,16 @@ function create (): void {
   creating.value = false
 }
 
-/**
- * Chooses or leaves a local branch among those deleted together.
- * @param name The branch.
- * @param chosen Whether it is chosen.
- */
-function choose (name: string, chosen: boolean): void {
-  const next = new Set(selected.value)
-  if (chosen) {
-    next.add(name)
-  } else {
-    next.delete(name)
+/** How the boxes of the local branches pick them, Shift picking those the list shows between two. */
+const branchPick = useRangePick(
+  () => rows.value.flatMap(row => (row.branch && row.branch.remote === null && !row.branch.protected && !row.branch.checkout ? [row.branch.name] : [])),
+  name => name,
+  (names, on) => {
+    const next = new Set(selected.value)
+    names.forEach(name => (on ? next.add(name) : next.delete(name)))
+    selected.value = next
   }
-  selected.value = next
-}
+)
 
 /**
  * Tells whether the main folder can switch to a branch now.
@@ -673,7 +670,8 @@ function confirmDelete (): void {
                 :disabled="row.branch.protected || !!row.branch.checkout"
                 :aria-label="`Select ${row.branch.name}`"
                 :title="row.branch.protected ? 'Protected branch' : row.branch.checkout ? 'Checked out' : undefined"
-                @update:model-value="value => choose(row.branch!.name, value === true)"
+                @mousedown="branchPick.press"
+                @update:model-value="value => branchPick.pick(row.branch!.name, value === true)"
               />
               <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
               <span

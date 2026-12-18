@@ -2083,7 +2083,8 @@ export class DevtoolGitPage {
 
   /**
    * Gives the git commands of a change of the stashes, run in a checkout: stash its changes, its untracked files too
-   * when asked; apply or pop a stash in it; drop a stash; bring back files of a stash in it, one command for its
+   * when asked; apply or pop a stash in it; drop stashes, the last first so that each keeps its place until it is
+   * dropped; bring back files of a stash in it, one command for its
    * tracked files and one for its untracked files, refused when one of them has changes there, or is there without
    * the index holding it, ignored or not, unless someone accepted to lose them. A stash must still be at the place it
    * was seen.
@@ -2105,6 +2106,22 @@ export class DevtoolGitPage {
       }
       return [...await this.includedIn(folder, request.include), ['stash', 'push', ...(request.untracked ? ['--include-untracked'] : []), ...(request.staged === true ? ['--staged'] : []), ...(request.keepIndex === true ? ['--keep-index'] : []), ...(request.message.trim() ? ['-m', request.message.trim()] : [])]]
     }
+    if (request.action === 'stashDrop') {
+      const given: unknown = request.stashes
+      if (!Array.isArray(given) || !given.length || !given.every((entry: { stash?: unknown, index?: unknown } | null) => typeof entry?.stash === 'string' && Number.isInteger(entry.index) && (entry.index as number) >= 0)) {
+        throw new Error('no stash to drop')
+      }
+      const stashes = given as { stash: string, index: number }[]
+      if (new Set(stashes.map(entry => entry.index)).size !== stashes.length) {
+        throw new Error('a stash is asked to be dropped twice')
+      }
+      for (const entry of stashes) {
+        if (!(await isStash(folder, entry.index, entry.stash))) {
+          throw new Error('the stashes changed since they were read, read them again')
+        }
+      }
+      return [...stashes].sort((first, second) => second.index - first.index).map(entry => ['stash', 'drop', `stash@{${entry.index}}`])
+    }
     if (!(await isStash(folder, request.index, request.stash))) {
       throw new Error('the stashes changed since they were read, read them again')
     }
@@ -2112,8 +2129,6 @@ export class DevtoolGitPage {
     switch (request.action) {
       case 'stashApply':
         return [['stash', request.pop ? 'pop' : 'apply', ref]]
-      case 'stashDrop':
-        return [['stash', 'drop', ref]]
       case 'stashRestoreFiles': {
         const paths = [...new Set(request.paths)]
         if (!paths.length) {

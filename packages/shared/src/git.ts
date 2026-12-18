@@ -588,7 +588,7 @@ export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'branchUpdate', branch: string }
   | { action: 'ignore', path: string, kind: GitIgnoreKind }
   | { action: 'stashApply', stash: string, index: number, pop: boolean }
-  | { action: 'stashDrop', stash: string, index: number }
+  | { action: 'stashDrop', stashes: { stash: string, index: number }[] }
   | { action: 'stashRestoreFiles', stash: string, index: number, paths: string[], overwrite: boolean }
   | { action: 'switch' | 'merge' | 'rebase', branch: string }
   | { action: 'commit', message: string, amend?: boolean, head?: string, include?: string[] }

@@ -16,6 +16,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { useArrowKeys } from '@/composables/useArrowKeys'
+import { useRangePick } from '@/composables/useRangePick'
 import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { draftKey, useGitDrafts } from '@/composables/useGitDrafts'
 import { useVirtualRows } from '@/composables/useVirtualRows'
@@ -379,6 +380,16 @@ function setChosen (inIndex: boolean, changes: GitChange[], on: boolean): void {
   }
   picked.value = next
 }
+
+/** How the boxes of the files pick them, Shift picking those the list shows between two. */
+const filePick = useRangePick(
+  () => rows.value.flatMap(row => (row.kind === 'entry' && row.row.item && (row.staged || !isDraftedOnly(row.row.item.path)) ? [{ staged: row.staged, change: row.row.item }] : [])),
+  file => `${groupOf(file.staged)}${file.change.path}`,
+  (files, on) => {
+    setChosen(true, files.filter(file => file.staged).map(file => file.change), on)
+    setChosen(false, files.filter(file => !file.staged).map(file => file.change), on)
+  }
+)
 
 /**
  * Tells why files cannot be stashed now: a command running in the checkout, or edits of one of them not saved.
@@ -884,7 +895,8 @@ const discardTitle = computed(() => {
                         :model-value="choiceOf(entry.staged, [entry.row.item])"
                         :disabled="!entry.staged && isDraftedOnly(entry.row.item.path)"
                         :aria-label="`Select ${entry.row.item.path}`"
-                        @update:model-value="on => setChosen(entry.staged, [entry.row.item!], on === true)"
+                        @mousedown="filePick.press"
+                        @update:model-value="on => filePick.pick({ staged: entry.staged, change: entry.row.item! }, on === true)"
                       />
                       <button
                         type="button"

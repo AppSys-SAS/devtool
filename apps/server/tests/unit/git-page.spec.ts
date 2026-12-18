@@ -1219,11 +1219,31 @@ describe('stashes', () => {
     await fs.writeFile(path.join(shop, 'a.txt'), 'second\n')
     git(shop, 'stash', 'push', '-q', '-m', 'second')
 
-    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashDrop', stash: first.hash, index: 0 })).error).toMatch(/stashes changed/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashDrop', stashes: [{ stash: first.hash, index: 0 }] })).error).toMatch(/stashes changed/)
     expect((await page.stashList('shop')).stashes).toHaveLength(2)
-    await page.run({ repository: 'shop', checkout: shop, action: 'stashDrop', stash: first.hash, index: 1 })
+    await page.run({ repository: 'shop', checkout: shop, action: 'stashDrop', stashes: [{ stash: first.hash, index: 1 }] })
     expect(await ended(page, 'shop', 'stash')).toMatchObject({ label: 'git stash drop stash@{1}', status: 'succeeded' })
     expect((await page.stashList('shop')).stashes.map(entry => entry.subject)).toEqual(['On main: second'])
+  })
+
+  it('drops several stashes at once, the last first, refusing them all when one moved', async () => {
+    const shop = await createRepository('shop')
+    for (const name of ['alpha', 'beta', 'gamma', 'delta']) {
+      await fs.writeFile(path.join(shop, 'a.txt'), `${name}\n`)
+      git(shop, 'stash', 'push', '-q', '-m', name)
+    }
+    const { page } = createPage([{ path: shop }])
+    const stashes = (await page.stashList('shop')).stashes
+    const [four, three, two, one] = stashes
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashDrop', stashes: [{ stash: four.hash, index: 0 }, { stash: two.hash, index: 1 }] })).error).toMatch(/stashes changed/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashDrop', stashes: [{ stash: four.hash, index: 0 }, { stash: four.hash, index: 0 }] })).error).toMatch(/twice/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'stashDrop', stashes: [] })).error).toMatch(/no stash to drop/)
+    expect((await page.stashList('shop')).stashes).toHaveLength(4)
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'stashDrop', stashes: [{ stash: four.hash, index: 0 }, { stash: two.hash, index: 2 }, { stash: one.hash, index: 3 }] })
+    expect(await ended(page, 'shop', 'stash')).toMatchObject({ status: 'succeeded' })
+    expect((await page.stashList('shop')).stashes.map(entry => entry.hash)).toEqual([three.hash])
   })
 
   it('brings back files of a stash, tracked and untracked together, refusing to lose their changes unless accepted', async () => {
