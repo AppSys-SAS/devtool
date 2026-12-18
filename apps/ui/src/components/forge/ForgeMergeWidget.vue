@@ -25,6 +25,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** Asks for the pipelines of the pull request to be shown. */
   pipelines: []
+  /** Asks for a job of the pipelines and its log to be shown, by its identifier. */
+  job: [id: string]
   /** Asks for the first thread not resolved to be shown. */
   threads: []
   /** Asks for the reviewers to be chosen. */
@@ -408,8 +410,16 @@ async function requestChanges (body: string): Promise<string | null> {
         >
           Allowed to fail
         </Badge>
+        <button
+          v-if="check.job && check.id"
+          type="button"
+          class="shrink-0 text-xs text-primary hover:underline"
+          @click="check.id && emit('job', check.id)"
+        >
+          Details
+        </button>
         <a
-          v-if="check.url"
+          v-else-if="check.url"
           :href="check.url"
           target="_blank"
           rel="noopener noreferrer"

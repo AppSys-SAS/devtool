@@ -419,7 +419,7 @@ function messageOf (headline: string | undefined, body: string | undefined): str
 function checkOf (node: GithubCheckNode): ForgeCheck {
   const required = node.isRequired ?? null
   if (node.__typename === 'StatusContext') {
-    return { id: null, name: node.context ?? '', group: null, state: STATUS_STATES[node.state ?? ''] ?? 'pending', url: node.targetUrl ?? null, duration: null, required, allowFailure: false }
+    return { id: null, name: node.context ?? '', group: null, state: STATUS_STATES[node.state ?? ''] ?? 'pending', url: node.targetUrl ?? null, duration: null, required, allowFailure: false, job: false }
   }
   const state = node.status === 'COMPLETED' ? (CONCLUSIONS[node.conclusion ?? ''] ?? 'neutral') : node.status === 'IN_PROGRESS' ? 'running' : 'pending'
   const ran = node.startedAt && node.completedAt ? (Date.parse(node.completedAt) - Date.parse(node.startedAt)) / 1000 : Number.NaN
@@ -431,7 +431,8 @@ function checkOf (node: GithubCheckNode): ForgeCheck {
     url: node.detailsUrl ?? null,
     duration: Number.isNaN(ran) ? null : Math.max(0, Math.round(ran)),
     required,
-    allowFailure: false
+    allowFailure: false,
+    job: node.databaseId !== undefined && Boolean(node.checkSuite?.workflowRun)
   }
 }
 

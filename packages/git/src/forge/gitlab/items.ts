@@ -644,7 +644,8 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
           url: absoluteUrl(job.detailedStatus?.detailsPath, origin),
           duration: job.duration ?? null,
           required: null,
-          allowFailure: job.allowFailure === true
+          allowFailure: job.allowFailure === true,
+          job: true
         }))),
         reports: {
           tests: tests?.count ? { total: tests.count, failed: tests.failed ?? 0, skipped: tests.skipped ?? 0, errors: tests.error ?? 0 } : null,

@@ -548,6 +548,8 @@ export interface ForgeCheck {
   required: boolean | null
   /** Whether it may fail without failing the checks. */
   allowFailure: boolean
+  /** Whether it is a job of the pipelines the devtool shows, found there under the same identifier with its log. */
+  job: boolean
 }
 
 /** The checks of the last commit of a pull request. */

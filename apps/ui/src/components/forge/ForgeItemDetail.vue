@@ -142,6 +142,16 @@ const filesTarget = ref<ForgeChangesTarget | null>(null)
 /** The pipeline and the job the Pipelines tab shows, null for the last pipeline and for its jobs. */
 const shownPipeline = useRouteQuery('pipeline')
 const shownJob = useRouteQuery('job')
+
+/**
+ * Shows a job and its log in the Pipelines tab, in the pipeline that holds it.
+ * @param id The identifier of the job.
+ */
+function showJob (id: string): void {
+  shownPipeline.value = null
+  shownJob.value = id
+  tab.value = 'pipelines'
+}
 /** The images of the conversation the viewer goes through, and the place of the one it shows, null when closed. */
 const images = ref<{ src: string, alt: string }[]>([])
 const imageIndex = ref<number | null>(null)
@@ -790,6 +800,7 @@ const closeLabel = computed(() => {
             :detail="detail.pullRequest"
             :permissions="detail.permissions"
             @pipelines="tab = 'pipelines'"
+            @job="showJob"
             @threads="goToThread('first')"
             @reviewers="sidebar?.edit('Reviewers')"
           />

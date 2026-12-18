@@ -25,7 +25,7 @@ const props = defineProps<{
   forge: string
 }>()
 
-/** The pipeline shown, by its identifier, null for the last one. */
+/** The pipeline shown, by its identifier, null for the one holding the job shown, else the last one. */
 const pipelineId = defineModel<string | null>('pipeline', { default: null })
 
 /** The job whose log is shown, by its identifier, null to show the jobs of the pipeline. */
@@ -51,7 +51,10 @@ const error = ref<string | null>(null)
 
 const read = computed(() => forgeListsStore.pipelinesOf(props.forgeKey, props.number))
 const pipelines = computed(() => read.value?.pipelines ?? [])
-const pipeline = computed(() => pipelines.value.find(entry => entry.id === pipelineId.value) ?? pipelines.value[0] ?? null)
+const pipeline = computed(() => pipelines.value.find(entry => entry.id === pipelineId.value)
+  ?? (pipelineId.value === null && jobId.value !== null ? pipelines.value.find(entry => entry.jobs.some(found => found.id === jobId.value)) : undefined)
+  ?? pipelines.value[0]
+  ?? null)
 const job = computed(() => pipeline.value?.jobs.find(entry => entry.id === jobId.value) ?? null)
 const log = computed(() => (job.value ? forgeListsStore.jobLogOf(props.forgeKey, props.number, job.value.id) : null))
 

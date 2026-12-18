@@ -577,8 +577,8 @@ describe('the detail of a GitLab merge request', () => {
     const fast = await gitlab.detail({ ...REPOSITORY, webUrl: 'https://fast.example.dev/team/api' }, 'token', 'pullRequests', 7)
     expect(fast?.pullRequest?.merge).toMatchObject({ fastForward: true, target: 'main', commits: 2 })
     expect(fast?.pullRequest?.checks?.checks).toEqual([
-      { id: 'j1', name: 'lint', group: 'test', state: 'failure', url: 'https://fast.example.dev/team/api/-/jobs/1', duration: 111, required: null, allowFailure: true },
-      { id: 'j2', name: 'deploy', group: 'deploy', state: 'manual', url: null, duration: null, required: null, allowFailure: false }
+      { id: 'j1', name: 'lint', group: 'test', state: 'failure', url: 'https://fast.example.dev/team/api/-/jobs/1', duration: 111, required: null, allowFailure: true, job: true },
+      { id: 'j2', name: 'deploy', group: 'deploy', state: 'manual', url: null, duration: null, required: null, allowFailure: false, job: true }
     ])
     answerFor('rebase_merge')
     expect((await gitlab.detail({ ...REPOSITORY, webUrl: 'https://semi.example.dev/team/api' }, 'token', 'pullRequests', 7))?.pullRequest?.merge).toMatchObject({ fastForward: false })

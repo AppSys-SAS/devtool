@@ -278,9 +278,9 @@ describe('the checks of a pull request of GitHub', () => {
     }, true)
 
     expect(detail?.pullRequest?.checks?.checks).toEqual([
-      { id: '7', name: 'lint', group: 'CI', state: 'failure', url: 'https://github.com/example/api/runs/7', duration: 125, required: true, allowFailure: false },
-      { id: '8', name: 'skip', group: null, state: 'skipped', url: null, duration: 0, required: false, allowFailure: false },
-      { id: null, name: 'ci/legacy', group: null, state: 'success', url: null, duration: null, required: false, allowFailure: false }
+      { id: '7', name: 'lint', group: 'CI', state: 'failure', url: 'https://github.com/example/api/runs/7', duration: 125, required: true, allowFailure: false, job: true },
+      { id: '8', name: 'skip', group: null, state: 'skipped', url: null, duration: 0, required: false, allowFailure: false, job: false },
+      { id: null, name: 'ci/legacy', group: null, state: 'success', url: null, duration: null, required: false, allowFailure: false, job: false }
     ])
   })
 })
