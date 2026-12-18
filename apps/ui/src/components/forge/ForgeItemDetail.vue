@@ -3,7 +3,7 @@ import { computed, nextTick, provide, reactive, ref, useTemplateRef, watch } fro
 import { type RouteLocationRaw, RouterLink, useRoute, useRouter } from 'vue-router'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import { useIntervalFn, useLocalStorage } from '@vueuse/core'
-import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, ChevronDown, ChevronUp, CircleCheck, LoaderCircle, Lock, MessagesSquare, Pencil } from '@lucide/vue'
+import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, ChevronDown, ChevronUp, CircleCheck, FileCheck, FilePen, GitPullRequest, GitPullRequestClosed, LoaderCircle, Lock, MessagesSquare, Pencil, RotateCcw } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { ForgeAction, ForgeChangesTarget, ForgeEntry, ForgeItemsPayload, ForgeKind, ForgeTimelineEvent, IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { forgeEntries } from '@appsys-sas/devtool-shared'
@@ -520,27 +520,50 @@ const closeLabel = computed(() => {
           v-if="entry"
           class="ml-auto flex items-center gap-1.5"
         >
+          <ForgeItemActions
+            :entry="entry"
+            :forge="forgeLabel"
+            :actions="integration.agentActions"
+            :compact="false"
+            @start="(action, agent) => entry && startForgeAction(place, entry, action, agent)"
+          />
           <template v-if="detail && entry.item.state !== 'merged'">
-            <Button
+            <Hint
               v-if="pullRequest && entry.item.state === 'open' && detail.permissions.update"
-              size="sm"
-              variant="outline"
-              class="h-8"
-              :disabled="busy"
-              @click="headerAct({ type: 'draft', draft: !pullRequest.draft })"
+              :label="pullRequest.draft ? 'Mark as ready' : 'Mark as draft'"
             >
-              {{ pullRequest.draft ? "Mark as ready" : "Mark as draft" }}
-            </Button>
-            <Button
+              <Button
+                size="icon"
+                variant="outline"
+                class="size-8"
+                :aria-label="pullRequest.draft ? 'Mark as ready' : 'Mark as draft'"
+                :disabled="busy"
+                @click="headerAct({ type: 'draft', draft: !pullRequest.draft })"
+              >
+                <component
+                  :is="pullRequest.draft ? FileCheck : FilePen"
+                  class="size-4"
+                />
+              </Button>
+            </Hint>
+            <Hint
               v-if="detail.permissions.close"
-              size="sm"
-              variant="outline"
-              class="h-8"
-              :disabled="busy"
-              @click="headerAct({ type: 'state', open: entry.item.state !== 'open' })"
+              :label="entry.item.state === 'open' ? 'Close' : 'Reopen'"
             >
-              {{ entry.item.state === "open" ? "Close" : "Reopen" }}
-            </Button>
+              <Button
+                size="icon"
+                variant="outline"
+                class="size-8"
+                :aria-label="entry.item.state === 'open' ? 'Close' : 'Reopen'"
+                :disabled="busy"
+                @click="headerAct({ type: 'state', open: entry.item.state !== 'open' })"
+              >
+                <component
+                  :is="entry.item.state === 'open' ? (pullRequest ? GitPullRequestClosed : CircleCheck) : (pullRequest ? GitPullRequest : RotateCcw)"
+                  class="size-4"
+                />
+              </Button>
+            </Hint>
           </template>
           <ForgeCodeMenu
             v-if="pullRequest"
@@ -550,13 +573,7 @@ const closeLabel = computed(() => {
             :branch="pullRequest.branch"
             :head="detail?.pullRequest?.head ?? null"
             :fork="detail?.pullRequest?.fromFork ?? false"
-          />
-          <ForgeItemActions
-            :entry="entry"
-            :forge="forgeLabel"
-            :actions="integration.agentActions"
-            :compact="false"
-            @start="(action, agent) => entry && startForgeAction(place, entry, action, agent)"
+            @error="message => { error = message }"
           />
           <ForgeItemMenu
             :entry="entry"
