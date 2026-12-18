@@ -3,8 +3,8 @@ import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from 'reka-ui'
-import { Archive, ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Search, Undo2, Upload, UserPlus, X } from '@lucide/vue'
-import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreKind, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
+import { Archive, ChevronDown, ChevronRight, Copy, EyeOff, FileMinus, Folder, History, Minus, Plus, Search, Undo2, Upload, UserPlus, X } from '@lucide/vue'
+import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreFile, GitIgnoreKind, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
 import { isConflict, isNewFile, isStaged, isUnstaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
@@ -15,6 +15,7 @@ import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
 import { Button } from '@/components/ui/button'
 import { CheckMark, Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { useArrowKeys } from '@/composables/useArrowKeys'
 import { useRangePick } from '@/composables/useRangePick'
@@ -356,7 +357,7 @@ function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: b
   const name = path.replace(/\/+$/, '').split('/').pop() ?? ''
   const extension = !folder && name.lastIndexOf('.') > 0 ? name.slice(name.lastIndexOf('.') + 1) : ''
   const ignore = (kind: GitIgnoreKind): void => wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'ignore', path, kind })
-  const ignoring: ContextMenuEntry[] = inIndex || !changes.some(change => change.status === '??')
+  const ignores: ContextMenuEntry[] = inIndex || !changes.some(change => change.status === '??')
     ? []
     : folder
       ? [{ label: 'Ignore the folder', icon: EyeOff, disabled: props.busy, run: () => ignore('folder') }]
@@ -366,6 +367,16 @@ function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: b
             ...(extension ? [{ label: `Ignore every .${extension} file`, icon: EyeOff, disabled: props.busy, run: () => ignore('extension') }] : [])
           ]
         : []
+  if (ignores.length) {
+    ignores.push({ label: 'Ignore with a pattern…', icon: EyeOff, disabled: props.busy, run: () => askIgnore(path, folder, false) })
+  }
+  const tracked = !untracked && thrown.some(change => change.status !== '??')
+  const untracking: ContextMenuEntry[] = tracked
+    ? [
+        { label: folder ? 'Stop tracking the folder' : 'Stop tracking the file', icon: FileMinus, disabled: props.busy, run: () => untrack(path) },
+        { label: 'Stop tracking and ignore…', icon: EyeOff, disabled: props.busy, run: () => askIgnore(path, folder, true) }
+      ]
+    : []
   const paths = [...new Set(changes.map(change => change.path))]
   return [
     inIndex
@@ -375,7 +386,7 @@ function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: b
     ...(inIndex
       ? []
       : [{ label: folder ? 'Discard the changes of the folder' : removed ? 'Remove the file' : 'Discard the changes', icon: Undo2, destructive: true, disabled: !thrown.length, run: () => askDiscard(thrown) }]),
-    ...(ignoring.length ? ['separator' as const, ...ignoring] : []),
+    ...(ignores.length || untracking.length ? ['separator' as const, ...ignores, ...untracking] : []),
     'separator',
     ...(untracked ? [] : [{ label: folder ? 'Show the history of the folder' : 'Show the history of the file', icon: History, run: () => void router.push({ name: 'git', params: { repository: props.repository, tab: 'tree' }, query: { path: path.replace(/\/+$/, '') } }) }]),
     { label: 'Copy the path', icon: Copy, run: () => void navigator.clipboard.writeText(path) }
@@ -493,6 +504,56 @@ function stashRefusal (paths: string[]): string | null {
   }
   const unsaved = paths.find(path => drafts.value[draftOf(path)])
   return unsaved ? `Save or throw away the edits of ${unsaved} first` : null
+}
+
+/** The path the window ignoring through a pattern leaves out, whether it is a folder and whether it stops being tracked. */
+const ignoring = ref<{ path: string, folder: boolean, untrack: boolean } | null>(null)
+/** Whether the window ignoring through a pattern is open. */
+const ignoreOpen = ref(false)
+/** The pattern the window ignoring writes. */
+const ignorePattern = ref('')
+/** The ignore file the window ignoring writes to, kept in this browser. */
+const ignoreInto = useLocalStorage<GitIgnoreFile>('devtool-git-ignore-into', 'gitignore')
+/** Where a pattern can be written. */
+const IGNORE_FILES: { label: string, value: GitIgnoreFile }[] = [
+  { label: '.gitignore (shared through commits)', value: 'gitignore' },
+  { label: '.git/info/exclude (this computer only)', value: 'exclude' }
+]
+
+/**
+ * Opens the window leaving out a path through a pattern given, the path itself from the root offered first.
+ * @param path The path of the file or of the folder.
+ * @param folder Whether it is a folder.
+ * @param untrack Whether the path stops being tracked too.
+ */
+function askIgnore (path: string, folder: boolean, untrack: boolean): void {
+  const bare = path.replace(/\/+$/, '')
+  ignoring.value = { path: folder ? `${bare}/` : bare, folder, untrack }
+  ignorePattern.value = `/${bare}${folder ? '/' : ''}`
+  ignoreOpen.value = true
+}
+
+/**
+ * Writes the pattern given to the ignore file chosen, the path taken out of the index first when asked.
+ */
+function ignoreThroughPattern (): void {
+  const target = ignoring.value
+  ignoreOpen.value = false
+  if (!target || !ignorePattern.value.trim()) {
+    return
+  }
+  gitStore.forgetResult(props.repository, props.checkout.path)
+  wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'ignore', path: target.path, kind: 'pattern', pattern: ignorePattern.value, into: ignoreInto.value === 'exclude' ? 'exclude' : 'gitignore', ...(target.untrack ? { untrack: true } : {}) })
+}
+
+/**
+ * Takes a file, or the files of a folder, out of the index, kept on disk: committing it then removes it from the
+ * repository.
+ * @param path The path of the file or of the folder.
+ */
+function untrack (path: string): void {
+  gitStore.forgetResult(props.repository, props.checkout.path)
+  wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'untrack', path })
 }
 
 /** The files the window naming a stash puts aside, null when it is closed. */
@@ -1324,6 +1385,33 @@ const discardTitle = computed(() => {
       <p class="mt-3 text-xs">
         Enter commits, Escape cancels.
       </p>
+    </ConfirmDialog>
+    <ConfirmDialog
+      v-model:open="ignoreOpen"
+      :title="ignoring?.untrack ? `Stop tracking ${ignoring.path} and ignore it` : `Ignore ${ignoring?.path ?? ''}`"
+      confirm-label="Ignore"
+      safe
+      enter-confirms
+      :disabled="!ignorePattern.trim()"
+      @confirm="ignoreThroughPattern"
+    >
+      <p v-if="ignoring?.untrack">
+        It leaves the index and stays on disk: committing then removes it from the repository for everyone, and the pattern keeps it out.
+      </p>
+      <p v-else>
+        The pattern is checked to leave it out before it is written.
+      </p>
+      <Input
+        v-model="ignorePattern"
+        class="mt-3 h-8 font-mono text-sm"
+        aria-label="Pattern to ignore"
+      />
+      <Select
+        v-model="ignoreInto"
+        class="mt-2"
+        :options="IGNORE_FILES"
+        aria-label="Ignore file"
+      />
     </ConfirmDialog>
     <ConfirmDialog
       v-model:open="stashOpen"

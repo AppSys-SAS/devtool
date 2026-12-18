@@ -30,6 +30,8 @@ import {
   type GitWorktree,
   isBranchName,
   isIgnored,
+  patternMisses,
+  untrackRefusal,
   isTagName,
   listTags,
   listBranches,
@@ -356,6 +358,30 @@ function isUtf8 (bytes: Uint8Array): boolean {
  */
 function literalPattern (text: string): string {
   return text.replace(/[\\*?[\] !#]/g, '\\$&')
+}
+
+/**
+ * Gives the git command taking a file, or every file of a folder, out of the index of a checkout, the files kept on disk;
+ * git refuses a path it does not track, or one whose staged content would be lost.
+ * @param target The path, from the root of the checkout.
+ * @returns The arguments of git.
+ */
+function untrackCommand (target: string): string[] {
+  return ['--literal-pathspecs', 'rm', '--cached', '-r', '-q', '--', untrackedPath(target)]
+}
+
+/**
+ * Checks a path to take out of the index names a file or a folder of a checkout, never the checkout as a whole.
+ * @param target The path, from the root of the checkout.
+ * @returns The path, normalized.
+ * @throws {Error} When it is empty or names the root of the checkout.
+ */
+function untrackedPath (target: string): string {
+  const normal = target ? path.posix.normalize(target) : ''
+  if (!normal || normal === '.' || normal === './') {
+    throw new Error('the whole checkout cannot stop being tracked: choose a file or a folder')
+  }
+  return normal
 }
 
 /**
@@ -1527,7 +1553,7 @@ export class DevtoolGitPage {
     }
     if (request.action === 'ignore') {
       const { worktree } = await this.checkout(request.repository, request.checkout)
-      return { folder: worktree.path, slot: worktree.path, commands: async () => [await this.ignoreCommand(request, worktree.path)] }
+      return { folder: worktree.path, slot: worktree.path, commands: async () => this.ignoreCommands(request, worktree.path) }
     }
     if (request.action !== 'worktreeForget') {
       const { repository, worktree, main } = await this.checkout(request.repository, request.checkout)
@@ -1801,6 +1827,11 @@ export class DevtoolGitPage {
           await this.checkHead(worktree.path, request.head ?? null)
         }
         return ['commit', ...(request.amend ? ['--amend'] : []), ...(request.all === 'tracked' ? ['--all'] : []), ...(request.signOff === true ? ['--signoff'] : []), ...(request.noVerify === true ? ['--no-verify'] : []), '-m', request.message]
+      case 'untrack': {
+        const target = untrackedPath(typeof request.path === 'string' ? request.path.replace(/\/+$/, '') : '')
+        this.checkInside(worktree.path, target)
+        return untrackCommand(target)
+      }
       case 'cherryPick':
       case 'revert':
       case 'checkoutCommit':
@@ -2040,33 +2071,54 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Adds to the `.gitignore` at the root of a checkout a line leaving out an untracked file of its status read now:
-   * the file itself or its folder, from the root, or every file of its extension, anywhere; the line is added once,
-   * the file replaced as a whole. Gives the git command telling whether git now ignores it.
-   * @param request The file and what is left out.
+   * Adds to an ignore file of a checkout, its `.gitignore` at the root or `.git/info/exclude`, a line leaving out a file
+   * or a folder of it: the file itself or its folder, from the root, every file of its extension, anywhere, or a pattern
+   * given, checked to leave it out before it is written. The path is an untracked one of the status read now, or a
+   * tracked one taken out of the index first when asked. The line is added once, the file replaced as a whole. Gives the
+   * git commands taking the path out of the index when asked, then telling whether git now ignores it.
+   * @param request The path, what is left out, where, and whether the path stops being tracked.
    * @param folder The folder of the checkout.
-   * @returns The arguments of the git command checking it.
-   * @throws {Error} When the file is not untracked, has no extension or a name a pattern cannot hold, or `.gitignore`
-   * is not a file.
+   * @returns The arguments of each git command.
+   * @throws {Error} When the path is not untracked, or not tracked when it is to stop being tracked or git would refuse
+   * to take it out of the index, nothing then written; when it has no extension or a name a pattern cannot hold, the
+   * pattern given does not leave it out, or the ignore file is not a file.
    */
-  private async ignoreCommand (request: Extract<GitActionRequest, { action: 'ignore' }>, folder: string): Promise<string[]> {
-    const untracked = (await readCheckoutStatus(folder)).changes.filter(change => change.status === '??').map(change => change.path)
-    const wanted = request.kind === 'folder' ? request.path.replace(/\/+$/, '') : request.path
-    const file = request.kind === 'folder' ? untracked.find(candidate => candidate.startsWith(`${wanted}/`)) : untracked.find(candidate => candidate === wanted)
-    if (!wanted || file === undefined) {
-      throw new Error(`${request.path} is not ${request.kind === 'folder' ? 'a folder holding untracked files' : 'an untracked file'} of the checkout`)
+  private async ignoreCommands (request: Extract<GitActionRequest, { action: 'ignore' }>, folder: string): Promise<string[][]> {
+    const isFolder = request.kind === 'folder' || request.path.endsWith('/')
+    const trimmed = request.path.replace(/\/+$/, '')
+    const wanted = trimmed ? path.posix.normalize(trimmed) : ''
+    const untrack = request.untrack === true
+    if (untrack) {
+      untrackedPath(wanted)
+      this.checkInside(folder, wanted)
     }
-    this.checkInside(folder, file)
+    const under = (candidate: string): boolean => (isFolder ? candidate.startsWith(`${wanted}/`) : candidate === wanted)
+    const files = !wanted
+      ? []
+      : untrack
+        ? [...await listTracked(folder, [wanted])].filter(under)
+        : (await readCheckoutStatus(folder)).changes.filter(change => change.status === '??').map(change => change.path).filter(under)
+    const [file] = files
+    if (file === undefined) {
+      throw new Error(`${request.path} is not ${untrack ? 'tracked' : isFolder ? 'a folder holding untracked files' : 'an untracked file'} of the checkout`)
+    }
+    files.forEach(candidate => this.checkInside(folder, candidate))
+    const refusal = untrack ? await untrackRefusal(folder, wanted) : null
+    if (refusal) {
+      throw new Error(refusal)
+    }
     if (/[\r\n]/.test(wanted)) {
-      throw new Error(`${wanted} has a line break a .gitignore cannot hold`)
+      throw new Error(`${wanted} has a line break an ignore file cannot hold`)
     }
     const name = path.posix.basename(wanted)
     const extension = name.lastIndexOf('.') > 0 ? name.slice(name.lastIndexOf('.') + 1) : ''
     if (request.kind === 'extension' && !extension) {
       throw new Error(`${wanted} has no extension`)
     }
-    const line = request.kind === 'extension' ? `*.${literalPattern(extension)}` : `/${literalPattern(wanted)}${request.kind === 'folder' ? '/' : ''}`
-    const ignore = path.join(folder, '.gitignore')
+    const line = await this.ignoreLine(request, wanted, isFolder, extension, files)
+    const into = request.into === 'exclude' ? 'exclude' : 'gitignore'
+    const ignore = into === 'exclude' ? await gitPath(folder, 'info/exclude') : path.join(folder, '.gitignore')
+    const label = into === 'exclude' ? '.git/info/exclude' : '.gitignore'
     const stats = await fs.lstat(ignore).catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return null
@@ -2074,14 +2126,44 @@ export class DevtoolGitPage {
       throw error
     })
     if (stats && !stats.isFile()) {
-      throw new Error('.gitignore is not a file')
+      throw new Error(`${label} is not a file`)
     }
     const bytes = stats ? await fs.readFile(ignore) : null
     const text = bytes?.toString('utf8') ?? ''
     if (!text.split(/\r?\n/).includes(line)) {
-      await replaceFile(ignore, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`, { mode: stats ? stats.mode & 0o7777 : 0o644, expected: bytes, name: '.gitignore' })
+      await fs.mkdir(path.dirname(ignore), { recursive: true })
+      await replaceFile(ignore, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`, { mode: stats ? stats.mode & 0o7777 : 0o644, expected: bytes, name: label })
     }
-    return ['check-ignore', '-q', '--', file]
+    return [...(untrack ? [untrackCommand(wanted)] : []), ['check-ignore', '-q', '--', file]]
+  }
+
+  /**
+   * Gives the line of an ignore file leaving out a path: the path itself or its folder, from the root, every file of its
+   * extension, or the pattern given once git tells it leaves out every file of the path.
+   * @param request The path and what is left out.
+   * @param wanted The path, from the root of the checkout, without a trailing `/`.
+   * @param isFolder Whether the path is a folder.
+   * @param extension The extension of its name, empty for none.
+   * @param files The files of the path, or its untracked folders, that the line must leave out.
+   * @returns The line.
+   * @throws {Error} When the pattern is empty, holds a line break, or does not leave out every file of the path.
+   */
+  private async ignoreLine (request: Extract<GitActionRequest, { action: 'ignore' }>, wanted: string, isFolder: boolean, extension: string, files: string[]): Promise<string> {
+    if (request.kind === 'extension') {
+      return `*.${literalPattern(extension)}`
+    }
+    if (request.kind !== 'pattern') {
+      return `/${literalPattern(wanted)}${isFolder ? '/' : ''}`
+    }
+    const pattern = typeof request.pattern === 'string' ? request.pattern : ''
+    if (!pattern.trim() || /[\r\n]/.test(pattern)) {
+      throw new Error('the pattern is empty or holds a line break')
+    }
+    const missed = await patternMisses(pattern, files)
+    if (missed.length) {
+      throw new Error(`the pattern ${pattern} does not leave out ${request.path}${missed.length < files.length || isFolder ? `: ${missed.slice(0, 3).join(', ')}${missed.length > 3 ? ` and ${missed.length - 3} more` : ''} stay` : ''}`)
+    }
+    return pattern
   }
 
   /**

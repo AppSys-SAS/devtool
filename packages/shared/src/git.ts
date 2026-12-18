@@ -316,8 +316,11 @@ export interface GitBranchListPayload {
   error: string | null
 }
 
-/** What the `.gitignore` of a checkout is made to leave out from an untracked file: itself, its folder, or every file of its extension. */
-export type GitIgnoreKind = 'file' | 'folder' | 'extension'
+/** What an ignore file of a checkout is made to leave out from a file: itself, its folder, every file of its extension, or what a pattern given matches. */
+export type GitIgnoreKind = 'file' | 'folder' | 'extension' | 'pattern'
+
+/** Where a checkout ignores files: its `.gitignore`, shared through commits, or `.git/info/exclude`, kept on this computer. */
+export type GitIgnoreFile = 'gitignore' | 'exclude'
 
 /** A position HEAD of a checkout held, as its reflog keeps it. */
 export interface GitReflogEntry {
@@ -596,7 +599,8 @@ export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'upstreamSet', branch: string, upstream: string | null }
   | { action: 'branchUpdate', branch: string }
   | { action: 'optimize', options: GitOptimizeOption[] }
-  | { action: 'ignore', path: string, kind: GitIgnoreKind }
+  | { action: 'ignore', path: string, kind: GitIgnoreKind, pattern?: string, into?: GitIgnoreFile, untrack?: boolean }
+  | { action: 'untrack', path: string }
   | { action: 'stashApply', stash: string, index: number, pop: boolean }
   | { action: 'stashDrop', stashes: { stash: string, index: number }[] }
   | { action: 'stashRestoreFiles', stash: string, index: number, paths: string[], overwrite: boolean }

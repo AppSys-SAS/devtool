@@ -1,5 +1,6 @@
 import { constants } from 'node:fs'
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import type { GitChange, GitCommit, GitDiffContent } from '@appsys-sas/devtool-shared'
 import { isConflict, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
@@ -242,6 +243,55 @@ export async function isIgnored (folder: string, target: string): Promise<boolea
       return false
     }
     throw error
+  })
+}
+
+/**
+ * Tells which paths a pattern of an ignore file, alone, would not make git ignore, as git reads such a pattern from
+ * `.gitignore` at the root of a checkout or from `info/exclude`: it is judged in an empty repository made apart without
+ * any template, so that no rule of a real one, nor of the person, weighs in.
+ * @param pattern The pattern, one line.
+ * @param targets The paths, from the root of a checkout, a folder ending with `/`.
+ * @returns The paths the pattern does not leave out, none when it leaves them all out.
+ * @throws When git cannot be run, refuses otherwise or does not answer in time, or the repository cannot be made apart.
+ */
+export async function patternMisses (pattern: string, targets: readonly string[]): Promise<string[]> {
+  if (!targets.length) {
+    return []
+  }
+  const apart = await fs.mkdtemp(path.join(os.tmpdir(), 'devtool-pattern-'))
+  try {
+    const file = path.join(apart, 'exclude')
+    await fs.writeFile(file, `${pattern}\n`)
+    await git(apart, ['init', '-q', '--template=', 'repository'])
+    const ignored = await git(path.join(apart, 'repository'), ['-c', `core.excludesFile=${file}`, 'check-ignore', '--no-index', '--stdin', '-z'], { input: targets.map(target => `${target}\0`).join('') }).then(output => new Set(output.split('\0')), (error: unknown) => {
+      if ((error as { code?: unknown }).code === 1) {
+        return new Set<string>()
+      }
+      throw error
+    })
+    return targets.filter(target => !ignored.has(target))
+  } finally {
+    await fs.rm(apart, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Tells why git would refuse to take a file, or the files of a folder, out of the index of a checkout, as `git rm
+ * --cached` does for a path it does not track or one whose staged content would be lost, by asking git without
+ * changing anything.
+ * @param folder The folder of the checkout.
+ * @param target The path, from the root of the checkout.
+ * @returns What git answers when it refuses, null when it would take the path out.
+ * @throws When git cannot be run or does not answer in time.
+ */
+export async function untrackRefusal (folder: string, target: string): Promise<string | null> {
+  return git(folder, ['--literal-pathspecs', 'rm', '--cached', '-r', '-n', '-q', '--', target]).then(() => null, (error: unknown) => {
+    if (!isGitRefusal(error)) {
+      throw error
+    }
+    const told = (error as { stderr?: unknown }).stderr
+    return (typeof told === 'string' || Buffer.isBuffer(told) ? told.toString() : '').trim() || `git refuses to stop tracking ${target}`
   })
 }
 

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -1171,6 +1172,94 @@ describe('reflog and .gitignore', () => {
     expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'a.txt', kind: 'file' })).error).toMatch(/not an untracked file/)
     expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'noext', kind: 'extension' })).error).toMatch(/no extension/)
     expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: '../shop', kind: 'folder' })).error).toMatch(/not a folder holding untracked files/)
+  })
+
+  it('leaves out files through a pattern checked first or through .git/info/exclude, and stops tracking files, kept on disk', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'secret.env'), 'key\n')
+    git(shop, 'add', 'secret.env')
+    git(shop, 'commit', '-q', '-m', 'secret')
+    await fs.mkdir(path.join(shop, 'logs'))
+    await fs.writeFile(path.join(shop, 'logs', 'one.log'), 'x\n')
+    await fs.writeFile(path.join(shop, 'notes.md'), 'x\n')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'logs/', kind: 'pattern', pattern: '*.txt', into: 'exclude' })).error).toMatch(/does not leave out logs\//)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'logs/', kind: 'pattern', pattern: ' ', into: 'exclude' })).error).toMatch(/pattern is empty/)
+    expect(existsSync(path.join(shop, '.gitignore'))).toBe(false)
+    expect(await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'logs/', kind: 'pattern', pattern: '*.log', into: 'exclude' })).toMatchObject({ error: null })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(await fs.readFile(path.join(shop, '.git', 'info', 'exclude'), 'utf8')).toMatch(/\n\*\.log\n$/)
+    expect(existsSync(path.join(shop, '.gitignore'))).toBe(false)
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'secret.env', kind: 'file', untrack: true })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(await fs.readFile(path.join(shop, '.gitignore'), 'utf8')).toBe('/secret.env\n')
+    expect(git(shop, 'status', '--porcelain').split('\n')).toEqual(['D  secret.env', '?? .gitignore', '?? notes.md'])
+    expect(await fs.readFile(path.join(shop, 'secret.env'), 'utf8')).toBe('key\n')
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'untrack', path: 'a.txt' })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'status', '--porcelain', '--', 'a.txt').split('\n')).toEqual(['D  a.txt', '?? a.txt'])
+    await page.run({ repository: 'shop', checkout: shop, action: 'untrack', path: 'notes.md' })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'failed' })
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'notes.md', kind: 'file', untrack: true })).error).toMatch(/notes\.md is not tracked/)
+    git(shop, 'reset', '-q')
+    const index = git(shop, 'ls-files')
+    expect(index).toMatch(/secret\.env/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'untrack', path: './' })).error).toMatch(/whole checkout/)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: '.', kind: 'folder', untrack: true })).error).toMatch(/whole checkout/)
+    expect(git(shop, 'ls-files')).toBe(index)
+  })
+
+  it('writes nothing when git would refuse to stop tracking a file, and stops tracking a whole folder', async () => {
+    const shop = await createRepository('shop')
+    await fs.mkdir(path.join(shop, 'logs'))
+    await fs.writeFile(path.join(shop, 'logs', 'one.log'), 'x\n')
+    await fs.writeFile(path.join(shop, 'logs', 'two.log'), 'y\n')
+    git(shop, 'add', 'logs')
+    git(shop, 'commit', '-q', '-m', 'logs')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'staged\n')
+    git(shop, 'add', 'a.txt')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'changed again\n')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'a.txt', kind: 'file', untrack: true })).error).toMatch(/staged content different/)
+    expect(existsSync(path.join(shop, '.gitignore'))).toBe(false)
+    expect(git(shop, 'status', '--porcelain', '--', 'a.txt')).toBe('MM a.txt')
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: './logs/', kind: 'folder', untrack: true, into: 'exclude' })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'status', '--porcelain', '--', 'logs').split('\n')).toEqual(['D  logs/one.log', 'D  logs/two.log'])
+    expect(await fs.readFile(path.join(shop, '.git', 'info', 'exclude'), 'utf8')).toMatch(/\n\/logs\/\n$/)
+  })
+
+  it('checks a pattern against every file of a folder, alone, whatever template the person gives git', async () => {
+    const shop = await createRepository('shop')
+    await fs.mkdir(path.join(shop, 'mixed'))
+    await fs.writeFile(path.join(shop, 'mixed', 'a.md'), 'x\n')
+    await fs.writeFile(path.join(shop, 'mixed', 'b.log'), 'y\n')
+    git(shop, 'add', 'mixed')
+    git(shop, 'commit', '-q', '-m', 'mixed')
+    await fs.writeFile(path.join(shop, 'notes.md'), 'x\n')
+    const template = path.join(folder, 'template')
+    await fs.mkdir(path.join(template, 'info'), { recursive: true })
+    await fs.writeFile(path.join(template, 'info', 'exclude'), '*\n')
+    const before = process.env.GIT_TEMPLATE_DIR
+    process.env.GIT_TEMPLATE_DIR = template
+    try {
+      const { page } = createPage([{ path: shop }])
+      expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'mixed/', kind: 'pattern', pattern: '*.log', untrack: true })).error).toMatch(/does not leave out mixed\/: mixed\/a\.md stay/)
+      expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'notes.md', kind: 'pattern', pattern: '/nothing' })).error).toMatch(/does not leave out notes\.md$/)
+      expect(existsSync(path.join(shop, '.gitignore'))).toBe(false)
+      expect(git(shop, 'status', '--porcelain')).toBe('?? notes.md')
+    } finally {
+      if (before === undefined) {
+        delete process.env.GIT_TEMPLATE_DIR
+      } else {
+        process.env.GIT_TEMPLATE_DIR = before
+      }
+    }
   })
 
   it('refuses a .gitignore that is not a file, leaving what it points to as it was', async () => {
