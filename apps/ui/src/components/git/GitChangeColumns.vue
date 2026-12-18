@@ -217,8 +217,8 @@ function toggleFolder (key: string): void {
           :order="2"
           class="flex flex-col"
         >
-          <div class="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 border-b px-2 py-0.5 text-xs text-muted-foreground">
-            <span class="min-w-16 flex-1 truncate">{{ !files ? 'Files' : fileFilter.trim() ? `${filteredFiles.length} of ${files.length} files` : `${files.length} ${files.length === 1 ? 'file' : 'files'}` }}</span>
+          <div class="flex h-8 shrink-0 items-center gap-2 overflow-x-auto border-b px-2 text-xs text-muted-foreground [scrollbar-width:none]">
+            <span class="min-w-0 flex-1 truncate">{{ !files ? 'Files' : fileFilter.trim() ? `${filteredFiles.length} of ${files.length} files` : `${files.length} ${files.length === 1 ? 'file' : 'files'}` }}</span>
             <slot name="files-actions" />
             <GitFoldButtons
               v-if="tree"

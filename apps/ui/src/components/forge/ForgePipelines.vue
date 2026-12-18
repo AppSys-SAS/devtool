@@ -3,6 +3,7 @@ import { computed, inject, ref, watch } from 'vue'
 import { useIntervalFn, useLocalStorage } from '@vueuse/core'
 import { ArrowLeft, Ban, ExternalLink, Play, RefreshCw, RotateCw } from '@lucide/vue'
 import type { ForgeCheckState, ForgeJob, ForgeJobOperation, ForgePipeline, ForgePipelineOperation } from '@appsys-sas/devtool-shared'
+import Hint from '@/components/Hint.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import ForgeJobLog from '@/components/forge/ForgeJobLog.vue'
 import ForgeJobSections from '@/components/forge/ForgeJobSections.vue'
@@ -97,6 +98,16 @@ function refreshLog (): void {
   if (job.value && wsStore.ready.value) {
     forgeListsStore.readJobLog(props.forgeKey, props.number, job.value.id)
   }
+}
+
+/**
+ * Names an operation on the job shown, or on the pipeline shown when no job is.
+ * @param operation The operation.
+ * @returns Its words, such as `Retry failed jobs`.
+ */
+function operationLabel (operation: ForgeJobOperation | ForgePipelineOperation): string {
+  const suffix = job.value ? '' : operation === 'retry' ? ' failed jobs' : ' pipeline'
+  return `${OPERATIONS[operation].label}${suffix}`
 }
 
 /**
@@ -198,7 +209,7 @@ useIntervalFn(() => {
         v-if="pipeline"
         class="flex min-h-0 min-w-0 flex-1 flex-col"
       >
-        <header class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-4 py-2.5 whitespace-nowrap *:shrink-0">
+        <header class="flex min-w-0 items-center gap-2 border-b px-4 py-2.5 whitespace-nowrap *:shrink-0">
           <Button
             v-if="job"
             size="icon"
@@ -279,40 +290,47 @@ useIntervalFn(() => {
             </button>
           </div>
           <template v-if="context">
-            <Button
+            <Hint
               v-for="operation in (job ? job.operations : pipeline.operations)"
               :key="operation"
-              size="sm"
-              variant="outline"
-              class="h-7 gap-1.5"
-              :disabled="busy !== null"
-              @click="act(job ? { job } : { pipeline }, operation)"
+              :label="operationLabel(operation)"
             >
-              <component
-                :is="OPERATIONS[operation].icon"
-                class="size-3.5"
-              />
-              {{ OPERATIONS[operation].label }}{{ job ? "" : operation === "retry" ? " failed jobs" : " pipeline" }}
-            </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                class="h-7 gap-1.5"
+                :aria-label="operationLabel(operation)"
+                :disabled="busy !== null"
+                @click="act(job ? { job } : { pipeline }, operation)"
+              >
+                <component
+                  :is="OPERATIONS[operation].icon"
+                  class="size-3.5"
+                />
+                <span class="hidden @4xl/pipelines:inline">{{ operationLabel(operation) }}</span>
+              </Button>
+            </Hint>
           </template>
-          <Button
+          <Hint
             v-if="(job ?? pipeline).url"
-            as-child
-            size="sm"
-            variant="ghost"
-            class="h-7 gap-1.5"
+            :label="`Open on ${forge}`"
           >
-            <a
-              :href="(job ?? pipeline).url ?? undefined"
-              target="_blank"
-              rel="noopener noreferrer"
-              :title="`Open on ${forge}`"
-              :aria-label="`Open on ${forge}`"
+            <Button
+              as-child
+              size="icon"
+              variant="ghost"
+              class="size-7"
             >
-              <ExternalLink class="size-3.5" />
-              <span class="hidden 2xl:inline">{{ forge }}</span>
-            </a>
-          </Button>
+              <a
+                :href="(job ?? pipeline).url ?? undefined"
+                target="_blank"
+                rel="noopener noreferrer"
+                :aria-label="`Open on ${forge}`"
+              >
+                <ExternalLink class="size-3.5" />
+              </a>
+            </Button>
+          </Hint>
         </header>
         <p
           v-if="error"
