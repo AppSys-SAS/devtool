@@ -1,7 +1,7 @@
 import type { ConfigSources, RawConfig } from '@appsys-sas/devtool-config'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { McpUiMessage } from '@appsys-sas/devtool-mcp'
-import type { CommandInputValue, EnvironmentAction, FileEntryPayload, ForgeAction, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitOpenTarget, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { CommandInputValue, EnvironmentAction, FileEntryPayload, ForgeAction, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
@@ -386,6 +386,11 @@ export type ConnectionMessage
   | {
     type: 'sidebarSetOrder'
     data: { changes: SidebarOrderChange[] }
+  }
+  | {
+    /** How the repositories of the Git page are ordered and grouped, written to the personal override or where declared. */
+    type: 'gitOrderSet'
+    data: { ordering: GitOrdering, file: 'local' | 'declared' }
   }
   | {
     /** `approved`: copies the files approved between the folders approved, else only lists the files missing. */

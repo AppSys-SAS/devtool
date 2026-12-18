@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitOpenTarget, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
 import type { WsConfigPayload } from '@/types'
 import configStore from './config'
@@ -851,6 +851,15 @@ class WsStore {
    */
   sidebarSetOrder (changes: SidebarOrderChange[]): void {
     this.send('sidebarSetOrder', { changes })
+  }
+
+  /**
+   * Asks the server to write how the repositories of the Git page are ordered and grouped.
+   * @param ordering The mode, the order chosen by hand and the groups.
+   * @param file The file written: the personal override, or the file declaring `adt.git`.
+   */
+  gitOrderSet (ordering: GitOrdering, file: 'local' | 'declared'): void {
+    this.send('gitOrderSet', { ordering, file })
   }
 
   /**

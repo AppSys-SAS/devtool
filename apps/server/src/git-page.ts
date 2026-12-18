@@ -104,7 +104,7 @@ import type {
   IntegrationDefinition,
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
-import { applyLineChanges, AVATARS_PER_REQUEST, GIT_OPEN_TARGETS, GIT_OPTIMIZE_OPTIONS, gitIntegrationKey, integrationKey, invertLineChange, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
+import { applyLineChanges, AVATARS_PER_REQUEST, GIT_OPEN_TARGETS, GIT_OPTIMIZE_OPTIONS, gitIntegrationKey, integrationKey, invertLineChange, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, sortKeys, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
 import type { GitMediaShelf } from './git-media.js'
 import { openPlace } from './open-place.js'
 import { isInFolder, realPathOf } from './utils.js'
@@ -679,12 +679,26 @@ export class DevtoolGitPage {
   }
 
   /**
+   * Puts the repositories in the order of the list: those of no group first, then each group of `adt.git.groups` in
+   * its order, the repositories of each ordered as `adt.git.sort` and `adt.git.order` ask.
+   * @param repositories The repositories, in the order they were found.
+   * @returns The repositories in the order of the list.
+   */
+  private arrange (repositories: GitRepositoryPayload[]): GitRepositoryPayload[] {
+    const { sort, order, groups } = this._host.config().adt.git
+    const keys = sortKeys(repositories.map(repository => ({ key: repository.id, name: repository.name })), sort, order)
+    const byId = new Map(repositories.map(repository => [repository.id, repository]))
+    const sorted = keys.flatMap(key => byId.get(key) ?? [])
+    return [null, ...groups.map(group => group.name)].flatMap(group => sorted.filter(repository => repository.group === group))
+  }
+
+  /**
    * Reads every repository of the page and each of its checkouts, forgetting the commands of the checkouts gone.
    * @returns The repositories.
    */
   private async readAll (): Promise<GitRepositoriesPayload> {
     const found = await this.find()
-    this._read = await Promise.all(found.map(async repository => this.read(repository)))
+    this._read = this.arrange(await Promise.all(found.map(async repository => this.read(repository))))
     const shown = new Set(this._read.flatMap(repository => [branchesSlot(repository.id), stashSlot(repository.id), ...repository.checkouts.map(checkout => checkout.path)]))
     for (const [slot, action] of this._actions) {
       if (!shown.has(slot) && action.state.status !== 'running') {
@@ -743,7 +757,8 @@ export class DevtoolGitPage {
     const found = await this.find()
     const repository = found.find(candidate => candidate.id === id)
     const kept = this._read
-    if (!repository || kept?.length !== found.length || found.some((candidate, index) => kept[index]?.id !== candidate.id)) {
+    const keptIds = new Set(kept?.map(candidate => candidate.id))
+    if (!repository || kept?.length !== found.length || found.some(candidate => !keptIds.has(candidate.id))) {
       return this.readAll()
     }
     const read = await this.read(repository)
@@ -785,6 +800,7 @@ export class DevtoolGitPage {
       integrations: repository.integrations,
       checkouts: [],
       declared: repository.declared?.path ?? null,
+      group: this._host.config().adt.git.groups.find(group => group.repositories.includes(repository.id))?.name ?? null,
       missing,
       restore: repository.declared?.restore ?? null,
       branchAction: this._actions.get(branchesSlot(repository.id))?.state ?? null,

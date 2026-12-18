@@ -5,7 +5,7 @@ import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
 import { listGitWorktrees, readWorktreeContent, removeGitWorktree, stampCheckout, stampCheckouts, WORKTREE_HEAD_FILE, WORKTREE_INDEX_FILE, WORKTREE_LOGS_FOLDER, WORKTREES_FOLDER } from '@appsys-sas/devtool-git'
 import { SKILLS_FOLDER } from '@appsys-sas/devtool-skills'
-import type { DirectoryDependency, DirectoryExtra, FilePayload, FileTreePayload, McpMessagePayload, PortOwner, ProjectDefinition, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
+import type { DirectoryDependency, DirectoryExtra, FilePayload, FileTreePayload, GitOrdering, McpMessagePayload, PortOwner, ProjectDefinition, RuntimeConfig, SidebarOrderChange, SortMode, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { DevtoolAuthSession } from './auth-session.js'
@@ -299,6 +299,42 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
+   * Writes how the repositories of the Git page are ordered and grouped, changed from an interface, in turn with the
+   * other changes of files, to the personal override or to the file declaring `adt.git`, then reloads the
+   * configuration; a failure is shown in the interfaces.
+   * @param ordering The mode, the order chosen by hand and the groups.
+   * @param target The file written.
+   */
+  private async setGitOrder (ordering: GitOrdering, target: 'local' | 'declared'): Promise<void> {
+    try {
+      const value = ordering as { sort?: unknown, order?: unknown, groups?: unknown } | null
+      const strings = (list: unknown): list is string[] => Array.isArray(list) && list.every(entry => typeof entry === 'string')
+      const sort = value?.sort
+      if (!value || typeof sort !== 'string' || !SORT_MODES.includes(sort as SortMode) || !strings(value.order)) {
+        throw new Error('not a way to order the repositories')
+      }
+      const groups = Array.isArray(value.groups) ? (value.groups as { name?: unknown, repositories?: unknown }[]) : null
+      const names = groups?.map(group => (typeof group?.name === 'string' ? group.name.trim() : ''))
+      if (!groups || !names || names.some(name => !name) || new Set(names).size !== names.length || !groups.every(group => strings(group.repositories))) {
+        throw new Error('the groups must each have a name of their own and a list of repositories')
+      }
+      const file = target === 'local' ? this.configWrapper.localPath : this.configWrapper.settingTarget(['adt', 'git', 'sort']).declaredIn
+      if (!file) {
+        throw new Error(target === 'local' ? 'no personal override is loaded' : 'no configuration file declares it')
+      }
+      await this.serializeFileChange(async () => {
+        await writeSetting(file, ['adt', 'git', 'sort'], value.sort)
+        await writeSetting(file, ['adt', 'git', 'order'], value.sort === 'manual' ? value.order : null)
+        await writeSetting(file, ['adt', 'git', 'groups'], groups.length ? groups.map((group, index) => ({ name: names[index], repositories: group.repositories })) : null)
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      await this.notifyUser({ id: randomUUID(), client: 'devtool', message: `Order of the repositories not changed: ${message}`, level: 'error', date: Date.now() })
+    }
+    await this.reconfigure()
+  }
+
+  /**
    * Answers a request of an agent to the MCP server.
    * @param req The request.
    * @param res Its response.
@@ -567,6 +603,11 @@ export class DevtoolServer implements McpServerHost {
 
     if (message.type === 'forgeLocalRead' || message.type === 'forgeDraftWrite' || message.type === 'forgeViewedWrite') {
       await this.onForgeLocalMessage(message, ws)
+      return
+    }
+
+    if (message.type === 'gitOrderSet') {
+      await this.setGitOrder(message.data.ordering, message.data.file)
       return
     }
 

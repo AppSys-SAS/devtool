@@ -179,6 +179,27 @@ adt:
         restore: { name: Clone, args: [ git, clone, git@github.com:acme/infra.git, "%{ADT:PATH}" ] }
 ```
 
+### Order and groups
+
+The list orders its repositories as `adt.git.sort` says: `config`, the order the repositories are found in, `name`,
+or `manual`, the identifiers of `adt.git.order` first. `adt.git.groups` shows them in groups of your own, in their
+order; the repositories of no group come first. A repository is named by its identifier, the last part of its
+address on the Git page:
+
+```yaml [config.yml]
+adt:
+  git:
+    sort: name
+    groups:
+      - name: Mobile
+        repositories: [ android, ios ]
+      - name: Tools
+        repositories: [ docs-site, acme-infra ]
+```
+
+**Order** above the list changes both from the page: drag the repositories when sorted by hand, choose the group of
+each, create, rename or remove groups, then save to your personal override or to the file declaring `adt.git`.
+
 ## Pull requests and issues
 
 The tabs of a repository take the [integrations](/configuration/integrations) listing pull requests and
@@ -210,13 +231,20 @@ and leave it out of the `icons` and `lines` of the project.
 | `repositories[].restore` | `{ name, args }` | none | Command bringing back its missing folder. |
 | `ignore` | list of folders | `[]` | Repositories never shown. |
 | `conflictPrompt` | text | asks to resolve and stage the files | Prompt of **Resolve with AI**, see [Conflicts](#conflicts). |
+| `sort` | `config`, `name` or `manual` | `config` | Order of the repositories in the list, within each group. |
+| `order` | list of identifiers | `[]` | With `sort: manual`, the repositories shown first. |
+| `groups` | list of `{ name, repositories }` | `[]` | Groups of the list, in their order; the repositories of none come first. |
 
 `sections.<slug>.git` and `projects.<slug>.git` (boolean, `true` by default) hide or show the repositories of
 their projects.
 
 ### Warnings
 
-- `adt.git: must be a map of repositories, ignore and conflictPrompt`
+- `adt.git: must be a map of repositories, ignore, conflictPrompt, sort, order and groups`
+- `adt.git.sort: must be config, name, manual`, `adt.git.order: must be a list`
+- `adt.git.groups: must be a list of { name, repositories }`, `adt.git.groups[<n>]: must be { name, repositories },
+  a name that is not empty and a list of repositories`, `adt.git.groups[<n>].name: <name> names another group
+  already`, `adt.git.groups[<n>].repositories: <identifier> is in an earlier group already`
 - `adt.git.repositories: must be a list of folders or { path, integrations, restore }`,
   `adt.git.repositories[<n>]: must be a folder or { path, integrations, restore }`
 - `adt.git.repositories[<n>].path: <folder> does not exist, a restore command can bring it back` (without

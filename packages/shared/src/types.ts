@@ -49,6 +49,26 @@ export interface GitSettings {
   ignore: string[]
   /** The prompt an agent resolving conflicts is started with, its variables not replaced yet. */
   conflictPrompt: string
+  /** How the repositories are ordered in the list of the page, within each group. */
+  sort: SortMode
+  /** The identifiers of the repositories in the order chosen by hand. */
+  order: string[]
+  /** The groups the list shows its repositories in, in their order, the repositories of none shown first. */
+  groups: GitRepositoryGroup[]
+}
+
+/** A group of repositories of the Git page, as `adt.git.groups` declares it. */
+export interface GitRepositoryGroup {
+  name: string
+  /** The identifiers of its repositories. */
+  repositories: string[]
+}
+
+/** How the repositories of the Git page are ordered and grouped, as the interfaces see and change it. */
+export interface GitOrdering {
+  sort: SortMode
+  order: string[]
+  groups: GitRepositoryGroup[]
 }
 
 /** A repository the Git page shows, as `adt.git.repositories` declares it. */
@@ -2175,6 +2195,8 @@ export interface ClientConfigPayload {
   integrations: IntegrationDefinition[]
   projects: Record<string, ProjectDefinition>
   sidebar: SidebarSettings
+  /** How the repositories of the Git page are ordered and grouped, and where `adt.git` is declared. */
+  git: GitOrdering & { target: McpTarget }
   /** The AI agents the interface starts. */
   agents: AgentDefinition[]
   terminals: TerminalSettings

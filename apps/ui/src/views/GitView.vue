@@ -3,7 +3,7 @@ import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, useTemp
 import { RouterLink, useRouter } from 'vue-router'
 import { useEventListener, useLocalStorage } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
-import { ArrowDown, ArrowUp, ExternalLink, FolderX, Gauge, GitBranch, RefreshCw } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, ExternalLink, FolderX, Gauge, GitBranch, RefreshCw } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import type { ForgeKind, GitCheckoutPayload, GitRepositoryIntegration, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
 import ForgeItemDetail from '@/components/forge/ForgeItemDetail.vue'
@@ -11,6 +11,7 @@ import ForgeItemList from '@/components/forge/ForgeItemList.vue'
 import ForgeRefreshButton from '@/components/forge/ForgeRefreshButton.vue'
 import GitBranches from '@/components/git/GitBranches.vue'
 import GitOptimizeDialog from '@/components/git/GitOptimizeDialog.vue'
+import GitOrderDialog from '@/components/git/GitOrderDialog.vue'
 import GitCheckouts from '@/components/git/GitCheckouts.vue'
 import GitStash from '@/components/git/GitStash.vue'
 import GitTree from '@/components/git/GitTree.vue'
@@ -39,6 +40,18 @@ const props = defineProps<{
 
 const router = useRouter()
 const repositories = computed(() => gitStore.repositories.value ?? [])
+/** Whether the window ordering and grouping the repositories is open. */
+const orderOpen = ref(false)
+/** The groups of the list folded, by name, kept in this browser. */
+const foldedGroups = useLocalStorage<string[]>('devtool-git-folded-groups', [])
+
+/**
+ * Folds a group of the list, or unfolds it.
+ * @param group The name of the group.
+ */
+function toggleGroup (group: string): void {
+  foldedGroups.value = foldedGroups.value.includes(group) ? foldedGroups.value.filter(entry => entry !== group) : [...foldedGroups.value, group]
+}
 const current = computed<GitRepositoryPayload | null>(() => repositories.value.find(repository => repository.id === props.repository) ?? null)
 /** Whether the window optimizing the repository shown is open, closed when another repository is shown. */
 const optimizeOpen = ref(false)
@@ -235,6 +248,17 @@ watch([() => current.value?.id, active], ([id, shown]) => {
         size="icon"
         variant="ghost"
         class="size-7"
+        title="Order and group the repositories"
+        aria-label="Order and group the repositories"
+        @click="orderOpen = true"
+      >
+        <ArrowUpDown class="size-3.5" />
+      </Button>
+      <GitOrderDialog v-model:open="orderOpen" />
+      <Button
+        size="icon"
+        variant="ghost"
+        class="size-7"
         title="Read the repositories again"
         :disabled="gitStore.reading.value"
         @click="wsStore.gitRead()"
@@ -262,69 +286,90 @@ watch([() => current.value?.id, active], ([id, shown]) => {
         >
           No repository.
         </p>
-        <RouterLink
-          v-for="row in repositories"
+        <template
+          v-for="(row, index) in repositories"
           :key="row.id"
-          :to="repositoryRoute(row.id)"
-          data-arrow-row
-          :class="cn('flex flex-col gap-0.5 rounded-md border border-transparent px-2.5 py-1.5 hover:bg-accent/50', row.id === current?.id && 'border-border bg-accent', row.missing && 'opacity-60')"
-          :data-repository="row.id"
         >
-          <span class="flex min-w-0 items-center gap-1.5">
-            <span
-              class="min-w-0 flex-1 truncate text-sm"
-              :title="row.name"
-            >{{ row.name }}</span>
-            <span
-              v-if="dirty(row)"
-              class="size-2 shrink-0 rounded-full bg-amber-500"
-              title="Changes not committed"
-            />
-          </span>
-          <span
-            v-if="row.missing"
-            class="truncate text-xs text-muted-foreground"
-          >Missing on this machine</span>
-          <span
-            v-else-if="row.error"
-            class="truncate text-xs text-destructive"
-            :title="row.error"
-          >{{ row.error }}</span>
-          <span
-            v-else
-            class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+          <button
+            v-if="row.group !== null && row.group !== repositories[index - 1]?.group"
+            type="button"
+            class="mt-2 flex items-center gap-1 rounded-sm px-1 py-0.5 text-left text-xs font-medium text-muted-foreground hover:text-foreground"
+            :aria-expanded="!foldedGroups.includes(row.group)"
+            @click="toggleGroup(row.group)"
           >
-            <GitBranch class="size-3 shrink-0" />
-            <span
-              class="min-w-0 truncate"
-              :title="mainOf(row)?.branch"
-            >{{ mainOf(row)?.branch || 'detached HEAD' }}</span>
-            <span
-              v-if="mainOf(row)?.ahead"
-              class="flex shrink-0 items-center text-emerald-600"
-            ><ArrowUp class="size-3" />{{ mainOf(row)?.ahead }}</span>
-            <span
-              v-if="mainOf(row)?.behind"
-              class="flex shrink-0 items-center text-amber-600"
-            ><ArrowDown class="size-3" />{{ mainOf(row)?.behind }}</span>
-            <span class="flex-1" />
-            <template
-              v-for="entry in badges(row)"
-              :key="entry.key"
-            >
+            <ChevronRight
+              v-if="foldedGroups.includes(row.group)"
+              class="size-3.5 shrink-0"
+            />
+            <ChevronDown
+              v-else
+              class="size-3.5 shrink-0"
+            />
+            <span class="min-w-0 truncate">{{ row.group }}</span>
+          </button>
+          <RouterLink
+            v-if="row.group === null || !foldedGroups.includes(row.group) || row.id === current?.id"
+            :to="repositoryRoute(row.id)"
+            data-arrow-row
+            :class="cn('flex flex-col gap-0.5 rounded-md border border-transparent px-2.5 py-1.5 hover:bg-accent/50', row.id === current?.id && 'border-border bg-accent', row.missing && 'opacity-60')"
+            :data-repository="row.id"
+          >
+            <span class="flex min-w-0 items-center gap-1.5">
               <span
-                class="flex shrink-0 items-center gap-0.5"
-                :title="`${entry.integration.name}: ${entry.count}`"
+                class="min-w-0 flex-1 truncate text-sm"
+                :title="row.name"
+              >{{ row.name }}</span>
+              <span
+                v-if="dirty(row)"
+                class="size-2 shrink-0 rounded-full bg-amber-500"
+                title="Changes not committed"
+              />
+            </span>
+            <span
+              v-if="row.missing"
+              class="truncate text-xs text-muted-foreground"
+            >Missing on this machine</span>
+            <span
+              v-else-if="row.error"
+              class="truncate text-xs text-destructive"
+              :title="row.error"
+            >{{ row.error }}</span>
+            <span
+              v-else
+              class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+            >
+              <GitBranch class="size-3 shrink-0" />
+              <span
+                class="min-w-0 truncate"
+                :title="mainOf(row)?.branch"
+              >{{ mainOf(row)?.branch || 'detached HEAD' }}</span>
+              <span
+                v-if="mainOf(row)?.ahead"
+                class="flex shrink-0 items-center text-emerald-600"
+              ><ArrowUp class="size-3" />{{ mainOf(row)?.ahead }}</span>
+              <span
+                v-if="mainOf(row)?.behind"
+                class="flex shrink-0 items-center text-amber-600"
+              ><ArrowDown class="size-3" />{{ mainOf(row)?.behind }}</span>
+              <span class="flex-1" />
+              <template
+                v-for="entry in badges(row)"
+                :key="entry.key"
               >
-                <Icon
-                  :icon="entry.integration.icon"
-                  class="size-3"
-                />
-                <span :class="BADGE_COUNT_CLASS">{{ entry.count }}</span>
-              </span>
-            </template>
-          </span>
-        </RouterLink>
+                <span
+                  class="flex shrink-0 items-center gap-0.5"
+                  :title="`${entry.integration.name}: ${entry.count}`"
+                >
+                  <Icon
+                    :icon="entry.integration.icon"
+                    class="size-3"
+                  />
+                  <span :class="BADGE_COUNT_CLASS">{{ entry.count }}</span>
+                </span>
+              </template>
+            </span>
+          </RouterLink>
+        </template>
       </nav>
       <main
         v-if="current"

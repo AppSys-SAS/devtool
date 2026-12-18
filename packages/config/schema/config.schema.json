@@ -295,7 +295,7 @@
         "git": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The Git page: repositories besides those of the projects, repositories hidden, and the prompt of the agent resolving conflicts.",
+          "description": "The Git page: repositories besides those of the projects, repositories hidden, the prompt of the agent resolving conflicts, and the order and groups of its list.",
           "properties": {
             "repositories": {
               "type": "array",
@@ -317,7 +317,22 @@
               }
             },
             "ignore": { "type": "array", "items": { "type": "string", "pattern": "\\S" }, "description": "Folders of repositories never shown on the Git page, relative to the workspace." },
-            "conflictPrompt": { "type": "string", "pattern": "\\S", "description": "Prompt of the agent resolving the conflicts of a checkout: %{ADT:OPERATION}, %{ADT:BRANCH} and %{ADT:FILES} are replaced by the operation, the branch and the files in conflict." }
+            "conflictPrompt": { "type": "string", "pattern": "\\S", "description": "Prompt of the agent resolving the conflicts of a checkout: %{ADT:OPERATION}, %{ADT:BRANCH} and %{ADT:FILES} are replaced by the operation, the branch and the files in conflict." },
+            "sort": { "type": "string", "enum": ["config", "name", "manual"], "default": "config", "description": "Order of the repositories in the list of the Git page, within each group." },
+            "order": { "type": "array", "items": { "type": "string" }, "description": "With sort: manual, the identifiers of the repositories shown first, as their addresses on the Git page name them." },
+            "groups": {
+              "type": "array",
+              "description": "Groups the list of the Git page shows its repositories in, in their order; the repositories of no group come first.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "repositories"],
+                "properties": {
+                  "name": { "type": "string", "pattern": "\\S", "description": "The name shown above the group." },
+                  "repositories": { "type": "array", "items": { "type": "string" }, "description": "The identifiers of its repositories, as their addresses on the Git page name them." }
+                }
+              }
+            }
           }
         },
         "agents": {

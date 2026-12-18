@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { GitActionRequest, GitActionState, GitRequestDownloadRequest, GitAvatarAuthor, GitLineChange, GitOptimizeOption, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { GitActionRequest, GitActionState, GitRequestDownloadRequest, GitAvatarAuthor, GitLineChange, GitOptimizeOption, GitOrdering, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { isUncommittedHash, NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { GitMediaShelf } from '../../src/git-media.js'
 import { DevtoolGitPage } from '../../src/git-page.js'
@@ -59,15 +59,17 @@ async function createRepository (name: string): Promise<string> {
  * @param repositories The repositories.
  * @param forgeProtected The branches the forge protects.
  * @param forgeAvatars Reads the pictures of authors from the forge.
+ * @param ordering How `adt.git` orders and groups the repositories, as configured by default when left out.
  * @returns The page and what it sent.
  */
 function createPage (
   repositories: Partial<GitRepositorySetting>[],
   forgeProtected: string[] = [],
-  forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, string | null>> = async () => ({})
+  forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, string | null>> = async () => ({}),
+  ordering: Partial<GitOrdering> = {}
 ): { page: DevtoolGitPage, published: GitRepositoriesPayload[] } {
   const config = {
-    adt: { git: { repositories: repositories.map(entry => ({ integrations: [], restore: null, path: '', ...entry })), ignore: [], conflictPrompt: 'Fix the %{ADT:OPERATION} on %{ADT:BRANCH}:\n%{ADT:FILES}' } },
+    adt: { git: { repositories: repositories.map(entry => ({ integrations: [], restore: null, path: '', ...entry })), ignore: [], conflictPrompt: 'Fix the %{ADT:OPERATION} on %{ADT:BRANCH}:\n%{ADT:FILES}', sort: 'config', order: [], groups: [], ...ordering } },
     projects: {}
   } as unknown as RuntimeConfig
   const published: GitRepositoriesPayload[] = []
@@ -193,6 +195,31 @@ describe('the repositories of the Git page', () => {
     await page.keptRepositories()
     await page.repositories()
     expect(published).toHaveLength(1)
+  })
+
+  it('lists the repositories of no group first, then each group in its order, ordered as the configuration asks', async () => {
+    const shop = await createRepository('shop')
+    const tools = await createRepository('tools')
+    const docs = await createRepository('docs')
+    const infra = await createRepository('infra')
+    const { page } = createPage([{ path: shop }, { path: tools }, { path: docs }, { path: infra }], [], async () => ({}), {
+      sort: 'manual',
+      order: ['infra', 'docs'],
+      groups: [{ name: 'Ops', repositories: ['tools', 'infra'] }, { name: 'Empty', repositories: [] }]
+    })
+
+    const { repositories } = await page.repositories()
+    expect(repositories.map(repository => [repository.id, repository.group])).toEqual([
+      ['docs', null],
+      ['shop', null],
+      ['infra', 'Ops'],
+      ['tools', 'Ops']
+    ])
+
+    const again = await page.repositoryChanged('tools')
+    expect(again.repositories.map(repository => repository.id)).toEqual(['docs', 'shop', 'infra', 'tools'])
+    expect(again.repositories.find(repository => repository.id === 'docs')).toBe(repositories.find(repository => repository.id === 'docs'))
+    expect(again.repositories.find(repository => repository.id === 'tools')).not.toBe(repositories.find(repository => repository.id === 'tools'))
   })
 
   it('reads the repositories again and publishes the checkouts added or taken away, once a page read them', async () => {
@@ -1601,7 +1628,7 @@ describe('stashes', () => {
       release = resolve
     })
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/shop', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 }
-    const config = { adt: { git: { repositories: [{ path: shop, integrations: [pulls], restore: null }], ignore: [], conflictPrompt: '' } }, projects: {} } as unknown as RuntimeConfig
+    const config = { adt: { git: { repositories: [{ path: shop, integrations: [pulls], restore: null }], ignore: [], conflictPrompt: '', sort: 'config', order: [], groups: [] } }, projects: {} } as unknown as RuntimeConfig
     const page = new DevtoolGitPage({ config: () => config, publish: async () => undefined, forgeProtected: async () => checked.then(() => []), forgeAvatars: async () => ({}), media: new GitMediaShelf() })
     await page.repositories()
 

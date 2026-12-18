@@ -164,6 +164,8 @@ export interface GitRepositoryPayload {
   checkouts: GitCheckoutPayload[]
   /** The folder `adt.git.repositories` declares it with, null when only projects lead to it. */
   declared: string | null
+  /** The group of `adt.git.groups` the list shows it in, null for none. */
+  group: string | null
   /** Whether that folder is missing on this machine, the repository then holding no checkout. */
   missing: boolean
   /** The command bringing back that folder, null when the configuration declares none. */

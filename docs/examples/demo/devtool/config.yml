@@ -151,6 +151,11 @@ adt:
     conflictPrompt: |-
       Resolve the conflicts of the %{ADT:OPERATION} on %{ADT:BRANCH} in these files, then stage them:
       %{ADT:FILES}
+    sort: manual
+    order: [ infra ]
+    groups:
+      - name: Infrastructure
+        repositories: [ infra ]
 
   # Coding agents started from pull requests and issues.
   agents:

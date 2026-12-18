@@ -32,6 +32,9 @@ class ConfigStore {
 
   sidebar = ref<SidebarSettings>({ ...HIDDEN_SIDEBAR })
 
+  /** How the repositories of the Git page are ordered and grouped, and where `adt.git` is declared. */
+  git = ref<ClientConfigPayload['git']>({ sort: 'config', order: [], groups: [], target: { path: ['adt', 'git', 'sort'], declaredIn: null } })
+
   /** The MCP server and the rules of agents, null before the configuration is received. */
   mcp = ref<ClientConfigPayload['mcp'] | null>(null)
 
@@ -78,6 +81,7 @@ class ConfigStore {
     this.integrations.value = config.integrations
     this.projects.value = config.projects
     this.sidebar.value = config.sidebar
+    this.git.value = config.git ?? this.git.value
     this.mcp.value = config.mcp
     this.agents.value = config.agents
     this.terminals.value = config.terminals
