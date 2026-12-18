@@ -5,138 +5,138 @@
 
 ### Features
 
-* add a Git page to inspect and change the repositories ([#59](https://github.com/AppSys-SAS/devtool/issues/59)) ([babb06d](https://github.com/AppSys-SAS/devtool/commit/babb06d0155b4b9f09fdb77c608359d88bd52a0e))
-* **ui:** show the worktree each terminal and command runs in, and open the terminals of a worktree copy ([#58](https://github.com/AppSys-SAS/devtool/issues/58)) ([84234fc](https://github.com/AppSys-SAS/devtool/commit/84234fc6f92165bef2d8b832ce79b3aefc2719e9))
+* add a Git page to inspect and change the repositories ([#59](https://github.com/AppSys-SAS/devtool/issues/59)) ([fcb1a72](https://github.com/AppSys-SAS/devtool/commit/fcb1a72ed82387ced2cfb8aaf3b460188952243c))
+* **ui:** show the worktree each terminal and command runs in, and open the terminals of a worktree copy ([#58](https://github.com/AppSys-SAS/devtool/issues/58)) ([4bbc33f](https://github.com/AppSys-SAS/devtool/commit/4bbc33fa68508df6fc24ec994eae20022d8c4f81))
 
 
 ### Miscellaneous Chores
 
-* release 1.4.0 ([51791e5](https://github.com/AppSys-SAS/devtool/commit/51791e56d8c5142cc3da81c41788cb7080a012f0))
+* release 1.4.0 ([833797d](https://github.com/AppSys-SAS/devtool/commit/833797d21be1fb7e41e1f9690785cef93ec5e28d))
 
 ## [1.3.3](https://github.com/AppSys-SAS/devtool/compare/v1.3.2...v1.3.3) (2026-12-09)
 
 
 ### Bug Fixes
 
-* **ui:** reconnect to the server by itself once the connection is lost ([#55](https://github.com/AppSys-SAS/devtool/issues/55)) ([278ce67](https://github.com/AppSys-SAS/devtool/commit/278ce67fa0bad30c75f2683b2b9c1cec46ae673d))
+* **ui:** reconnect to the server by itself once the connection is lost ([#55](https://github.com/AppSys-SAS/devtool/issues/55)) ([60238a3](https://github.com/AppSys-SAS/devtool/commit/60238a34b9f8c35c9e37aaf0c121d5e5ff005b2f))
 
 
 ### Miscellaneous Chores
 
-* release 1.3.3 ([b0c938d](https://github.com/AppSys-SAS/devtool/commit/b0c938d8dcaa16604996cc06f3c4e5552b369b1e))
+* release 1.3.3 ([5a82b6f](https://github.com/AppSys-SAS/devtool/commit/5a82b6fa6b0fde612296cdd61aafddefd785e515))
 
 ## [1.3.2](https://github.com/AppSys-SAS/devtool/compare/v1.3.1...v1.3.2) (2026-12-08)
 
 
 ### Features
 
-* **worktrees:** choose where each dependency of a project comes from ([#52](https://github.com/AppSys-SAS/devtool/issues/52)) ([5152410](https://github.com/AppSys-SAS/devtool/commit/5152410db1c9d3e9b3456890c418f5e34eec55bb))
-* **worktrees:** serve each shared host on its own, and keep the host of the section with %{ADT:WORKTREE_SHARED} ([3fbf9f4](https://github.com/AppSys-SAS/devtool/commit/3fbf9f4e4a7fc05ad0d8bf418a8a41877ff6acf6))
+* **worktrees:** choose where each dependency of a project comes from ([#52](https://github.com/AppSys-SAS/devtool/issues/52)) ([38cc9a1](https://github.com/AppSys-SAS/devtool/commit/38cc9a1cd1e27c58f0b8b620a21464ba7748df6b))
+* **worktrees:** serve each shared host on its own, and keep the host of the section with %{ADT:WORKTREE_SHARED} ([f4e0577](https://github.com/AppSys-SAS/devtool/commit/f4e05773d8f275bc4db46b043e3ed167d9285bbe))
 
 
 ### Bug Fixes
 
-* **ui:** group the dependencies of a project by project, picked like a worktree of a section ([#53](https://github.com/AppSys-SAS/devtool/issues/53)) ([f8b0a1a](https://github.com/AppSys-SAS/devtool/commit/f8b0a1a4b30ed066c2d62afb18a989808bf683e9))
-* **ui:** name the worktree serving a shared host apart from base, wrapping long names ([4884d04](https://github.com/AppSys-SAS/devtool/commit/4884d04478ec04405becf2f21ff9df0d076e2641))
-* **ui:** tell a host served by base from one served by a worktree named base ([3d61be8](https://github.com/AppSys-SAS/devtool/commit/3d61be85e03d29b0b175048f370ecace603cee9a))
-* **worktrees:** serve every service sharing a host from its row, and put back each host on its own ([c064b33](https://github.com/AppSys-SAS/devtool/commit/c064b33d9e0efb92a02bc8de48be21da6ab8542e))
+* **ui:** group the dependencies of a project by project, picked like a worktree of a section ([#53](https://github.com/AppSys-SAS/devtool/issues/53)) ([53c4f5a](https://github.com/AppSys-SAS/devtool/commit/53c4f5a4b295b17421b9c90ee682b43f12feed29))
+* **ui:** name the worktree serving a shared host apart from base, wrapping long names ([d47ae72](https://github.com/AppSys-SAS/devtool/commit/d47ae726e2cbb6fe01a8638605aa5ec7e1f45e9d))
+* **ui:** tell a host served by base from one served by a worktree named base ([d531bb9](https://github.com/AppSys-SAS/devtool/commit/d531bb93277937cc2a7610f2ff13698f83454c6e))
+* **worktrees:** serve every service sharing a host from its row, and put back each host on its own ([5d10614](https://github.com/AppSys-SAS/devtool/commit/5d106149be52599d3158b88af26c43bfe4e03e1b))
 
 
 ### Miscellaneous Chores
 
-* release 1.3.2 ([d7c1591](https://github.com/AppSys-SAS/devtool/commit/d7c15912bfb46b3f7d79a29f128ba3e01a450cd2))
+* release 1.3.2 ([1cb8930](https://github.com/AppSys-SAS/devtool/commit/1cb8930518418765761c8e397420978bd9775c94))
 
 ## [1.3.1](https://github.com/AppSys-SAS/devtool/compare/v1.3.0...v1.3.1) (2026-12-08)
 
 
 ### Bug Fixes
 
-* **worktrees:** follow the branch and commit each worktree checks out ([2cb9b76](https://github.com/AppSys-SAS/devtool/commit/2cb9b768dd4460470e4736bc588a3bdc6d3fc2cb))
-* **worktrees:** give a new worktree every project once git has checked out its files ([cf7b767](https://github.com/AppSys-SAS/devtool/commit/cf7b7673ee9501706ae0007c66aaaef6bb5c044f))
-* **worktrees:** read again a worktree added before the watch starts ([6428e55](https://github.com/AppSys-SAS/devtool/commit/6428e55de572f37e99cda2e29cd5dcdaf13c0595))
+* **worktrees:** follow the branch and commit each worktree checks out ([f9c5df3](https://github.com/AppSys-SAS/devtool/commit/f9c5df33aec067c16319e7babace5a66e9ff8695))
+* **worktrees:** give a new worktree every project once git has checked out its files ([38ee4f0](https://github.com/AppSys-SAS/devtool/commit/38ee4f0481362875c29cdfaefe6ad3daa5b3456c))
+* **worktrees:** read again a worktree added before the watch starts ([70aed8f](https://github.com/AppSys-SAS/devtool/commit/70aed8ffe8dd41330afdfb7f3fbaeef92df27c2e))
 
 
 ### Miscellaneous Chores
 
-* release 1.3.1 ([1845ca3](https://github.com/AppSys-SAS/devtool/commit/1845ca351a90ccf3a50260355888cb131a5d7827))
+* release 1.3.1 ([376484e](https://github.com/AppSys-SAS/devtool/commit/376484e43ada041bae92b5f5583212ab42447d89))
 
 ## [1.3.0](https://github.com/AppSys-SAS/devtool/compare/v1.2.2...v1.3.0) (2026-12-07)
 
 
 ### Features
 
-* **config:** named ports and variables naming folders, ports and hosts ([aeb2c13](https://github.com/AppSys-SAS/devtool/commit/aeb2c13bd5a01c8a646c4a39beee7827419ab670))
-* **config:** schema keys of the worktrees, aligned with what the server accepts ([9d93547](https://github.com/AppSys-SAS/devtool/commit/9d93547e76eac0f820dbfb070e9288452d780b25))
-* **ui:** choose the worktree each repository shows, and fold the sections ([4c9c258](https://github.com/AppSys-SAS/devtool/commit/4c9c2585599b7fc4feab7d00e4a369c56fdbb7cc))
-* **ui:** fold a section only when it declares collapsible, and show the worktrees in the screenshots ([adeab1b](https://github.com/AppSys-SAS/devtool/commit/adeab1b3b87cbea2961a79f4886d0d9df5c7e6e2))
-* **worktrees:** remove a worktree from the sidebar, stopping what runs in it ([f57c3ec](https://github.com/AppSys-SAS/devtool/commit/f57c3ecce8567177ea78534f05eec5aa79231196))
-* **worktrees:** run the projects of each git worktree on their own ports and hosts ([0eda460](https://github.com/AppSys-SAS/devtool/commit/0eda460eea43a17e841d0b2200894c1649e4f4b8))
+* **config:** named ports and variables naming folders, ports and hosts ([5a4f807](https://github.com/AppSys-SAS/devtool/commit/5a4f80704a013791bcd497ad474401e6b356390c))
+* **config:** schema keys of the worktrees, aligned with what the server accepts ([7dbbeaa](https://github.com/AppSys-SAS/devtool/commit/7dbbeaa559b56590a66fe56669b3d48b97d173bf))
+* **ui:** choose the worktree each repository shows, and fold the sections ([541e44a](https://github.com/AppSys-SAS/devtool/commit/541e44af81db683cb2f57c9933e5e5ef69c5b21a))
+* **ui:** fold a section only when it declares collapsible, and show the worktrees in the screenshots ([ce367b4](https://github.com/AppSys-SAS/devtool/commit/ce367b4100627ae955a6c32fd3bf2ce3215a643b))
+* **worktrees:** remove a worktree from the sidebar, stopping what runs in it ([93c05c1](https://github.com/AppSys-SAS/devtool/commit/93c05c1c7435f4879d0b312050d39bf61b4ec436))
+* **worktrees:** run the projects of each git worktree on their own ports and hosts ([f4f42c0](https://github.com/AppSys-SAS/devtool/commit/f4f42c091baff5c2b1e99208dee4b3acc78fc318))
 
 
 ### Bug Fixes
 
-* **certificates:** end a renewal its unless check skips ([8eab70c](https://github.com/AppSys-SAS/devtool/commit/8eab70c3611da74c8735b73051b91e3a007a26ca))
-* **mcp:** tie a lasting copy of local files to the folders it was allowed between ([8446750](https://github.com/AppSys-SAS/devtool/commit/844675058be0bda240e703d36bc819af2f978fda))
-* **server:** open the WebSocket of the interface to its own pages only ([b5d325e](https://github.com/AppSys-SAS/devtool/commit/b5d325e0a5e1e05d19cd660c84fa526fb96971bc))
-* **worktrees:** address the review of the worktree support ([fbac7b6](https://github.com/AppSys-SAS/devtool/commit/fbac7b6c691721fbb0529cc402ca632f464ef805))
-* **worktrees:** bind the copy of local files to what was allowed ([8044cc6](https://github.com/AppSys-SAS/devtool/commit/8044cc64444389480d1ffb4818a1984238b0cded))
-* **worktrees:** copy only the local files shown, between the folders shown ([4d75d5e](https://github.com/AppSys-SAS/devtool/commit/4d75d5edb30cdf2d8d12a6ce41cc2acfc9e2a695))
-* **worktrees:** give up a terminal of a worktree that never stops ([56eab56](https://github.com/AppSys-SAS/devtool/commit/56eab562f8af98499ebc7cc48d8b26d2f1a9d44f))
-* **worktrees:** hold a child named with two dots in its folder ([f860d62](https://github.com/AppSys-SAS/devtool/commit/f860d62f69bcf5cae0f4eec7f12254182e8922bd))
-* **worktrees:** keep the worktree state in its file only ([260af05](https://github.com/AppSys-SAS/devtool/commit/260af052ed641f200a1abcefe297c85ce5d536ee))
-* **worktrees:** let nothing touch a worktree while it is removed ([d91e271](https://github.com/AppSys-SAS/devtool/commit/d91e271482760d55e1727b714e983c151015271f))
-* **worktrees:** name every change of a served host and bind it to its folder ([3fe2610](https://github.com/AppSys-SAS/devtool/commit/3fe26102ce611ac72dcc5f18dd9dbc580dbd87b8))
-* **worktrees:** put back the choice kept before when the load balancer runs apart ([e8fb50b](https://github.com/AppSys-SAS/devtool/commit/e8fb50b43534b118d83775234a2fd8c7db79a84b))
-* **worktrees:** read the ports other processes gave, give again a port now reserved, and check folders before creating them ([7595915](https://github.com/AppSys-SAS/devtool/commit/7595915df839af8b20feeb177a7b848aaea8810b))
-* **worktrees:** refuse a removal when git cannot tell what a worktree has checked out ([ad28163](https://github.com/AppSys-SAS/devtool/commit/ad281636d7406c63a6e07297f684c3638ecbe9ed))
-* **worktrees:** remove only the worktree that was confirmed ([264fd44](https://github.com/AppSys-SAS/devtool/commit/264fd446f2108884170dd8197f762ccc875e7f8b))
-* **worktrees:** remove only the worktree whose commands were stopped ([3e8cb73](https://github.com/AppSys-SAS/devtool/commit/3e8cb7350b3eec13610fdcde2789e44fb559d794))
-* **worktrees:** see the terminals of a worktree through the links leading to it ([689fd49](https://github.com/AppSys-SAS/devtool/commit/689fd49e2352cdaad43b1df73ac6622ad86a22f1))
-* **worktrees:** serve back each service and tell a worktree made again ([0318f67](https://github.com/AppSys-SAS/devtool/commit/0318f67b0940502cada2095fc42adb611d98e18f))
-* **worktrees:** show the folders of a copy, and whether a service change was applied ([e438e2c](https://github.com/AppSys-SAS/devtool/commit/e438e2c24814978cc10a0c551afc8b4820d3dded))
-* **worktrees:** start no command in a worktree being removed ([faab8bb](https://github.com/AppSys-SAS/devtool/commit/faab8bb229be5c0dfbbbb488e72420a6d9172a47))
-* **worktrees:** tell and keep what the load balancer serves for a service ([19d86f5](https://github.com/AppSys-SAS/devtool/commit/19d86f5727cf52e621138162b78254fbddd0c3ac))
-* **worktrees:** use the ports given before when no port can be given ([1caa19f](https://github.com/AppSys-SAS/devtool/commit/1caa19f77668d6d2d1e736fce9a898ae30b7ef3d))
+* **certificates:** end a renewal its unless check skips ([8594cde](https://github.com/AppSys-SAS/devtool/commit/8594cdec1f4f4e130d443b04e8dff161729a9111))
+* **mcp:** tie a lasting copy of local files to the folders it was allowed between ([e6b3cce](https://github.com/AppSys-SAS/devtool/commit/e6b3cce370a3487f44c876236c536cfee5f4a6b1))
+* **server:** open the WebSocket of the interface to its own pages only ([ee16cb0](https://github.com/AppSys-SAS/devtool/commit/ee16cb078723aa4b18b3fe0f1f0542ff0f972acd))
+* **worktrees:** address the review of the worktree support ([5e372d7](https://github.com/AppSys-SAS/devtool/commit/5e372d7a5c933fe4e3ebd4043b99cf75b6f9b8dc))
+* **worktrees:** bind the copy of local files to what was allowed ([c24b919](https://github.com/AppSys-SAS/devtool/commit/c24b91930fba5374e4e5be6dad7c44d940a0f289))
+* **worktrees:** copy only the local files shown, between the folders shown ([b37c14b](https://github.com/AppSys-SAS/devtool/commit/b37c14b3a36a4dbc17d6a3e443c6ff079d1d6e86))
+* **worktrees:** give up a terminal of a worktree that never stops ([1b2a668](https://github.com/AppSys-SAS/devtool/commit/1b2a668bcd0682ecc893e6e1c086dd1e61a5a1b7))
+* **worktrees:** hold a child named with two dots in its folder ([4b166da](https://github.com/AppSys-SAS/devtool/commit/4b166daa0fc932148200b03ddb101dbd5882b1e2))
+* **worktrees:** keep the worktree state in its file only ([02080cf](https://github.com/AppSys-SAS/devtool/commit/02080cf99e9b412a32032c93452fbe6f035ed519))
+* **worktrees:** let nothing touch a worktree while it is removed ([c085e44](https://github.com/AppSys-SAS/devtool/commit/c085e44c57b91c9f3c82506a8a279db7c88be9cb))
+* **worktrees:** name every change of a served host and bind it to its folder ([5c63c68](https://github.com/AppSys-SAS/devtool/commit/5c63c688d4dacb864fd09a059194338600711ec0))
+* **worktrees:** put back the choice kept before when the load balancer runs apart ([e5d60c4](https://github.com/AppSys-SAS/devtool/commit/e5d60c443aed4a7833041a4e37eddb8345597722))
+* **worktrees:** read the ports other processes gave, give again a port now reserved, and check folders before creating them ([389ed40](https://github.com/AppSys-SAS/devtool/commit/389ed401ece50ee805c51cf3fa8591b1041dd5dd))
+* **worktrees:** refuse a removal when git cannot tell what a worktree has checked out ([379c7a3](https://github.com/AppSys-SAS/devtool/commit/379c7a3d0da3efeac2571c5b57f7d1ba066d85c4))
+* **worktrees:** remove only the worktree that was confirmed ([585c76a](https://github.com/AppSys-SAS/devtool/commit/585c76afde797ecc3729dbdc725ebe74eca4c589))
+* **worktrees:** remove only the worktree whose commands were stopped ([7145683](https://github.com/AppSys-SAS/devtool/commit/714568379ff964cfd4f6726dd68a8ba45c203483))
+* **worktrees:** see the terminals of a worktree through the links leading to it ([8ef8dd3](https://github.com/AppSys-SAS/devtool/commit/8ef8dd313977070c6083498de47aa2c3a8397049))
+* **worktrees:** serve back each service and tell a worktree made again ([7432457](https://github.com/AppSys-SAS/devtool/commit/7432457a203b26671ba6306c0d49013fcdc3e364))
+* **worktrees:** show the folders of a copy, and whether a service change was applied ([3280c51](https://github.com/AppSys-SAS/devtool/commit/3280c5143a6f9d9f64e9b8147c31a9e1bc4513f3))
+* **worktrees:** start no command in a worktree being removed ([6456fa9](https://github.com/AppSys-SAS/devtool/commit/6456fa911e6e431abe356c74479f70a58089923a))
+* **worktrees:** tell and keep what the load balancer serves for a service ([a4caaf6](https://github.com/AppSys-SAS/devtool/commit/a4caaf6a447e53a332a708384bd16e03ddce8a9c))
+* **worktrees:** use the ports given before when no port can be given ([ae1ec55](https://github.com/AppSys-SAS/devtool/commit/ae1ec55998a37b8aac5a3bc3fd67c34b98ce4bfd))
 
 
 ### Miscellaneous Chores
 
-* release 1.3.0 ([dc1009e](https://github.com/AppSys-SAS/devtool/commit/dc1009e5897de0499b1f914a5a8e81a31cca1a02))
+* release 1.3.0 ([6500fda](https://github.com/AppSys-SAS/devtool/commit/6500fdaed29a4de5c80bf1825a4efb03c824f7a3))
 
 ## [1.2.2](https://github.com/AppSys-SAS/devtool/compare/v1.2.1...v1.2.2) (2026-12-05)
 
 
 ### Features
 
-* **ui:** publish the actions waiting as the application badge ([#42](https://github.com/AppSys-SAS/devtool/issues/42)) ([48336fe](https://github.com/AppSys-SAS/devtool/commit/48336fe0cbf7a1beceda078bdd393ae53ea7c54a))
+* **ui:** publish the actions waiting as the application badge ([#42](https://github.com/AppSys-SAS/devtool/issues/42)) ([7264efc](https://github.com/AppSys-SAS/devtool/commit/7264efc70088bb9f80b6b7ee77813cb2f5b7d17d))
 
 
 ### Bug Fixes
 
-* **ui:** show the dialog opened last over the others ([#41](https://github.com/AppSys-SAS/devtool/issues/41)) ([3a05c23](https://github.com/AppSys-SAS/devtool/commit/3a05c231c24c1724a11c774a24513e8bbd5d1181))
+* **ui:** show the dialog opened last over the others ([#41](https://github.com/AppSys-SAS/devtool/issues/41)) ([e96bda1](https://github.com/AppSys-SAS/devtool/commit/e96bda13627bc724b4b0974e02d19db06b3ce78f))
 
 
 ### Miscellaneous Chores
 
-* release 1.2.2 ([267797b](https://github.com/AppSys-SAS/devtool/commit/267797bf6a881f83f82cc1438398ea95ebbd73bf))
+* release 1.2.2 ([df96205](https://github.com/AppSys-SAS/devtool/commit/df9620568381b640c9b6854ba1804440d91ccb11))
 
 ## [1.2.1](https://github.com/AppSys-SAS/devtool/compare/v1.2.0...v1.2.1) (2026-12-04)
 
 
 ### Features
 
-* **server/shared/config:** list running devtools for desktop applications ([#37](https://github.com/AppSys-SAS/devtool/issues/37)) ([82394df](https://github.com/AppSys-SAS/devtool/commit/82394df3e26ba20a116e1b422ad02d0e2c1c7730))
+* **server/shared/config:** list running devtools for desktop applications ([#37](https://github.com/AppSys-SAS/devtool/issues/37)) ([53e880a](https://github.com/AppSys-SAS/devtool/commit/53e880a326e83af9fdbdaeddeed397e0b39065cb))
 
 
 ### Bug Fixes
 
-* **ui:** render Markdown images, spacing and emoji shortcodes like GitHub and GitLab ([40afb97](https://github.com/AppSys-SAS/devtool/commit/40afb97f4f08601951c3d72e281d60fa1d097291))
-* **ui:** visit each node once when replacing emoji shortcodes ([7927b32](https://github.com/AppSys-SAS/devtool/commit/7927b32fabf44a91dbf6b195b7ef0f21e8e5504b))
+* **ui:** render Markdown images, spacing and emoji shortcodes like GitHub and GitLab ([57e6ce4](https://github.com/AppSys-SAS/devtool/commit/57e6ce476c3406fda520869411d7819150b7ecef))
+* **ui:** visit each node once when replacing emoji shortcodes ([1a75ff4](https://github.com/AppSys-SAS/devtool/commit/1a75ff4f449ac1b1c843565cbbe163c8682a1a36))
 
 
 ### Miscellaneous Chores
 
-* release 1.2.1 ([a7eeb8a](https://github.com/AppSys-SAS/devtool/commit/a7eeb8a217eee30a65ba882d61c68b6d0e1b13ad))
+* release 1.2.1 ([aa37363](https://github.com/AppSys-SAS/devtool/commit/aa37363288497ac13c26242e17cb71a284282f1c))
 
 ## [1.2.0](https://github.com/AppSys-SAS/devtool/compare/v1.1.5...v1.2.0) (2026-12-03)
 
@@ -147,206 +147,206 @@
 
 ### Features
 
-* **git/shared/server/ui/mcp:** configurable forge filters and agent actions, GitLab review excerpts ([1b22cd9](https://github.com/AppSys-SAS/devtool/commit/1b22cd9db76a81abf625136dc53ebeb73e2871dd))
-* **ui:** links about the devtool in the console and on the server page ([6e8b27a](https://github.com/AppSys-SAS/devtool/commit/6e8b27a7fb1abc21fcb305c6440e15e2857adedf))
+* **git/shared/server/ui/mcp:** configurable forge filters and agent actions, GitLab review excerpts ([29fd75b](https://github.com/AppSys-SAS/devtool/commit/29fd75bae57970ce97e8f9966f016d638a9ea340))
+* **ui:** links about the devtool in the console and on the server page ([cb7a052](https://github.com/AppSys-SAS/devtool/commit/cb7a05236f3e50ca2d303a71f388a6ba628d12fb))
 
 
 ### Bug Fixes
 
-* **server/ui:** open items read apart from the other states, stable timeline entries ([15162df](https://github.com/AppSys-SAS/devtool/commit/15162df30d36d54b70c1c0a666c1a32e91ed634e))
-* **server/ui:** reload pages whose files belong to a previous version ([dc69b7a](https://github.com/AppSys-SAS/devtool/commit/dc69b7ae5f1a1a992b79ee030f6837317afe1a8e))
-* **server:** declare Vary: Accept on answers chosen by the accepted types ([8f71d44](https://github.com/AppSys-SAS/devtool/commit/8f71d44d86c28c41343e509e439a0dbb769d01d2))
-* **server:** items kept after a reload limited to the states still read, no read left blocked ([8d4ea60](https://github.com/AppSys-SAS/devtool/commit/8d4ea603be54d1ddf7239fcafd8ea740dfae0e6b))
-* **server:** items kept after a reload only when the integration reads them the same way ([31473c0](https://github.com/AppSys-SAS/devtool/commit/31473c019170fb06d9b602875c23c642aa37b646))
-* **ui:** scrollable forge tabs with the read time kept in view ([1baa7f5](https://github.com/AppSys-SAS/devtool/commit/1baa7f587ceb7303c94e809f580a45225ddfc401))
-* **ui:** track the pending navigation by identity, reload once per version ([340f153](https://github.com/AppSys-SAS/devtool/commit/340f153a45b6b99891d8ad82d74e2a4d31b216ec))
+* **server/ui:** open items read apart from the other states, stable timeline entries ([9f1ffd4](https://github.com/AppSys-SAS/devtool/commit/9f1ffd4be8c2e299a450875412e5587299618e7b))
+* **server/ui:** reload pages whose files belong to a previous version ([ffd6948](https://github.com/AppSys-SAS/devtool/commit/ffd6948778d6301ba8934417e4dba81028e7278d))
+* **server:** declare Vary: Accept on answers chosen by the accepted types ([69a4137](https://github.com/AppSys-SAS/devtool/commit/69a413799e04c2948e57c86dac94694cff595f01))
+* **server:** items kept after a reload limited to the states still read, no read left blocked ([e929f6c](https://github.com/AppSys-SAS/devtool/commit/e929f6c6ff383b417eafb412fd874a6c5810e90d))
+* **server:** items kept after a reload only when the integration reads them the same way ([755cded](https://github.com/AppSys-SAS/devtool/commit/755cded636e729ba5c2b4c33f2dae9e6d3d47cd2))
+* **ui:** scrollable forge tabs with the read time kept in view ([46e5d47](https://github.com/AppSys-SAS/devtool/commit/46e5d47c577c351653898fdff730f6421758d815))
+* **ui:** track the pending navigation by identity, reload once per version ([a6439b6](https://github.com/AppSys-SAS/devtool/commit/a6439b67f8c6494d50556a05efa506af3925bd39))
 
 
 ### Miscellaneous Chores
 
-* release 1.2.0 ([8901a16](https://github.com/AppSys-SAS/devtool/commit/8901a16caf56793731de768fd2a0e4534dd7dbea))
+* release 1.2.0 ([8ab2f18](https://github.com/AppSys-SAS/devtool/commit/8ab2f18b5ab88fab1ddf6515b578fd0553c20f3c))
 
 ## [1.1.5](https://github.com/AppSys-SAS/devtool/compare/v1.1.4...v1.1.5) (2026-12-02)
 
 
 ### Features
 
-* **ui/server/shared:** color palettes for the interface, terminals and editor ([5ea0ce6](https://github.com/AppSys-SAS/devtool/commit/5ea0ce69e560cb4808dc1260d39a8e65cce33e88))
+* **ui/server/shared:** color palettes for the interface, terminals and editor ([3fa7760](https://github.com/AppSys-SAS/devtool/commit/3fa77607e70f2eeb0c8823765208f2bbfcc8793a))
 
 
 ### Bug Fixes
 
-* **ui:** accent text on accent surfaces, editor font styles without syntax colors ([5108da6](https://github.com/AppSys-SAS/devtool/commit/5108da667ab4875c17fd141e4dd63626f5a5946d))
-* **ui:** grouped lists in the project panel, visible hovers, light mode contrast ([1d718f9](https://github.com/AppSys-SAS/devtool/commit/1d718f951045c5a11836305c4c3e846fc4cac7ee))
-* **ui:** keep the accent background of the selected shortcut row on hover ([9ca52cb](https://github.com/AppSys-SAS/devtool/commit/9ca52cb2b54692c4e004db20ec77da7712179580))
+* **ui:** accent text on accent surfaces, editor font styles without syntax colors ([0428e0d](https://github.com/AppSys-SAS/devtool/commit/0428e0deca7529d53aace9c74ae06320de0a0087))
+* **ui:** grouped lists in the project panel, visible hovers, light mode contrast ([83e1be6](https://github.com/AppSys-SAS/devtool/commit/83e1be6ee5fd1b9e53631ba5aa0187b32aa605bd))
+* **ui:** keep the accent background of the selected shortcut row on hover ([a17622b](https://github.com/AppSys-SAS/devtool/commit/a17622be4caed02c633c4508128e1c578caf4de0))
 
 
 ### Miscellaneous Chores
 
-* release 1.1.5 ([891a1dc](https://github.com/AppSys-SAS/devtool/commit/891a1dc07a97b45f47539c0a4f82a824c137fa8c))
+* release 1.1.5 ([8decb5e](https://github.com/AppSys-SAS/devtool/commit/8decb5ecdaeca74524f505721b70912a59db3138))
 
 ## [1.1.4](https://github.com/AppSys-SAS/devtool/compare/v1.1.3...v1.1.4) (2026-12-02)
 
 
 ### Bug Fixes
 
-* **server/mcp:** close, kill, port and history edge cases of the terminal host ([a4cf9ae](https://github.com/AppSys-SAS/devtool/commit/a4cf9aec5cf3a34c1e3eaeb40056bfa6f1deb763))
-* **server/mcp:** escape sequences in port reports, waits on dropped output, shutdown signals ([066947b](https://github.com/AppSys-SAS/devtool/commit/066947b63e882cd017853020d573db9e517cd3df))
-* **server/mcp:** exact process identity on shutdown, no start while stopping, wait timers ([72dc9af](https://github.com/AppSys-SAS/devtool/commit/72dc9af0a62952eeff64c51f9b495f1d2da7b7b3))
-* **server/mcp:** long port report lines, cursor and long matches in output waits ([d399a41](https://github.com/AppSys-SAS/devtool/commit/d399a41c70cd83aebebae594d87b771275b0519a))
-* **server/ui:** keep a flooding terminal from freezing the devtool ([61e711c](https://github.com/AppSys-SAS/devtool/commit/61e711ce4115ae2f24d6222adf45d900d726dffb))
+* **server/mcp:** close, kill, port and history edge cases of the terminal host ([af9d5d6](https://github.com/AppSys-SAS/devtool/commit/af9d5d64595686047b23dafc74059ab43ffc4e91))
+* **server/mcp:** escape sequences in port reports, waits on dropped output, shutdown signals ([ca8478c](https://github.com/AppSys-SAS/devtool/commit/ca8478ca0c6f51ee2550def0d514b8e56da69293))
+* **server/mcp:** exact process identity on shutdown, no start while stopping, wait timers ([5e6bfb5](https://github.com/AppSys-SAS/devtool/commit/5e6bfb50589338e0cab8e5ef74b71e74a84d23e3))
+* **server/mcp:** long port report lines, cursor and long matches in output waits ([1185748](https://github.com/AppSys-SAS/devtool/commit/1185748d335d545587e32529ea042f6da4f73d1d))
+* **server/ui:** keep a flooding terminal from freezing the devtool ([fce6781](https://github.com/AppSys-SAS/devtool/commit/fce6781e6555fe4f57f6dd39d5517a93b4c0da88))
 
 
 ### Miscellaneous Chores
 
-* release 1.1.4 ([631a618](https://github.com/AppSys-SAS/devtool/commit/631a618cffcedbf16f286a9a3ad526eb91bfdddc))
+* release 1.1.4 ([2aaea7d](https://github.com/AppSys-SAS/devtool/commit/2aaea7db957cc39546bc85b896242d86899bc958))
 
 ## [1.1.3](https://github.com/AppSys-SAS/devtool/compare/v1.1.2...v1.1.3) (2026-12-01)
 
 
 ### Bug Fixes
 
-* **ui:** close terminals from section and project rows, steady row heights ([69caae0](https://github.com/AppSys-SAS/devtool/commit/69caae00617b35762a375f5e775cf36cfd797dc3))
-* **ui:** erase a cleared terminal after its queued output, cursor row included ([4691570](https://github.com/AppSys-SAS/devtool/commit/469157000ca0a46358adaff70f9bdbc6df4ea005))
-* **ui:** keep terminals cleared and info colors on their line, spread the sidebar top ([65d97e1](https://github.com/AppSys-SAS/devtool/commit/65d97e19e37e529b9954537f0870a02b995a5a8d))
-* **ui:** show row actions on focus, label close buttons, keep each clear's held output ([d38571b](https://github.com/AppSys-SAS/devtool/commit/d38571bd9d5f34a5bfd1702e7aba25254b91ce60))
+* **ui:** close terminals from section and project rows, steady row heights ([6772b79](https://github.com/AppSys-SAS/devtool/commit/6772b79a6db3f251ab7fb5b5b38ec7d53c70dce5))
+* **ui:** erase a cleared terminal after its queued output, cursor row included ([9f1c0b7](https://github.com/AppSys-SAS/devtool/commit/9f1c0b75df923b0a431d8eb7e4936ffd09b5cfd0))
+* **ui:** keep terminals cleared and info colors on their line, spread the sidebar top ([3b48a12](https://github.com/AppSys-SAS/devtool/commit/3b48a1299211658cad9fe510dd9adab24021307a))
+* **ui:** show row actions on focus, label close buttons, keep each clear's held output ([b74c31f](https://github.com/AppSys-SAS/devtool/commit/b74c31fadbf8bbf53650a77a244f280d638f63c7))
 
 
 ### Miscellaneous Chores
 
-* release 1.1.3 ([700ce0e](https://github.com/AppSys-SAS/devtool/commit/700ce0e11396ca0401326209a776c6b95f9deed4))
+* release 1.1.3 ([795351e](https://github.com/AppSys-SAS/devtool/commit/795351e23021eba062abb0defafb5ae2df56f7f0))
 
 ## [1.1.2](https://github.com/AppSys-SAS/devtool/compare/v1.1.1...v1.1.2) (2026-11-30)
 
 
 ### Features
 
-* **files:** show only the files matching include and exclude patterns ([cfe2ebe](https://github.com/AppSys-SAS/devtool/commit/cfe2ebe3f846ecab7b44029e504526a4904030c5))
+* **files:** show only the files matching include and exclude patterns ([12853da](https://github.com/AppSys-SAS/devtool/commit/12853dad1496250a03d0e5cbf1653b978221f17d))
 
 
 ### Bug Fixes
 
-* **files:** apply the filter of a reload to waiting changes and skills ([e554241](https://github.com/AppSys-SAS/devtool/commit/e5542418f58f3f5a68dce5a3d448bad222c4bd9c))
-* **files:** bind agent changes to the space allowed, hide dot names of skills ([43a6e7e](https://github.com/AppSys-SAS/devtool/commit/43a6e7e5ca3a8e4d831e28b10f691cc15d18c18b))
-* **files:** check where a skill link leads before serving it ([6b9143a](https://github.com/AppSys-SAS/devtool/commit/6b9143af54c472e0ef5d010056570f5f02c2601f))
-* **files:** fold names with the full Unicode case mappings ([92901ca](https://github.com/AppSys-SAS/devtool/commit/92901ca24817cc285da0efedd0ad5a4148a0ca13))
-* **files:** match stored names and folders leading past the pattern ([3da0536](https://github.com/AppSys-SAS/devtool/commit/3da0536bc34bdd6129363ce76f76c28aee432013))
-* **files:** resolve the entry asked for, never another name of it ([a8a5396](https://github.com/AppSys-SAS/devtool/commit/a8a53969b93a2d52ffb081e95d7ddd984ab757b4))
-* **ui:** put root integration icons on wrapping rows under the links ([#23](https://github.com/AppSys-SAS/devtool/issues/23)) ([8dd1dd4](https://github.com/AppSys-SAS/devtool/commit/8dd1dd4a5427bdd5c02511d42eb1b3a9c22d6560))
+* **files:** apply the filter of a reload to waiting changes and skills ([360e7ea](https://github.com/AppSys-SAS/devtool/commit/360e7ea8307b05cad04c6abe254d14c5220b1c86))
+* **files:** bind agent changes to the space allowed, hide dot names of skills ([5d439cc](https://github.com/AppSys-SAS/devtool/commit/5d439cc0335064ce496d759519b3937df7cacf18))
+* **files:** check where a skill link leads before serving it ([3e8d0ef](https://github.com/AppSys-SAS/devtool/commit/3e8d0ef7434ba19ee943ea8f96d80ece9aaca69f))
+* **files:** fold names with the full Unicode case mappings ([272bb9b](https://github.com/AppSys-SAS/devtool/commit/272bb9b1bf7ae9bf0c7a971ee32b5fa3282abc14))
+* **files:** match stored names and folders leading past the pattern ([252ffbd](https://github.com/AppSys-SAS/devtool/commit/252ffbd6605db6b7a84b97aa56fb32fa8187babb))
+* **files:** resolve the entry asked for, never another name of it ([7fe6a39](https://github.com/AppSys-SAS/devtool/commit/7fe6a39224def8f093da0d47dd7b315c71a9150c))
+* **ui:** put root integration icons on wrapping rows under the links ([#23](https://github.com/AppSys-SAS/devtool/issues/23)) ([9a06c4e](https://github.com/AppSys-SAS/devtool/commit/9a06c4e0b18d38806914a77a7a8255336bb20dea))
 
 
 ### Miscellaneous Chores
 
-* release 1.1.2 ([bae7665](https://github.com/AppSys-SAS/devtool/commit/bae766517c92cd0c0bf07a020d55f90ee6e00f17))
+* release 1.1.2 ([23fa12f](https://github.com/AppSys-SAS/devtool/commit/23fa12f1c27550144e7bc712962d42948e8fb78e))
 
 ## [1.1.1](https://github.com/AppSys-SAS/devtool/compare/v1.1.0...v1.1.1) (2026-11-30)
 
 
 ### Features
 
-* integration icons, service headers and included config files ([ea28445](https://github.com/AppSys-SAS/devtool/commit/ea284459a8168799668a137e4fb6fa12d3894d20))
+* integration icons, service headers and included config files ([dbfea61](https://github.com/AppSys-SAS/devtool/commit/dbfea61a45009227cce7849e0266a6dc42c8f032))
 
 
 ### Bug Fixes
 
-* harden service headers, config reloads and agent undo ([5e83552](https://github.com/AppSys-SAS/devtool/commit/5e83552a51c0bc26126d049134e64459ba8b6656))
-* never overwrite on undo, keep injected responses out of cache ([997e5be](https://github.com/AppSys-SAS/devtool/commit/997e5be6591cbdd31f2c6d70361e629a869daa03))
-* restore undone writes as a new file, never into the moved one ([efb0709](https://github.com/AppSys-SAS/devtool/commit/efb0709f7b1968d3f632cc4a04420c206821b137))
+* harden service headers, config reloads and agent undo ([c7e258f](https://github.com/AppSys-SAS/devtool/commit/c7e258f18f627617907247fbe5c5955e3b99ec77))
+* never overwrite on undo, keep injected responses out of cache ([8c3cf1e](https://github.com/AppSys-SAS/devtool/commit/8c3cf1ea155f5eaab54aa20f6336db2da0fd526f))
+* restore undone writes as a new file, never into the moved one ([ed8d085](https://github.com/AppSys-SAS/devtool/commit/ed8d085ae51d695229aede848ced976a680ba295))
 
 
 ### Miscellaneous Chores
 
-* release 1.1.1 ([528b2be](https://github.com/AppSys-SAS/devtool/commit/528b2bed2f0a5128cdef47e2e6b545d9d02ff0f4))
+* release 1.1.1 ([e15f7ac](https://github.com/AppSys-SAS/devtool/commit/e15f7ac7d02928acb19758c9c8ea4c3678488589))
 
 ## [1.1.0](https://github.com/AppSys-SAS/devtool/compare/v1.0.3...v1.1.0) (2026-11-29)
 
 
 ### Features
 
-* **environment:** cancel a pull while it downloads, item by item or whole ([8021e37](https://github.com/AppSys-SAS/devtool/commit/8021e37b644408ef5b9b60eac6a90e89ea2f3ba5))
-* **environment:** group the Environment page by folder or type, with custom names ([8021e37](https://github.com/AppSys-SAS/devtool/commit/8021e37b644408ef5b9b60eac6a90e89ea2f3ba5))
-* **environment:** restore local data from the local copy, or remove that copy ([8021e37](https://github.com/AppSys-SAS/devtool/commit/8021e37b644408ef5b9b60eac6a90e89ea2f3ba5))
-* **environment:** select every item of a group, or every item at once ([8021e37](https://github.com/AppSys-SAS/devtool/commit/8021e37b644408ef5b9b60eac6a90e89ea2f3ba5))
-* **environment:** show the progress of each transfer on every backend ([8021e37](https://github.com/AppSys-SAS/devtool/commit/8021e37b644408ef5b9b60eac6a90e89ea2f3ba5))
+* **environment:** cancel a pull while it downloads, item by item or whole ([c7b06a0](https://github.com/AppSys-SAS/devtool/commit/c7b06a03f1822515962200c8c577d4ed512a38b6))
+* **environment:** group the Environment page by folder or type, with custom names ([c7b06a0](https://github.com/AppSys-SAS/devtool/commit/c7b06a03f1822515962200c8c577d4ed512a38b6))
+* **environment:** restore local data from the local copy, or remove that copy ([c7b06a0](https://github.com/AppSys-SAS/devtool/commit/c7b06a03f1822515962200c8c577d4ed512a38b6))
+* **environment:** select every item of a group, or every item at once ([c7b06a0](https://github.com/AppSys-SAS/devtool/commit/c7b06a03f1822515962200c8c577d4ed512a38b6))
+* **environment:** show the progress of each transfer on every backend ([c7b06a0](https://github.com/AppSys-SAS/devtool/commit/c7b06a03f1822515962200c8c577d4ed512a38b6))
 
 
 ### Bug Fixes
 
-* **environment:** bound backend waits and make every transfer cancellable ([d230b61](https://github.com/AppSys-SAS/devtool/commit/d230b61fbfc87c9c921c55b816c55138616e932f))
-* **environment:** bound git error output and read root folders written with a slash ([97109ac](https://github.com/AppSys-SAS/devtool/commit/97109acdd71ac1d30c62134fdbdbea245046d6f5))
-* **environment:** cancel a pull while its backend lists the files ([2f5e401](https://github.com/AppSys-SAS/devtool/commit/2f5e401ad8440cd10d7570329ad64a2541305f7d))
-* **environment:** cancel pushes at any step and tell what may be stored ([171b753](https://github.com/AppSys-SAS/devtool/commit/171b7534427ee4e80de5273d72e4dd10efcdc05e))
-* **environment:** end value commands and cancelled SFTP writes promptly ([138b2f4](https://github.com/AppSys-SAS/devtool/commit/138b2f41ca245e3b15259bbeb42a7d0139843053))
-* **environment:** keep the git backend files in a bare copy of the repository ([c73b743](https://github.com/AppSys-SAS/devtool/commit/c73b743889c0f498ff6c6a0a97f35bd09b866b83))
-* **environment:** keep the header of the run panel in place ([8021e37](https://github.com/AppSys-SAS/devtool/commit/8021e37b644408ef5b9b60eac6a90e89ea2f3ba5))
-* **environment:** read the folder of git and S3 backends in its canonical form ([e8a410b](https://github.com/AppSys-SAS/devtool/commit/e8a410b9436f47016caccf3f6c760ec9a4801b22))
-* **environment:** refuse concurrent git changes and stream git files ([4846fd4](https://github.com/AppSys-SAS/devtool/commit/4846fd4d1f56b7a247df118ddd588b09f290c397))
-* **environment:** refuse stale requests and settle cancels for real ([b230a09](https://github.com/AppSys-SAS/devtool/commit/b230a09fae7cbb654ce7aff6720d50b10538740b))
-* **environment:** release transfers on failure and cancel them while they open ([1a42484](https://github.com/AppSys-SAS/devtool/commit/1a42484a3d74ad3e242aa82f9642e27aad551cf1))
-* **environment:** start no dump once its cancel has come ([3faa1d4](https://github.com/AppSys-SAS/devtool/commit/3faa1d49402cb3254caa7538c32ff565b3b3aa71))
-* **environment:** stop cancelled dumps inside their container ([1df1be9](https://github.com/AppSys-SAS/devtool/commit/1df1be90be0530cc28727f136a255ce7da6535a9))
-* **server:** refuse saving a configuration file while it is transferred ([8fec9c0](https://github.com/AppSys-SAS/devtool/commit/8fec9c0d6692f4b6bdfa2359c6fdcb6dcc6cb78c))
-* **ui:** fix layout defects and make command shortcuts open their page ([#18](https://github.com/AppSys-SAS/devtool/issues/18)) ([03064b4](https://github.com/AppSys-SAS/devtool/commit/03064b4a41b976728be3821ac52999161dfdac61))
+* **environment:** bound backend waits and make every transfer cancellable ([0d4e3a8](https://github.com/AppSys-SAS/devtool/commit/0d4e3a826105517ae98fa9b26869bfa3a2968232))
+* **environment:** bound git error output and read root folders written with a slash ([f3e8ed0](https://github.com/AppSys-SAS/devtool/commit/f3e8ed01069e6a741ab778b972524a1711b83d21))
+* **environment:** cancel a pull while its backend lists the files ([e35b7da](https://github.com/AppSys-SAS/devtool/commit/e35b7da72d8e9a41671fbaaa5ff471bf39ba3ac1))
+* **environment:** cancel pushes at any step and tell what may be stored ([aeff96c](https://github.com/AppSys-SAS/devtool/commit/aeff96c37d0e75845d5c0498bf65b28d0fd414c2))
+* **environment:** end value commands and cancelled SFTP writes promptly ([b691447](https://github.com/AppSys-SAS/devtool/commit/b69144793f58001893d4bbd66d161ea267550fe0))
+* **environment:** keep the git backend files in a bare copy of the repository ([0ff4da3](https://github.com/AppSys-SAS/devtool/commit/0ff4da3ce10c761df956bdc3a3b4f846c56c5239))
+* **environment:** keep the header of the run panel in place ([c7b06a0](https://github.com/AppSys-SAS/devtool/commit/c7b06a03f1822515962200c8c577d4ed512a38b6))
+* **environment:** read the folder of git and S3 backends in its canonical form ([d5bfbee](https://github.com/AppSys-SAS/devtool/commit/d5bfbee4d86d0093ce693d12627226c65a23e5c4))
+* **environment:** refuse concurrent git changes and stream git files ([3601f36](https://github.com/AppSys-SAS/devtool/commit/3601f36e491a86fba8f07ae29b8ffe781ab2c1ac))
+* **environment:** refuse stale requests and settle cancels for real ([262491c](https://github.com/AppSys-SAS/devtool/commit/262491c3a757abc007f58c4f021def17f1e4b8ab))
+* **environment:** release transfers on failure and cancel them while they open ([76e5b21](https://github.com/AppSys-SAS/devtool/commit/76e5b21005372c184115df7266d5bff309cde8f3))
+* **environment:** start no dump once its cancel has come ([a437d8d](https://github.com/AppSys-SAS/devtool/commit/a437d8d0f6af6b08c8f8cf95ad619d130d5e8114))
+* **environment:** stop cancelled dumps inside their container ([ace61dd](https://github.com/AppSys-SAS/devtool/commit/ace61ddb56de351eb271fd0592c02418ffd78035))
+* **server:** refuse saving a configuration file while it is transferred ([4444858](https://github.com/AppSys-SAS/devtool/commit/444485811df688284da5266b0faeffc98d6a4d0c))
+* **ui:** fix layout defects and make command shortcuts open their page ([#18](https://github.com/AppSys-SAS/devtool/issues/18)) ([123959a](https://github.com/AppSys-SAS/devtool/commit/123959a5ef871ce50c9e9b4a9209f7ae4e85d2fe))
 
 
 ### Miscellaneous Chores
 
-* release 1.1.0 ([112b0f3](https://github.com/AppSys-SAS/devtool/commit/112b0f3f77cd6ec267b6ba0931d30d38340fbee3))
+* release 1.1.0 ([8e2e6cb](https://github.com/AppSys-SAS/devtool/commit/8e2e6cb5580d5876510c2a8dcd88b925fd12cc7b))
 
 ## [1.0.3](https://github.com/AppSys-SAS/devtool/compare/v1.0.2...v1.0.3) (2026-11-27)
 
 
 ### Features
 
-* **cli:** add --dns-port to devtool server, replacing dns.port for one run ([6496ff2](https://github.com/AppSys-SAS/devtool/commit/6496ff21b0b6efaa6b9e0ad26f6892d225f9dada))
-* **commands:** add form inlineExpanded, the inputs unfolded from the start ([59eaef0](https://github.com/AppSys-SAS/devtool/commit/59eaef0907dc286d5d9564ab5c375a6bbb569a11))
-* **environment:** add a native archive format for databases and buckets ([3069b6b](https://github.com/AppSys-SAS/devtool/commit/3069b6bec2c102792049594092f3ab006dd5931a))
-* **environment:** name the database of a container per item ([3069b6b](https://github.com/AppSys-SAS/devtool/commit/3069b6bec2c102792049594092f3ab006dd5931a))
-* **environment:** restrict pulls and pushes to groups of the identity provider ([3069b6b](https://github.com/AppSys-SAS/devtool/commit/3069b6bec2c102792049594092f3ab006dd5931a))
+* **cli:** add --dns-port to devtool server, replacing dns.port for one run ([79f753a](https://github.com/AppSys-SAS/devtool/commit/79f753a1cebf157d6139967466a6b10b6acf1459))
+* **commands:** add form inlineExpanded, the inputs unfolded from the start ([ac5f6e1](https://github.com/AppSys-SAS/devtool/commit/ac5f6e1e2e5886c18512002adda4cfa81ae6947c))
+* **environment:** add a native archive format for databases and buckets ([d2ca353](https://github.com/AppSys-SAS/devtool/commit/d2ca3538f6ca484f365b5e4d79d9ca1239416c77))
+* **environment:** name the database of a container per item ([d2ca353](https://github.com/AppSys-SAS/devtool/commit/d2ca3538f6ca484f365b5e4d79d9ca1239416c77))
+* **environment:** restrict pulls and pushes to groups of the identity provider ([d2ca353](https://github.com/AppSys-SAS/devtool/commit/d2ca3538f6ca484f365b5e4d79d9ca1239416c77))
 
 
 ### Bug Fixes
 
-* **cli:** declare tar-stream as a dependency of the published package ([cfa2f15](https://github.com/AppSys-SAS/devtool/commit/cfa2f159b56860cfa0f436fe2b71d59b48ff8810))
-* **cli:** refuse server, load balancer and DNS ports above 65535 ([8af92f7](https://github.com/AppSys-SAS/devtool/commit/8af92f7b1e2f863fa616f4c3c0cbcd4b9f4760a4))
-* **environment:** address review of native archives and transfer groups ([605f7b2](https://github.com/AppSys-SAS/devtool/commit/605f7b28608e12650daa92026a96b5ca1b2fb43d))
-* **environment:** check native archives and backend paths strictly ([adb0fc8](https://github.com/AppSys-SAS/devtool/commit/adb0fc813c1d7ee2ec058ab38f15123e486d8b3e))
-* **environment:** check tar end blocks after the last entry ([078f818](https://github.com/AppSys-SAS/devtool/commit/078f818ca5882d9648812e70c06f5a1f769fb813))
-* **environment:** drop only the copy a restore replaced ([b2de68d](https://github.com/AppSys-SAS/devtool/commit/b2de68da6966710ad7b0864a37c9c688a1b976a9))
-* **environment:** fold item paths into their canonical form ([550e731](https://github.com/AppSys-SAS/devtool/commit/550e731ea84a11495ecdaa10b08db5888e19042a))
-* **environment:** harden native restores and use tar-stream ([d347da5](https://github.com/AppSys-SAS/devtool/commit/d347da5d5f7192b53b75d39e575b9dc2ab16dfaf))
-* **environment:** keep transfer locks in the environment folder ([d8dc135](https://github.com/AppSys-SAS/devtool/commit/d8dc1354fd172d7ca95b924f4cf4813ef62175d5))
-* **environment:** load MariaDB dumps with a database-limited account ([224f79b](https://github.com/AppSys-SAS/devtool/commit/224f79b3a276758983cdf04fd11fa3a1056adcba))
-* **environment:** make every native restore recoverable ([0365f38](https://github.com/AppSys-SAS/devtool/commit/0365f38ef9b9a5e630afd9d6c9f51c5689ab4acb))
-* **environment:** refuse every present transfer lock ([76b5228](https://github.com/AppSys-SAS/devtool/commit/76b52287966594aa724ccc7c3771cb60bc3bc21e))
-* **environment:** restore native archives with the engine's own tools ([6020e51](https://github.com/AppSys-SAS/devtool/commit/6020e51bcea88b697d070868dc2c6c0da54e7b84))
-* **environment:** serialize item transfers and harden native restores ([05fddf9](https://github.com/AppSys-SAS/devtool/commit/05fddf9fc98bb623362c8248d898edea3f495454))
-* **environment:** treat native archives as trusted and load MariaDB in sandbox ([3cf418e](https://github.com/AppSys-SAS/devtool/commit/3cf418e79e4f2602d3634371486eb2da36e2f460))
-* **environment:** validate item paths, tar sizes and mongodump headers ([4927866](https://github.com/AppSys-SAS/devtool/commit/49278661ed193e0e11f3bfcbc7ee7c7c2b218f71))
+* **cli:** declare tar-stream as a dependency of the published package ([b03d8ee](https://github.com/AppSys-SAS/devtool/commit/b03d8eec1b1331bb44036b379a5bab838d74586b))
+* **cli:** refuse server, load balancer and DNS ports above 65535 ([6576ddb](https://github.com/AppSys-SAS/devtool/commit/6576ddb1b5a2755d5beacd3eebe706b52fee9691))
+* **environment:** address review of native archives and transfer groups ([e2179b1](https://github.com/AppSys-SAS/devtool/commit/e2179b1676311efd239e09882ab9f6a26e495965))
+* **environment:** check native archives and backend paths strictly ([bcf0930](https://github.com/AppSys-SAS/devtool/commit/bcf09309d05628457d005c73ea12c5e978eb0397))
+* **environment:** check tar end blocks after the last entry ([5ef1863](https://github.com/AppSys-SAS/devtool/commit/5ef18639c6e44aa3de4e68eb418716892e9797a7))
+* **environment:** drop only the copy a restore replaced ([23c96de](https://github.com/AppSys-SAS/devtool/commit/23c96def5828b05537060ed736d3e00a4eb01a6b))
+* **environment:** fold item paths into their canonical form ([6df4f4b](https://github.com/AppSys-SAS/devtool/commit/6df4f4bc32153d3e58d9597be6bc56eb94cd0373))
+* **environment:** harden native restores and use tar-stream ([060a5a9](https://github.com/AppSys-SAS/devtool/commit/060a5a94559549456bacfc8f37d1651f2b73cad8))
+* **environment:** keep transfer locks in the environment folder ([d33a4ce](https://github.com/AppSys-SAS/devtool/commit/d33a4ceb66dccdca2153d56f12eb21765449b116))
+* **environment:** load MariaDB dumps with a database-limited account ([46b3ad3](https://github.com/AppSys-SAS/devtool/commit/46b3ad3d32ca140f62226424fcc8744ee38155d8))
+* **environment:** make every native restore recoverable ([6c664e2](https://github.com/AppSys-SAS/devtool/commit/6c664e29118146c597e76fa8a939fc858aff855c))
+* **environment:** refuse every present transfer lock ([9f73cf8](https://github.com/AppSys-SAS/devtool/commit/9f73cf8c6d0da9baacdce529a4adcc0da8ce7a32))
+* **environment:** restore native archives with the engine's own tools ([fc436d3](https://github.com/AppSys-SAS/devtool/commit/fc436d3ebadac61aaf697a4998ed93708b65fa3b))
+* **environment:** serialize item transfers and harden native restores ([1134803](https://github.com/AppSys-SAS/devtool/commit/113480337224096c90b02db8db481750b24d018d))
+* **environment:** treat native archives as trusted and load MariaDB in sandbox ([3df129c](https://github.com/AppSys-SAS/devtool/commit/3df129ce4673f11be35a773ee3282ab7c2446d71))
+* **environment:** validate item paths, tar sizes and mongodump headers ([2f054ad](https://github.com/AppSys-SAS/devtool/commit/2f054adfeaa7077d95d98cd466f6edf7947da856))
 
 
 ### Miscellaneous Chores
 
-* release 1.0.3 ([0a26e68](https://github.com/AppSys-SAS/devtool/commit/0a26e68d5591efce0fb2b7c2d947be36f6b496a5))
+* release 1.0.3 ([7a42eca](https://github.com/AppSys-SAS/devtool/commit/7a42ecaba7c54a7de1796ffce954c5f63fb251cb))
 
 ## [1.0.2](https://github.com/AppSys-SAS/devtool/compare/v1.0.1...v1.0.2) (2026-11-25)
 
 
 ### Miscellaneous Chores
 
-* release 1.0.2 ([f7c89c6](https://github.com/AppSys-SAS/devtool/commit/f7c89c60b1ed9f1274594cee7725a5e671928aab))
+* release 1.0.2 ([bc4d078](https://github.com/AppSys-SAS/devtool/commit/bc4d078b7cca64f047fc26b3d9b1e85bcb1e2371))
 
 ## [1.0.1](https://github.com/AppSys-SAS/devtool/compare/v1.0.0...v1.0.1) (2026-11-25)
 
 
 ### Bug Fixes
 
-* **cli:** serve the workspace interface when run from source ([c083903](https://github.com/AppSys-SAS/devtool/commit/c0839039a3da2094ae8b65b6849730e6ab36b129))
+* **cli:** serve the workspace interface when run from source ([a3d78f0](https://github.com/AppSys-SAS/devtool/commit/a3d78f0a360d5af623a1d479a149cfe3d0810a08))
 
 
 ### Miscellaneous Chores
 
-* release 1.0.1 ([edba24e](https://github.com/AppSys-SAS/devtool/commit/edba24edb07763b997ceb7961b189bcaaef04225))
+* release 1.0.1 ([44ab026](https://github.com/AppSys-SAS/devtool/commit/44ab0263af3d35a7fe39f4a71e0a282ec4f99f52))
 
 ## [1.0.0](https://github.com/AppSys-SAS/devtool/compare/v0.1.1...v1.0.0) (2026-11-25)
 
@@ -358,94 +358,94 @@
 
 ### Features
 
-* add file spaces, scripts, prompts, access rules and local DNS ([93f7cf8](https://github.com/AppSys-SAS/devtool/commit/93f7cf82c87c748925f319967bdb82cb06162ac4))
-* add issues, agent prompts and pull request and issue pages ([44c2759](https://github.com/AppSys-SAS/devtool/commit/44c275900f76c478bcb49710a65bf2b0d4cb74c1))
-* **auth:** sign in with an auth section and add auth value blocks ([7f2e8eb](https://github.com/AppSys-SAS/devtool/commit/7f2e8eb9280e7fa5e79079f1eac42c908788938b))
-* **cdn:** sign in with Authelia and use the devtool files of the CDN ([d01d6cc](https://github.com/AppSys-SAS/devtool/commit/d01d6ccacb73dab18549978a31a21ce848e7eb3b))
-* **cli:** add devtool skills sync to install the agent skills ([e80b388](https://github.com/AppSys-SAS/devtool/commit/e80b3888b64bfd5189b37770359acc447582c341))
-* config-driven integrations and devtool configuration out of the repo ([bc0a49c](https://github.com/AppSys-SAS/devtool/commit/bc0a49c2cc65a4dab30eca0d8b4c9983395548c5))
-* **config:** add helpdesk ([7f0a5b6](https://github.com/AppSys-SAS/devtool/commit/7f0a5b650734149afb4aed1690c3720f282400d0))
-* **config:** give sections without a path a default sectionPath ([d307a89](https://github.com/AppSys-SAS/devtool/commit/d307a891bb222a827f7f580172efdd0284bafb52))
-* configure the name, display name and icon of the devtool ([0e1ae68](https://github.com/AppSys-SAS/devtool/commit/0e1ae68278b979a48d40eed1cbb7a93a49797cb7))
-* drizzle ([23e84f3](https://github.com/AppSys-SAS/devtool/commit/23e84f3a25f8c30a54e8724eff66a6ba6e09990b))
-* **env:** add docker compose global env ([334593d](https://github.com/AppSys-SAS/devtool/commit/334593d7188b52ee5407bdb13ae08d92f337e930))
-* **env:** back up and restore MongoDB databases ([89c0d8e](https://github.com/AppSys-SAS/devtool/commit/89c0d8eff91bc9c07147080e170b3438d4c01980))
-* **env:** back up and restore Redis databases ([b9bd8db](https://github.com/AppSys-SAS/devtool/commit/b9bd8db39644afac7123ef3ed26c69652cf0bb40))
-* **environment:** store the environment on configurable backends ([6c325d6](https://github.com/AppSys-SAS/devtool/commit/6c325d646728776ea995235d15ac6c20dc4ac73a))
-* **env:** merge YAML files key by key on pull and push ([85e5bb1](https://github.com/AppSys-SAS/devtool/commit/85e5bb1e288be30907d2ec8b29ba0d7331ccb94b))
-* **env:** pull and push some key groups of a Redis database ([cec2ad8](https://github.com/AppSys-SAS/devtool/commit/cec2ad8c2838ee2265bddba89e2726e0ed4575ae))
-* **env:** show certificates and private keys of the environment ([217961b](https://github.com/AppSys-SAS/devtool/commit/217961b7416c4ea1b268cfcf95bbc4d809f69b30))
-* **env:** sync the development environment with the CDN ([e5e53fa](https://github.com/AppSys-SAS/devtool/commit/e5e53fab9f92ad6f34d0edb1e9ea40af802a7ef5))
-* **env:** sync the devtool configuration only when declared ([a3b4087](https://github.com/AppSys-SAS/devtool/commit/a3b4087662bf49b638f13244e485ec49099807e8))
-* **files:** show hidden files on demand, credit libraries, ignore agent files ([86a29ca](https://github.com/AppSys-SAS/devtool/commit/86a29ca52ff8287cd8bd85ff838900c86be6c4d1))
-* give the devtool its own blueprint icon ([35fb3a5](https://github.com/AppSys-SAS/devtool/commit/35fb3a57a7b97b6bbeb6fd656c0e6e689a79ea09))
-* HTTP/2, port conflicts and key-by-key .env/.json sync ([6478207](https://github.com/AppSys-SAS/devtool/commit/64782073f292a37f302bcf41bd269e796a54dfc8))
-* **lb:** conditional tls ([1111c3b](https://github.com/AppSys-SAS/devtool/commit/1111c3b823a332a6383f786c351fc3c5d4b24a28))
-* **lb:** urls ([f732010](https://github.com/AppSys-SAS/devtool/commit/f7320108eda91be17b99a10b4eb0537b2d22d8c1))
-* let sections declare integrations and order the sidebar ([4012bfe](https://github.com/AppSys-SAS/devtool/commit/4012bfe5dac46b3c989a583d19e5498fd9c1a620))
-* list pull requests, start review agents and edit agent skills ([4142fa0](https://github.com/AppSys-SAS/devtool/commit/4142fa06ba615297a984f33748bee77475835aec))
-* **mcp:** add permission categories and batch edits ([01986d9](https://github.com/AppSys-SAS/devtool/commit/01986d98c3076e7a62b48ff7b7dd41e2a8baec0c))
-* **mcp:** edit permissions from the agents page ([212c181](https://github.com/AppSys-SAS/devtool/commit/212c181ded26e36dc7b1f404b9dd298778b35059))
-* **mcp:** fine-tune the permissions of each item of the environment ([7473a99](https://github.com/AppSys-SAS/devtool/commit/7473a99ce16382882abce5aec1dc91994fb49d05))
-* **mcp:** let agents drive terminals, files and environment ([ec6acaf](https://github.com/AppSys-SAS/devtool/commit/ec6acaf42e9d84ce85c3bcb494fe40e1e91fe216))
-* **mcp:** serve agent skills over MCP and document coding agents ([2e37635](https://github.com/AppSys-SAS/devtool/commit/2e376356ac60d641f0faa19174c051bc119ecfa0))
-* **mcp:** show agents by their display name and icon ([e11d160](https://github.com/AppSys-SAS/devtool/commit/e11d160c61d587eb3b4f275a60fb2b5f5bd3c3b5))
-* **mcp:** show the arguments and waits of the calls in the history ([ba00e1b](https://github.com/AppSys-SAS/devtool/commit/ba00e1b20aac79a59d7e72f86c768964a7530628))
-* merge XML and TOML files key by key, rule agent reads of forges ([371786c](https://github.com/AppSys-SAS/devtool/commit/371786cdee2d2a27232a2e4534d73b1d9bd09df7))
-* **pull-requests:** enable agent reviews with agentReview, off by default ([5d062c7](https://github.com/AppSys-SAS/devtool/commit/5d062c7630711fbef97a181230aedf12ff9bbe76))
-* renew load balancer certificates and choose the sidebar parts ([0ea68e5](https://github.com/AppSys-SAS/devtool/commit/0ea68e55e66c851b654cc426ea11adba579b69b1))
-* **server:** run the dev load balancer in its own process ([1b77d4e](https://github.com/AppSys-SAS/devtool/commit/1b77d4e9af8563d7d4da1dc85cecbb17c6558c41))
-* **server:** value blocks and per-run 1Password authorization ([bda53f1](https://github.com/AppSys-SAS/devtool/commit/bda53f1f178e8fe276929d46e39eda041e2057e2))
-* **shell:** real shell exec ([92fd6be](https://github.com/AppSys-SAS/devtool/commit/92fd6be629fda0a634a445a04e860eb88a6e0a9b))
-* **shell:** set shell ([1287b91](https://github.com/AppSys-SAS/devtool/commit/1287b91148369cfbd8658aae8dd0dd0939b318c2))
-* **shell:** unreads ([bcb2191](https://github.com/AppSys-SAS/devtool/commit/bcb21912cf08d9a6bebcbba4111ac6b1117023cc))
-* **ui:** edit environment configs in an integrated Monaco editor ([2e838b0](https://github.com/AppSys-SAS/devtool/commit/2e838b0488f9c5e191da19b9c30aa1fbe3d5744a))
-* **ui:** give the MCP setup of each agent in the connection tab ([ad50976](https://github.com/AppSys-SAS/devtool/commit/ad50976420807ed2585fdba0834054f62c5a7b7e))
-* **ui:** keep embedded integrations loaded and let them be reloaded ([5425884](https://github.com/AppSys-SAS/devtool/commit/5425884a508c0eb06e6bf7093cbfd52543d90422))
-* **ui:** pull and push the environment from an Environment page ([b2ca717](https://github.com/AppSys-SAS/devtool/commit/b2ca7173193dec4b4a987724c423bd26bd5e35a6))
-* **ui:** pull the devtool configuration from an empty Environment page ([eafb477](https://github.com/AppSys-SAS/devtool/commit/eafb477fc9709a26102157c8903ecab49d7d7cf1))
-* **ui:** show the signed-in developer with sign-in and sign-out ([d75b270](https://github.com/AppSys-SAS/devtool/commit/d75b27077f258ba2ed4a8183477f2b2ef59a611b))
-* **ui:** split the agents page into tabs ([52cf49b](https://github.com/AppSys-SAS/devtool/commit/52cf49bb3daa3e35e80b4e89b75c86c62337b374))
-* **ui:** start and stop a whole section from the sidebar ([9a91c0f](https://github.com/AppSys-SAS/devtool/commit/9a91c0fd71130107b3f0873cb4bdc688ceff929f))
-* unify scripts and commands with inputs asked at start ([8167675](https://github.com/AppSys-SAS/devtool/commit/816767524de6a8fe5b6b1c486175b220540edb57))
+* add file spaces, scripts, prompts, access rules and local DNS ([47d0db5](https://github.com/AppSys-SAS/devtool/commit/47d0db5f608075b264431033253505ec145acbf0))
+* add issues, agent prompts and pull request and issue pages ([4ba2814](https://github.com/AppSys-SAS/devtool/commit/4ba2814006e189a48139bb06f78c4bca9eb6dc5d))
+* **auth:** sign in with an auth section and add auth value blocks ([462ba76](https://github.com/AppSys-SAS/devtool/commit/462ba76f1a1a963e9e8c5dde87c4ac2a5ef51201))
+* **cdn:** sign in with Authelia and use the devtool files of the CDN ([f2d9e6d](https://github.com/AppSys-SAS/devtool/commit/f2d9e6d4182434d7f503173448b1cc951d846b2c))
+* **cli:** add devtool skills sync to install the agent skills ([ad5c167](https://github.com/AppSys-SAS/devtool/commit/ad5c167510f701be777d82c077361686b228c7a7))
+* config-driven integrations and devtool configuration out of the repo ([e13b024](https://github.com/AppSys-SAS/devtool/commit/e13b024b5b5dd95f94510c33cf9853495547a6bc))
+* **config:** add helpdesk ([94cf843](https://github.com/AppSys-SAS/devtool/commit/94cf843b064de8f0da7f52a567b932958e467dc6))
+* **config:** give sections without a path a default sectionPath ([527f8c3](https://github.com/AppSys-SAS/devtool/commit/527f8c3f59c494a85df7b3c99862cd1ec86dabf4))
+* configure the name, display name and icon of the devtool ([a5c505d](https://github.com/AppSys-SAS/devtool/commit/a5c505df14cda914b2df960e2cde68c0a311e3be))
+* drizzle ([e3a6e41](https://github.com/AppSys-SAS/devtool/commit/e3a6e4130678c01db8195ab479d5b21a64938b0a))
+* **env:** add docker compose global env ([c0ccf05](https://github.com/AppSys-SAS/devtool/commit/c0ccf05ae43a5af81f1be2efb5c5f2deab321180))
+* **env:** back up and restore MongoDB databases ([c45beaf](https://github.com/AppSys-SAS/devtool/commit/c45beaf62e99fc9154221e1f0216fd7ec1a14643))
+* **env:** back up and restore Redis databases ([ad938e0](https://github.com/AppSys-SAS/devtool/commit/ad938e07ca88aacb2d2016aeda5a4d34180eae2d))
+* **environment:** store the environment on configurable backends ([5bb6f59](https://github.com/AppSys-SAS/devtool/commit/5bb6f59b2e1ffb8f162d9d7fbf75e4d1281ca911))
+* **env:** merge YAML files key by key on pull and push ([55e4012](https://github.com/AppSys-SAS/devtool/commit/55e4012ccda47b8a6033f26cfacb11d1ae2156e0))
+* **env:** pull and push some key groups of a Redis database ([d122714](https://github.com/AppSys-SAS/devtool/commit/d122714e4d5e1970b353e5c3652e5c37725f6ef1))
+* **env:** show certificates and private keys of the environment ([4dd76a2](https://github.com/AppSys-SAS/devtool/commit/4dd76a21c0128cd3317017edda712ff73b4bd2b5))
+* **env:** sync the development environment with the CDN ([956cdcd](https://github.com/AppSys-SAS/devtool/commit/956cdcd5430de1812a33b18ce88be8e8a66c3847))
+* **env:** sync the devtool configuration only when declared ([9c9a1d2](https://github.com/AppSys-SAS/devtool/commit/9c9a1d2b57573f32ceff2271dbc6d2448333d552))
+* **files:** show hidden files on demand, credit libraries, ignore agent files ([7733e0a](https://github.com/AppSys-SAS/devtool/commit/7733e0acea4a40aa115dac4a5a40666949b78511))
+* give the devtool its own blueprint icon ([ca1b674](https://github.com/AppSys-SAS/devtool/commit/ca1b674bd6b00b2238d121b59f79d09acecb1302))
+* HTTP/2, port conflicts and key-by-key .env/.json sync ([5d4b162](https://github.com/AppSys-SAS/devtool/commit/5d4b16211f39bd6c28854bf7bc2d4d9a3a1be1eb))
+* **lb:** conditional tls ([a525424](https://github.com/AppSys-SAS/devtool/commit/a525424bcf3fa117c5d1daba01ff7a609829f1da))
+* **lb:** urls ([98f775f](https://github.com/AppSys-SAS/devtool/commit/98f775f6cb30d0982196ea666421f71dad8f89ff))
+* let sections declare integrations and order the sidebar ([756663b](https://github.com/AppSys-SAS/devtool/commit/756663bfb3e0f8d11587010b4134a639a609addf))
+* list pull requests, start review agents and edit agent skills ([535fc3f](https://github.com/AppSys-SAS/devtool/commit/535fc3f0f3bcb9cc930f57b8e4724694fbab010e))
+* **mcp:** add permission categories and batch edits ([dfb91eb](https://github.com/AppSys-SAS/devtool/commit/dfb91eb9de78937418f75dbbece54d8a44360660))
+* **mcp:** edit permissions from the agents page ([0f637d5](https://github.com/AppSys-SAS/devtool/commit/0f637d55f21266f1e02715a2d5138e9c62c62295))
+* **mcp:** fine-tune the permissions of each item of the environment ([41143e3](https://github.com/AppSys-SAS/devtool/commit/41143e31cbcc41fb4d5aef5a2e5f9511b325bcda))
+* **mcp:** let agents drive terminals, files and environment ([985a539](https://github.com/AppSys-SAS/devtool/commit/985a53933e97b37b9f98484c6c0ad24a5bede2de))
+* **mcp:** serve agent skills over MCP and document coding agents ([d417954](https://github.com/AppSys-SAS/devtool/commit/d417954642651d45b70ede28a38a366349286355))
+* **mcp:** show agents by their display name and icon ([5ebd241](https://github.com/AppSys-SAS/devtool/commit/5ebd241a9e7ae3fc271b17d18b5a88b201a27de6))
+* **mcp:** show the arguments and waits of the calls in the history ([1b740f5](https://github.com/AppSys-SAS/devtool/commit/1b740f542a15685d4d228d41800daec3936658c1))
+* merge XML and TOML files key by key, rule agent reads of forges ([888fc33](https://github.com/AppSys-SAS/devtool/commit/888fc3304ae923125ca6dbf3908baad6e9fa59dd))
+* **pull-requests:** enable agent reviews with agentReview, off by default ([26ccadc](https://github.com/AppSys-SAS/devtool/commit/26ccadc5306ec65720c3d6ae880106717cfb6f34))
+* renew load balancer certificates and choose the sidebar parts ([dd0ef8e](https://github.com/AppSys-SAS/devtool/commit/dd0ef8ea1e004d0531c7e00fbf892f6c0140f2ea))
+* **server:** run the dev load balancer in its own process ([17f9b77](https://github.com/AppSys-SAS/devtool/commit/17f9b7774b7af7ba1d023ddfe07bba43adc203c6))
+* **server:** value blocks and per-run 1Password authorization ([8beca25](https://github.com/AppSys-SAS/devtool/commit/8beca25c2ec3f413ffce9b9afcdb1dbf2b8001f0))
+* **shell:** real shell exec ([236de4d](https://github.com/AppSys-SAS/devtool/commit/236de4d836ea910e166a2333431ec879011f18a1))
+* **shell:** set shell ([d1336ae](https://github.com/AppSys-SAS/devtool/commit/d1336aedb726ae8ca6e8895fe0ed7acbcc131dda))
+* **shell:** unreads ([885591d](https://github.com/AppSys-SAS/devtool/commit/885591d40d0b19f01456a1a679df97bfd844f469))
+* **ui:** edit environment configs in an integrated Monaco editor ([c5f6567](https://github.com/AppSys-SAS/devtool/commit/c5f6567ec1cfc478604ac8c0322185ee578af28b))
+* **ui:** give the MCP setup of each agent in the connection tab ([30a1d5a](https://github.com/AppSys-SAS/devtool/commit/30a1d5a61aa3e6220d64c71070d77231797d3803))
+* **ui:** keep embedded integrations loaded and let them be reloaded ([b5dd473](https://github.com/AppSys-SAS/devtool/commit/b5dd473f7f2ac5d6ac50104f14b7b3d1bf5c52e0))
+* **ui:** pull and push the environment from an Environment page ([d753594](https://github.com/AppSys-SAS/devtool/commit/d7535947326c7bc4ad53ca4776624bdfcb30a21d))
+* **ui:** pull the devtool configuration from an empty Environment page ([6dcff10](https://github.com/AppSys-SAS/devtool/commit/6dcff10264e6942d78b7b33934bcb5c6cd6727c1))
+* **ui:** show the signed-in developer with sign-in and sign-out ([196dfba](https://github.com/AppSys-SAS/devtool/commit/196dfba1bedeb4deeaa422fed4e9d8cfb03f3fa2))
+* **ui:** split the agents page into tabs ([28175e8](https://github.com/AppSys-SAS/devtool/commit/28175e8a6e49ba2feecde7b270069b1b9505549b))
+* **ui:** start and stop a whole section from the sidebar ([7962c47](https://github.com/AppSys-SAS/devtool/commit/7962c47d590fe368a8a7a1df62be8703c8a60bf3))
+* unify scripts and commands with inputs asked at start ([eb3802a](https://github.com/AppSys-SAS/devtool/commit/eb3802a3de4ea1ab3fb0eac54a7238f998950bcb))
 
 
 ### Bug Fixes
 
-* **cli:** stop pulling configurations when the server starts ([56de988](https://github.com/AppSys-SAS/devtool/commit/56de9883081982b762ba66b9e9ff4ef85c01f107))
-* config ([df5d0fa](https://github.com/AppSys-SAS/devtool/commit/df5d0fa44d12585216398378068be44e8a472780))
-* config ([d9bdb30](https://github.com/AppSys-SAS/devtool/commit/d9bdb30efe0dfb2d9716596fa811436375d8a446))
-* **config:** api url ([28f40c1](https://github.com/AppSys-SAS/devtool/commit/28f40c193fad5605d7d5b9ac1eb9517a1bb0c5aa))
-* **config:** config reload ([6cb9eca](https://github.com/AppSys-SAS/devtool/commit/6cb9eca6d5e66147acf0228b1fe26d77b0d1b437))
-* **config:** paths ([091710b](https://github.com/AppSys-SAS/devtool/commit/091710b23b2b57eef8181e33e08a95cfca7b8b74))
-* **config:** place uncategorized projects and inherit project env ([adc6a9f](https://github.com/AppSys-SAS/devtool/commit/adc6a9fabc75e64202484e25ef7a01b54c19dc21))
-* **config:** section paths ([cb07787](https://github.com/AppSys-SAS/devtool/commit/cb0778724f0331178103f3d1f75728bc6e14ea16))
-* **deps:** make the node-pty spawn helper executable ([529f8f1](https://github.com/AppSys-SAS/devtool/commit/529f8f1c018d91084e95e8be261be44a6d49f43b))
-* **env:** forget a finished run when its panel is closed ([92d5961](https://github.com/AppSys-SAS/devtool/commit/92d59618713917ba5c3a29916bd06ae353a2e0f3))
-* lb, create certs ([1005d39](https://github.com/AppSys-SAS/devtool/commit/1005d39d51b818e21ddfa3751aca7cc608b5ddc3))
-* **mcp:** describe a started terminal after its wait ([1b50300](https://github.com/AppSys-SAS/devtool/commit/1b50300577059f560d0c92faef7defcb1a3d3854))
-* **mcp:** let the start and stop of a section be granted ([3917090](https://github.com/AppSys-SAS/devtool/commit/3917090ca787f1cf1d09efa586c57504701484ec))
-* **mcp:** withdraw abandoned calls and close sessions of stopped agents ([643147c](https://github.com/AppSys-SAS/devtool/commit/643147ca203fe7266d6166f5beb5b637c96fd2a7))
-* **proxy:** certs ([2e48bd9](https://github.com/AppSys-SAS/devtool/commit/2e48bd963e9b03c4ff5ecda48f41f51a4c6e2381))
-* **proxy:** tls keepalive ([6abf89b](https://github.com/AppSys-SAS/devtool/commit/6abf89b1b64869b6b0c9afe9168a46ae0ec47826))
-* resolve the ESLint findings and the bugs found by tests ([501105b](https://github.com/AppSys-SAS/devtool/commit/501105b2fcd9c85a3325752f98d4dc299dd66651))
-* **server:** accept 1Password references whose names hold spaces ([dba4862](https://github.com/AppSys-SAS/devtool/commit/dba48628708ab89360ddd58a325792e29e604418))
-* **server:** wait for a stopped process to exit before restarting it ([8b1514e](https://github.com/AppSys-SAS/devtool/commit/8b1514e3f8c40896e074186a0aff7886e51fe86e))
-* **shell:** custom kill signals ([4a008f9](https://github.com/AppSys-SAS/devtool/commit/4a008f9e2a6db40475fc111e7d9d9c8ae36c38b3))
-* streamview ([e5d422b](https://github.com/AppSys-SAS/devtool/commit/e5d422b57270333b8ca64bd031d2ddc11779c8da))
-* **ui:** align the agent and shell rows of the permissions ([7391ae0](https://github.com/AppSys-SAS/devtool/commit/7391ae014922bccb5168f7feca6ae7ae03dba424))
-* **ui:** keep request notifications and send them from one tab ([b6ca88e](https://github.com/AppSys-SAS/devtool/commit/b6ca88ec7e980f5baaa8eecb5230e4ff60cc1511))
-* **ui:** leave the WebSocket handshake timeout to the browser ([2111124](https://github.com/AppSys-SAS/devtool/commit/2111124714a33bb46090f14bb7e2afee48c710ce))
-* **ui:** open a tab when the agents page has none ([1331369](https://github.com/AppSys-SAS/devtool/commit/1331369afa45fbd61ee5b73ccbd85579c8bf008c))
-* **ui:** restore sidebar scrolling ([4c84e7f](https://github.com/AppSys-SAS/devtool/commit/4c84e7f4fcfe1334111201cffff765226d30c4d1))
-* **ui:** serve fonts and icons locally and apply theme before paint ([470c08c](https://github.com/AppSys-SAS/devtool/commit/470c08ce80f559f7a78314d22937419696cd99da))
-* **ui:** utils ([73cb4ce](https://github.com/AppSys-SAS/devtool/commit/73cb4ce5482e3f230eb5bbfc33f8df4748216335))
-* **vite:** autorefresh ui ([0ed80a7](https://github.com/AppSys-SAS/devtool/commit/0ed80a747c0df9e922310da1297a7dc9daf9286b))
-* **xterm:** size and scrollbar ([5bcecae](https://github.com/AppSys-SAS/devtool/commit/5bcecae3e31f673cc4473ae334303dfb122703ed))
-* **xterm:** update, fix viewport ([1f2b852](https://github.com/AppSys-SAS/devtool/commit/1f2b8526fdf9c94eab2db0cb37c0c0ce091111ae))
+* **cli:** stop pulling configurations when the server starts ([9d2d169](https://github.com/AppSys-SAS/devtool/commit/9d2d1699dec3d564eb23e649fb8c84a4ac83160a))
+* config ([dab04f1](https://github.com/AppSys-SAS/devtool/commit/dab04f1820631b8437edf5e8ef39298349b448f8))
+* config ([4b73308](https://github.com/AppSys-SAS/devtool/commit/4b733087c8461828a4fbd7af1ae3cc544460d1d2))
+* **config:** api url ([66dff04](https://github.com/AppSys-SAS/devtool/commit/66dff04267ca42d7701d29eccda5c00013811ea5))
+* **config:** config reload ([244e74e](https://github.com/AppSys-SAS/devtool/commit/244e74e559b324a948101c6e92901c0ca5b2c363))
+* **config:** paths ([ebb3160](https://github.com/AppSys-SAS/devtool/commit/ebb3160df7defa82bd4b9daef7965f9641676abe))
+* **config:** place uncategorized projects and inherit project env ([b8cd13d](https://github.com/AppSys-SAS/devtool/commit/b8cd13d388d06eb02381369423d95e638089328f))
+* **config:** section paths ([1b27e96](https://github.com/AppSys-SAS/devtool/commit/1b27e96b157640f8c5d6f2a05e357e34d2d2cc02))
+* **deps:** make the node-pty spawn helper executable ([585a183](https://github.com/AppSys-SAS/devtool/commit/585a183aa35f333c605f4320cc00ed0f8c5029c3))
+* **env:** forget a finished run when its panel is closed ([4760c4d](https://github.com/AppSys-SAS/devtool/commit/4760c4dc46c34d1cb6c106dabfd4628c6ba95124))
+* lb, create certs ([00ffd20](https://github.com/AppSys-SAS/devtool/commit/00ffd20a5e3f1bcfdcf13a315d6824dc07c5464c))
+* **mcp:** describe a started terminal after its wait ([fbcdb09](https://github.com/AppSys-SAS/devtool/commit/fbcdb093d4b4645a2dd611438f658278ef35555f))
+* **mcp:** let the start and stop of a section be granted ([34021f9](https://github.com/AppSys-SAS/devtool/commit/34021f9dec8a733c0efb406e5ec9035f0f038f24))
+* **mcp:** withdraw abandoned calls and close sessions of stopped agents ([32abec6](https://github.com/AppSys-SAS/devtool/commit/32abec67c42fbb4d040aad781a3340710072f33a))
+* **proxy:** certs ([d977fa7](https://github.com/AppSys-SAS/devtool/commit/d977fa7ad65a4e61947522b4a5680415612ca55e))
+* **proxy:** tls keepalive ([dd94d85](https://github.com/AppSys-SAS/devtool/commit/dd94d85bea4bbdc1064e0a383f5e2e3420af1e71))
+* resolve the ESLint findings and the bugs found by tests ([52a6a2f](https://github.com/AppSys-SAS/devtool/commit/52a6a2f6d3b4a79a86f0b92467468c9e39446da3))
+* **server:** accept 1Password references whose names hold spaces ([00c56bb](https://github.com/AppSys-SAS/devtool/commit/00c56bbbe3dcd48b3f0202fa5e4eadfe87f7e9bb))
+* **server:** wait for a stopped process to exit before restarting it ([a29d719](https://github.com/AppSys-SAS/devtool/commit/a29d7197d490f5a2e9e37f45b28bd4a1a8052fbd))
+* **shell:** custom kill signals ([0d04b3f](https://github.com/AppSys-SAS/devtool/commit/0d04b3f96f9ea8210498d2f66fbb3a8de4708d1d))
+* streamview ([ec497b9](https://github.com/AppSys-SAS/devtool/commit/ec497b9ce75e8edb9623bebc1ff3cf84d2e0d99b))
+* **ui:** align the agent and shell rows of the permissions ([9ef2f5f](https://github.com/AppSys-SAS/devtool/commit/9ef2f5f23a664d17e1c9585efdc68dd1ef892c1b))
+* **ui:** keep request notifications and send them from one tab ([3e7c46e](https://github.com/AppSys-SAS/devtool/commit/3e7c46e8526c07d43a2d3671849b11428a353e72))
+* **ui:** leave the WebSocket handshake timeout to the browser ([0eff442](https://github.com/AppSys-SAS/devtool/commit/0eff442ec6d0e87d65005dc829fcd33901297bc0))
+* **ui:** open a tab when the agents page has none ([e100edb](https://github.com/AppSys-SAS/devtool/commit/e100edb037470243e82c2dd693c7e9c5177c3d83))
+* **ui:** restore sidebar scrolling ([cfbc786](https://github.com/AppSys-SAS/devtool/commit/cfbc786aedd94ff16ab77ce1b27a753f4e27062c))
+* **ui:** serve fonts and icons locally and apply theme before paint ([efcc591](https://github.com/AppSys-SAS/devtool/commit/efcc591813a9021a7e675a8d67e5947bb40f0c22))
+* **ui:** utils ([6fd1509](https://github.com/AppSys-SAS/devtool/commit/6fd15097e31c2658b81ff98f3cedc7e29e79c03d))
+* **vite:** autorefresh ui ([9915845](https://github.com/AppSys-SAS/devtool/commit/99158454dd20f112cd09d6529cddf0f3d7594cfa))
+* **xterm:** size and scrollbar ([ffd8c2c](https://github.com/AppSys-SAS/devtool/commit/ffd8c2c4bb4126f3b7b3e62d134b76910e2f6b7e))
+* **xterm:** update, fix viewport ([93bf8d6](https://github.com/AppSys-SAS/devtool/commit/93bf8d6ee41f1d83976ceb3eb85b663932546c09))
 
 
 ### Miscellaneous Chores
 
-* release 1.0.0 ([32c407e](https://github.com/AppSys-SAS/devtool/commit/32c407ea4aca15208399df7ca7439648eb4541d2))
-* release 1.0.0 ([d7e60ce](https://github.com/AppSys-SAS/devtool/commit/d7e60ceaa9df77faecddabb9bbc919e927922b8f))
+* release 1.0.0 ([4892501](https://github.com/AppSys-SAS/devtool/commit/4892501e7eb82e67c77df750ee70812589ef5761))
+* release 1.0.0 ([7bc33df](https://github.com/AppSys-SAS/devtool/commit/7bc33dffcf64de8bd458b4469950c4ab4626787d))
