@@ -176,6 +176,18 @@ export async function readLastCommit (folder: string): Promise<GitCommit | null>
 }
 
 /**
+ * Reads the branch of a remote a local branch follows, as the remote names it.
+ * @param folder A folder of the repository.
+ * @param branch The local branch.
+ * @returns The remote and the reference of the branch on it, such as `refs/heads/dev`, null when it follows none.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+export async function readUpstream (folder: string, branch: string): Promise<{ remote: string, ref: string } | null> {
+  const [remote = '', ref = ''] = (await git(folder, ['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', `refs/heads/${branch}`])).trim().split('\0')
+  return remote && ref ? { remote, ref } : null
+}
+
+/**
  * Lists the local branches of a repository, the branches of its remotes as it last fetched them, without the
  * references naming the default branch of a remote, and its remotes.
  * @param folder A folder of the repository.
@@ -453,7 +465,8 @@ export async function stageChanges (folder: string, paths: readonly string[]): P
 }
 
 /**
- * Takes the changes of files of a checkout out of its index, leaving the files on disk as they are; before the first
+ * Takes the changes of files of a checkout out of its index, leaving the files on disk as they are, as VS Code does:
+ * the index takes them back from the last commit, a file with no change in the index left as it is; before the first
  * commit, the files leave the index.
  * @param folder The folder of the checkout.
  * @param paths The paths, from the root of the checkout, a renamed file named by both of its paths.
@@ -461,7 +474,7 @@ export async function stageChanges (folder: string, paths: readonly string[]): P
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function unstageChanges (folder: string, paths: readonly string[], initial: boolean): Promise<void> {
-  await onPaths(folder, initial ? ['rm', '--cached', '-r', '-q', '--ignore-unmatch'] : ['restore', '--staged'], paths)
+  await onPaths(folder, initial ? ['rm', '--cached', '-r', '-q', '--ignore-unmatch'] : ['reset', '-q', 'HEAD'], paths)
 }
 
 /**

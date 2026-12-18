@@ -4,6 +4,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import {
+  hasHeadCommit,
+  readUpstream,
   writeIndexContent,
   baseOf,
   type CheckoutStatus,
@@ -170,8 +172,8 @@ function safeAvatar (url: string | null): string | null {
 }
 
 /** The commands changing the branches, tags and their remotes, run from the main working tree one at a time. */
-type BranchAction = Extract<GitActionRequest, { action: 'branchCreate' | 'branchRename' | 'branchDelete' | 'branchDeleteRemote' | 'tagCreate' | 'tagDelete' | 'tagPush' | 'tagDeleteRemote' | 'upstreamSet' }>
-const BRANCH_ACTIONS: ReadonlySet<GitActionRequest['action']> = new Set<BranchAction['action']>(['branchCreate', 'branchRename', 'branchDelete', 'branchDeleteRemote', 'tagCreate', 'tagDelete', 'tagPush', 'tagDeleteRemote', 'upstreamSet'])
+type BranchAction = Extract<GitActionRequest, { action: 'branchCreate' | 'branchRename' | 'branchDelete' | 'branchDeleteRemote' | 'branchUpdate' | 'tagCreate' | 'tagDelete' | 'tagPush' | 'tagDeleteRemote' | 'upstreamSet' }>
+const BRANCH_ACTIONS: ReadonlySet<GitActionRequest['action']> = new Set<BranchAction['action']>(['branchCreate', 'branchRename', 'branchDelete', 'branchDeleteRemote', 'branchUpdate', 'tagCreate', 'tagDelete', 'tagPush', 'tagDeleteRemote', 'upstreamSet'])
 
 /**
  * Tells whether a request changes the branches, tags or their remotes.
@@ -408,6 +410,8 @@ export class DevtoolGitPage {
   private readonly _actions = new Map<string, CheckoutAction>()
   /** The status of each checkout the page read last, by folder, as its page shows it. */
   private readonly _statuses = new Map<string, CheckoutStatus>()
+  /** The last change asked in each checkout, by its folder as the page shows it, the next one waiting for it. */
+  private readonly _changes = new Map<string, Promise<GitResultPayload>>()
   /** The checkouts whose files the page is staging or throwing away, by folder. */
   private readonly _changing = new Set<string>()
   /** The search of the repositories running, shared by the calls made meanwhile. */
@@ -1196,8 +1200,8 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Puts changes of a checkout in its index, or takes them out of it, each found in its status read now in the group
-   * it leaves; nothing changes when one is not.
+   * Puts files of a checkout in its index, or takes them out of it, as VS Code does, with git alone: a file already where
+   * it is asked to go is left as it is, a renamed file taken out of the index with its old path.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout.
    * @param paths The paths of the changes, as the page shows them.
@@ -1206,13 +1210,22 @@ export class DevtoolGitPage {
    */
   async stage (id: string, folder: string, paths: readonly string[], staged: boolean): Promise<GitResultPayload> {
     return this.result(id, folder, async worktree => {
-      const status = await readCheckoutStatus(worktree.path)
-      const changes = this.changesOf(status, paths, staged ? isUnstaged : isStaged)
-      if (staged) {
-        await stageChanges(worktree.path, changes.map(change => change.path))
-      } else {
-        await unstageChanges(worktree.path, changes.flatMap(change => (change.from ? [change.path, change.from] : [change.path])), status.head === '')
+      const given: unknown = paths
+      if (!Array.isArray(given) || !given.every((file: unknown) => typeof file === 'string' && file.length > 0)) {
+        throw new Error('not files to stage')
       }
+      const files = [...new Set(given as string[])]
+      files.forEach(file => this.checkInside(worktree.path, file))
+      if (!files.length) {
+        return
+      }
+      if (staged) {
+        await stageChanges(worktree.path, files)
+        return
+      }
+      const status = this._statuses.get(worktree.path) ?? await readCheckoutStatus(worktree.path)
+      const renamed = status.changes.flatMap(change => (change.from && files.includes(change.path) ? [change.from] : []))
+      await unstageChanges(worktree.path, [...files, ...renamed], !(await hasHeadCommit(worktree.path)))
     })
   }
 
@@ -1780,8 +1793,9 @@ export class DevtoolGitPage {
    * from HEAD;
    * rename a local branch but a protected one; delete local branches in one command once, for each, the commits only it holds once all of
    * them are gone are no more than those someone accepted to lose, nothing deleted otherwise, git deleting the others
-   * and failing on a branch checked out; delete a branch of a remote on that remote; make a local branch follow a
-   * branch of a remote, or none; create a tag with a name git accepts on a commit of the repository, annotated when
+   * and failing on a branch checked out; delete a branch of a remote on that remote; bring a local branch to the branch
+   * of a remote it follows, git refusing anything but a fast-forward and a branch checked out; make a local branch
+   * follow a branch of a remote, or none; create a tag with a name git accepts on a commit of the repository, annotated when
    * given a message; delete a tag; push a tag to the remote tags go to, or delete it there.
    * @param request The change.
    * @param folder The main working tree.
@@ -1862,6 +1876,14 @@ export class DevtoolGitPage {
         }
         deletable(request.branch.slice(owner.length + 1), request.branch)
         return ['push', owner, '--delete', `refs/heads/${request.branch.slice(owner.length + 1)}`]
+      }
+      case 'branchUpdate': {
+        const branch = localBranch(request.branch)
+        const upstream = await readUpstream(folder, branch)
+        if (!upstream) {
+          throw new Error(`${branch} follows no branch of a remote`)
+        }
+        return ['fetch', upstream.remote, `${upstream.ref}:refs/heads/${branch}`]
       }
       case 'upstreamSet':
         if (request.upstream === null) {
@@ -2306,13 +2328,33 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Runs a change of a checkout found again among those git lists now, telling why it was refused.
+   * Runs a change of a checkout once the changes asked before in the same checkout ended, as VS Code runs its changes
+   * one after the other, each bounded by the time git is given; a command running there still refuses it.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout, as the page shows it.
    * @param change The change.
    * @returns Why it was refused, null once done.
    */
   private async result (id: string, folder: string, change: (worktree: GitWorktree, main: boolean, repository: FoundRepository) => Promise<void>): Promise<GitResultPayload> {
+    const turn = (this._changes.get(folder) ?? Promise.resolve()).then(async () => this.changeNow(id, folder, change))
+    this._changes.set(folder, turn)
+    try {
+      return await turn
+    } finally {
+      if (this._changes.get(folder) === turn) {
+        this._changes.delete(folder)
+      }
+    }
+  }
+
+  /**
+   * Runs a change of a checkout found again among those git lists now, telling why it was refused.
+   * @param id The identifier of the repository.
+   * @param folder The folder of the checkout, as the page shows it.
+   * @param change The change.
+   * @returns Why it was refused, null once done.
+   */
+  private async changeNow (id: string, folder: string, change: (worktree: GitWorktree, main: boolean, repository: FoundRepository) => Promise<void>): Promise<GitResultPayload> {
     let held: string | null = null
     try {
       const { repository, worktree, main } = await this.checkout(id, folder)
@@ -2326,6 +2368,7 @@ export class DevtoolGitPage {
     } finally {
       if (held !== null) {
         this._changing.delete(held)
+        this._statuses.delete(held)
       }
     }
   }

@@ -318,12 +318,13 @@ function choose (file: { path: string, staged: boolean }): void {
 }
 
 /**
- * Puts changes in the index, or takes them out of it.
+ * Puts changes in the index, or takes them out of it, the refusal of the last change forgotten.
  * @param changes The changes.
  * @param stage Whether they go in the index.
  */
 function stage (changes: GitChange[], stage: boolean): void {
   if (changes.length) {
+    gitStore.forgetResult(props.repository, props.checkout.path)
     wsStore.gitStage(props.repository, props.checkout.path, changes.map(change => change.path), stage)
   }
 }

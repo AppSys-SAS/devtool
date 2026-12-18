@@ -585,6 +585,7 @@ export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'tagCreate', name: string, commit: string, message: string }
   | { action: 'tagDelete' | 'tagPush' | 'tagDeleteRemote', tag: string }
   | { action: 'upstreamSet', branch: string, upstream: string | null }
+  | { action: 'branchUpdate', branch: string }
   | { action: 'ignore', path: string, kind: GitIgnoreKind }
   | { action: 'stashApply', stash: string, index: number, pop: boolean }
   | { action: 'stashDrop', stash: string, index: number }

@@ -219,6 +219,16 @@ export async function resolveCommit (folder: string, hash: string): Promise<stri
 }
 
 /**
+ * Tells whether HEAD of a checkout names a commit, false before its first commit.
+ * @param folder The folder of the checkout.
+ * @returns Whether it does.
+ * @throws When git cannot be run, refuses otherwise or does not answer in time.
+ */
+export async function hasHeadCommit (folder: string): Promise<boolean> {
+  return (await unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']))).trim() !== ''
+}
+
+/**
  * Lists the authors of the commits of every branch, remote branch and tag of a repository, the most frequent first,
  * and the email it commits as.
  * @param folder A folder of the repository.

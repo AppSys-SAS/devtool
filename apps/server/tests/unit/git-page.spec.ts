@@ -213,13 +213,43 @@ describe('changes of a checkout', () => {
 
     expect((await page.stage('shop', folder, ['a.txt'], true)).error).toMatch(/not a checkout/)
     expect((await page.stage('nope', shop, ['a.txt'], true)).error).toMatch(/no repository/)
-    expect((await page.stage('shop', shop, ['../outside.txt'], true)).error).toMatch(/not among the changes/)
-    expect((await page.stage('shop', shop, ['a.txt'], false)).error).toMatch(/not among the changes/)
+    expect((await page.stage('shop', shop, ['../outside.txt'], true)).error).toMatch(/lies outside/)
+    expect(await page.stage('shop', shop, ['a.txt'], false)).toEqual({ repository: 'shop', checkout: shop, error: null })
     expect((await page.diff({ repository: 'shop', checkout: shop, path: 'b.txt', staged: false })).error).toMatch(/not among the changes/)
     expect(git(shop, 'status', '--porcelain')).toBe('M a.txt')
 
     expect(await page.stage('shop', shop, ['a.txt'], true)).toEqual({ repository: 'shop', checkout: shop, error: null })
     expect(git(shop, 'status', '--porcelain')).toBe('M  a.txt')
+  })
+
+  it('stages and unstages files with git alone, a file staged then unstaged at once coming back as it was', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    const { page } = createPage([{ path: shop }])
+    await page.repositories()
+    await fs.writeFile(path.join(shop, 'later.txt'), 'later\n')
+
+    const results = await Promise.all([page.stage('shop', shop, ['a.txt'], true), page.stage('shop', shop, ['a.txt'], false), page.stage('shop', shop, ['later.txt'], true)])
+    expect(results.map(result => result.error)).toEqual([null, null, null])
+    expect(git(shop, 'status', '--porcelain').split('\n')).toEqual(['M a.txt', 'A  later.txt'])
+    expect((await page.stage('shop', shop, ['later.txt'], false)).error).toBeNull()
+    expect(git(shop, 'status', '--porcelain').split('\n')).toEqual(['M a.txt', '?? later.txt'])
+  })
+
+  it('unstages a file from the last commit once a first commit was made outside the page since it read the checkout', async () => {
+    const fresh = path.join(folder, 'fresh')
+    await fs.mkdir(fresh)
+    git(fresh, 'init', '-q', '-b', 'main')
+    await fs.writeFile(path.join(fresh, 'a.txt'), 'one\n')
+    git(fresh, 'add', 'a.txt')
+    const { page } = createPage([{ path: fresh }])
+    await page.repositories()
+    git(fresh, 'commit', '-q', '-m', 'first')
+    await fs.writeFile(path.join(fresh, 'a.txt'), 'two\n')
+    git(fresh, 'add', 'a.txt')
+
+    expect((await page.stage('fresh', fresh, ['a.txt'], false)).error).toBeNull()
+    expect(git(fresh, 'status', '--porcelain')).toBe('M a.txt')
   })
 
   it('reads a file of the checkout only inside it, refusing one whose folder leads elsewhere', async () => {
@@ -565,6 +595,41 @@ describe('commands changing a checkout', () => {
     expect(published).toEqual([])
     expect(await actionOf(page, 'shop')).toBeNull()
     expect(await fs.readFile(path.join(shop, '.git', 'info', 'exclude'), 'utf8')).toBe(exclude)
+  })
+
+  it('brings a local branch to the branch of the remote it follows only by fast-forward, never one checked out', async () => {
+    const shop = await createRepository('shop')
+    const remote = path.join(folder, 'remote.git')
+    git(folder, 'init', '-q', '--bare', '-b', 'main', 'remote.git')
+    git(shop, 'remote', 'add', 'origin', remote)
+    git(shop, 'push', '-q', '-u', 'origin', 'main')
+    git(shop, 'branch', 'dev')
+    git(shop, 'push', '-q', '-u', 'origin', 'dev')
+    git(shop, 'branch', 'lone')
+    git(folder, 'clone', '-q', remote, 'other')
+    const other = path.join(folder, 'other')
+    git(other, 'config', 'user.email', 'test@example.dev')
+    git(other, 'config', 'user.name', 'Test')
+    git(other, 'switch', '-q', 'dev')
+    await fs.writeFile(path.join(other, 'dev.txt'), 'dev\n')
+    git(other, 'add', 'dev.txt')
+    git(other, 'commit', '-q', '-m', 'dev on the remote')
+    git(other, 'push', '-q', 'origin', 'dev')
+    git(other, 'switch', '-q', 'main')
+    await fs.writeFile(path.join(other, 'main.txt'), 'main\n')
+    git(other, 'add', 'main.txt')
+    git(other, 'commit', '-q', '-m', 'main on the remote')
+    git(other, 'push', '-q', 'origin', 'main')
+    git(shop, 'fetch', '-q', 'origin')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchUpdate', branch: 'lone' })).error).toMatch(/lone follows no branch of a remote/)
+    await page.run({ repository: 'shop', checkout: shop, action: 'branchUpdate', branch: 'dev' })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'log', '-1', '--format=%s', 'dev')).toBe('dev on the remote')
+    await page.run({ repository: 'shop', checkout: shop, action: 'branchUpdate', branch: 'main' })
+    expect(await ended(page, 'shop', 'branches')).toMatchObject({ status: 'failed' })
+    expect(git(shop, 'log', '-1', '--format=%s', 'main')).toBe('first')
   })
 
   it('switches only to a branch the repository has, commits a message as given, and pushes a branch following nothing to origin under its own name', async () => {
@@ -1233,6 +1298,19 @@ describe('stashes', () => {
     expect(await ended(page, 'shop')).toMatchObject({ status: 'stopped' })
     await expect(fs.access(path.join(shop, '.git', 'index.lock'))).rejects.toThrow()
     expect((await page.stage('shop', shop, ['b.txt'], true)).error).toBeNull()
+  })
+
+  it('runs changes asked together in a checkout one after the other, none refused', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'new\n')
+    await fs.writeFile(path.join(shop, 'c.txt'), 'new\n')
+    const { page } = createPage([{ path: shop }])
+    await page.repositories()
+
+    const results = await Promise.all([page.stage('shop', shop, ['a.txt'], true), page.stage('shop', shop, ['b.txt'], true), page.stage('shop', shop, ['c.txt'], true)])
+    expect(results.map(result => result.error)).toEqual([null, null, null])
+    expect(git(shop, 'status', '--porcelain').split('\n')).toEqual(['M  a.txt', 'A  b.txt', 'A  c.txt'])
   })
 
   it('never starts git once stopped during the checks of a command', async () => {
