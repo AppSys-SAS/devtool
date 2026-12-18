@@ -50,6 +50,15 @@ const rows = computed(() => {
 
 const { list, containerProps, wrapperProps } = useVirtualRows(rows, { itemHeight: ROW_HEIGHT })
 
+/**
+ * The width every line takes, that of the longest one, so that scrolling sideways keeps the margin of each line in view:
+ * the margin and the numbers, then the text in characters of the monospace font, a tab taking eight.
+ */
+const rowWidth = computed(() => {
+  const longest = rows.value.reduce((widest, row) => Math.max(widest, row.text.replace(/\t/g, '        ').length), 0)
+  return `calc(21.5rem + ${longest}ch)`
+})
+
 watch([open, () => props.path], ([shown, path], previous) => {
   const [, before] = previous ?? [false, null]
   if (before && before !== path) {
@@ -135,41 +144,47 @@ function showCommit (hash: string): void {
             <div
               v-for="{ data: row } in list"
               :key="row.number"
-              :class="cn('flex', row.band ? 'bg-muted/40' : '', row.first && row.number > 1 && 'border-t border-border/60')"
-              :style="{ height: `${ROW_HEIGHT}px` }"
+              :class="cn('flex min-w-full', row.band ? 'bg-muted/40' : '', row.first && row.number > 1 && 'border-t border-border/60')"
+              :style="{ height: `${ROW_HEIGHT}px`, width: rowWidth }"
             >
-              <div class="flex w-72 shrink-0 items-center gap-2 overflow-hidden border-r px-2 font-sans">
-                <template v-if="row.first">
-                  <GitAuthorAvatar
-                    v-if="describe(row.commit).email"
-                    :name="describe(row.commit).author"
-                    :email="describe(row.commit).email"
-                    :url="null"
-                    :size="14"
-                  />
-                  <Hint :label="describe(row.commit).summary || describe(row.commit).author">
-                    <button
-                      v-if="describe(row.commit).short"
-                      type="button"
-                      class="shrink-0 font-mono text-primary hover:underline"
-                      @click="showCommit(row.commit)"
-                    >
-                      {{ describe(row.commit).short }}
-                    </button>
+              <div class="sticky left-0 z-10 flex shrink-0 bg-card dark:bg-background">
+                <div
+                  v-if="row.band"
+                  class="pointer-events-none absolute inset-0 bg-muted/40"
+                />
+                <div class="relative flex w-72 shrink-0 items-center gap-2 overflow-hidden border-r px-2 font-sans">
+                  <template v-if="row.first">
+                    <GitAuthorAvatar
+                      v-if="describe(row.commit).email"
+                      :name="describe(row.commit).author"
+                      :email="describe(row.commit).email"
+                      :url="null"
+                      :size="14"
+                    />
+                    <Hint :label="describe(row.commit).summary || describe(row.commit).author">
+                      <button
+                        v-if="describe(row.commit).short"
+                        type="button"
+                        class="shrink-0 font-mono text-primary hover:underline"
+                        @click="showCommit(row.commit)"
+                      >
+                        {{ describe(row.commit).short }}
+                      </button>
+                      <span
+                        v-else
+                        class="shrink-0 text-amber-600 dark:text-amber-400"
+                      >{{ describe(row.commit).author }}</span>
+                    </Hint>
                     <span
-                      v-else
-                      class="shrink-0 text-amber-600 dark:text-amber-400"
+                      v-if="describe(row.commit).short"
+                      class="min-w-0 flex-1 truncate"
                     >{{ describe(row.commit).author }}</span>
-                  </Hint>
-                  <span
-                    v-if="describe(row.commit).short"
-                    class="min-w-0 flex-1 truncate"
-                  >{{ describe(row.commit).author }}</span>
-                  <span class="shrink-0 text-muted-foreground">{{ describe(row.commit).when }}</span>
-                </template>
+                    <span class="shrink-0 text-muted-foreground">{{ describe(row.commit).when }}</span>
+                  </template>
+                </div>
+                <span class="relative w-12 shrink-0 border-r pr-2 text-right leading-5 text-muted-foreground select-none">{{ row.number }}</span>
               </div>
-              <span class="w-12 shrink-0 pr-2 text-right leading-5 text-muted-foreground select-none">{{ row.number }}</span>
-              <span class="leading-5 whitespace-pre">{{ row.text }}</span>
+              <span class="pl-2 leading-5 whitespace-pre">{{ row.text }}</span>
             </div>
           </div>
         </div>
