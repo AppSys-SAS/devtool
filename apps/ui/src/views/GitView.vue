@@ -52,13 +52,22 @@ const foldedGroups = useLocalStorage<string[]>('devtool-git-folded-groups', [])
 function toggleGroup (group: string): void {
   foldedGroups.value = foldedGroups.value.includes(group) ? foldedGroups.value.filter(entry => entry !== group) : [...foldedGroups.value, group]
 }
-const current = computed<GitRepositoryPayload | null>(() => repositories.value.find(repository => repository.id === props.repository) ?? null)
+/** The repository shown last, given back when the page opens without naming one. */
+const lastRepository = useLocalStorage('devtool-git-last-repository', '')
+/** The tab shown last in each repository, by its identifier, given back when the repository is opened again. */
+const lastTabs = useLocalStorage<Record<string, string>>('devtool-git-last-tabs', {})
+/**
+ * The repository shown: the one the address names, or, while the page opens without naming one, the one shown last,
+ * so that its tabs stay as they were left until the address names it.
+ */
+const current = computed<GitRepositoryPayload | null>(() => repositories.value.find(repository => repository.id === (props.repository || lastRepository.value)) ?? null)
 /** Whether the window optimizing the repository shown is open, closed when another repository is shown. */
 const optimizeOpen = ref(false)
 watch(() => props.repository, () => {
   optimizeOpen.value = false
 })
-const tab = computed(() => props.tab ?? 'checkouts')
+/** The tab shown: the one the address names, the one shown last while the address names no repository, else the first. */
+const tab = computed(() => props.tab || (props.repository ? '' : lastTabs.value[current.value?.id ?? '']) || 'checkouts')
 const forgeTab = computed(() => {
   const kind = FORGE_TABS[tab.value] as ForgeKind | undefined
   return kind ? current.value?.integrations.find(entry => entry.integration.type === kind) ?? null : null
@@ -168,10 +177,6 @@ function restore (repository: GitRepositoryPayload): void {
 
 /** Whether the page is shown, rather than kept aside while another page is. */
 const active = ref(true)
-/** The repository shown last, given back when the page opens without naming one. */
-const lastRepository = useLocalStorage('devtool-git-last-repository', '')
-/** The tab shown last in each repository, by its identifier, given back when the repository is opened again. */
-const lastTabs = useLocalStorage<Record<string, string>>('devtool-git-last-tabs', {})
 
 /**
  * Gives the page of a repository, on the tab shown last in it while the repository still has it, else on its first.

@@ -24,6 +24,7 @@ import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { draftKey, useGitDrafts } from '@/composables/useGitDrafts'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { changeLetter, fileFolderKeys, type FileRow, fileRows, FILES_TREE_KEY, statusClass } from '@/lib/git'
+import { openCheckoutTerminal } from '@/lib/checkout-terminal'
 import { cn } from '@/lib/utils'
 import gitStore, { checkoutKey, diffKey } from '@/stores/git'
 import wsStore from '@/stores/ws'
@@ -400,7 +401,7 @@ function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: b
           { label: `Reveal in ${FILE_MANAGER}`, icon: FolderOpen, run: () => openIn(path, 'reveal') },
           { label: 'Open in VS Code', icon: Code, run: () => openIn(path, 'editor') }
         ]),
-    { label: 'Open a terminal in the checkout', icon: SquareTerminal, run: () => openIn(path, 'terminal') },
+    { label: 'Open a terminal in the checkout', icon: SquareTerminal, run: () => openCheckoutTerminal(props.repository, props.checkout) },
     { label: 'Copy the path', icon: Copy, run: () => void navigator.clipboard.writeText(path) },
     { label: 'Copy the full path', icon: Copy, run: () => void navigator.clipboard.writeText(fullPath(path)) }
   ]
@@ -528,7 +529,7 @@ const blameOpen = ref(false)
 const FILE_MANAGER = /Mac/i.test(navigator.userAgent) ? 'Finder' : 'the file manager'
 
 /**
- * Opens a file or a folder of the checkout in the file manager, a terminal in the checkout, or VS Code.
+ * Opens a file or a folder of the checkout in the file manager or VS Code.
  * @param path The path, from the root of the checkout.
  * @param target Where it is opened.
  */

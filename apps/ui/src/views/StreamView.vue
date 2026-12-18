@@ -430,7 +430,10 @@ watch(
       <p class="min-w-0 flex-1 truncate text-sm text-muted-foreground">
         {{ fullName }}
       </p>
-      <WorktreeMark :project-slug="stream.projectSlug" />
+      <WorktreeMark
+        :project-slug="stream.projectSlug"
+        :cwd="stream.cwd"
+      />
       <Button
         size="sm"
         variant="ghost"

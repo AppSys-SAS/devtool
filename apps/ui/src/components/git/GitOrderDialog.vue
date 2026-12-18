@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { DialogClose, DialogContent, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
-import { Plus, Trash2, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, Plus, Trash2, X } from '@lucide/vue'
 import { type GitRepositoryGroup, SORT_MODES, sortKeys, type SortMode } from '@appsys-sas/devtool-shared'
 import ConfigFileChoice from '@/components/ConfigFileChoice.vue'
 import SidebarOrderList from '@/components/sidebar-order/SidebarOrderList.vue'
@@ -126,6 +126,21 @@ function renameGroup (index: number, name: string | number): void {
 }
 
 /**
+ * Moves a group one place up or down among the groups, the page showing them in that order.
+ * @param index Its place among the groups.
+ * @param offset -1 to move it up, 1 to move it down.
+ */
+function moveGroup (index: number, offset: -1 | 1): void {
+  const target = index + offset
+  if (target < 0 || target >= groups.value.length) {
+    return
+  }
+  const moved = [...groups.value]
+  ;[moved[index], moved[target]] = [moved[target], moved[index]]
+  groups.value = moved
+}
+
+/**
  * Removes a group, its repositories going back to no group.
  * @param index Its place among the groups.
  */
@@ -221,6 +236,26 @@ function save (): void {
                 aria-label="Name of the group"
                 @update:model-value="name => renameGroup(index, name)"
               />
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-7 text-muted-foreground"
+                :disabled="index === 0"
+                :aria-label="`Move the group ${group.name} up`"
+                @click="moveGroup(index, -1)"
+              >
+                <ArrowUp class="size-3.5" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-7 text-muted-foreground"
+                :disabled="index === groups.length - 1"
+                :aria-label="`Move the group ${group.name} down`"
+                @click="moveGroup(index, 1)"
+              >
+                <ArrowDown class="size-3.5" />
+              </Button>
               <Button
                 size="icon"
                 variant="ghost"

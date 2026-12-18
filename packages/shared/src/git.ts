@@ -323,11 +323,11 @@ export interface GitBranchListPayload {
 /** What an ignore file of a checkout is made to leave out from a file: itself, its folder, every file of its extension, or what a pattern given matches. */
 export type GitIgnoreKind = 'file' | 'folder' | 'extension' | 'pattern'
 
-/** Where a file of a checkout is opened: shown in the file manager, a terminal in its checkout, or in VS Code. */
-export type GitOpenTarget = 'reveal' | 'terminal' | 'editor'
+/** Where a file of a checkout is opened outside the devtool: shown in the file manager, or in VS Code. */
+export type GitOpenTarget = 'reveal' | 'editor'
 
-/** Every place a file of a checkout can be opened in. */
-export const GIT_OPEN_TARGETS: readonly GitOpenTarget[] = ['reveal', 'terminal', 'editor']
+/** Every place outside the devtool a file of a checkout can be opened in. */
+export const GIT_OPEN_TARGETS: readonly GitOpenTarget[] = ['reveal', 'editor']
 
 /** Where a checkout ignores files: its `.gitignore`, shared through commits, or `.git/info/exclude`, kept on this computer. */
 export type GitIgnoreFile = 'gitignore' | 'exclude'

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Check, ChevronDown, ChevronRight, Folder, GitBranch } from '@lucide/vue'
 import { CheckMark } from '@/components/ui/checkbox'
 import LoadingRows from '@/components/LoadingRows.vue'
@@ -36,6 +36,8 @@ const open = ref(false)
 const filter = ref('')
 const tab = ref('local')
 const expanded = ref<string[]>([])
+/** Whether the folder of the only remote was opened since the picker opened, never opened again once closed. */
+let remoteOpened = false
 
 const chosen = computed(() => new Set(typeof props.selected === 'string' ? [props.selected] : props.selected))
 /** Whether several branches are chosen, each marked by a box ticked. */
@@ -63,8 +65,20 @@ function opened (value: boolean): void {
   filter.value = ''
   tab.value = branches.value?.remote.includes(first) ? 'remote' : 'local'
   expanded.value = [...new Set([...chosen.value].flatMap(name => branchFolders(name)))]
+  remoteOpened = false
   wsStore.gitBranchesRead(props.repository)
 }
+
+watch([open, tab, items], ([shown, current, nodes]) => {
+  const only = nodes.length === 1 && nodes[0].branch === null ? nodes[0].key : null
+  if (!shown || current !== 'remote' || filter.value.trim() || remoteOpened || only === null) {
+    return
+  }
+  remoteOpened = true
+  if (!expanded.value.includes(only)) {
+    expanded.value = [...expanded.value, only]
+  }
+}, { immediate: true })
 
 /**
  * Chooses a value, closing the picker unless several values are chosen.

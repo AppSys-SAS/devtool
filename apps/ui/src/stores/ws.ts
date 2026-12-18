@@ -770,7 +770,7 @@ class WsStore {
   }
 
   /**
-   * Asks the server to open a file of a checkout in the file manager, a terminal in the checkout, or VS Code.
+   * Asks the server to open a file of a checkout in the file manager or VS Code.
    * @param repository The identifier of the repository.
    * @param checkout The folder of the checkout.
    * @param path The path of the file, from the root of the checkout.

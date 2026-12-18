@@ -2388,7 +2388,7 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Opens a file of a checkout in the file manager, a terminal in the checkout, or VS Code, as the system offers it.
+   * Opens a file of a checkout in the file manager or VS Code, as the system offers it.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout.
    * @param file The path of the file, from the root of the checkout.

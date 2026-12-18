@@ -6,17 +6,18 @@ import AppSidebar from '@/components/AppSidebar.vue'
 import CommandDialog from '@/components/CommandDialog.vue'
 import CommandInputsDialog from '@/components/CommandInputsDialog.vue'
 import EmbedFrames from '@/components/EmbedFrames.vue'
+import GlobalHint from '@/components/GlobalHint.vue'
 import McpRequestDialog from '@/components/mcp/McpRequestDialog.vue'
 import McpToasts from '@/components/mcp/McpToasts.vue'
 import SecretPromptDialog from '@/components/SecretPromptDialog.vue'
 import SidebarFrame from '@/components/SidebarFrame.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
-import { useClippedTitles } from '@/composables/useClippedTitles'
 import commandRunsStore from '@/stores/command-runs'
 import configStore from '@/stores/config'
 import layoutStore from '@/stores/layout'
 import mcpStore from '@/stores/mcp'
 import secretsStore from '@/stores/secrets'
+import worktreesStore from '@/stores/worktrees'
 import wsStore from '@/stores/ws'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -32,6 +33,7 @@ watch(waiting, count => {
   void published?.catch(() => undefined)
 }, { immediate: true })
 useFavicon(computed(() => `/app-icon?loaded=${configStore.loadedAt.value}`))
+worktreesStore.follow()
 
 /** What the page tells while disconnected: connecting the first time, else why the connection was lost. */
 const connectionStatus = computed(() => {
@@ -40,7 +42,6 @@ const connectionStatus = computed(() => {
   }
   return wsStore.loading.value ? 'Connecting to server...' : wsStore.error.value || 'Disconnected from server'
 })
-useClippedTitles()
 
 onMounted(() => {
   if (!wsStore.connected.value && !wsStore.loading.value) {
@@ -121,5 +122,6 @@ onMounted(() => {
     <McpRequestDialog />
     <McpToasts />
     <SecretPromptDialog />
+    <GlobalHint />
   </div>
 </template>

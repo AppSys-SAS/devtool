@@ -304,7 +304,7 @@ export type ConnectionMessage
     data: { repository: string, checkout: string, path: string }
   }
   | {
-    /** Opens a file of a checkout in the file manager, a terminal in the checkout, or VS Code. */
+    /** Opens a file of a checkout in the file manager or VS Code. */
     type: 'gitOpen'
     data: { repository: string, checkout: string, path: string, target: GitOpenTarget }
   }
