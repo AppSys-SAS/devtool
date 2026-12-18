@@ -681,41 +681,6 @@ const closeLabel = computed(() => {
               :class="FORGE_CHECK_STATES[checks.state].class"
             />
           </TabsTrigger>
-          <div
-            v-if="openThreads && openThreads.total"
-            class="ml-auto flex items-center gap-1 self-center text-xs text-muted-foreground"
-          >
-            <template v-if="openThreads.open">
-              <MessagesSquare class="size-3.5" />
-              <span class="tabular-nums">{{ openThreads.open }} unresolved thread{{ openThreads.open === 1 ? "" : "s" }}</span>
-              <Hint label="Go to the previous unresolved thread">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  class="size-6"
-                  aria-label="Go to the previous unresolved thread"
-                  @click="goToThread('previous')"
-                >
-                  <ChevronUp class="size-3.5" />
-                </Button>
-              </Hint>
-              <Hint label="Go to the next unresolved thread">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  class="size-6"
-                  aria-label="Go to the next unresolved thread"
-                  @click="goToThread('next')"
-                >
-                  <ChevronDown class="size-3.5" />
-                </Button>
-              </Hint>
-            </template>
-            <template v-else>
-              <CircleCheck class="size-3.5 text-emerald-600" />
-              All threads resolved
-            </template>
-          </div>
         </TabsList>
       </TabsRoot>
     </div>
@@ -865,41 +830,82 @@ const closeLabel = computed(() => {
             @reviewers="sidebar?.edit('Reviewers')"
           />
           <section class="flex flex-col gap-3">
-            <div class="flex flex-wrap items-center gap-2">
-              <h2 class="flex-1 text-sm font-semibold">
+            <div class="@container flex flex-wrap items-center gap-2">
+              <h2 class="text-sm font-semibold">
                 Activity
               </h2>
               <div
-                class="flex overflow-hidden rounded-md border text-xs"
-                role="radiogroup"
-                aria-label="Activity shown"
+                v-if="openThreads && openThreads.total"
+                class="flex items-center gap-1 text-xs text-muted-foreground"
               >
-                <button
-                  v-for="choice in ACTIVITY_FILTERS"
-                  :key="choice.value"
-                  type="button"
-                  role="radio"
-                  :aria-checked="activity === choice.value"
-                  class="px-2.5 py-1 not-first:border-l"
-                  :class="activity === choice.value ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/50'"
-                  @click="activity = choice.value"
-                >
-                  {{ choice.label }}
-                </button>
+                <template v-if="openThreads.open">
+                  <Hint :label="`${openThreads.open} unresolved thread${openThreads.open === 1 ? '' : 's'}`">
+                    <span class="flex items-center gap-1 tabular-nums">
+                      <MessagesSquare class="size-3.5" />
+                      {{ openThreads.open }}<span class="hidden @xl:inline"> unresolved thread{{ openThreads.open === 1 ? "" : "s" }}</span>
+                    </span>
+                  </Hint>
+                  <Hint label="Go to the previous unresolved thread">
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      class="size-6"
+                      aria-label="Go to the previous unresolved thread"
+                      @click="goToThread('previous')"
+                    >
+                      <ChevronUp class="size-3.5" />
+                    </Button>
+                  </Hint>
+                  <Hint label="Go to the next unresolved thread">
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      class="size-6"
+                      aria-label="Go to the next unresolved thread"
+                      @click="goToThread('next')"
+                    >
+                      <ChevronDown class="size-3.5" />
+                    </Button>
+                  </Hint>
+                </template>
+                <template v-else>
+                  <CircleCheck class="size-3.5 text-emerald-600" />
+                  All threads resolved
+                </template>
               </div>
-              <Button
-                size="icon"
-                variant="outline"
-                class="size-7"
-                :title="newestFirst ? 'Newest first: show the oldest first' : 'Oldest first: show the newest first'"
-                :aria-label="newestFirst ? 'Show the oldest first' : 'Show the newest first'"
-                @click="newestFirst = !newestFirst"
-              >
-                <component
-                  :is="newestFirst ? ArrowDownWideNarrow : ArrowUpNarrowWide"
-                  class="size-3.5"
-                />
-              </Button>
+              <div class="ml-auto flex items-center gap-2">
+                <div
+                  class="flex overflow-hidden rounded-md border text-xs"
+                  role="radiogroup"
+                  aria-label="Activity shown"
+                >
+                  <button
+                    v-for="choice in ACTIVITY_FILTERS"
+                    :key="choice.value"
+                    type="button"
+                    role="radio"
+                    :aria-checked="activity === choice.value"
+                    class="px-2.5 py-1 not-first:border-l"
+                    :class="activity === choice.value ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/50'"
+                    @click="activity = choice.value"
+                  >
+                    {{ choice.label }}
+                  </button>
+                </div>
+                <Button
+                  size="icon"
+                  variant="outline"
+                  class="size-7"
+                  :title="newestFirst ? 'Newest first: show the oldest first' : 'Oldest first: show the newest first'"
+                  :aria-label="newestFirst ? 'Show the oldest first' : 'Show the newest first'"
+                  @click="newestFirst = !newestFirst"
+                >
+                  <component
+                    :is="newestFirst ? ArrowDownWideNarrow : ArrowUpNarrowWide"
+                    class="size-3.5"
+                  />
+                </Button>
+              </div>
             </div>
             <p
               v-if="detail?.locked"
