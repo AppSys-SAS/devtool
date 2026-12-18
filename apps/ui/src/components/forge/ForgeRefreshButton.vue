@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useIntervalFn, useNow } from '@vueuse/core'
 import { RotateCw } from '@lucide/vue'
 import type { ForgeItemsPayload } from '@appsys-sas/devtool-shared'
 import { Button } from '@/components/ui/button'
@@ -9,6 +10,9 @@ defineProps<{
   /** The items of the integration, as last read. */
   state: ForgeItemsPayload | null
 }>()
+
+/** The time, every second, so that how long ago the items were read follows it. */
+const now = useNow({ scheduler: tick => useIntervalFn(tick, 1000) })
 </script>
 
 <template>
@@ -16,7 +20,7 @@ defineProps<{
     v-if="state?.updatedAt"
     class="text-xs whitespace-nowrap text-muted-foreground"
     :title="new Date(state.updatedAt).toLocaleString()"
-  >Read {{ formatRelativeDate(state.updatedAt) }}</span>
+  >Read {{ formatRelativeDate(state.updatedAt, now.getTime()) }}</span>
   <Button
     v-if="state"
     size="icon"

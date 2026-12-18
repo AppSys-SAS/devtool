@@ -23,6 +23,7 @@ onDeactivated(() => {
   <TooltipProvider
     :delay-duration="300"
     :skip-delay-duration="300"
+    ignore-non-keyboard-focus
   >
     <TooltipRoot v-model:open="open">
       <TooltipTrigger as-child>
