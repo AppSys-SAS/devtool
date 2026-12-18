@@ -57,8 +57,10 @@ const ACTIVITY_FILTERS: { value: ForgeActivityFilter, label: string }[] = [
 const activity = useLocalStorage<ForgeActivityFilter>('devtool-forge-activity', 'all')
 const newestFirst = useLocalStorage('devtool-forge-newest-first', true)
 
-/** How far from the top of the conversation a thread counts as below or above it, in pixels. */
+/** How far from the bar of the activity a thread counts as below or above it, in pixels. */
 const THREAD_MARGIN = 24
+/** The space kept between the bar of the activity and a thread reached, in pixels. */
+const THREAD_GAP = 8
 /** How long a thread reached stays framed, in milliseconds. */
 const THREAD_FRAME_MS = 1500
 
@@ -144,6 +146,8 @@ const shownJob = useRouteQuery('job')
 const images = ref<{ src: string, alt: string }[]>([])
 const imageIndex = ref<number | null>(null)
 const conversation = useTemplateRef<HTMLElement>('conversation')
+/** The bar of the activity, which stays at the top of the conversation as it scrolls. */
+const activityBar = useTemplateRef<HTMLElement>('activityBar')
 
 /** How many threads of the pull request are not resolved, and how many may be, null when the forge does not tell. */
 const openThreads = computed(() => {
@@ -164,7 +168,7 @@ async function goToThread (which: 'first' | 'next' | 'previous'): Promise<void> 
   await nextTick()
   const found = [...conversation.value?.querySelectorAll<HTMLElement>('[data-unresolved]') ?? []]
   const last = shownThread ? found.indexOf(shownThread) : -1
-  const top = conversation.value?.parentElement?.getBoundingClientRect().top ?? 0
+  const top = activityBar.value?.getBoundingClientRect().bottom ?? 0
   let shown: HTMLElement | undefined
   if (which === 'first') {
     shown = found[0]
@@ -179,6 +183,7 @@ async function goToThread (which: 'first' | 'next' | 'previous'): Promise<void> 
     return
   }
   shownThread = shown
+  shown.style.scrollMarginTop = `${(activityBar.value?.offsetHeight ?? 0) + THREAD_GAP}px`
   shown.scrollIntoView({ behavior: 'smooth', block: 'start' })
   shown.classList.add('ring-2', 'ring-primary')
   setTimeout(() => shown.classList.remove('ring-2', 'ring-primary'), THREAD_FRAME_MS)
@@ -726,51 +731,10 @@ const closeLabel = computed(() => {
       />
       <div
         ref="conversation"
-        class="min-w-0 shrink-0 p-4 xl:min-h-0 xl:flex-1 xl:overflow-auto"
+        class="min-w-0 shrink-0 p-4 xl:min-h-0 xl:flex-1 xl:overflow-auto xl:pt-0"
         @click="followLink"
       >
-        <div class="space-y-4">
-          <form
-            v-if="suggestionBatch.length"
-            class="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm shadow-sm"
-            @submit.prevent="applyBatch"
-          >
-            <span class="font-medium">{{ suggestionBatch.length }} suggestion{{ suggestionBatch.length === 1 ? "" : "s" }} in the batch</span>
-            <input
-              v-model="batchMessage"
-              class="h-7 min-w-48 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
-              placeholder="Commit message, the forge's own when empty"
-              aria-label="Commit message"
-            >
-            <Button
-              type="submit"
-              size="sm"
-              class="h-7 gap-1.5"
-              :disabled="applyingBatch"
-            >
-              <LoaderCircle
-                v-if="applyingBatch"
-                class="size-3.5 animate-spin"
-              />
-              Apply suggestion{{ suggestionBatch.length === 1 ? "" : "s" }}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              class="h-7"
-              :disabled="applyingBatch"
-              @click="suggestionBatch = []"
-            >
-              Discard batch
-            </Button>
-            <p
-              v-if="batchError"
-              class="w-full text-xs text-destructive"
-            >
-              {{ batchError }}
-            </p>
-          </form>
+        <div class="space-y-4 xl:pt-4">
           <section
             ref="description"
             class="group/description relative rounded-lg border bg-card"
@@ -830,82 +794,128 @@ const closeLabel = computed(() => {
             @reviewers="sidebar?.edit('Reviewers')"
           />
           <section class="flex flex-col gap-3">
-            <div class="@container flex flex-wrap items-center gap-2">
-              <h2 class="text-sm font-semibold">
-                Activity
-              </h2>
-              <div
-                v-if="openThreads && openThreads.total"
-                class="flex items-center gap-1 text-xs text-muted-foreground"
-              >
-                <template v-if="openThreads.open">
-                  <Hint :label="`${openThreads.open} unresolved thread${openThreads.open === 1 ? '' : 's'}`">
-                    <span class="flex items-center gap-1 tabular-nums">
-                      <MessagesSquare class="size-3.5" />
-                      {{ openThreads.open }}<span class="hidden @xl:inline"> unresolved thread{{ openThreads.open === 1 ? "" : "s" }}</span>
-                    </span>
-                  </Hint>
-                  <Hint label="Go to the previous unresolved thread">
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      class="size-6"
-                      aria-label="Go to the previous unresolved thread"
-                      @click="goToThread('previous')"
-                    >
-                      <ChevronUp class="size-3.5" />
-                    </Button>
-                  </Hint>
-                  <Hint label="Go to the next unresolved thread">
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      class="size-6"
-                      aria-label="Go to the next unresolved thread"
-                      @click="goToThread('next')"
-                    >
-                      <ChevronDown class="size-3.5" />
-                    </Button>
-                  </Hint>
-                </template>
-                <template v-else>
-                  <CircleCheck class="size-3.5 text-emerald-600" />
-                  All threads resolved
-                </template>
-              </div>
-              <div class="ml-auto flex items-center gap-2">
+            <div
+              ref="activityBar"
+              class="sticky top-0 z-10 -mx-4 space-y-2 bg-background px-4 py-2"
+            >
+              <div class="@container flex flex-wrap items-center gap-2">
+                <h2 class="text-sm font-semibold">
+                  Activity
+                </h2>
                 <div
-                  class="flex overflow-hidden rounded-md border text-xs"
-                  role="radiogroup"
-                  aria-label="Activity shown"
+                  v-if="openThreads && openThreads.total"
+                  class="flex items-center gap-1 text-xs text-muted-foreground"
                 >
-                  <button
-                    v-for="choice in ACTIVITY_FILTERS"
-                    :key="choice.value"
-                    type="button"
-                    role="radio"
-                    :aria-checked="activity === choice.value"
-                    class="px-2.5 py-1 not-first:border-l"
-                    :class="activity === choice.value ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/50'"
-                    @click="activity = choice.value"
-                  >
-                    {{ choice.label }}
-                  </button>
+                  <template v-if="openThreads.open">
+                    <Hint :label="`${openThreads.open} unresolved thread${openThreads.open === 1 ? '' : 's'}`">
+                      <span class="flex items-center gap-1 tabular-nums">
+                        <MessagesSquare class="size-3.5" />
+                        {{ openThreads.open }}<span class="hidden @xl:inline"> unresolved thread{{ openThreads.open === 1 ? "" : "s" }}</span>
+                      </span>
+                    </Hint>
+                    <Hint label="Go to the previous unresolved thread">
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        class="size-6"
+                        aria-label="Go to the previous unresolved thread"
+                        @click="goToThread('previous')"
+                      >
+                        <ChevronUp class="size-3.5" />
+                      </Button>
+                    </Hint>
+                    <Hint label="Go to the next unresolved thread">
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        class="size-6"
+                        aria-label="Go to the next unresolved thread"
+                        @click="goToThread('next')"
+                      >
+                        <ChevronDown class="size-3.5" />
+                      </Button>
+                    </Hint>
+                  </template>
+                  <template v-else>
+                    <CircleCheck class="size-3.5 text-emerald-600" />
+                    All threads resolved
+                  </template>
                 </div>
-                <Button
-                  size="icon"
-                  variant="outline"
-                  class="size-7"
-                  :title="newestFirst ? 'Newest first: show the oldest first' : 'Oldest first: show the newest first'"
-                  :aria-label="newestFirst ? 'Show the oldest first' : 'Show the newest first'"
-                  @click="newestFirst = !newestFirst"
-                >
-                  <component
-                    :is="newestFirst ? ArrowDownWideNarrow : ArrowUpNarrowWide"
-                    class="size-3.5"
-                  />
-                </Button>
+                <div class="ml-auto flex items-center gap-2">
+                  <div
+                    class="flex overflow-hidden rounded-md border text-xs"
+                    role="radiogroup"
+                    aria-label="Activity shown"
+                  >
+                    <button
+                      v-for="choice in ACTIVITY_FILTERS"
+                      :key="choice.value"
+                      type="button"
+                      role="radio"
+                      :aria-checked="activity === choice.value"
+                      class="px-2.5 py-1 not-first:border-l"
+                      :class="activity === choice.value ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/50'"
+                      @click="activity = choice.value"
+                    >
+                      {{ choice.label }}
+                    </button>
+                  </div>
+                  <Button
+                    size="icon"
+                    variant="outline"
+                    class="size-7"
+                    :title="newestFirst ? 'Newest first: show the oldest first' : 'Oldest first: show the newest first'"
+                    :aria-label="newestFirst ? 'Show the oldest first' : 'Show the newest first'"
+                    @click="newestFirst = !newestFirst"
+                  >
+                    <component
+                      :is="newestFirst ? ArrowDownWideNarrow : ArrowUpNarrowWide"
+                      class="size-3.5"
+                    />
+                  </Button>
+                </div>
               </div>
+              <form
+                v-if="suggestionBatch.length"
+                class="flex flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm shadow-sm"
+                @submit.prevent="applyBatch"
+              >
+                <span class="font-medium">{{ suggestionBatch.length }} suggestion{{ suggestionBatch.length === 1 ? "" : "s" }} in the batch</span>
+                <input
+                  v-model="batchMessage"
+                  class="h-7 min-w-48 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
+                  placeholder="Commit message, the forge's own when empty"
+                  aria-label="Commit message"
+                >
+                <Button
+                  type="submit"
+                  size="sm"
+                  class="h-7 gap-1.5"
+                  :disabled="applyingBatch"
+                >
+                  <LoaderCircle
+                    v-if="applyingBatch"
+                    class="size-3.5 animate-spin"
+                  />
+                  Apply suggestion{{ suggestionBatch.length === 1 ? "" : "s" }}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  class="h-7"
+                  :disabled="applyingBatch"
+                  @click="suggestionBatch = []"
+                >
+                  Discard batch
+                </Button>
+                <p
+                  v-if="batchError"
+                  class="w-full text-xs text-destructive"
+                >
+                  {{ batchError }}
+                </p>
+              </form>
             </div>
             <p
               v-if="detail?.locked"
