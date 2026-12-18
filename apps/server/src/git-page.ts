@@ -1534,7 +1534,11 @@ export class DevtoolGitPage {
             return this.requestCheckoutCommands(request, main, repository)
           }
           const command = await this.command(request, worktree, main, repository)
-          return request.action === 'commit' ? [...await this.includedIn(worktree.path, request.include), command] : [command]
+          if (request.action !== 'commit') {
+            return [command]
+          }
+          const push = request.push === true ? [await this.command({ repository: request.repository, checkout: request.checkout, action: 'push' }, worktree, main, repository)] : []
+          return [...await this.includedIn(worktree.path, request.include), command, ...push]
         }
       }
     }
@@ -1777,7 +1781,7 @@ export class DevtoolGitPage {
         if (request.amend) {
           await this.checkHead(worktree.path, request.head ?? null)
         }
-        return ['commit', ...(request.amend ? ['--amend'] : []), '-m', request.message]
+        return ['commit', ...(request.amend ? ['--amend'] : []), ...(request.all === true ? ['--all'] : []), ...(request.signOff === true ? ['--signoff'] : []), ...(request.noVerify === true ? ['--no-verify'] : []), '-m', request.message]
       case 'cherryPick':
       case 'revert':
       case 'checkoutCommit':

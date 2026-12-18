@@ -2,7 +2,8 @@
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useRouter } from 'vue-router'
-import { Archive, ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Search, Undo2, X } from '@lucide/vue'
+import { DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from 'reka-ui'
+import { Archive, Check, ChevronDown, ChevronRight, Copy, EyeOff, Folder, History, Minus, Plus, Search, Undo2, Upload, UserPlus, X } from '@lucide/vue'
 import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreKind, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
 import { isConflict, isNewFile, isStaged, isUnstaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -69,6 +70,16 @@ const shownDraft = computed(() => (selected.value && !selected.value.staged ? dr
 const message = ref('')
 /** Whether the next commit replaces the last one, its message given again. */
 const amend = ref(false)
+/** Whether commits carry the line of the person signing them off, kept in this browser as VS Code keeps it. */
+const signOff = useLocalStorage('devtool-git-commit-signoff', false)
+/** Whether the next commit skips the hooks of the repository. */
+const noVerify = ref(false)
+/** Whether the next commit is pushed once made. */
+const pushAfter = ref(false)
+/** The people the next commit is written with, each written as a `Co-authored-by` line of its message. */
+const coAuthors = ref<{ name: string, email: string }[]>([])
+/** The last commit when the commit asked last started, to tell it was made even when the push after it failed. */
+let committedFrom: string | undefined
 /** While a commit of the form is awaited, when the action of the checkout before it started, 0 for none. */
 const committedAfter = ref<number | null>(null)
 /** Whether a change of lines was sent, the diff then read again once the checkout is. */
@@ -101,6 +112,52 @@ const closed = ref(new Set<string>())
 
 const staged = computed(() => props.checkout.changes.filter(isStaged))
 const unstaged = computed(() => props.checkout.changes.filter(isUnstaged))
+/** How many tracked files have changes in the working tree, which a commit of every change takes when nothing is staged. */
+const trackedChanges = computed(() => unstaged.value.filter(change => change.status !== '??' && !isConflict(change)).length)
+/**
+ * Whether the next commit takes every tracked change: nothing staged, no amend, no merge, rebase or pick going on and
+ * no file in conflict.
+ */
+const commitAll = computed(() => !amend.value && !staged.value.length && !props.checkout.operation && trackedChanges.value > 0 && !props.checkout.changes.some(isConflict))
+/** Whether a commit can be made now: a message, and something to commit or a commit to amend. */
+const canCommit = computed(() => !props.busy && !savingForCommit.value && !!message.value.trim() && (amend.value ? !!props.checkout.lastCommit : staged.value.length > 0 || commitAll.value))
+/** What the button committing says: an amend, the files staged, or every tracked change when nothing is staged. */
+const commitLabel = computed(() => {
+  if (amend.value) {
+    return 'Amend the last commit'
+  }
+  const count = commitAll.value ? trackedChanges.value : staged.value.length
+  return `${commitAll.value ? 'Commit all tracked' : 'Commit'} · ${count} ${count === 1 ? 'file' : 'files'}`
+})
+/** Whether the authors of the repository were read. */
+const authorsRead = computed(() => props.repository in gitStore.authors.value)
+
+/**
+ * Reads the authors of the repository as the menu of the commit opens, when they were not read yet.
+ * @param shown Whether the menu opens.
+ */
+function readAuthors (shown: boolean): void {
+  if (shown && !authorsRead.value) {
+    wsStore.gitAuthorsRead(props.repository)
+  }
+}
+
+/**
+ * The authors of the repository who may be added as co-authors, one per email: not the person committing, nor one
+ * added already.
+ */
+const coAuthorChoices = computed(() => {
+  const read = gitStore.authors.value[props.repository]
+  const taken = new Set([read?.me?.toLowerCase(), ...coAuthors.value.map(author => author.email.toLowerCase())])
+  return (read?.authors ?? []).filter(author => {
+    const email = author.email.toLowerCase()
+    if (taken.has(email)) {
+      return false
+    }
+    taken.add(email)
+    return true
+  })
+})
 const discardable = computed(() => unstaged.value.filter(change => !isConflict(change)))
 /**
  * The files of the checkout with edits not written yet but no change of their working tree, such as a file staged
@@ -208,9 +265,11 @@ watch(() => props.checkout.action, action => {
     return
   }
   committedAfter.value = null
-  if (action.status === 'succeeded') {
+  if (action.status === 'succeeded' || props.checkout.lastCommit?.hash !== committedFrom) {
     message.value = ''
     amend.value = false
+    noVerify.value = false
+    coAuthors.value = []
   }
 })
 watch(() => gitStore.results.value[checkoutKey(props.repository, props.checkout.path)], refusal => {
@@ -590,21 +649,39 @@ watch(() => props.checkout, () => {
 })
 
 /**
- * Commits what the index holds, or replaces the last commit with it and the message given, its outcome shown on the
- * checkout; the form is emptied once it succeeds.
+ * Commits what the index holds, every tracked change when it holds nothing, or replaces the last commit with it and the
+ * message given, with its co-authors and options, pushed after when asked; its outcome shown on the checkout, the form
+ * emptied once it succeeds.
  * @param include The files whose content on disk goes in the index with the commit.
  */
 function commit (include: string[] = []): void {
   committedAfter.value = props.checkout.action?.startedAt ?? 0
+  committedFrom = props.checkout.lastCommit?.hash
   gitStore.forgetResult(props.repository, props.checkout.path)
-  wsStore.gitRun({ repository: props.repository, checkout: props.checkout.path, action: 'commit', message: message.value, amend: amend.value, head: props.checkout.lastCommit?.hash, ...(include.length ? { include } : {}) })
+  const trailers = coAuthors.value.map(author => `Co-authored-by: ${author.name} <${author.email}>`).join('\n')
+  wsStore.gitRun({
+    repository: props.repository,
+    checkout: props.checkout.path,
+    action: 'commit',
+    message: trailers ? `${message.value.trimEnd()}\n\n${trailers}` : message.value,
+    amend: amend.value,
+    head: props.checkout.lastCommit?.hash,
+    signOff: signOff.value,
+    noVerify: noVerify.value,
+    all: commitAll.value,
+    push: pushAfter.value,
+    ...(include.length ? { include } : {})
+  })
+  pushAfter.value = false
 }
 
 /**
  * Commits, as VS Code does, once asked whether to write first the edits not written yet the commit would leave out:
  * those of the files in the index, or of every file when the index holds nothing.
+ * @param push Whether the commit is pushed once made.
  */
-function askCommit (): void {
+function askCommit (push = false): void {
+  pushAfter.value = push
   diffView.value?.flushEdits()
   const inIndex = new Set(staged.value.map(change => change.path))
   const files = draftedFiles(props.repository, props.checkout.path)
@@ -982,7 +1059,7 @@ const discardTitle = computed(() => {
     </GitExpandable>
     <form
       class="flex flex-wrap gap-2"
-      @submit.prevent="askCommit"
+      @submit.prevent="askCommit()"
     >
       <Input
         v-model="message"
@@ -1001,14 +1078,129 @@ const discardTitle = computed(() => {
         />
         Amend
       </label>
-      <Button
-        type="submit"
-        size="sm"
-        :disabled="busy || savingForCommit || !message.trim() || (amend ? !checkout.lastCommit : !staged.length)"
-      >
-        {{ amend ? 'Amend the last commit' : `Commit · ${staged.length} ${staged.length === 1 ? 'file' : 'files'}` }}
-      </Button>
+      <div class="flex">
+        <Button
+          type="submit"
+          size="sm"
+          class="rounded-r-none"
+          :disabled="!canCommit"
+        >
+          {{ commitLabel }}
+        </Button>
+        <DropdownMenuRoot @update:open="readAuthors">
+          <DropdownMenuTrigger as-child>
+            <Button
+              type="button"
+              size="icon"
+              class="size-8 rounded-l-none border-l border-primary-foreground/20"
+              aria-label="More ways to commit"
+            >
+              <ChevronDown class="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuPortal>
+            <DropdownMenuContent
+              align="end"
+              :side-offset="4"
+              class="z-50 w-64 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+            >
+              <DropdownMenuItem
+                class="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-disabled:opacity-50 data-highlighted:bg-accent"
+                :disabled="!canCommit || (amend && lastPushed)"
+                @select="askCommit(true)"
+              >
+                <Upload class="size-3.5 shrink-0" />
+                <span class="min-w-0 flex-1">
+                  <span class="block">{{ commitLabel }} and push</span>
+                  <span
+                    v-if="amend && lastPushed"
+                    class="block text-xs text-muted-foreground"
+                  >The amended commit replaces a pushed one: push it from the card, which asks for a force push.</span>
+                </span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator class="my-1 h-px bg-border" />
+              <DropdownMenuCheckboxItem
+                v-model="signOff"
+                class="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
+                @select.prevent
+              >
+                <Check
+                  class="size-3.5 shrink-0"
+                  :class="!signOff && 'invisible'"
+                />
+                Sign off the commit
+              </DropdownMenuCheckboxItem>
+              <DropdownMenuCheckboxItem
+                v-model="noVerify"
+                class="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent"
+                @select.prevent
+              >
+                <Check
+                  class="size-3.5 shrink-0"
+                  :class="!noVerify && 'invisible'"
+                />
+                Skip the hooks
+              </DropdownMenuCheckboxItem>
+              <DropdownMenuSeparator class="my-1 h-px bg-border" />
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger class="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent">
+                  <UserPlus class="size-3.5 shrink-0" />
+                  <span class="flex-1">Add a co-author</span>
+                  <ChevronRight class="size-3.5" />
+                </DropdownMenuSubTrigger>
+                <DropdownMenuPortal>
+                  <DropdownMenuSubContent class="z-50 max-h-72 w-64 overflow-y-auto rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
+                    <p
+                      v-if="!coAuthorChoices.length"
+                      class="px-2 py-1.5 text-xs text-muted-foreground"
+                    >
+                      {{ authorsRead ? 'No other author.' : 'Reading the authors…' }}
+                    </p>
+                    <DropdownMenuItem
+                      v-for="author in coAuthorChoices"
+                      :key="author.email"
+                      class="flex cursor-default flex-col rounded-sm px-2 py-1 outline-none data-highlighted:bg-accent"
+                      @select="coAuthors = [...coAuthors, { name: author.name, email: author.email }]"
+                    >
+                      <span class="truncate">{{ author.name }}</span>
+                      <span class="truncate text-xs text-muted-foreground">{{ author.email }}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuSubContent>
+                </DropdownMenuPortal>
+              </DropdownMenuSub>
+            </DropdownMenuContent>
+          </DropdownMenuPortal>
+        </DropdownMenuRoot>
+      </div>
     </form>
+    <div
+      v-if="coAuthors.length || signOff || noVerify"
+      class="flex flex-wrap items-center gap-1.5 text-xs"
+    >
+      <span
+        v-for="author in coAuthors"
+        :key="author.email"
+        class="flex items-center gap-1 rounded-full bg-muted px-2 py-0.5"
+      >
+        Co-authored-by {{ author.name }}
+        <button
+          type="button"
+          class="rounded-full text-muted-foreground hover:text-foreground"
+          :aria-label="`Remove ${author.name} from the co-authors`"
+          @click="coAuthors = coAuthors.filter(entry => entry.email !== author.email)"
+        >
+          <X class="size-3" />
+        </button>
+      </span>
+      <span
+        v-if="signOff"
+        class="rounded-full bg-muted px-2 py-0.5"
+      >Signed off</span>
+      <span
+        v-if="noVerify"
+        class="rounded-full bg-amber-500/15 px-2 py-0.5 text-amber-700 dark:text-amber-400"
+      >Hooks skipped</span>
+    </div>
     <p
       v-if="amend && lastPushed"
       class="text-xs text-amber-600"

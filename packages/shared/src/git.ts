@@ -601,7 +601,7 @@ export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'stashDrop', stashes: { stash: string, index: number }[] }
   | { action: 'stashRestoreFiles', stash: string, index: number, paths: string[], overwrite: boolean }
   | { action: 'switch' | 'merge' | 'rebase', branch: string }
-  | { action: 'commit', message: string, amend?: boolean, head?: string, include?: string[] }
+  | { action: 'commit', message: string, amend?: boolean, head?: string, include?: string[], signOff?: boolean, noVerify?: boolean, all?: boolean, push?: boolean }
   | { action: 'worktreeAdd', name: string, branch: string, base: string | null }
   | { action: 'requestCheckout', ref: string, head: string, branch: string, fork: boolean, worktree: string | null }
 )

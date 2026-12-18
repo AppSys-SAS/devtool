@@ -597,6 +597,40 @@ describe('commands changing a checkout', () => {
     expect(await fs.readFile(path.join(shop, '.git', 'info', 'exclude'), 'utf8')).toBe(exclude)
   })
 
+  it('commits every tracked change signed off, its hooks skipped when asked, then pushes it', async () => {
+    const shop = await createRepository('shop')
+    const remote = path.join(folder, 'remote.git')
+    git(folder, 'init', '-q', '--bare', '-b', 'main', 'remote.git')
+    git(shop, 'remote', 'add', 'origin', remote)
+    git(shop, 'push', '-q', '-u', 'origin', 'main')
+    const hook = path.join(shop, '.git', 'hooks', 'pre-commit')
+    await fs.writeFile(hook, '#!/bin/sh\necho blocked by the hook >&2\nexit 1\n')
+    await fs.chmod(hook, 0o755)
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'blocked', all: true })
+    expect((await ended(page, 'shop')).output).toContain('blocked by the hook')
+    await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'all of it', all: true, signOff: true, noVerify: true, push: true })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'log', '-1', '--format=%B')).toMatch(/^all of it\n\nSigned-off-by: /)
+    expect(git(remote, 'log', '-1', '--format=%s', 'main')).toBe('all of it')
+    expect(git(shop, 'status', '--porcelain')).toBe('')
+  })
+
+  it('refuses a commit to push from a detached HEAD before committing anything', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'checkout', '-q', '--detach')
+    const head = git(shop, 'rev-parse', 'HEAD')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    git(shop, 'add', 'a.txt')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'detached', push: true })).error).not.toBeNull()
+    expect(await actionOf(page, 'shop')).toBeNull()
+    expect(git(shop, 'rev-parse', 'HEAD')).toBe(head)
+  })
+
   it('optimizes a repository with the steps asked for only, settings first, its history kept', async () => {
     const shop = await createRepository('shop')
     const head = git(shop, 'rev-parse', 'HEAD')
