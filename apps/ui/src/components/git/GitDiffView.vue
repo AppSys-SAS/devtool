@@ -430,6 +430,7 @@ const note = computed(() => {
         />
       </Button>
     </div>
+    <slot name="top" />
     <div class="relative min-h-0 flex-1">
       <p
         v-if="error"

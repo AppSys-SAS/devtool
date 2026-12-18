@@ -358,38 +358,6 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
         All changes
       </Button>
     </div>
-    <section
-      v-if="file && target === null && (fileThreads.length || writingFileComment)"
-      class="max-h-72 shrink-0 space-y-2 overflow-y-auto"
-      aria-label="Comments on the file"
-    >
-      <ForgeThread
-        v-for="discussion in fileThreads"
-        :key="discussion.id"
-        :discussion="discussion"
-        :base-url="context?.baseUrl ?? ''"
-        :media="forgeItemsStore.timelineOf(forgeKey, number)?.media ?? {}"
-        in-diff
-      />
-      <div
-        v-if="writingFileComment"
-        class="rounded-lg border bg-card p-2"
-      >
-        <p class="mb-1 text-xs text-muted-foreground">
-          Comment on the whole file
-        </p>
-        <ForgeComposer
-          submit-label="Add comment now"
-          :review-label="detail?.pullRequest?.pendingComments ? 'Add to review' : 'Start a review'"
-          placeholder="Comment on the file, in Markdown"
-          :draft-slot="fileCommentSlot"
-          cancellable
-          :send="commentFile"
-          @cancel="writingFileComment = false"
-          @sent="writingFileComment = false"
-        />
-      </div>
-    </section>
     <GitChangeColumns
       v-model:file="file"
       class="flex-1"
@@ -505,6 +473,40 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
           />
           Viewed
         </label>
+      </template>
+      <template #diff-top>
+        <section
+          v-if="file && target === null && (fileThreads.length || writingFileComment)"
+          class="max-h-72 shrink-0 space-y-2 overflow-y-auto border-b p-2"
+          aria-label="Comments on the file"
+        >
+          <ForgeThread
+            v-for="discussion in fileThreads"
+            :key="discussion.id"
+            :discussion="discussion"
+            :base-url="context?.baseUrl ?? ''"
+            :media="forgeItemsStore.timelineOf(forgeKey, number)?.media ?? {}"
+            in-diff
+          />
+          <div
+            v-if="writingFileComment"
+            class="rounded-lg border bg-card p-2"
+          >
+            <p class="mb-1 text-xs text-muted-foreground">
+              Comment on the whole file
+            </p>
+            <ForgeComposer
+              submit-label="Add comment now"
+              :review-label="detail?.pullRequest?.pendingComments ? 'Add to review' : 'Start a review'"
+              placeholder="Comment on the file, in Markdown"
+              :draft-slot="fileCommentSlot"
+              cancellable
+              :send="commentFile"
+              @cancel="writingFileComment = false"
+              @sent="writingFileComment = false"
+            />
+          </div>
+        </section>
       </template>
     </GitChangeColumns>
     <template

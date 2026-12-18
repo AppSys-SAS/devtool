@@ -365,6 +365,9 @@ function toggleFolder (key: string): void {
           <template #actions>
             <slot name="diff-actions" />
           </template>
+          <template #top>
+            <slot name="diff-top" />
+          </template>
         </GitDiffView>
       </ResizablePanel>
     </ResizablePanelGroup>
