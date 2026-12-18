@@ -38,14 +38,14 @@ const approvals = computed(() => {
 </script>
 
 <template>
-  <div class="flex items-start gap-3 border-t px-4 py-2.5 transition-colors hover:bg-accent/30">
+  <div class="@container/row flex items-start gap-3 border-t px-4 py-2.5 transition-colors hover:bg-accent/30">
     <component
       :is="icon.icon"
       class="mt-0.5 size-4 shrink-0"
       :class="icon.class"
     />
-    <div class="flex min-w-0 flex-1 flex-wrap items-start gap-x-4 gap-y-1.5">
-      <div class="min-w-0 flex-[1_1_20rem] space-y-1">
+    <div class="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-1.5 @xl/row:grid-cols-[minmax(0,1fr)_auto_auto]">
+      <div class="min-w-0 space-y-1">
         <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
           <RouterLink
             :to="to"
@@ -69,14 +69,17 @@ const approvals = computed(() => {
         <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
           <span class="tabular-nums">{{ reference }}</span>
           <span>·</span>
-          <span :title="new Date(item.createdAt).toLocaleString()">opened {{ formatRelativeDate(item.createdAt) }}</span>
+          <span
+            class="whitespace-nowrap"
+            :title="new Date(item.createdAt).toLocaleString()"
+          >opened {{ formatRelativeDate(item.createdAt) }}</span>
           <template v-if="item.author">
             <span>by</span>
             <a
               :href="item.author.url ?? undefined"
               target="_blank"
               rel="noopener noreferrer"
-              class="flex items-center gap-1 hover:text-foreground"
+              class="flex items-center gap-1 whitespace-nowrap hover:text-foreground"
               :title="`@${item.author.username}`"
             >
               <GitAuthorAvatar
@@ -118,7 +121,7 @@ const approvals = computed(() => {
           >· updated {{ formatRelativeDate(item.updatedAt) }}</span>
         </div>
       </div>
-      <div class="flex shrink-0 items-center gap-3 pt-0.5 text-xs text-muted-foreground">
+      <div class="flex items-center gap-3 pt-0.5 text-xs text-muted-foreground">
         <component
           :is="checks.icon"
           v-if="checks"
@@ -155,13 +158,14 @@ const approvals = computed(() => {
           {{ item.comments }}
         </span>
       </div>
+      <ForgeItemActions
+        class="col-span-2 @xl/row:col-span-1"
+        :entry="entry"
+        :forge="integration.provider?.label ?? 'the forge'"
+        :actions="integration.agentActions"
+        compact
+        @start="(action, agent) => emit('start', action, agent)"
+      />
     </div>
-    <ForgeItemActions
-      :entry="entry"
-      :forge="integration.provider?.label ?? 'the forge'"
-      :actions="integration.agentActions"
-      compact
-      @start="(action, agent) => emit('start', action, agent)"
-    />
   </div>
 </template>
