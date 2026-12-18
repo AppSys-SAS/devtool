@@ -1,4 +1,4 @@
-import type { GitCommit, GitFileChange, GitRef, GitRefNames, GitReflogEntry, GitTreeCommit, GitTreeFilter } from '@appsys-sas/devtool-shared'
+import type { GitBlame, GitCommit, GitFileChange, GitRef, GitRefNames, GitReflogEntry, GitTreeCommit, GitTreeFilter } from '@appsys-sas/devtool-shared'
 import { NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { readDefaultBranchRef } from './branches.js'
 import { type ChangeDiff, mediaChange, mediaTypeOf, revisionMedia } from './media.js'
@@ -480,4 +480,65 @@ export async function listTracked (folder: string, files: readonly string[]): Pr
     return new Set()
   }
   return new Set((await git(folder, ['--literal-pathspecs', 'ls-files', '-z', '--', ...files])).split('\0').filter(Boolean))
+}
+
+/** The most lines of a file a blame reads; a longer file is refused. */
+export const MAX_BLAME_LINES = 50_000
+
+/**
+ * Reads which commit last changed each line of a file of a checkout, as it is on disk, as `git blame --porcelain`
+ * tells it: the lines not committed yet carry a hash made of zeros.
+ * @param folder The folder of the checkout.
+ * @param file The path of the file, from the root of the checkout.
+ * @returns The lines and their commits.
+ * @throws When git cannot be run, refuses (a file it does not track), does not answer in time or writes too much, or the
+ * file is binary or longer than {@link MAX_BLAME_LINES} lines.
+ */
+export async function readBlame (folder: string, file: string): Promise<GitBlame> {
+  const output = await git(folder, ['blame', '--porcelain', '--', file], { timeout: GIT_SCAN_TIMEOUT_MS })
+  const lines: GitBlame['lines'] = []
+  const commits: GitBlame['commits'] = {}
+  let current: string | null = null
+  for (const row of output.split('\n')) {
+    if (row.startsWith('\t')) {
+      if (current === null) {
+        continue
+      }
+      if (row.includes('\0')) {
+        throw new Error(`${file} is binary: git blame reads text only`)
+      }
+      lines.push({ commit: current, text: row.slice(1) })
+      if (lines.length > MAX_BLAME_LINES) {
+        throw new Error(`${file} has more than ${MAX_BLAME_LINES} lines, more than a blame reads`)
+      }
+      continue
+    }
+    const header = /^([0-9a-f]{40,64}) \d+ \d+(?: \d+)?$/.exec(row)
+    if (header) {
+      current = header[1]
+      commits[current] ??= { author: '', email: '', time: 0, summary: '' }
+      continue
+    }
+    const space = row.indexOf(' ')
+    const commit = current === null ? undefined : commits[current]
+    if (!commit || space < 0) {
+      continue
+    }
+    const value = row.slice(space + 1)
+    switch (row.slice(0, space)) {
+      case 'author':
+        commit.author = value
+        break
+      case 'author-mail':
+        commit.email = value.replace(/^<|>$/g, '')
+        break
+      case 'author-time':
+        commit.time = Number(value) || 0
+        break
+      case 'summary':
+        commit.summary = value
+        break
+    }
+  }
+  return { lines, commits }
 }

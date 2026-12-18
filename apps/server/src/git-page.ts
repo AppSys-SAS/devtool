@@ -20,6 +20,7 @@ import {
   readConflict,
   readOperation,
   readCommitTemplate,
+  readBlame,
   listBranchDetails,
   listStashes,
   listStashFiles,
@@ -75,6 +76,7 @@ import type {
   GitReflogPayload,
   GitStashEntry,
   GitStashFilesPayload,
+  GitBlamePayload,
   GitStashListPayload,
   GitChange,
   GitCheckoutPayload,
@@ -2339,6 +2341,26 @@ export class DevtoolGitPage {
       return { repository: id, stashes: await listStashes(repository.path), error: null }
     } catch (error) {
       return { repository: id, stashes: [], error: messageOf(error) }
+    }
+  }
+
+  /**
+   * Reads which commit last changed each line of a file of a checkout, as it is on disk.
+   * @param id The identifier of the repository.
+   * @param folder The folder of the checkout.
+   * @param file The path of the file, from the root of the checkout.
+   * @returns The lines and their commits, or why they cannot be read.
+   */
+  async blame (id: string, folder: string, file: string): Promise<GitBlamePayload> {
+    try {
+      const { worktree } = await this.checkout(id, folder)
+      if (typeof file !== 'string' || !file) {
+        throw new Error('no file to blame')
+      }
+      this.checkInside(worktree.path, file)
+      return { repository: id, checkout: folder, path: file, ...await readBlame(worktree.path, file), error: null }
+    } catch (error) {
+      return { repository: id, checkout: folder, path: file, lines: [], commits: {}, error: messageOf(error) }
     }
   }
 

@@ -300,6 +300,10 @@ export type ConnectionMessage
     data: { repository: string, stash: string }
   }
   | {
+    type: 'gitBlameRead'
+    data: { repository: string, checkout: string, path: string }
+  }
+  | {
     type: 'gitConflictRead'
     data: { repository: string, checkout: string, path: string }
   }

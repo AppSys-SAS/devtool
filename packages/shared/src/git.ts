@@ -543,6 +543,41 @@ export interface GitAuthorsPayload {
   error: string | null
 }
 
+/** A commit some lines of a file come from, as git blame tells it. */
+export interface GitBlameCommit {
+  author: string
+  email: string
+  /** When it was written, in seconds since the epoch. */
+  time: number
+  /** The first line of its message. */
+  summary: string
+}
+
+/** The lines of a file of a checkout, as on disk, each with the commit it last changed in. */
+export interface GitBlame {
+  /** Each line, with the whole hash of its commit, made of zeros for a line not committed yet. */
+  lines: { commit: string, text: string }[]
+  /** The commits of the lines, by whole hash. */
+  commits: Record<string, GitBlameCommit>
+}
+
+/** The blame of a file of a checkout, or why it cannot be read. */
+export interface GitBlamePayload extends GitBlame {
+  repository: string
+  checkout: string
+  path: string
+  error: string | null
+}
+
+/**
+ * Tells whether a hash git blame gives is the one of the lines not committed yet: only zeros, whatever its length.
+ * @param hash The hash.
+ * @returns True for lines not committed yet.
+ */
+export function isUncommittedHash (hash: string): boolean {
+  return /^0+$/.test(hash)
+}
+
 /** The pictures of authors of a repository as its forge shows them, by email in lower case. */
 export interface GitAvatarsPayload {
   repository: string

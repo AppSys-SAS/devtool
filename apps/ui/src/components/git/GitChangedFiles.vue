@@ -3,11 +3,12 @@ import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from 'reka-ui'
-import { Archive, ChevronDown, ChevronRight, Copy, EyeOff, FileMinus, Folder, History, Minus, Plus, Search, Undo2, Upload, UserPlus, X } from '@lucide/vue'
+import { Archive, ChevronDown, ChevronRight, Copy, EyeOff, FileMinus, Folder, History, Minus, Plus, ScanText, Search, Undo2, Upload, UserPlus, X } from '@lucide/vue'
 import type { GitChange, GitCheckoutPayload, GitDiffTarget, GitIgnoreFile, GitIgnoreKind, GitLineChange, GitLinesAction } from '@appsys-sas/devtool-shared'
 import { isConflict, isNewFile, isStaged, isUnstaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
+import GitBlameDialog from '@/components/git/GitBlameDialog.vue'
 import GitDiffView from '@/components/git/GitDiffView.vue'
 import GitExpandable from '@/components/git/GitExpandable.vue'
 import GitFilesViewToggle from '@/components/git/GitFilesViewToggle.vue'
@@ -389,7 +390,11 @@ function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: b
     ...(ignores.length || untracking.length ? ['separator' as const, ...ignores, ...untracking] : []),
     'separator',
     ...(untracked ? [] : [{ label: folder ? 'Show the history of the folder' : 'Show the history of the file', icon: History, run: () => void router.push({ name: 'git', params: { repository: props.repository, tab: 'tree' }, query: { path: path.replace(/\/+$/, '') } }) }]),
-    { label: 'Copy the path', icon: Copy, run: () => void navigator.clipboard.writeText(path) }
+    ...(untracked || folder || changes.some(change => change.status[1] === 'D' || change.status === 'D ')
+      ? []
+      : [{ label: 'Blame the file', icon: ScanText, run: () => showBlame(path) }]),
+    { label: 'Copy the path', icon: Copy, run: () => void navigator.clipboard.writeText(path) },
+    { label: 'Copy the full path', icon: Copy, run: () => void navigator.clipboard.writeText(fullPath(path)) }
   ]
 }
 
@@ -504,6 +509,31 @@ function stashRefusal (paths: string[]): string | null {
   }
   const unsaved = paths.find(path => drafts.value[draftOf(path)])
   return unsaved ? `Save or throw away the edits of ${unsaved} first` : null
+}
+
+/** The file whose blame is shown, null for none. */
+const blamed = ref<string | null>(null)
+/** Whether the window showing the blame of a file is open. */
+const blameOpen = ref(false)
+
+/**
+ * Opens the window showing which commit last changed each line of a file.
+ * @param path The path of the file.
+ */
+function showBlame (path: string): void {
+  blamed.value = path
+  blameOpen.value = true
+}
+
+/**
+ * Gives the path of a file or a folder of the checkout from the root of the disk, with the separator of the checkout.
+ * @param path The path, from the root of the checkout.
+ * @returns The whole path.
+ */
+function fullPath (path: string): string {
+  const root = props.checkout.path.replace(/[\\/]+$/, '')
+  const separator = root.includes('\\') && !root.includes('/') ? '\\' : '/'
+  return `${root}${separator}${path.replace(/\/+$/, '').split('/').join(separator)}`
 }
 
 /** The path the window ignoring through a pattern leaves out, whether it is a folder and whether it stops being tracked. */
@@ -1391,6 +1421,12 @@ const discardTitle = computed(() => {
         Enter commits, Escape cancels.
       </p>
     </ConfirmDialog>
+    <GitBlameDialog
+      v-model:open="blameOpen"
+      :repository="repository"
+      :checkout="checkout.path"
+      :path="blamed"
+    />
     <ConfirmDialog
       v-model:open="ignoreOpen"
       :title="ignoring?.untrack ? `Stop tracking ${ignoring.path} and ignore it` : `Ignore ${ignoring?.path ?? ''}`"
@@ -1410,6 +1446,7 @@ const discardTitle = computed(() => {
         v-model="ignorePattern"
         class="mt-3 h-8 font-mono text-sm"
         aria-label="Pattern to ignore"
+        data-autofocus
       />
       <Select
         v-model="ignoreInto"
@@ -1432,6 +1469,7 @@ const discardTitle = computed(() => {
         class="mt-3 h-8 text-sm"
         placeholder="Message of the stash (optional)"
         aria-label="Message of the stash"
+        data-autofocus
       />
       <label
         class="mt-3 flex items-start gap-2 text-xs"

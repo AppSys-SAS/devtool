@@ -227,6 +227,9 @@ class WsStore {
           case 'gitStashFiles':
             gitStore.loadStashFiles(payload.data as never)
             break
+          case 'gitBlame':
+            gitStore.loadBlame(payload.data as never)
+            break
           case 'gitConflict':
             gitStore.loadConflict(payload.data as never)
             break
@@ -754,6 +757,16 @@ class WsStore {
    */
   gitStashFilesRead (repository: string, stash: string): void {
     this.send('gitStashFilesRead', { repository, stash })
+  }
+
+  /**
+   * Asks the server which commit last changed each line of a file of a checkout.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @param path The path of the file, from the root of the checkout.
+   */
+  gitBlameRead (repository: string, checkout: string, path: string): void {
+    this.send('gitBlameRead', { repository, checkout, path })
   }
 
   /**

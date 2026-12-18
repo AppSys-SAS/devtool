@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitActionRequest, GitActionState, GitRequestDownloadRequest, GitAvatarAuthor, GitLineChange, GitOptimizeOption, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
-import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
+import { isUncommittedHash, NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { GitMediaShelf } from '../../src/git-media.js'
 import { DevtoolGitPage } from '../../src/git-page.js'
 
@@ -1272,6 +1272,35 @@ describe('reflog and .gitignore', () => {
     expect((await page.run({ repository: 'shop', checkout: shop, action: 'ignore', path: 'notes.log', kind: 'file' })).error).toMatch(/\.gitignore is not a file/)
     expect(await fs.readFile(path.join(folder, 'outside'), 'utf8')).toBe('kept\n')
     expect((await fs.lstat(path.join(shop, '.gitignore'))).isSymbolicLink()).toBe(true)
+  })
+})
+
+describe('blame', () => {
+  it('tells which commit last changed each line of a file on disk, the lines not committed yet apart', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'one\ntwo\n')
+    git(shop, 'commit', '-q', '-am', 'second line')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'one\nlocal\ntwo\n')
+    await fs.writeFile(path.join(shop, 'b.bin'), Buffer.from([0, 1, 2, 10]))
+    git(shop, 'add', 'b.bin')
+    git(shop, 'commit', '-q', '-m', 'binary')
+    await fs.writeFile(path.join(shop, 'new.txt'), 'x\n')
+    const { page } = createPage([{ path: shop }])
+    const first = git(shop, 'rev-parse', 'HEAD~2')
+    const second = git(shop, 'rev-parse', 'HEAD~1')
+
+    const blame = await page.blame('shop', shop, 'a.txt')
+    expect(blame.error).toBeNull()
+    expect(blame.lines.map(line => line.text)).toEqual(['one', 'local', 'two'])
+    expect(blame.lines[0].commit).toBe(first)
+    expect(isUncommittedHash(blame.lines[1].commit)).toBe(true)
+    expect(blame.lines[2].commit).toBe(second)
+    expect(blame.commits[second]).toMatchObject({ author: 'Test', email: 'test@example.dev', summary: 'second line' })
+    expect(blame.commits[second].time).toBeGreaterThan(0)
+
+    expect((await page.blame('shop', shop, 'b.bin')).error).toMatch(/binary/)
+    expect((await page.blame('shop', shop, 'new.txt')).error).toMatch(/no such path/)
+    expect((await page.blame('shop', shop, '../outside.txt')).error).toMatch(/lies outside/)
   })
 })
 

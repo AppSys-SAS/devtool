@@ -8,6 +8,7 @@ import type {
   GitBranchLostPayload,
   GitAuthorsPayload,
   GitAvatarsPayload,
+  GitBlamePayload,
   GitRequestDownloadPayload,
   GitConflictPayload,
   GitConflictPromptPayload,
@@ -151,6 +152,8 @@ class GitStore {
   stashFiles = shallowRef<Record<string, GitStashFilesPayload>>({})
   /** The versions of each conflicted file read, by checkout and path, as `checkoutKey` joins them. */
   conflicts = shallowRef<Record<string, GitConflictPayload>>({})
+  /** The blame of each file read and still shown, by checkout and path, as `checkoutKey` joins them. */
+  blames = shallowRef<Record<string, GitBlamePayload>>({})
   /** The authors of the commits of each repository read, by identifier of the repository, kept for the session. */
   authors = keptForSession<Record<string, GitAuthorsPayload>>('devtool-git-authors', {}, isRecord)
   /**
@@ -213,6 +216,27 @@ class GitStore {
    */
   loadConflict (payload: GitConflictPayload): void {
     this.conflicts.value = { ...this.conflicts.value, [checkoutKey(payload.checkout, payload.path)]: payload }
+  }
+
+  /**
+   * Takes the blame of a file.
+   * @param payload The blame.
+   */
+  loadBlame (payload: GitBlamePayload): void {
+    this.blames.value = { ...this.blames.value, [checkoutKey(payload.checkout, payload.path)]: payload }
+  }
+
+  /**
+   * Forgets the blame of a file, before it is read again or once it is no longer shown.
+   * @param checkout The folder of the checkout.
+   * @param path The path of the file.
+   */
+  forgetBlame (checkout: string, path: string): void {
+    const key = checkoutKey(checkout, path)
+    if (key in this.blames.value) {
+      const { [key]: _forgotten, ...rest } = this.blames.value
+      this.blames.value = rest
+    }
   }
 
   /**
