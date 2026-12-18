@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, ref, shallowRef, watch } from 'vue'
+import { computed, inject, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { Check, Copy, ExternalLink, Eye, EyeOff, LoaderCircle, MessageSquarePlus, X } from '@lucide/vue'
 import type { ForgeChangesTarget, ForgeDiscussion, ForgePendingComment, GitFileChange } from '@appsys-sas/devtool-shared'
@@ -374,6 +374,25 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
     wsStore.forgeDiffRead(props.forgeKey, props.number, target.value, path)
   }
 }, { immediate: true })
+
+const columns = useTemplateRef<InstanceType<typeof GitChangeColumns>>('columns')
+
+/**
+ * Shows the next or the previous file of the pull request.
+ * @param step 1 for the next file, -1 for the previous one.
+ */
+function moveFile (step: 1 | -1): void {
+  columns.value?.moveFile(step)
+}
+
+/**
+ * Gives the focus to the filter of the files.
+ */
+function focusFilter (): void {
+  columns.value?.focusFilter()
+}
+
+defineExpose({ moveFile, focusFilter })
 </script>
 
 <template>
@@ -405,6 +424,7 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
       </Button>
     </div>
     <GitChangeColumns
+      ref="columns"
       v-model:file="file"
       v-model:revealed="revealed"
       class="flex-1"

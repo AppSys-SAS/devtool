@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useTemplateRef } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { Check, ChevronDown, ChevronRight, Folder, Search, Sigma, X } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
@@ -11,7 +11,7 @@ import GitExpandable from '@/components/git/GitExpandable.vue'
 import GitFilesViewToggle from '@/components/git/GitFilesViewToggle.vue'
 import GitFoldButtons from '@/components/git/GitFoldButtons.vue'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
-import { useArrowKeys } from '@/composables/useArrowKeys'
+import { type ArrowKeysOptions, moveChoice, useArrowKeys } from '@/composables/useArrowKeys'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { commitDate, fileFolderKeys, fileRows, FILES_TREE_KEY, shortHash, statusClass } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -84,7 +84,8 @@ const filteredFiles = computed(() => {
 })
 const rows = computed(() => fileRows(filteredFiles.value, change => change.path, tree.value, closed.value))
 const { list: shownRows, containerProps, wrapperProps } = useVirtualRows(rows, { itemHeight: FILE_ROW_HEIGHT })
-const moveWithArrows = useArrowKeys(rows, {
+/** How the list of files moves its choice with keys. */
+const fileKeys: ArrowKeysOptions<(typeof rows.value)[number]> = {
   container: containerProps.ref,
   rowHeight: FILE_ROW_HEIGHT,
   chosen: row => row.item !== null && row.item.path === file.value,
@@ -92,7 +93,27 @@ const moveWithArrows = useArrowKeys(rows, {
   choose: row => {
     file.value = row.item?.path ?? file.value
   }
-})
+}
+const moveWithArrows = useArrowKeys(rows, fileKeys)
+const filterInput = useTemplateRef<HTMLInputElement>('filterInput')
+
+/**
+ * Shows the next or the previous file of the list.
+ * @param step 1 for the next file, -1 for the previous one.
+ */
+function moveFile (step: 1 | -1): void {
+  moveChoice(rows, fileKeys, step)
+}
+
+/**
+ * Gives the focus to the filter of the files, when the list shows one.
+ */
+function focusFilter (): void {
+  filterInput.value?.focus()
+  filterInput.value?.select()
+}
+
+defineExpose({ moveFile, focusFilter })
 const commitRows = computed(() => props.commits ?? [])
 const { list: shownCommits, containerProps: commitsContainerProps, wrapperProps: commitsWrapperProps } = useVirtualRows(commitRows, { itemHeight: COMMIT_ROW_HEIGHT })
 const moveCommitWithArrows = useArrowKeys(computed(() => [null, ...commitRows.value.map(entry => entry.hash)]), {
@@ -233,6 +254,7 @@ function toggleFolder (key: string): void {
           >
             <Search class="size-3.5 shrink-0 text-muted-foreground" />
             <input
+              ref="filterInput"
               v-model="fileFilter"
               class="h-6 min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
               placeholder="Filter the files"

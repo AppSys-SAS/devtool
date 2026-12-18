@@ -13,6 +13,7 @@ import LoadMore from '@/components/LoadMore.vue'
 import { commandCompletions, completionQuery, emojiCompletions, type ForgeCompletion, type ForgeCompletionKind, type ForgeCompletionQuery, quotedReference } from '@/lib/forge-completion'
 import { caretRect } from '@/lib/caret'
 import { insertTemplate } from '@/lib/forge-insert'
+import { comboLabel, comboName } from '@/lib/page-shortcuts'
 import { forgeReferenceIcon } from '@/lib/forge'
 import { FORGE_ITEM_CONTEXT, type ForgeItemContext } from '@/lib/forge-context'
 import { forgeUploads } from '@/lib/sanitize'
@@ -97,7 +98,7 @@ interface Tool {
   placeholder?: string
   /** Written in place of the text chosen, `{}` standing for it. */
   insert?: string
-  /** The key giving it with Cmd or Ctrl. */
+  /** The keys giving it, as {@link keysOf} names them, the same as the rich editor gives it. */
   key?: string
   /** What it does in the rich editor, none for a button writing its text there as in the Markdown field. */
   rich?: ForgeRichCommand | 'link'
@@ -110,7 +111,7 @@ interface Tool {
 /** The blocks of the menu of more options, as the forges render them. */
 const MORE_TOOLS: Tool[] = [
   { label: 'Alert', icon: TriangleAlert, insert: '> [!NOTE]\n{}\n', lines: '> ', placeholder: 'Note' },
-  { label: 'Code block', icon: SquareCode, insert: '```\n{}\n```\n' },
+  { label: 'Code block', icon: SquareCode, insert: '```\n{}\n```\n', key: 'mod+alt+c' },
   { label: 'Horizontal rule', icon: Minus, insert: '---\n\n{}' },
   { label: 'Mermaid diagram', icon: Workflow, insert: '```mermaid\ngraph TD;\n    A-->B;\n```\n{}' },
   { label: 'PlantUML diagram', icon: Shapes, insert: '```plantuml\nAlice -> Bob: Hello\n```\n{}', providers: ['gitlab'] },
@@ -119,19 +120,19 @@ const MORE_TOOLS: Tool[] = [
 
 const TOOLS: Tool[][] = [
   [
-    { label: 'Bold', icon: Bold, around: ['**', '**'], key: 'b', rich: 'bold' },
-    { label: 'Italic', icon: Italic, around: ['_', '_'], key: 'i', rich: 'italic' },
-    { label: 'Strikethrough', icon: Strikethrough, around: ['~~', '~~'], rich: 'strike' }
+    { label: 'Bold', icon: Bold, around: ['**', '**'], key: 'mod+b', rich: 'bold' },
+    { label: 'Italic', icon: Italic, around: ['_', '_'], key: 'mod+i', rich: 'italic' },
+    { label: 'Strikethrough', icon: Strikethrough, around: ['~~', '~~'], key: 'mod+shift+s', rich: 'strike' }
   ],
   [
-    { label: 'Quote', icon: TextQuote, lines: '> ', rich: 'quote' },
-    { label: 'Code', icon: Code, around: ['`', '`'], rich: 'code' },
-    { label: 'Link', icon: Link, insert: '[{}](url)', key: 'k', rich: 'link' }
+    { label: 'Quote', icon: TextQuote, lines: '> ', key: 'mod+shift+b', rich: 'quote' },
+    { label: 'Code', icon: Code, around: ['`', '`'], key: 'mod+e', rich: 'code' },
+    { label: 'Link', icon: Link, insert: '[{}](url)', key: 'mod+k', rich: 'link' }
   ],
   [
-    { label: 'Bulleted list', icon: List, lines: '- ', rich: 'bulletList' },
-    { label: 'Numbered list', icon: ListOrdered, lines: '{n}. ', rich: 'orderedList' },
-    { label: 'Task list', icon: ListTodo, lines: '- [ ] ', rich: 'taskList' },
+    { label: 'Bulleted list', icon: List, lines: '- ', key: 'mod+shift+8', rich: 'bulletList' },
+    { label: 'Numbered list', icon: ListOrdered, lines: '{n}. ', key: 'mod+shift+7', rich: 'orderedList' },
+    { label: 'Task list', icon: ListTodo, lines: '- [ ] ', key: 'mod+shift+9', rich: 'taskList' },
     { label: 'Table', icon: Table, insert: '\n| Header | Header |\n| ------ | ------ |\n| {} | Cell |\n', rich: 'table' },
     { label: 'Collapsible section', icon: ListCollapse, insert: '<details>\n<summary>Details</summary>\n\n{}\n\n</details>\n', rich: 'details' }
   ]
@@ -658,24 +659,26 @@ watch([mode, preview, body], () => {
 }, { immediate: true })
 
 /**
- * Gives the suggestions the keys moving among them, then the button of the toolbar a key pressed with Cmd or Ctrl
- * stands for.
+ * Gives the suggestions the keys moving among them, then runs what keys pressed with Cmd or Ctrl stand for, as the rich
+ * editor does: sending, the preview, a style of the lines, or a button of the toolbar.
  * @param event The key pressed.
  */
 function shortcut (event: KeyboardEvent): void {
-  if (choose(event) || !(event.metaKey || event.ctrlKey)) {
-    return
-  }
-  if (event.key === 'Enter') {
-    event.preventDefault()
+  const combo = choose(event) ? null : comboName(event)
+  const level = combo ? /^mod\+alt\+([0-6])$/.exec(combo) : null
+  const tool = [...TOOLS.flat(), ...MORE_TOOLS].find(entry => entry.key === combo)
+  if (combo === 'mod+enter') {
     void submit()
+  } else if (combo === 'mod+shift+p') {
+    preview.value = !preview.value
+  } else if (level) {
+    void setLevel((Number(level[1]) || null) as typeof HEADING_LEVELS[number] | null)
+  } else if (tool) {
+    void apply(tool)
+  } else {
     return
   }
-  const tool = TOOLS.flat().find(entry => entry.key === event.key.toLowerCase())
-  if (tool) {
-    event.preventDefault()
-    void apply(tool)
-  }
+  event.preventDefault()
 }
 
 /**
@@ -716,8 +719,9 @@ async function setLevel (level: typeof HEADING_LEVELS[number] | null): Promise<v
 }
 
 /**
- * Gives a key pressed in the rich editor to the suggestions, then sends the text with Cmd or Ctrl and Enter, and asks
- * for the address of a link with Cmd or Ctrl and K; the editor itself makes the text bold or italic.
+ * Gives a key pressed in the rich editor to the suggestions, then sends the text with Cmd or Ctrl and Enter, shows the
+ * preview with Cmd or Ctrl, Shift and P, and asks for the address of a link with Cmd or Ctrl and K; the editor itself
+ * gives the styles of the text.
  * @param event The key pressed.
  * @returns Whether the key was taken here.
  */
@@ -725,15 +729,17 @@ function richKey (event: KeyboardEvent): boolean {
   if (choose(event)) {
     return true
   }
-  if (!(event.metaKey || event.ctrlKey) || !['enter', 'k'].includes(event.key.toLowerCase())) {
+  const combo = comboName(event)
+  if (combo === 'mod+enter') {
+    void submit()
+  } else if (combo === 'mod+shift+p') {
+    preview.value = true
+  } else if (combo === 'mod+k') {
+    linkHref.value = 'https://'
+  } else {
     return false
   }
   event.preventDefault()
-  if (event.key === 'Enter') {
-    void submit()
-  } else {
-    linkHref.value = 'https://'
-  }
   return true
 }
 
@@ -748,7 +754,21 @@ function addLink (): void {
   }
 }
 
-defineExpose({ append })
+/**
+ * Gives the focus to where the text is written, the caret at its end.
+ */
+async function focusEnd (): Promise<void> {
+  preview.value = false
+  await nextTick()
+  if (mode.value === 'rich') {
+    richEditor.value?.focus(true)
+    return
+  }
+  field.value?.focus()
+  field.value?.setSelectionRange(body.value.length, body.value.length)
+}
+
+defineExpose({ append, focus: focusEnd })
 
 /**
  * Sends the text, keeping it with the reason when the forge refuses it, emptying the field once sent.
@@ -891,7 +911,7 @@ onBeforeUnmount(() => {
                   v-for="tool in group"
                   :key="tool.label"
                   :label="tool.label"
-                  :keys="tool.key ? `⌘${tool.key.toUpperCase()}` : undefined"
+                  :keys="tool.key ? comboLabel(tool.key) : undefined"
                 >
                   <button
                     type="button"

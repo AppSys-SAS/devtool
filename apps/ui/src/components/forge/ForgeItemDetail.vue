@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, provide, reactive, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, reactive, ref, useTemplateRef, watch } from 'vue'
 import { type RouteLocationRaw, RouterLink, useRoute, useRouter } from 'vue-router'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import { useIntervalFn, useLocalStorage } from '@vueuse/core'
@@ -27,6 +27,9 @@ import ForgeTimeline from '@/components/forge/ForgeTimeline.vue'
 import Hint from '@/components/Hint.vue'
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/composables/useConfirm'
+import { usePageShortcuts } from '@/composables/usePageShortcuts'
+import ShortcutsDialog from '@/components/ShortcutsDialog.vue'
+import type { PageShortcut } from '@/lib/page-shortcuts'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import type { AgentPlace } from '@/lib/agents'
@@ -325,6 +328,118 @@ const mainComposer = useTemplateRef<InstanceType<typeof ForgeComposer>>('mainCom
 async function quoteInComment (block: string): Promise<void> {
   await mainComposer.value?.append(block)
 }
+
+/** How long the message telling what a shortcut did is shown, in milliseconds. */
+const NOTICE_MS = 1500
+
+const changes = useTemplateRef<InstanceType<typeof ForgeChangesView>>('changes')
+/** Whether the help of the keyboard shortcuts is shown. */
+const shortcutsShown = ref(false)
+/** A short message telling what a shortcut did, null when none is shown. */
+const shortcutNotice = ref<string | null>(null)
+/** Whether the diffs show the two sides of a file next to each other, kept as the diffs keep it. */
+const sideBySide = useLocalStorage('devtool-git-diff-side-by-side', false)
+let noticeTimer: ReturnType<typeof setTimeout> | null = null
+onBeforeUnmount(() => {
+  if (noticeTimer !== null) {
+    clearTimeout(noticeTimer)
+  }
+})
+
+/**
+ * Tells what a shortcut did for a moment.
+ * @param text What it did.
+ */
+function notice (text: string): void {
+  shortcutNotice.value = text
+  if (noticeTimer !== null) {
+    clearTimeout(noticeTimer)
+  }
+  noticeTimer = setTimeout(() => {
+    shortcutNotice.value = null
+  }, NOTICE_MS)
+}
+
+/**
+ * Copies a text, telling it was copied.
+ * @param text The text.
+ * @param what What the text is, as the message names it.
+ */
+async function copy (text: string, what: string): Promise<void> {
+  await navigator.clipboard.writeText(text).then(() => notice(`Copied the ${what}`), () => notice(`Could not copy the ${what}`))
+}
+
+/**
+ * Starts a comment quoting the text chosen in the page, or gives the focus to the comment when none is.
+ */
+async function quoteSelection (): Promise<void> {
+  const chosen = window.getSelection()
+  const text = chosen && page.value && chosen.anchorNode && page.value.contains(chosen.anchorNode) ? chosen.toString().trim() : ''
+  tab.value = 'conversation'
+  await nextTick()
+  if (text) {
+    await quoteInComment(text.split('\n').map(line => `> ${line}`).join('\n'))
+  } else {
+    await mainComposer.value?.focus()
+  }
+}
+
+/**
+ * Tells whether a part of the sidebar can be edited from where it is shown.
+ * @param name The name of the part.
+ * @returns Whether its menu is in view.
+ */
+function editable (name: string): boolean {
+  return Boolean(page.value?.querySelector<HTMLElement>(`[data-field="${name}"]`)?.offsetParent)
+}
+
+/** The keyboard shortcuts of the page, as the forges give them. */
+const shortcuts = computed((): PageShortcut[] => {
+  const files = (): boolean => tab.value === 'files'
+  return [
+    {
+      keys: ['?'],
+      label: 'Show the keyboard shortcuts',
+      group: 'Page',
+      run: () => {
+        shortcutsShown.value = true
+      }
+    },
+    { keys: ['r'], label: 'Comment, quoting the text chosen', group: 'Page', available: () => detail.value?.permissions.comment === true, run: () => void quoteSelection() },
+    {
+      keys: ['e'],
+      label: 'Edit the description',
+      group: 'Page',
+      available: () => detail.value?.permissions.update === true,
+      run: () => {
+        tab.value = 'conversation'
+        editingDescription.value = true
+      }
+    },
+    { keys: ['a'], label: 'Change the assignees', group: 'Page', available: () => editable('Assignees'), run: () => sidebar.value?.edit('Assignees') },
+    { keys: ['l'], label: 'Change the labels', group: 'Page', available: () => editable('Labels'), run: () => sidebar.value?.edit('Labels') },
+    { keys: ['m'], label: 'Change the milestone', group: 'Page', available: () => editable('Milestone'), run: () => sidebar.value?.edit('Milestone') },
+    { keys: ['q'], label: 'Ask for a review', group: 'Page', available: () => editable('Reviewers'), run: () => sidebar.value?.edit('Reviewers') },
+    { keys: ['n'], label: 'Go to the next unresolved thread', group: 'Page', available: () => Boolean(openThreads.value?.open), run: () => void goToThread('next') },
+    { keys: ['p'], label: 'Go to the previous unresolved thread', group: 'Page', available: () => Boolean(openThreads.value?.open), run: () => void goToThread('previous') },
+    { keys: ['b'], label: 'Copy the name of the source branch', group: 'Page', available: () => Boolean(pullRequest.value), run: () => void copy(pullRequest.value?.branch ?? '', 'name of the branch') },
+    { keys: ['c r'], label: 'Copy the reference', group: 'Page', run: () => void copy(reference.value, 'reference') },
+    { keys: [']', 'j'], label: 'Show the next file', group: 'Files', available: files, run: () => changes.value?.moveFile(1) },
+    { keys: ['[', 'k'], label: 'Show the previous file', group: 'Files', available: files, run: () => changes.value?.moveFile(-1) },
+    { keys: ['t'], label: 'Filter the files', group: 'Files', available: files, run: () => changes.value?.focusFilter() },
+    {
+      keys: ['shift+d'],
+      label: 'Show the diffs side by side or inline',
+      group: 'Files',
+      available: files,
+      run: () => {
+        sideBySide.value = !sideBySide.value
+      }
+    }
+  ]
+})
+
+usePageShortcuts(() => shortcuts.value, page)
 
 /** The identifiers of the code suggestions put aside to be applied together. */
 const suggestionBatch = ref<string[]>([])
@@ -1037,6 +1152,7 @@ const closeLabel = computed(() => {
       class="flex min-h-0 flex-1 flex-col p-4"
     >
       <ForgeChangesView
+        ref="changes"
         v-model:target="filesTarget"
         :forge-key="forgeKey"
         :number="number"
@@ -1336,6 +1452,24 @@ const closeLabel = computed(() => {
       :initial-source="requestBranch"
       @open="pullRequest => openLink(pullRequest.url)"
     />
+    <ShortcutsDialog
+      v-model:open="shortcutsShown"
+      :shortcuts="shortcuts.filter(shortcut => shortcut.available?.() ?? true)"
+    />
+    <Transition
+      enter-from-class="opacity-0"
+      leave-to-class="opacity-0"
+      enter-active-class="transition-opacity"
+      leave-active-class="transition-opacity"
+    >
+      <p
+        v-if="shortcutNotice"
+        role="status"
+        class="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-md border bg-popover px-3 py-1.5 text-sm text-popover-foreground shadow-md"
+      >
+        {{ shortcutNotice }}
+      </p>
+    </Transition>
     <ConfirmDialog
       v-model:open="confirmOpen"
       :title="confirmAsked?.title ?? ''"
