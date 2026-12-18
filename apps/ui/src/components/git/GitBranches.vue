@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
-import { ArrowDown, ArrowRightLeft, ArrowUp, ChevronDown, ChevronRight, Copy, Folder, FolderGit2, GitBranch, GitBranchPlus, GitMerge, GitPullRequestArrow, Link, Lock, Pencil, Plus, Trash2, Unlink } from '@lucide/vue'
+import { ArrowDown, ArrowRightLeft, ArrowUp, ChevronDown, ChevronRight, Copy, Folder, FolderGit2, GitBranch, GitBranchPlus, GitMerge, GitPullRequestArrow, GitPullRequestCreate, Link, Lock, Pencil, Plus, Trash2, Unlink } from '@lucide/vue'
 import type { GitBranchInfo, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
+import ForgeNewPullRequestDialog from '@/components/forge/ForgeNewPullRequestDialog.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import GitActionLine from '@/components/git/GitActionLine.vue'
 import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
@@ -43,6 +44,41 @@ interface BranchRow {
 const props = defineProps<{
   repository: GitRepositoryPayload
 }>()
+
+const emit = defineEmits<{
+  /** Asks to show a pull request of the repository, by its number. */
+  openPullRequest: [number: number]
+}>()
+
+/** The integration listing the pull requests of the repository, null when it has none. */
+const pulls = computed(() => props.repository.integrations.find(entry => entry.integration.type === 'pullRequests') ?? null)
+/** What a pull request is called on the forge of the repository. */
+const requestNoun = computed(() => (pulls.value?.integration.provider?.name === 'gitlab' ? 'merge request' : 'pull request'))
+/** The branch on the forge a pull request is opened from, until its window closes. */
+const requestSource = ref<string | null>(null)
+const requestOpen = ref(false)
+
+/**
+ * Gives the branch on the forge a branch stands for: a branch of a remote without the name of the remote, the branch a
+ * local branch follows, else the local branch of the same name.
+ * @param branch The branch.
+ * @returns The name of the branch on the forge.
+ */
+function forgeBranchOf (branch: GitBranchInfo): string {
+  if (branch.remote !== null) {
+    return branch.name.slice(branch.remote.length + 1)
+  }
+  return branch.upstream ? branch.upstream.slice(branch.upstream.indexOf('/') + 1) : branch.name
+}
+
+/**
+ * Opens the window opening a pull request from a branch, its branch on the forge compared with the default branch.
+ * @param branch The branch.
+ */
+function openRequest (branch: GitBranchInfo): void {
+  requestSource.value = forgeBranchOf(branch)
+  requestOpen.value = true
+}
 
 const tab = ref<'local' | 'remote' | 'tags'>('local')
 const tagOpen = ref(false)
@@ -236,6 +272,7 @@ function menuOf (branch: GitBranchInfo): ContextMenuEntry[] {
     { label: 'Switch the main folder to it', icon: ArrowRightLeft, disabled: !canSwitch(branch), run: () => ask(branch, 'switch') },
     { label: `Merge into ${onto}`, icon: GitMerge, disabled: !canJoin(branch), run: () => ask(branch, 'merge') },
     { label: `Rebase ${onto} onto it`, icon: GitPullRequestArrow, disabled: !canJoin(branch), run: () => ask(branch, 'rebase') },
+    ...(pulls.value ? [{ label: `Open a ${requestNoun.value}…`, icon: GitPullRequestCreate, run: () => openRequest(branch) }] : []),
     'separator',
     { label: 'Create a branch from it…', icon: GitBranchPlus, disabled: busy.value, run: () => ask(branch, 'branch') },
     { label: 'Create a worktree from it…', icon: FolderGit2, disabled: !main.value || main.value.action?.status === 'running', run: () => ask(branch, 'worktree') },
@@ -799,5 +836,14 @@ function confirmDelete (): void {
         </ul>
       </template>
     </ConfirmDialog>
+    <ForgeNewPullRequestDialog
+      v-if="pulls"
+      v-model:open="requestOpen"
+      :pulls-key="pulls.key"
+      :provider="pulls.integration.provider?.name ?? null"
+      :base-url="pulls.integration.url"
+      :initial-source="requestSource"
+      @open="pullRequest => emit('openPullRequest', pullRequest.number)"
+    />
   </div>
 </template>

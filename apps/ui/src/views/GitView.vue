@@ -424,6 +424,7 @@ watch([() => current.value?.id, active], ([id, shown]) => {
             v-else-if="tab === 'branches'"
             :key="`branches:${current.id}`"
             :repository="current"
+            @open-pull-request="item => router.push(tabRoute(current!.id, 'pulls', item))"
           />
           <GitStash
             v-else-if="tab === 'stash'"
