@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { GitRef, GitRefNames, GitTreeFilter } from '@appsys-sas/devtool-shared'
 import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
-import { baseOf, countParents, emptyTree, listAuthors, listCommitFiles, listUntracked, parseFileChanges, readCommitDiff, readPullRange, readPushRange, readTreePage, resolveBase, resolveCommit } from '../../src/history.js'
+import { baseOf, countParents, emptyTree, listAuthors, listCommitFiles, listUntracked, parseFileChanges, readCommitDiff, readPullRange, readPushRange, readRequestChanges, readTreePage, resolveBase, resolveCommit } from '../../src/history.js'
 import { readCommits } from '../../src/status.js'
 
 let folder: string
@@ -430,5 +430,64 @@ describe('push and pull ranges', () => {
     const { clone } = await createClone()
     await commit(clone, 'x.txt', 'x\n', 'subject with | and %x00 and "quotes"\n\nbody')
     expect((await readCommits(clone, ['-1']))[0]).toMatchObject({ subject: 'subject with | and %x00 and "quotes"', author: 'Test' })
+  })
+})
+
+describe('the patch and the diff of a pull request', () => {
+  /**
+   * Pushes a pull request of two commits from another clone, under the reference GitLab keeps of it only.
+   * @returns The clone that has not fetched it, the commit it starts from and its last commit.
+   */
+  async function createRequest (): Promise<{ clone: string, first: string, head: string }> {
+    const { clone, first } = await createClone()
+    const author = path.join(folder, 'author')
+    git(folder, 'clone', '-q', path.join(folder, 'remote.git'), author)
+    await commit(author, 'b.txt', 'two\n', 'add b')
+    const head = await commit(author, 'a.txt', 'one\nmore\n', 'change a')
+    git(author, 'push', '-q', 'origin', 'HEAD:refs/merge-requests/7/head')
+    return { clone, first, head }
+  }
+
+  it('fetches the last commit by the reference of the forge, then writes each commit as a mail, the same whatever git is set to show', async () => {
+    const { clone, first, head } = await createRequest()
+    for (const [key, value] of [['diff.noprefix', 'true'], ['color.ui', 'always'], ['format.numbered', 'false'], ['format.subjectPrefix', 'RFC'], ['format.coverLetter', 'true'], ['format.to', 'someone@example.dev'], ['format.thread', 'shallow']]) {
+      git(clone, 'config', key, value)
+    }
+
+    const patch = (await readRequestChanges(clone, 'patch', 'refs/merge-requests/7/head', first, head)).toString()
+
+    expect(patch.match(/^Subject: .*$/gm)).toEqual(['Subject: [PATCH 1/2] add b', 'Subject: [PATCH 2/2] change a'])
+    expect(patch).toContain('diff --git a/b.txt b/b.txt')
+    expect(patch).not.toContain('\u001b[')
+    expect(patch).not.toMatch(/^To: |^In-Reply-To: |\*\*\* SUBJECT HERE \*\*\*/m)
+  })
+
+  it('writes a binary file so that git applies it', async () => {
+    const { clone, first } = await createClone()
+    const author = path.join(folder, 'author')
+    git(folder, 'clone', '-q', path.join(folder, 'remote.git'), author)
+    const head = await commit(author, 'icon.bin', '\u0000\u0001\u0002binary', 'add icon')
+    git(author, 'push', '-q', 'origin', 'HEAD:refs/pull/3/head')
+
+    for (const format of ['patch', 'diff'] as const) {
+      expect((await readRequestChanges(clone, format, 'refs/pull/3/head', first, head)).toString()).toContain('GIT binary patch')
+    }
+  })
+
+  it('writes the changes of the pull request from the commit they start from, a/ and b/ before the paths', async () => {
+    const { clone, first, head } = await createRequest()
+    git(clone, 'config', 'diff.noprefix', 'true')
+    git(clone, 'config', 'color.ui', 'always')
+
+    const diff = (await readRequestChanges(clone, 'diff', 'refs/merge-requests/7/head', first, head)).toString()
+
+    expect(diff.match(/^diff --git .*$/gm)).toEqual(['diff --git a/a.txt b/a.txt', 'diff --git a/b.txt b/b.txt'])
+    expect(diff).not.toContain('\u001b[')
+  })
+
+  it('refuses when the forge keeps no such reference', async () => {
+    const { clone, first } = await createClone()
+
+    await expect(readRequestChanges(clone, 'diff', 'refs/merge-requests/8/head', first, 'f'.repeat(40))).rejects.toThrow()
   })
 })

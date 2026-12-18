@@ -7,6 +7,7 @@ import type {
   GitBranchLostPayload,
   GitAuthorsPayload,
   GitAvatarsPayload,
+  GitRequestDownloadPayload,
   GitConflictPayload,
   GitConflictPromptPayload,
   GitReflogPayload,
@@ -46,6 +47,17 @@ export function diffKey (target: GitDiffTarget): string {
  */
 export function commitFilesKey (repository: string, base: string | null, tip: string): string {
   return `${repository}\0${base ?? ''}\0${tip}`
+}
+
+/**
+ * Names the patch or the diff of a pull request at its last commit.
+ * @param repository The identifier of the repository.
+ * @param format A patch or a diff.
+ * @param head The whole hash of its last commit.
+ * @returns The name.
+ */
+export function requestDownloadKey (repository: string, format: 'patch' | 'diff', head: string): string {
+  return `${repository}\0${format}\0${head}`
 }
 
 /**
@@ -145,6 +157,8 @@ class GitStore {
    * each with when it was read; null for an author without one.
    */
   avatars = shallowRef<Record<string, Record<string, { url: string | null, at: number }>>>({})
+  /** The addresses of the patches and diffs of pull requests the server gave, by {@link requestDownloadKey}. */
+  requestDownloads = shallowRef<Record<string, GitRequestDownloadPayload>>({})
   /** The positions HEAD of each checkout held, as last read, by folder. */
   reflogs = shallowRef<Record<string, GitReflogPayload>>({})
   /** The prompt read last of an agent resolving the conflicts of each checkout, by folder. */
@@ -216,6 +230,36 @@ class GitStore {
     const at = Date.now()
     const read = Object.fromEntries(Object.entries(payload.avatars).map(([email, url]) => [email, { url, at }]))
     this.avatars.value = { ...this.avatars.value, [payload.repository]: { ...this.avatars.value[payload.repository], ...read } }
+  }
+
+  /**
+   * Gives the repository whose page shows the pull requests or the issues of an integration.
+   * @param key The integration.
+   * @returns The repository, null when no repository shows them or before the repositories are read.
+   */
+  repositoryShowing (key: string): GitRepositoryPayload | null {
+    return this.repositories.value?.find(repository => repository.integrations.some(integration => integration.key === key)) ?? null
+  }
+
+  /**
+   * Takes the address of the patch or the diff of a pull request, or why it was refused.
+   * @param payload The address.
+   */
+  loadRequestDownload (payload: GitRequestDownloadPayload): void {
+    this.requestDownloads.value = { ...this.requestDownloads.value, [requestDownloadKey(payload.repository, payload.format, payload.head)]: payload }
+  }
+
+  /**
+   * Forgets the answer about the patch or the diff of a pull request, so that only the answer asked for next is taken.
+   * @param repository The identifier of the repository.
+   * @param format A patch or a diff.
+   * @param head The whole hash of its last commit.
+   */
+  forgetRequestDownload (repository: string, format: 'patch' | 'diff', head: string): void {
+    const { [requestDownloadKey(repository, format, head)]: forgotten, ...kept } = this.requestDownloads.value
+    if (forgotten) {
+      this.requestDownloads.value = kept
+    }
   }
 
   /**

@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
 import type { WsConfigPayload } from '@/types'
 import configStore from './config'
@@ -211,6 +211,9 @@ class WsStore {
             break
           case 'gitAvatars':
             gitStore.loadAvatars(payload.data as never)
+            break
+          case 'gitRequestDownload':
+            gitStore.loadRequestDownload(payload.data as never)
             break
           case 'gitReflog':
             gitStore.loadReflog(payload.data as never)
@@ -593,6 +596,14 @@ class WsStore {
    */
   gitAvatarsRead (repository: string, authors: GitAvatarAuthor[]): void {
     this.send('gitAvatarsRead', { repository, authors })
+  }
+
+  /**
+   * Asks the server for the address of the patch or the diff of a pull request, git making it from the repository.
+   * @param request The pull request and the format.
+   */
+  gitRequestDownloadRead (request: GitRequestDownloadRequest): void {
+    this.send('gitRequestDownloadRead', request)
   }
 
   /**

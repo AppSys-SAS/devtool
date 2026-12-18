@@ -735,6 +735,8 @@ export class DevtoolServer implements McpServerHost {
         return send('gitAuthors', await git.authors(message.data.repository))
       case 'gitAvatarsRead':
         return send('gitAvatars', await git.avatars(message.data.repository, message.data.authors))
+      case 'gitRequestDownloadRead':
+        return send('gitRequestDownload', await git.requestDownload(message.data))
       case 'gitReflogRead':
         return send('gitReflog', await git.reflog(message.data.repository, message.data.checkout))
       case 'gitStage':

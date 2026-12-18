@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import {
   writeIndexContent,
   baseOf,
@@ -43,6 +44,7 @@ import {
   readReflog,
   readEntryModes,
   readIndexCheckedOut,
+  readRequestChanges,
   readRevisionSides,
   readWorkingSide,
   readTreePage,
@@ -80,6 +82,8 @@ import type {
   GitRepositoryOwner,
   GitRepositoryPayload,
   GitRepositorySetting,
+  GitRequestDownloadPayload,
+  GitRequestDownloadRequest,
   GitResultPayload,
   GitRefNames,
   GitSyncPayload,
@@ -130,7 +134,7 @@ export interface GitPageHost {
    */
   forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, string | null>>
   /** Where the versions of the media of the diffs are served. */
-  media: Pick<GitMediaShelf, 'publish'>
+  media: Pick<GitMediaShelf, 'publish' | 'address'>
 }
 
 /** How long the branches a forge protects are kept before they are read again. */
@@ -1021,6 +1025,39 @@ export class DevtoolGitPage {
       return { ...empty, ...(await readTreePage(folder, skip, after, filter)) }
     } catch (error) {
       return { ...empty, error: messageOf(error) }
+    }
+  }
+
+  /**
+   * Gives the address the patch or the diff of a pull request is served at, git making it from the repository once
+   * first, so that a refusal is told here, then again each time the address is opened, nothing kept in between.
+   * @param request The pull request and the format.
+   * @returns The address, or why it was refused.
+   */
+  async requestDownload (request: GitRequestDownloadRequest): Promise<GitRequestDownloadPayload> {
+    const { repository: id, format, ref, base, head } = request
+    const answer = { repository: id, format, head }
+    try {
+      if (format !== 'patch' && format !== 'diff') {
+        throw new Error(`${String(format)} is neither a patch nor a diff`)
+      }
+      if (!REQUEST_REF.test(ref)) {
+        throw new Error(`${ref} is not the reference a forge keeps of a pull request`)
+      }
+      if (!WHOLE_HASH.test(base) || !WHOLE_HASH.test(head)) {
+        throw new Error('the commits of the pull request are not whole hashes')
+      }
+      const repository = await this.repository(id)
+      await readRequestChanges(repository.path, format, ref, base, head)
+      const address = this._host.media.address({
+        kind: 'stream',
+        identity: `request-${format}:${repository.id}:${base}:${head}`,
+        size: null,
+        open: async () => Readable.from([await readRequestChanges(repository.path, format, ref, base, head)])
+      }, format === 'patch' ? 'text/x-patch' : 'text/x-diff')
+      return { ...answer, address, error: null }
+    } catch (error) {
+      return { ...answer, address: null, error: messageOf(error) }
     }
   }
 
@@ -2167,8 +2204,9 @@ export class DevtoolGitPage {
   /**
    * Gives the arguments of each git command checking out the last commit of a pull request from the main working tree:
    * fetch it from the reference the forge keeps of it, then create its branch on it, there or in a new worktree, the
-   * branch following its branch of `origin` unless it comes from a fork, or, when the branch exists, check it out and
-   * move it forward to that commit, git refusing when the branch holds commits the pull request does not.
+   * branch following its branch of `origin` unless it comes from a fork, or, when the branch exists and is not one a
+   * fork would take over, check it out and move it forward to that commit, git refusing when the branch holds commits
+   * the pull request does not.
    * @param request The checkout asked for.
    * @param main Whether the command starts from the main working tree.
    * @param repository The repository.
@@ -2191,6 +2229,9 @@ export class DevtoolGitPage {
     const folder = request.worktree === null ? null : this.newWorktreeFolder(repository, request.worktree)
     const { local } = await listBranches(repository.path)
     const fetch = ['fetch', 'origin', request.ref]
+    if (local.includes(request.branch) && request.fork) {
+      throw new Error(`${request.branch} already exists: check the branch of the fork out under a name of its own`)
+    }
     if (local.includes(request.branch)) {
       return folder === null
         ? [fetch, ['switch', request.branch], ['merge', '--ff-only', request.head]]

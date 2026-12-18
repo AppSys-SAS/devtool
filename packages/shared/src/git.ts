@@ -567,7 +567,7 @@ export interface GitAvatarAuthor {
  * `.gitignore` of the checkout. The last commit of a pull request, `head`, fetched from the reference the forge keeps
  * of it, is checked out from the main working tree on a branch, in that tree or a new worktree: the branch is created
  * there, following the branch of `origin` of the same name unless it comes from a fork, or, when it exists, moved
- * forward to it only if that loses none of its commits.
+ * forward to it only if that loses none of its commits, never for a fork, whose branch takes a name of its own.
  */
 export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'fetch' | 'worktreeForget' | 'conflictAbort' | 'conflictContinue' | 'conflictSkip' }
@@ -594,6 +594,31 @@ export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'worktreeAdd', name: string, branch: string, base: string | null }
   | { action: 'requestCheckout', ref: string, head: string, branch: string, fork: boolean, worktree: string | null }
 )
+
+/** The patch or the diff of a pull request asked of the server, git making it from the repository. */
+export interface GitRequestDownloadRequest {
+  /** The identifier of the repository. */
+  repository: string
+  /** A patch, one mail per commit, or a diff of all the changes. */
+  format: 'patch' | 'diff'
+  /** The reference the forge keeps of the pull request, such as `refs/pull/12/head`. */
+  ref: string
+  /** The whole hash of the commit its changes start from. */
+  base: string
+  /** The whole hash of its last commit. */
+  head: string
+}
+
+/** Where the patch or the diff of a pull request is served, git making it once the address is opened. */
+export interface GitRequestDownloadPayload {
+  repository: string
+  format: 'patch' | 'diff'
+  head: string
+  /** The address, from the root of the server, null when refused. */
+  address: string | null
+  /** Why it was refused, null when it was not. */
+  error: string | null
+}
 
 /**
  * How a branch is reset to a commit: its changes since kept staged, kept in the working tree, or thrown away with

@@ -7,6 +7,7 @@ import GitActionLine from '@/components/git/GitActionLine.vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { DialogPortal } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { forgeRequestRef } from '@/lib/forge'
 import gitStore, { checkoutKey } from '@/stores/git'
 import wsStore from '@/stores/ws'
 
@@ -27,17 +28,17 @@ const props = defineProps<{
 const open = defineModel<boolean>('open', { default: false })
 
 const where = ref<'main' | 'worktree'>('main')
+/** The local branch checked out, the source branch by default, another name for a fork whose branch name is taken. */
+const localBranch = ref('')
 const name = ref('')
 /** What copying the commands gave: copied, or why the clipboard refused them; null before any copy. */
 const copied = ref<string | null>(null)
 /** Whether the checkout was asked for since the dialog opened, its outcome then shown. */
 const started = ref(false)
 
-/** The repository of the devtool showing the pull requests of the integration, null when none does. */
-const repository = computed(() => gitStore.repositories.value?.find(entry => entry.integrations.some(integration => integration.key === props.forgeKey)) ?? null)
+const repository = computed(() => gitStore.repositoryShowing(props.forgeKey))
 const main = computed(() => repository.value?.checkouts.find(checkout => checkout.main) ?? null)
-/** The reference the forge keeps of the last commit of the pull request. */
-const requestRef = computed(() => (props.provider === 'gitlab' ? `refs/merge-requests/${props.number}/head` : `refs/pull/${props.number}/head`))
+const requestRef = computed(() => forgeRequestRef(props.provider, props.number))
 /** The checkout the branch is checked out in once done: the main working tree, or the new worktree. */
 const target = computed(() => {
   if (!repository.value || !main.value) {
@@ -51,13 +52,14 @@ const running = computed(() => main.value?.action?.status === 'running')
 const diverged = computed(() => started.value && main.value?.action?.status === 'failed' && main.value.action.output.includes('Not possible to fast-forward'))
 const commands = computed(() => [
   `git fetch origin ${requestRef.value}`,
-  `git switch -c ${props.branch} FETCH_HEAD`,
+  `git switch -c ${localBranch.value.trim() || props.branch} FETCH_HEAD`,
   props.provider === 'gitlab' ? `# or: glab mr checkout ${props.number}` : `# or: gh pr checkout ${props.number}`
 ].join('\n'))
 
 watch(open, value => {
   if (value) {
     where.value = 'main'
+    localBranch.value = props.branch
     name.value = props.branch.replaceAll('/', '-')
     started.value = false
     copied.value = null
@@ -78,7 +80,7 @@ function checkout (): void {
     action: 'requestCheckout',
     ref: requestRef.value,
     head: props.head,
-    branch: props.branch,
+    branch: localBranch.value.trim(),
     fork: props.fork,
     worktree: where.value === 'worktree' ? name.value.trim() : null
   })
@@ -118,7 +120,7 @@ async function copyCommands (): Promise<void> {
           Check out <code class="font-mono text-base">{{ branch }}</code>
         </DialogTitle>
         <DialogDescription class="text-sm text-muted-foreground">
-          The devtool fetches the last commit of the {{ provider === "gitlab" ? "merge request" : "pull request" }} and checks it out on {{ branch }}{{ fork ? ", a branch of a fork following nothing" : "" }}.
+          The devtool fetches the last commit of the {{ provider === "gitlab" ? "merge request" : "pull request" }} and checks it out on the local branch{{ fork ? ", which follows nothing as it comes from a fork" : "" }}.
         </DialogDescription>
         <p
           v-if="!repository || !main"
@@ -131,6 +133,13 @@ async function copyCommands (): Promise<void> {
           class="space-y-3 text-sm"
           @submit.prevent="checkout"
         >
+          <label class="flex flex-col gap-1.5">
+            <span class="text-xs text-muted-foreground">Local branch</span>
+            <Input
+              v-model="localBranch"
+              class="h-8 font-mono text-xs"
+            />
+          </label>
           <label class="flex items-start gap-2">
             <input
               v-model="where"
@@ -170,7 +179,7 @@ async function copyCommands (): Promise<void> {
               type="submit"
               size="sm"
               class="gap-1.5"
-              :disabled="!head || running || (where === 'worktree' && !name.trim())"
+              :disabled="!head || running || !localBranch.trim() || (where === 'worktree' && !name.trim())"
             >
               <LoaderCircle
                 v-if="running"
@@ -195,7 +204,7 @@ async function copyCommands (): Promise<void> {
             v-if="diverged"
             class="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs"
           >
-            <p>{{ branch }} holds commits the {{ provider === "gitlab" ? "merge request" : "pull request" }} does not: it was not moved.</p>
+            <p>{{ localBranch }} holds commits the {{ provider === "gitlab" ? "merge request" : "pull request" }} does not: it was not moved.</p>
             <div
               v-if="!fork && target"
               class="flex gap-2"

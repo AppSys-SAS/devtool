@@ -255,6 +255,16 @@ export function withListQuery (location: RouteLocationRaw, query: LocationQuery)
 }
 
 /**
+ * Gives the reference a forge keeps in the repository of the last commit of a pull request, even of a fork.
+ * @param provider The name of the forge.
+ * @param number The number of the pull request.
+ * @returns The reference, such as `refs/merge-requests/12/head` on GitLab or `refs/pull/12/head` elsewhere.
+ */
+export function forgeRequestRef (provider: string | null | undefined, number: number): string {
+  return provider === 'gitlab' ? `refs/merge-requests/${number}/head` : `refs/pull/${number}/head`
+}
+
+/**
  * Writes the reference of an item as its forge writes it: `!` before the number of a merge request of GitLab, `#`
  * otherwise.
  * @param provider The name of the forge.

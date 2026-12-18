@@ -4,7 +4,7 @@ import { readDefaultBranchRef } from './branches.js'
 import { type ChangeDiff, mediaChange, mediaTypeOf, revisionMedia } from './media.js'
 import { findRevisions } from './objects.js'
 import { keptObjectRead, keptRead, keptRefsByCommit, keptRefsVersion, keptRevisions, replacementsVersion } from './ref-cache.js'
-import { git, gitAtLeast, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
+import { git, gitAtLeast, gitBytes, GIT_SCAN_TIMEOUT_MS, isGitRefusal } from './run.js'
 import { COMMIT_FORMAT, diffOf, LOG_OPTIONS, parseCommits, readCommits, readRevisionSides } from './status.js'
 import { BRANCH_PREFIX, unlessAbsent } from './worktrees.js'
 
@@ -339,6 +339,37 @@ export function parseFileChanges (output: string): GitFileChange[] {
  */
 export async function listCommitFiles (folder: string, base: string, tip: string): Promise<GitFileChange[]> {
   return keptObjectRead(JSON.stringify(['files', folder, base, tip, await replacementsVersion(folder)]), async () => parseFileChanges(await git(folder, ['diff', ...DIFF_OPTIONS, base, tip, '--'])))
+}
+
+/** How long fetching the last commit of a pull request may take, in milliseconds. */
+const REQUEST_FETCH_TIMEOUT_MS = 120_000
+
+/**
+ * Makes the patch or the diff of a pull request from a repository: its last commit fetched from `origin` by the
+ * reference the forge keeps of it, unless the repository holds it; then each of its commits since `base` as a mail, or
+ * its changes from `base`, written the same whatever git is set to show.
+ * @param folder A folder of the repository.
+ * @param format A patch, one mail per commit, or a diff of all the changes.
+ * @param ref The reference the forge keeps of the pull request, such as `refs/pull/12/head`.
+ * @param base The whole hash of the commit its changes start from.
+ * @param head The whole hash of its last commit.
+ * @returns The bytes of the patch or the diff.
+ * @throws When git cannot be run, refuses, does not answer in time or writes too much.
+ */
+export async function readRequestChanges (folder: string, format: 'patch' | 'diff', ref: string, base: string, head: string): Promise<Buffer> {
+  const held = await git(folder, ['cat-file', '-e', `${head}^{commit}`]).then(() => true, (error: unknown) => {
+    if (isGitRefusal(error)) {
+      return false
+    }
+    throw error
+  })
+  if (!held) {
+    await git(folder, ['fetch', '--no-tags', 'origin', ref], { timeout: REQUEST_FETCH_TIMEOUT_MS })
+  }
+  const shown = ['--binary', '--no-color', '--src-prefix=a/', '--dst-prefix=b/']
+  return gitBytes(folder, format === 'patch'
+    ? ['-c', 'format.numbered=auto', 'format-patch', '--stdout', '--no-cover-letter', '--subject-prefix=PATCH', '--no-signature', '--no-to', '--no-cc', '--no-from', '--no-thread', '--no-attach', ...shown, `${base}..${head}`]
+    : ['diff', '--no-ext-diff', '--no-textconv', ...shown, base, head])
 }
 
 /**

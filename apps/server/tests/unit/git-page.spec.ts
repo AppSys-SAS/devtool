@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { GitActionRequest, GitActionState, GitAvatarAuthor, GitLineChange, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { GitActionRequest, GitActionState, GitRequestDownloadRequest, GitAvatarAuthor, GitLineChange, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { GitMediaShelf } from '../../src/git-media.js'
 import { DevtoolGitPage } from '../../src/git-page.js'
@@ -1740,6 +1740,33 @@ describe('checking out a pull request', () => {
 
     expect(await ended(page, 'shop')).toMatchObject({ status: 'failed' })
     expect(git(shop, 'rev-parse', 'feat/req')).toBe(local)
+  })
+
+  it('never moves a branch already there to the commits of a fork', async () => {
+    const { shop, head } = await createRequest()
+    const main = git(shop, 'rev-parse', 'main')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run(checkout(shop, head, { fork: true, branch: 'main' }))).error).toMatch(/already exists/)
+
+    expect(git(shop, 'rev-parse', 'main')).toBe(main)
+    expect(await actionOf(page, 'shop')).toBeNull()
+  })
+
+  it('gives the address of the patch of a pull request once git made it, and tells why when it cannot', async () => {
+    const { shop, head } = await createRequest()
+    const { page } = createPage([{ path: shop }])
+    const request: GitRequestDownloadRequest = { repository: 'shop', format: 'patch', ref: 'refs/merge-requests/7/head', base: git(shop, 'rev-parse', 'main'), head }
+
+    const given = await page.requestDownload(request)
+    expect(given.error).toBeNull()
+    expect(given.address?.startsWith('/git-media/')).toBe(true)
+
+    const missing = await page.requestDownload({ ...request, ref: 'refs/merge-requests/8/head', head: 'f'.repeat(40) })
+    expect([missing.address, typeof missing.error]).toEqual([null, 'string'])
+    for (const refused of [{ ...request, ref: '--upload-pack=touch' }, { ...request, base: 'main' }, { ...request, format: 'zip' as 'patch' }]) {
+      expect((await page.requestDownload(refused)).address).toBeNull()
+    }
   })
 
   it('refuses a reference, a commit, a branch or a worktree git or the repository would not take, running nothing', async () => {
