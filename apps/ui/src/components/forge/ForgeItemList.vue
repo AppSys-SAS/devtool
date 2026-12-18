@@ -207,7 +207,7 @@ watch(() => props.state.updatedAt, () => {
     ref="container"
     class="min-h-0 flex-1 overflow-auto"
   >
-    <div class="@container/bar sticky top-0 z-10 space-y-2 border-b bg-background px-4 pt-2 pb-2">
+    <div class="sticky top-0 z-10 space-y-2 border-b bg-background px-4 pt-2 pb-2">
       <div class="flex items-center gap-3">
         <nav
           class="flex min-w-0 flex-1 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -239,13 +239,12 @@ watch(() => props.state.updatedAt, () => {
           :label="newLabel"
         >
           <Button
-            size="sm"
-            class="h-7 shrink-0 gap-1.5 px-2 @2xl/bar:px-3"
+            size="icon"
+            class="size-7 shrink-0"
             :aria-label="newLabel"
             @click="creating = true"
           >
             <Plus class="size-3.5" />
-            <span class="hidden @2xl/bar:inline">{{ newLabel }}</span>
           </Button>
         </Hint>
         <ForgeNewPullRequestDialog
