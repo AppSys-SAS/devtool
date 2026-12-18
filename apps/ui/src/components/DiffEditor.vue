@@ -407,6 +407,26 @@ function placeZone (zone: DiffZone): void {
 }
 
 /**
+ * Tells whether a wheel turned over the content of a place scrolls an element of that content, which the editor then
+ * leaves to it rather than scrolling the diff.
+ * @param event The wheel turned.
+ * @param layer The element of the place.
+ * @returns Whether an element between the target of the wheel and the place can scroll in the direction turned.
+ */
+function scrollsWithin (event: WheelEvent, layer: HTMLElement): boolean {
+  for (let element = event.target instanceof HTMLElement ? event.target : null; element && element !== layer; element = element.parentElement) {
+    const style = getComputedStyle(element)
+    if (event.deltaX !== 0 && /auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth) {
+      return true
+    }
+    if (event.deltaY !== 0 && /auto|scroll/.test(style.overflowY) && element.scrollHeight > element.clientHeight) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
  * Places the places the page asked for, makes the element of each new one and drops those no longer asked for, then
  * gives the page the elements.
  */
@@ -425,6 +445,11 @@ function placeZones (): void {
       const layer = document.createElement('div')
       layer.className = 'diff-zone'
       layer.style.position = 'absolute'
+      layer.addEventListener('wheel', event => {
+        if (scrollsWithin(event, layer)) {
+          event.stopPropagation()
+        }
+      }, { passive: true })
       const content = document.createElement('div')
       layer.append(content)
       const made: DiffZone = {
