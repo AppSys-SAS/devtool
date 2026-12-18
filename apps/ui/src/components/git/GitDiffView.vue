@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
-import { Code, Columns2, Eye, FoldVertical, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, Space, UnfoldVertical } from '@lucide/vue'
+import { Code, Columns2, Eye, FoldVertical, Highlighter, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, Space, UnfoldVertical, WholeWord } from '@lucide/vue'
 import { type GitDiffContent, type GitLineChange, type GitLinesAction, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
 import type { DiffAnchor, DiffCommentTarget } from '@/components/DiffEditor.vue'
 import { GIT_EXPANDABLE } from '@/components/git/GitExpandable.vue'
@@ -9,7 +9,7 @@ import GitDiffSides from '@/components/git/GitDiffSides.vue'
 import GitMediaDiff from '@/components/git/GitMediaDiff.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import { Button } from '@/components/ui/button'
-import { useDiffPreferences } from '@/composables/useDiffPreferences'
+import { type DiffWordHighlight, useDiffPreferences } from '@/composables/useDiffPreferences'
 import { formatBytes } from '@/lib/format'
 import { type DiffChoice, NO_CHOICE } from '@/lib/staging'
 
@@ -218,7 +218,14 @@ function base64Of (text: string): string {
   }
   return btoa(binary)
 }
-const { collapsed, sticky, ignoreWhitespace } = useDiffPreferences()
+const { collapsed, sticky, ignoreWhitespace, wordHighlight } = useDiffPreferences()
+
+/** What the button of each highlight of the changed words tells, and the highlight a click on it moves to. */
+const WORD_HIGHLIGHTS: Record<DiffWordHighlight, { title: string, next: DiffWordHighlight }> = {
+  aligned: { title: 'Words highlighted in the lines matching a line of the other side; click to highlight them in every changed line', next: 'all' },
+  all: { title: 'Words highlighted in every changed line; click to highlight none', next: 'none' },
+  none: { title: 'No word highlighted; click to highlight them in the lines matching a line of the other side', next: 'aligned' }
+}
 /** The area this diff fills, which can be enlarged to the window, null outside one. */
 const area = inject(GIT_EXPANDABLE, null)
 
@@ -384,6 +391,40 @@ const note = computed(() => {
         size="icon"
         variant="ghost"
         class="size-6"
+        :title="WORD_HIGHLIGHTS[wordHighlight].title"
+        @click="wordHighlight = WORD_HIGHLIGHTS[wordHighlight].next"
+      >
+        <span class="relative inline-flex">
+          <WholeWord
+            v-if="wordHighlight === 'aligned'"
+            class="size-3.5"
+          />
+          <Highlighter
+            v-else
+            class="size-3.5"
+          />
+          <svg
+            v-if="wordHighlight === 'none'"
+            class="absolute inset-0 size-3.5"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            aria-hidden="true"
+          ><line
+            x1="2"
+            y1="2"
+            x2="22"
+            y2="22"
+          /></svg>
+        </span>
+      </Button>
+      <Button
+        v-if="!noCode"
+        size="icon"
+        variant="ghost"
+        class="size-6"
         :title="sticky ? 'Stop keeping the enclosing lines at the top' : 'Keep the enclosing lines at the top while scrolling'"
         :aria-pressed="sticky"
         @click="sticky = !sticky"
@@ -488,6 +529,7 @@ const note = computed(() => {
         :side-by-side="sideBySide"
         :collapsed="collapsed"
         :ignore-whitespace="ignoreWhitespace"
+        :word-highlight="wordHighlight"
         :sticky="sticky"
         :block-actions="blockActions"
         :editable="canEdit && !saving"

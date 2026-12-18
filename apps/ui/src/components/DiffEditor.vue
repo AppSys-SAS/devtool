@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { applyLineChanges, type GitLineChange, invertLineChange } from '@appsys-sas/devtool-shared'
+import type { DiffWordHighlight } from '@/composables/useDiffPreferences'
 import * as monaco from '@/lib/monaco'
 import { chooseChanges, type DiffChoice, type LineRange, NO_CHOICE } from '@/lib/staging'
 
@@ -84,6 +85,8 @@ const props = defineProps<{
   collapsed?: boolean
   /** Whether changes of the spaces at the start and the end of lines are left out of the diff. */
   ignoreWhitespace?: boolean
+  /** Which words changed inside changed lines are highlighted, those of aligned lines by default. */
+  wordHighlight?: DiffWordHighlight
   /** Whether the lines enclosing the top of the view stay shown at the top as it scrolls; true by default. */
   sticky?: boolean
   /** The actions offered on each changed block; none by default. */
@@ -1087,6 +1090,7 @@ onBeforeUnmount(() => {
   <div
     ref="container"
     class="diff-editor size-full overflow-hidden"
+    :class="`diff-words-${wordHighlight ?? 'aligned'}`"
     @wheel.capture.passive="stopRevealing"
     @pointerdown.capture="stopRevealing"
     @keydown.capture="stopRevealing"
@@ -1139,9 +1143,11 @@ onBeforeUnmount(() => {
 .diff-editor .monaco-editor .cdr.char-insert[style="left:0;width:100%;"],
 .diff-editor .monaco-editor .cdr.char-delete[style="left:0;width:100%;"],
 .diff-editor .monaco-editor .line-delete > .view-line.char-delete,
-.diff-editor .monaco-editor .view-overlays > div:has(> .diff-plain-line) > .char-insert,
-.diff-editor .monaco-editor .view-overlays > div:has(> .diff-plain-line) > .char-delete,
-.diff-editor .monaco-editor .line-delete > .view-line.diff-plain-line .char-delete {
+.diff-editor.diff-words-aligned .monaco-editor .view-overlays > div:has(> .diff-plain-line) > .char-insert,
+.diff-editor.diff-words-aligned .monaco-editor .view-overlays > div:has(> .diff-plain-line) > .char-delete,
+.diff-editor.diff-words-aligned .monaco-editor .line-delete > .view-line.diff-plain-line .char-delete,
+.diff-editor.diff-words-none .monaco-editor .char-insert,
+.diff-editor.diff-words-none .monaco-editor .char-delete {
   background-color: transparent;
 }
 
