@@ -114,7 +114,7 @@ const loadingPrevious = ref(false)
 const pullRequest = computed(() => (entry.value?.kind === 'pullRequests' ? entry.value.item : null))
 /** The tabs of a pull request, the conversation being the one shown when the address names none. */
 const TABS = ['conversation', 'commits', 'files', 'pipelines'] as const
-const shownTab = useRouteQuery('show')
+const shownTab = useRouteQuery('show', 'push')
 const tab = computed<typeof TABS[number]>({
   get: () => TABS.find(name => name === shownTab.value) ?? 'conversation',
   set: value => {
