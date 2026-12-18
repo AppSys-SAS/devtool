@@ -1440,6 +1440,7 @@ function refClass (label: GitRef): string {
         :repository="repository.id"
         :checkout="placeCheckout"
         :busy="busy"
+        fill
       />
     </div>
     <p

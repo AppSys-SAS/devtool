@@ -43,6 +43,8 @@ const props = defineProps<{
   checkout: GitCheckoutPayload
   /** Whether a git command runs in the checkout, no commit then started. */
   busy: boolean
+  /** Whether the files and their diff take the height left by the place shown in, the commit staying in view below. */
+  fill?: boolean
 }>()
 
 const router = useRouter()
@@ -559,13 +561,14 @@ const discardTitle = computed(() => {
 </script>
 
 <template>
-  <div class="mt-2 space-y-2">
+  <div :class="fill ? 'mt-2 flex min-h-0 flex-1 flex-col gap-2' : 'mt-2 space-y-2'">
     <GitExpandable
       v-model:expanded="expanded"
       v-model:side-hidden="sideHidden"
       :title="selected?.path ?? 'Changes'"
       side
-      :style="{ height: `${boxHeight}px` }"
+      :class="fill && 'min-h-40 flex-1'"
+      :style="fill ? undefined : { height: `${boxHeight}px` }"
     >
       <ResizablePanelGroup
         :key="expanded ? 'expanded' : 'inline'"
