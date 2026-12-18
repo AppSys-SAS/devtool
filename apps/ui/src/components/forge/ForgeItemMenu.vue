@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject } from 'vue'
-import { Bell, BellOff, Check, Copy, EllipsisVertical, GitBranch, Link, ListTodo, Lock, LockOpen, Terminal } from '@lucide/vue'
+import { Bell, BellOff, Check, Copy, EllipsisVertical, GitBranch, Link, ListTodo, Lock, LockOpen } from '@lucide/vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui'
 import type { ForgeAction, ForgeEntry, ForgeItemDetail } from '@appsys-sas/devtool-shared'
 import { Button } from '@/components/ui/button'
@@ -63,10 +63,7 @@ const groups = computed((): Entry[][] => {
   ]
   if (entry.kind === 'pullRequests') {
     const branch = entry.item.branch
-    copies.push(
-      { label: 'Copy the source branch name', icon: GitBranch, run: () => copy(branch) },
-      { label: 'Copy the commands checking it out', icon: Terminal, run: () => copy(`git fetch origin ${branch}\ngit switch ${branch}`) }
-    )
+    copies.push({ label: 'Copy the source branch name', icon: GitBranch, run: () => copy(branch) })
   }
   const follow: Entry[] = []
   if (detail && detail.subscribed !== null) {

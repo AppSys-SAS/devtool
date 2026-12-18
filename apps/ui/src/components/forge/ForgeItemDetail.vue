@@ -12,6 +12,7 @@ import ForgeChangesView from '@/components/forge/ForgeChangesView.vue'
 import ForgeCommitsView from '@/components/forge/ForgeCommitsView.vue'
 import ForgeComposer, { type ForgeComposerOptions } from '@/components/forge/ForgeComposer.vue'
 import ForgeImageViewer from '@/components/forge/ForgeImageViewer.vue'
+import ForgeCodeMenu from '@/components/forge/ForgeCodeMenu.vue'
 import ForgeItemActions from '@/components/forge/ForgeItemActions.vue'
 import ForgeItemMenu from '@/components/forge/ForgeItemMenu.vue'
 import ForgeItemSidebar from '@/components/forge/ForgeItemSidebar.vue'
@@ -541,6 +542,15 @@ const closeLabel = computed(() => {
               {{ entry.item.state === "open" ? "Close" : "Reopen" }}
             </Button>
           </template>
+          <ForgeCodeMenu
+            v-if="pullRequest"
+            :forge-key="forgeKey"
+            :provider="provider"
+            :number="number"
+            :branch="pullRequest.branch"
+            :head="detail?.pullRequest?.head ?? null"
+            :fork="detail?.pullRequest?.fromFork ?? false"
+          />
           <ForgeItemActions
             :entry="entry"
             :forge="forgeLabel"

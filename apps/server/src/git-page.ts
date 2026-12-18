@@ -97,6 +97,10 @@ import { isInFolder, realPathOf } from './utils.js'
 
 /** What a worktree may be named: one folder of `.worktrees`, never a path. */
 const WORKTREE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+/** The reference a forge keeps of the last commit of a pull request: GitLab's, then GitHub's. */
+const REQUEST_REF = /^refs\/(?:merge-requests|pull)\/[1-9]\d*\/head$/
+/** The whole hash of a commit, SHA-1 or SHA-256. */
+const WHOLE_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 /** The integrations a repository shows, by kind. */
 const REPOSITORY_KINDS = ['pullRequests', 'issues'] as const
 
@@ -1408,6 +1412,9 @@ export class DevtoolGitPage {
         folder: worktree.path,
         slot: worktree.path,
         commands: async () => {
+          if (request.action === 'requestCheckout') {
+            return this.requestCheckoutCommands(request, main, repository)
+          }
           const command = await this.command(request, worktree, main, repository)
           return request.action === 'commit' ? [...await this.includedIn(worktree.path, request.include), command] : [command]
         }
@@ -2124,12 +2131,7 @@ export class DevtoolGitPage {
     if (!main) {
       throw new Error('worktrees are added from the main working tree')
     }
-    if (!WORKTREE_NAME.test(request.name) || request.name.includes('..')) {
-      throw new Error(`${request.name} is not a name of a worktree: letters, digits, dots, dashes and underscores`)
-    }
-    if (existsSync(path.join(repository.path, WORKTREES_FOLDER_NAME, request.name))) {
-      throw new Error(`${WORKTREES_FOLDER_NAME}/${request.name} already exists`)
-    }
+    const folder = this.newWorktreeFolder(repository, request.name)
     const { local, remote } = await listBranches(repository.path)
     if (!(await isBranchName(repository.path, request.branch)) || local.includes(request.branch)) {
       throw new Error(`${request.branch} is not a new branch name git accepts`)
@@ -2142,7 +2144,64 @@ export class DevtoolGitPage {
       }
     }
     await this.excludeWorktrees(repository.path)
-    return ['worktree', 'add', '--no-track', '-b', request.branch, `${WORKTREES_FOLDER_NAME}/${request.name}`, ...(start === null ? [] : [start])]
+    return ['worktree', 'add', '--no-track', '-b', request.branch, folder, ...(start === null ? [] : [start])]
+  }
+
+  /**
+   * Checks the name of a new worktree of a repository.
+   * @param repository The repository.
+   * @param name The name.
+   * @returns The folder of the worktree, relative to the main working tree.
+   * @throws {Error} When git would refuse the name, or the folder exists.
+   */
+  private newWorktreeFolder (repository: FoundRepository, name: string): string {
+    if (!WORKTREE_NAME.test(name) || name.includes('..')) {
+      throw new Error(`${name} is not a name of a worktree: letters, digits, dots, dashes and underscores`)
+    }
+    if (existsSync(path.join(repository.path, WORKTREES_FOLDER_NAME, name))) {
+      throw new Error(`${WORKTREES_FOLDER_NAME}/${name} already exists`)
+    }
+    return `${WORKTREES_FOLDER_NAME}/${name}`
+  }
+
+  /**
+   * Gives the arguments of each git command checking out the last commit of a pull request from the main working tree:
+   * fetch it from the reference the forge keeps of it, then create its branch on it, there or in a new worktree, the
+   * branch following its branch of `origin` unless it comes from a fork, or, when the branch exists, check it out and
+   * move it forward to that commit, git refusing when the branch holds commits the pull request does not.
+   * @param request The checkout asked for.
+   * @param main Whether the command starts from the main working tree.
+   * @param repository The repository.
+   * @returns The arguments of each git command, in order.
+   * @throws {Error} When a value is refused.
+   */
+  private async requestCheckoutCommands (request: Extract<GitActionRequest, { action: 'requestCheckout' }>, main: boolean, repository: FoundRepository): Promise<string[][]> {
+    if (!main) {
+      throw new Error('a pull request is checked out from the main working tree')
+    }
+    if (!REQUEST_REF.test(request.ref)) {
+      throw new Error(`${request.ref} is not the reference a forge keeps of a pull request`)
+    }
+    if (!WHOLE_HASH.test(request.head)) {
+      throw new Error(`${request.head} is not the whole hash of a commit`)
+    }
+    if (!(await isBranchName(repository.path, request.branch))) {
+      throw new Error(`${request.branch} is not a branch name git accepts`)
+    }
+    const folder = request.worktree === null ? null : this.newWorktreeFolder(repository, request.worktree)
+    const { local } = await listBranches(repository.path)
+    const fetch = ['fetch', 'origin', request.ref]
+    if (local.includes(request.branch)) {
+      return folder === null
+        ? [fetch, ['switch', request.branch], ['merge', '--ff-only', request.head]]
+        : [fetch, ['worktree', 'add', folder, request.branch], ['-C', folder, 'merge', '--ff-only', request.head]]
+    }
+    const upstream = request.fork ? [] : [['config', `branch.${request.branch}.remote`, 'origin'], ['config', `branch.${request.branch}.merge`, `refs/heads/${request.branch}`]]
+    if (folder === null) {
+      return [fetch, ['switch', '-c', request.branch, request.head], ...upstream]
+    }
+    await this.excludeWorktrees(repository.path)
+    return [fetch, ['worktree', 'add', '-b', request.branch, folder, request.head], ...upstream]
   }
 
   /**

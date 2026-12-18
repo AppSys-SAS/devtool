@@ -564,7 +564,10 @@ export interface GitAvatarAuthor {
  * that branch is rebased onto it. A stash may take only what is staged, or keep the index as it is. A tag is created
  * on a commit, annotated when given a message, deleted, pushed to `origin`, or deleted there; a local branch follows
  * a branch of a remote, or none. An untracked file, its folder or every file of its extension is left out through the
- * `.gitignore` of the checkout.
+ * `.gitignore` of the checkout. The last commit of a pull request, `head`, fetched from the reference the forge keeps
+ * of it, is checked out from the main working tree on a branch, in that tree or a new worktree: the branch is created
+ * there, following the branch of `origin` of the same name unless it comes from a fork, or, when it exists, moved
+ * forward to it only if that loses none of its commits.
  */
 export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'fetch' | 'worktreeForget' | 'conflictAbort' | 'conflictContinue' | 'conflictSkip' }
@@ -589,6 +592,7 @@ export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'switch' | 'merge' | 'rebase', branch: string }
   | { action: 'commit', message: string, amend?: boolean, head?: string, include?: string[] }
   | { action: 'worktreeAdd', name: string, branch: string, base: string | null }
+  | { action: 'requestCheckout', ref: string, head: string, branch: string, fork: boolean, worktree: string | null }
 )
 
 /**

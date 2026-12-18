@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { GitActionState, GitAvatarAuthor, GitLineChange, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { GitActionRequest, GitActionState, GitAvatarAuthor, GitLineChange, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { GitMediaShelf } from '../../src/git-media.js'
 import { DevtoolGitPage } from '../../src/git-page.js'
@@ -1663,5 +1663,94 @@ describe('history and ranges', () => {
     expect(await subjects(null)).toEqual(['second', 'first'])
     expect((await page.tree('shop', 8, 0, null, { ...NO_TREE_FILTER, branches: 'head', checkout: folder })).error).toMatch(/not a checkout/)
     expect((await page.tree('shop', 8, 0, null, { ...NO_TREE_FILTER, checkout: 3 as unknown as string })).error).toMatch(/not a filter/)
+  })
+})
+
+describe('checking out a pull request', () => {
+  /**
+   * Creates `shop` following a bare remote, where another clone pushed the branch `feat/req` and the reference a
+   * forge keeps of a pull request on it, `shop` holding neither.
+   * @returns The folder of `shop`, the other clone and the last commit of the pull request.
+   */
+  async function createRequest (): Promise<{ shop: string, author: string, head: string }> {
+    const shop = await createRepository('shop')
+    const remote = path.join(folder, 'remote.git')
+    git(folder, 'init', '-q', '--bare', '-b', 'main', remote)
+    git(shop, 'remote', 'add', 'origin', remote)
+    git(shop, 'push', '-q', '-u', 'origin', 'main')
+    const author = path.join(folder, 'author')
+    git(folder, 'clone', '-q', remote, author)
+    git(author, 'switch', '-q', '-c', 'feat/req')
+    git(author, 'commit', '-q', '--allow-empty', '-m', 'request')
+    git(author, 'push', '-q', 'origin', 'feat/req', 'feat/req:refs/merge-requests/7/head')
+    return { shop, author, head: git(author, 'rev-parse', 'HEAD') }
+  }
+
+  /**
+   * Builds the checkout of the pull request of {@link createRequest}.
+   * @param shop The folder of `shop`.
+   * @param head The last commit of the pull request.
+   * @param fields What differs from a checkout in the main folder of a pull request of the same repository.
+   * @returns The command.
+   */
+  function checkout (shop: string, head: string, fields: Partial<Extract<GitActionRequest, { action: 'requestCheckout' }>> = {}): GitActionRequest {
+    return { repository: 'shop', checkout: shop, action: 'requestCheckout', ref: 'refs/merge-requests/7/head', head, branch: 'feat/req', fork: false, worktree: null, ...fields }
+  }
+
+  it('creates the branch on the last commit in the main folder, following the branch of origin of the same name', async () => {
+    const { shop, head } = await createRequest()
+    const { page } = createPage([{ path: shop }])
+
+    expect(await page.run(checkout(shop, head))).toMatchObject({ error: null })
+
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'branch', '--show-current')).toBe('feat/req')
+    expect(git(shop, 'rev-parse', 'HEAD')).toBe(head)
+    expect([git(shop, 'config', 'branch.feat/req.remote'), git(shop, 'config', 'branch.feat/req.merge')]).toEqual(['origin', 'refs/heads/feat/req'])
+  })
+
+  it('checks out a pull request of a fork in a new worktree, its branch following nothing', async () => {
+    const { shop, head } = await createRequest()
+    const { page } = createPage([{ path: shop }])
+
+    await page.run(checkout(shop, head, { fork: true, worktree: 'req' }))
+
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(path.join(shop, '.worktrees', 'req'), 'rev-parse', 'HEAD')).toBe(head)
+    expect(git(shop, 'branch', '--show-current')).toBe('main')
+    expect(() => git(shop, 'config', 'branch.feat/req.merge')).toThrow()
+  })
+
+  it('moves a branch already there forward to the last commit, and leaves one holding commits the pull request does not', async () => {
+    const { shop, author, head } = await createRequest()
+    git(shop, 'branch', 'feat/req', 'main')
+    const { page } = createPage([{ path: shop }])
+
+    await page.run(checkout(shop, head))
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(git(shop, 'rev-parse', 'feat/req')).toBe(head)
+
+    git(shop, 'commit', '-q', '--allow-empty', '-m', 'local')
+    const local = git(shop, 'rev-parse', 'HEAD')
+    git(shop, 'switch', '-q', 'main')
+    git(author, 'commit', '-q', '--allow-empty', '-m', 'more')
+    git(author, 'push', '-q', '-f', 'origin', 'feat/req', 'feat/req:refs/merge-requests/7/head')
+
+    await page.run(checkout(shop, git(author, 'rev-parse', 'HEAD')))
+
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'failed' })
+    expect(git(shop, 'rev-parse', 'feat/req')).toBe(local)
+  })
+
+  it('refuses a reference, a commit, a branch or a worktree git or the repository would not take, running nothing', async () => {
+    const { shop, head } = await createRequest()
+    await fs.mkdir(path.join(shop, '.worktrees', 'taken'), { recursive: true })
+    const { page } = createPage([{ path: shop }])
+
+    for (const fields of [{ ref: 'refs/heads/main' }, { ref: 'refs/pull/0/head' }, { head: head.slice(0, 12) }, { branch: 'bad..name' }, { worktree: '../x' }, { worktree: 'taken' }]) {
+      expect((await page.run(checkout(shop, head, fields))).error).not.toBeNull()
+    }
+    expect(await actionOf(page, 'shop')).toBeNull()
+    expect(git(shop, 'branch', '--list', 'feat/req')).toBe('')
   })
 })
