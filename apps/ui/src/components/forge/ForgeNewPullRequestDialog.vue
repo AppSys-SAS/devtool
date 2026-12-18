@@ -278,7 +278,7 @@ function show (pullRequest: { number: number, url: string }): void {
     <DialogPortal>
       <DialogOverlay class="data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/50" />
       <DialogContent
-        class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-hidden rounded-lg border p-6 shadow-lg sm:max-w-6xl"
+        class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 m-auto flex h-fit max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] flex-col gap-4 overflow-hidden rounded-lg border p-6 shadow-lg sm:max-w-6xl"
         :class="compared && !created && 'sm:h-[calc(100dvh-2rem)]'"
         @escape-key-down="event => { const handled = event.defaultPrevented; event.preventDefault(); if (!handled && !creating) leave(() => (open = false)) }"
         @interact-outside.prevent
