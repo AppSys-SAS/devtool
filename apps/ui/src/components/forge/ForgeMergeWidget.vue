@@ -285,7 +285,7 @@ async function requestChanges (body: string): Promise<string | null> {
         class="size-5 shrink-0"
         :class="checks.warnings && checks.state === 'success' ? 'text-amber-500' : FORGE_CHECK_STATES[checks.state].class"
       />
-      <div class="min-w-0 flex-1">
+      <div class="min-w-48 flex-1">
         <p class="text-sm font-medium">
           {{ checks.label ? "Pipeline" : "Checks" }}
           <button
@@ -792,7 +792,7 @@ async function requestChanges (body: string): Promise<string | null> {
           v-else
           class="size-5 shrink-0 text-destructive"
         />
-        <span class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+        <span class="flex min-w-48 flex-1 flex-wrap items-center gap-1.5">
           {{ detail.merged ? "Merged by" : "Closed by" }}
           <ForgeAvatars
             v-if="ended.by"
