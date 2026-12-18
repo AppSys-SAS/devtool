@@ -308,6 +308,81 @@ describe('a review thread of GitHub', () => {
     expect(githubReviewThread(thread('FILE', null))?.[1].position).toMatchObject({ file: true, line: null })
     expect(githubReviewThread(thread('LINE', 4))?.[1].position).toMatchObject({ file: false, line: 4 })
   })
+
+  it('marks the comments that wait in the review of the person', () => {
+    const note = (id: string, state: string): GithubReviewThreadNode['comments']['nodes'][number] => ({ id, author: null, body: 'x', bodyHTML: '<p>x</p>', createdAt: '2026-12-01T10:00:00Z', lastEditedAt: null, viewerCanUpdate: true, viewerCanReact: true, reactionGroups: [], diffHunk: null, state })
+    const thread: GithubReviewThreadNode = {
+      id: 'PRRT_1',
+      isResolved: false,
+      isOutdated: false,
+      path: 'src/a.ts',
+      line: 4,
+      startLine: null,
+      originalLine: 4,
+      originalStartLine: null,
+      diffSide: 'RIGHT',
+      subjectType: 'LINE',
+      viewerCanResolve: true,
+      viewerCanUnresolve: false,
+      viewerCanReply: true,
+      resolvedBy: null,
+      comments: { nodes: [note('C_1', 'SUBMITTED'), note('C_2', 'PENDING')] }
+    }
+
+    expect(githubReviewThread(thread)?.[1].notes.map(entry => [entry.id, entry.pending])).toEqual([['C_1', false], ['C_2', true]])
+  })
+})
+
+describe('the review of the person on a pull request of GitHub', () => {
+  it('lists the comments of the pending review of the person only, with where each stands', () => {
+    interface Comment { id: string, body: string, path: string | null, line: number | null, subjectType: string, replyTo: { id: string } | null }
+    const review = (login: string, comments: Comment[]): { author: { login: string, name: string, avatarUrl: string, url: string }, comments: { totalCount: number, nodes: Comment[] } } => ({
+      author: { login, name: login.toUpperCase(), avatarUrl: `https://avatars.example.dev/${login}`, url: `https://github.com/${login}` },
+      comments: { totalCount: comments.length, nodes: comments }
+    })
+    const detail = githubDetail({
+      viewer: { login: 'ada' },
+      repository: {
+        viewerPermission: 'WRITE',
+        mergeCommitAllowed: true,
+        squashMergeAllowed: false,
+        rebaseMergeAllowed: false,
+        deleteBranchOnMerge: false,
+        item: {
+          id: 'PR_1',
+          bodyHTML: '',
+          reactionGroups: [],
+          viewerSubscription: null,
+          viewerCanSubscribe: true,
+          participants: { nodes: [] },
+          locked: false,
+          viewerCanUpdate: true,
+          viewerCanReact: true,
+          viewerCanClose: true,
+          viewerCanReopen: false,
+          commits: { nodes: [] },
+          pendingReviews: {
+            nodes: [
+              review('ada', [
+                { id: 'PRRC_1', body: 'On a line', path: 'src/a.ts', line: 4, subjectType: 'LINE', replyTo: null },
+                { id: 'PRRC_2', body: 'On the file', path: 'src/b.ts', line: null, subjectType: 'FILE', replyTo: null },
+                { id: 'PRRC_3', body: 'A reply', path: 'src/a.ts', line: 4, subjectType: 'LINE', replyTo: { id: 'PRRC_0' } }
+              ]),
+              review('grace', [{ id: 'PRRC_9', body: 'Not mine', path: 'src/a.ts', line: 1, subjectType: 'LINE', replyTo: null }])
+            ]
+          }
+        }
+      }
+    }, true)
+
+    const ada = { username: 'ada', name: 'ADA', avatarUrl: 'https://avatars.example.dev/ada', url: 'https://github.com/ada' }
+    expect(detail?.pullRequest?.pendingComments).toBe(3)
+    expect(detail?.pullRequest?.pending).toEqual([
+      { id: 'PRRC_1', author: ada, body: 'On a line', path: 'src/a.ts', file: false, line: 4, side: null, reply: false, discussionId: null },
+      { id: 'PRRC_2', author: ada, body: 'On the file', path: 'src/b.ts', file: true, line: null, side: null, reply: false, discussionId: null },
+      { id: 'PRRC_3', author: ada, body: 'A reply', path: 'src/a.ts', file: false, line: 4, side: null, reply: true, discussionId: null }
+    ])
+  })
 })
 
 describe('a comment of the timeline of GitHub', () => {

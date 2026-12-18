@@ -1,5 +1,5 @@
 import type { InjectionKey } from 'vue'
-import type { ForgeAction, ForgeKind, ForgePermissions } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeKind, ForgePendingComment, ForgePermissions } from '@appsys-sas/devtool-shared'
 
 /** What the parts of the page of an item of a forge need to act on it. */
 export interface ForgeItemContext {
@@ -21,6 +21,8 @@ export interface ForgeItemContext {
   permissions: ForgePermissions | null
   /** How many comments wait in the review the person has not submitted yet. */
   pendingComments: number
+  /** The comments waiting in the review of the person that the discussions read from the forge do not hold. */
+  pending: ForgePendingComment[]
   /** The username of the author of the item, null when unknown. */
   author: string | null
   /**

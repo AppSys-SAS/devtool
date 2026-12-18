@@ -2,7 +2,7 @@
 import { computed, inject, ref, shallowRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { Check, Copy, ExternalLink, Eye, EyeOff, LoaderCircle, MessageSquarePlus, X } from '@lucide/vue'
-import type { ForgeChangesTarget, ForgeDiscussion, GitFileChange } from '@appsys-sas/devtool-shared'
+import type { ForgeChangesTarget, ForgeDiscussion, ForgePendingComment, GitFileChange } from '@appsys-sas/devtool-shared'
 import { forgeChangesTargetName } from '@appsys-sas/devtool-shared'
 import type { ContextMenuEntry } from '@/components/ContextMenu.vue'
 import type { DiffAnchor, DiffCommentTarget } from '@/components/DiffEditor.vue'
@@ -14,6 +14,7 @@ import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
+import { pendingDiscussion } from '@/lib/forge-pending'
 import { fileRows, FILES_TREE_KEY, shortHash } from '@/lib/git'
 import forgeItemsStore from '@/stores/forge-items'
 import forgeListsStore from '@/stores/forge-lists'
@@ -68,28 +69,60 @@ const described = computed(() => {
   return `Changes from ${shortHash(shown.from)} to ${shortHash(shown.to)}`
 })
 
-/** The discussions about the lines of the file chosen, as the code shown places them, those outdated left out. */
-const threads = computed((): (ForgeDiscussion & { position: NonNullable<ForgeDiscussion['position']> & { line: number } })[] => {
-  if (target.value !== null || file.value === null) {
+/** The discussions of the timeline read so far, those of the reviews included. */
+const discussions = computed(() => (forgeItemsStore.timelineOf(props.forgeKey, props.number)?.events ?? [])
+  .flatMap(event => (event.type === 'discussion' ? [event.discussion] : event.type === 'review' ? event.discussions : [])))
+
+/**
+ * The discussions about the file chosen, with those the comments waiting in the review of the person start, empty
+ * when the changes shown are not the whole pull request.
+ */
+const fileDiscussions = computed((): ForgeDiscussion[] => {
+  const path = file.value
+  if (target.value !== null || path === null) {
     return []
   }
-  const events = forgeItemsStore.timelineOf(props.forgeKey, props.number)?.events ?? []
-  return events
-    .flatMap(event => (event.type === 'discussion' ? [event.discussion] : event.type === 'review' ? event.discussions : []))
-    .filter((discussion): discussion is ForgeDiscussion & { position: NonNullable<ForgeDiscussion['position']> & { line: number } } =>
-      discussion.position !== null && discussion.position.path === file.value && !discussion.position.outdated && discussion.position.line !== null)
+  return [
+    ...discussions.value,
+    ...(context?.pending ?? []).filter(comment => !comment.reply).map(pendingDiscussion)
+  ].filter(discussion => discussion.position?.path === path)
 })
 
+/** The discussions about the lines of the file chosen, as the code shown places them, those outdated left out. */
+const threads = computed(() => fileDiscussions.value.filter((discussion): discussion is ForgeDiscussion & { position: NonNullable<ForgeDiscussion['position']> & { line: number } } =>
+  discussion.position !== null && !discussion.position.file && !discussion.position.outdated && discussion.position.line !== null))
+
 /** The discussions about the whole file shown. */
-const fileThreads = computed((): ForgeDiscussion[] => {
-  if (target.value !== null || file.value === null) {
-    return []
+const fileThreads = computed(() => fileDiscussions.value.filter(discussion => discussion.position?.file === true))
+
+/** The key of the discussion of the diff to bring into view once it is placed. */
+const revealed = ref<string | null>(null)
+/** The file the discussion to bring into view is about. */
+let revealedFile: string | null = null
+
+watch(file, path => {
+  if (path !== revealedFile) {
+    revealed.value = null
   }
-  const events = forgeItemsStore.timelineOf(props.forgeKey, props.number)?.events ?? []
-  return events
-    .flatMap(event => (event.type === 'discussion' ? [event.discussion] : event.type === 'review' ? event.discussions : []))
-    .filter(discussion => discussion.position?.file === true && discussion.position.path === file.value)
 })
+
+/**
+ * Shows a comment of the review of the person where it stands: its file among all the changes, and its discussion in
+ * the diff, a reply standing where the discussion it replies to stands.
+ * @param comment The comment.
+ */
+function openPending (comment: ForgePendingComment): void {
+  const replied = comment.discussionId === null ? undefined : discussions.value.find(discussion => discussion.id === comment.discussionId)
+  const path = comment.path ?? replied?.position?.path ?? null
+  if (path === null) {
+    return
+  }
+  target.value = null
+  file.value = path
+  revealedFile = path
+  const key = replied?.id ?? fileDiscussions.value.find(discussion => discussion.notes.some(note => note.id === comment.id))?.id
+  revealed.value = threads.value.some(discussion => discussion.id === key) ? key ?? null : null
+}
 /** The place the comment on the whole file shown is written in, the devtool keeping it until it is sent or cancelled. */
 const fileCommentSlot = computed(() => `file:${file.value ?? ''}`)
 /** Whether the person writes a comment on the whole file shown. */
@@ -337,7 +370,9 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
     <ForgeReviewBar
       v-if="commentable && detail?.pullRequest"
       :pending="detail.pullRequest.pendingComments"
+      :comments="detail.pullRequest.pending"
       :approvable="detail.permissions.approve"
+      @open="openPending"
     />
     <div
       v-if="described"
@@ -360,6 +395,7 @@ watch([file, () => forgeChangesTargetName(target.value), diff], ([path, , read])
     </div>
     <GitChangeColumns
       v-model:file="file"
+      v-model:revealed="revealed"
       class="flex-1"
       auto-save-id="devtool-git-pr-files"
       ranges

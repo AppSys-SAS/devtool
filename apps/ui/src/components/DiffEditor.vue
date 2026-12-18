@@ -102,6 +102,9 @@ const props = defineProps<{
   commentable?: boolean
 }>()
 
+/** The key of the place to bring into view once it is placed, set back to null when it is shown. */
+const revealed = defineModel<string | null>('revealed', { default: null })
+
 const emit = defineEmits<{
   /** Tells what the selections and the cursor of the version after choose of the changes. */
   choose: [choice: DiffChoice]
@@ -271,6 +274,10 @@ const refolds: (() => void)[] = []
 const zones = new Map<string, DiffZone>()
 /** The space kept between the content of a place and the lines around it, in pixels. */
 const ZONE_GAP = 8
+/** How long a place brought into view is kept there while the places take their heights, in milliseconds. */
+const REVEAL_SETTLE_MS = 1000
+/** The place kept in view and until when, null when none is. */
+let revealing: { key: string, until: number } | null = null
 
 /**
  * Gives the line of the version after shown where a line of the version before stands when only the version after is
@@ -363,6 +370,7 @@ function resizeZone (zone: DiffZone): void {
   }
   placed.zone.heightInPx = zone.content.offsetHeight + ZONE_GAP
   placed.side.changeViewZones(accessor => accessor.layoutZone(placed.id))
+  keepRevealed()
 }
 
 /**
@@ -435,6 +443,56 @@ function placeZones (): void {
     placeZone(zone)
   }
   emit('zones', Object.fromEntries([...zones].map(([key, zone]) => [key, zone.content])))
+  revealZone()
+}
+
+/**
+ * Brings the place asked for into view once it is placed in the diff of the file shown, then keeps it there while the
+ * places take their heights.
+ */
+function revealZone (): void {
+  const key = revealed.value
+  if (key === null || pending !== null || diffOutdated || !zones.get(key)?.placed) {
+    return
+  }
+  revealed.value = null
+  revealing = { key, until: performance.now() + REVEAL_SETTLE_MS }
+  keepRevealed()
+}
+
+/**
+ * Scrolls to the place kept in view, centred or its top at the top when it is taller than the view, until its time is
+ * over. The places under one line follow the lines the diff shows there and stand in the order they were placed.
+ */
+function keepRevealed (): void {
+  if (revealing && performance.now() > revealing.until) {
+    revealing = null
+  }
+  const key = revealing?.key
+  const placed = key === undefined ? null : zones.get(key)?.placed
+  if (!key || !placed) {
+    return
+  }
+  const { side, zone } = placed
+  const line = zone.afterLineNumber
+  if (line >= (side.getModel()?.getLineCount() ?? 0)) {
+    side.revealLineInCenter(line, monaco.editor.ScrollType.Immediate)
+    return
+  }
+  const keys = (props.anchors ?? []).map(anchor => anchor.key)
+  const below = keys.slice(keys.indexOf(key) + 1)
+    .map(other => zones.get(other)?.placed)
+    .reduce((sum, other) => sum + (other && other.side === side && other.zone.afterLineNumber === line ? other.zone.heightInPx ?? 0 : 0), 0)
+  const height = zone.heightInPx ?? 0
+  const top = side.getTopForLineNumber(line + 1) - below - height
+  side.setScrollTop(Math.max(0, top - Math.max(0, (side.getLayoutInfo().height - height) / 2)), monaco.editor.ScrollType.Immediate)
+}
+
+/**
+ * Stops keeping a place in view, the person scrolling or acting in the diff.
+ */
+function stopRevealing (): void {
+  revealing = null
 }
 
 /** The button asking to comment on a line, one in each version, null on its line until the pointer is on a line. */
@@ -921,6 +979,7 @@ watch(() => props.sideBySide, sideBySide => {
   void nextTick(placeZones)
 })
 watch(() => JSON.stringify(props.anchors ?? []), placeZones)
+watch(revealed, revealZone)
 watch(() => props.commentable, commentable => {
   if (!commentable) {
     commentButtons.forEach(button => {
@@ -970,6 +1029,9 @@ onBeforeUnmount(() => {
   <div
     ref="container"
     class="diff-editor size-full overflow-hidden"
+    @wheel.capture.passive="stopRevealing"
+    @pointerdown.capture="stopRevealing"
+    @keydown.capture="stopRevealing"
   />
 </template>
 

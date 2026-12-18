@@ -1,4 +1,4 @@
-import type { ForgeCommit, ForgeItemBase, ForgeItemState, ForgeKind, GitFileChange } from '@appsys-sas/devtool-shared'
+import type { ForgeCommit, ForgeItemBase, ForgePendingComment, ForgeItemState, ForgeKind, ForgeUser, GitFileChange } from '@appsys-sas/devtool-shared'
 import { DEFAULT_FORGE_LIST_QUERY } from '@appsys-sas/devtool-shared'
 import { absoluteUrl, BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, countPatchLines, ForgeError, forgeFile, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, requestFile, requestJson } from '../forge.js'
 import { checkState, countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, queryGitlab, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions } from './items.js'
@@ -94,6 +94,43 @@ export interface GitlabCommit {
   committed_date: string
   parent_ids?: string[]
   web_url?: string
+}
+
+/** A comment of the review of the person waiting to be submitted, as the REST API of GitLab lists it. */
+interface GitlabDraftNote {
+  id: number
+  note: string
+  discussion_id: string | null
+  position: { position_type: string | null, new_path: string | null, old_path: string | null, new_line: number | null, old_line: number | null } | null
+}
+
+/** A person, as the REST API of GitLab gives it. */
+interface GitlabRestUser {
+  username: string
+  name: string | null
+  avatar_url: string | null
+  web_url: string | null
+}
+
+/**
+ * Reads a comment of the review of the person waiting to be submitted.
+ * @param draft The comment, as GitLab gives it.
+ * @param author The person writing it, null when unknown.
+ * @returns The comment.
+ */
+function pendingOf (draft: GitlabDraftNote, author: ForgeUser | null): ForgePendingComment {
+  const position = draft.position
+  return {
+    id: String(draft.id),
+    author,
+    body: draft.note,
+    path: position?.new_path ?? position?.old_path ?? null,
+    file: position?.position_type === 'file',
+    line: position?.new_line ?? position?.old_line ?? null,
+    side: position?.new_line === null && position.old_line !== null ? 'old' : 'new',
+    reply: draft.discussion_id !== null,
+    discussionId: draft.discussion_id === null ? null : `gid://gitlab/Discussion/${draft.discussion_id}`
+  }
 }
 
 /** What GitLab tells of a commit of a merge request besides its REST list, as {@link readCommitStates} reads it. */
@@ -234,15 +271,24 @@ export const gitlab: GitForge = {
   },
 
   async detail (repository, token, kind, number) {
-    const { project, init } = projectApi(repository, token)
-    const kept = (error: unknown): unknown[] => {
+    const { api, project, init } = projectApi(repository, token)
+    const kept = (error: unknown): never[] => {
       if (error instanceof ForgeError && (error.status === 403 || error.status === 404)) {
         return []
       }
       throw error
     }
     const drafts = kind === 'pullRequests' && token
-      ? requestJson<unknown[]>('GitLab', `${project}/merge_requests/${number}/draft_notes?per_page=100`, init).catch(kept)
+      ? requestJson<GitlabDraftNote[]>('GitLab', `${project}/merge_requests/${number}/draft_notes?per_page=100`, init).catch(kept).then(async list => {
+          const user = list.length
+            ? await requestJson<GitlabRestUser>('GitLab', `${api}/user`, init).catch((error: unknown) => {
+                kept(error)
+                return null
+              })
+            : null
+          const author = user ? { username: user.username, name: user.name || user.username, avatarUrl: user.avatar_url, url: user.web_url } : null
+          return list.map(draft => pendingOf(draft, author))
+        })
       : Promise.resolve([])
     const settings = kind === 'pullRequests'
       ? requestJson<{ merge_method?: string }>('GitLab', project, init).catch((error: unknown) => {
@@ -256,15 +302,15 @@ export const gitlab: GitForge = {
     }
     const merged = detail.pullRequest.merged
     if (!merged) {
-      return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, merge: { ...detail.pullRequest.merge, fastForward: found?.merge_method === 'ff' } } }
+      return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, pending, merge: { ...detail.pullRequest.merge, fastForward: found?.merge_method === 'ff' } } }
     }
     const [request, closed] = await Promise.all([
       requestJson<{ merge_commit_sha: string | null, squash_commit_sha: string | null }>('GitLab', `${project}/merge_requests/${number}`, init),
       requestJson<{ iid: number, title: string, web_url: string | null }[]>('GitLab', `${project}/merge_requests/${number}/closes_issues?per_page=100`, init).catch(kept)
     ])
-    const closedIssues = (closed as { iid: number, title: string, web_url: string | null }[]).map(issue => ({ number: issue.iid, title: issue.title, url: issue.web_url }))
+    const closedIssues = closed.map(issue => ({ number: issue.iid, title: issue.title, url: issue.web_url }))
     const commit = merged.commit ?? request.merge_commit_sha ?? request.squash_commit_sha
-    return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, merged: { ...merged, commit, closedIssues } } }
+    return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, pending, merged: { ...merged, commit, closedIssues } } }
   },
 
   act (repository, token, kind, number, detail, action) {

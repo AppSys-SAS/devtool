@@ -301,6 +301,32 @@ describe('the files viewed of a pull request', () => {
   })
 })
 
+describe('the comments waiting in the review of the person', () => {
+  it('changes or deletes a draft note on GitLab', async () => {
+    const calls = answer({ 'PUT draft_notes': () => Response.json({ id: 5 }), 'DELETE draft_notes': () => new Response(null, { status: 204 }) })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'editPending', id: '5', body: 'Better' })
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'deletePending', id: '5' })
+
+    expect(calls.map(call => [call.method, call.url, call.body])).toEqual([
+      ['PUT', `${PROJECT}/merge_requests/3/draft_notes/5`, { note: 'Better' }],
+      ['DELETE', `${PROJECT}/merge_requests/3/draft_notes/5`, null]
+    ])
+  })
+
+  it('changes or deletes a pending review comment on GitHub', async () => {
+    const calls = answer({ 'POST graphql': githubDone })
+
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'editPending', id: 'PRRC_1', body: 'Better' })
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'deletePending', id: 'PRRC_1' })
+
+    expect(calls.map(call => [/result: (\w+)/.exec(String(call.body?.query))?.[1], call.body?.variables])).toEqual([
+      ['updatePullRequestReviewComment', { input: { pullRequestReviewCommentId: 'PRRC_1', body: 'Better' } }],
+      ['deletePullRequestReviewComment', { input: { id: 'PRRC_1' } }]
+    ])
+  })
+})
+
 describe('the messages of a merge', () => {
   const merging = (changes: Partial<Extract<ForgeAction, { type: 'merge' }>>): ForgeAction => ({ type: 'merge', method: 'merge', squash: false, deleteBranch: false, auto: false, head: SHA, message: 'Merge it', squashMessage: 'Squash it', ...changes })
 

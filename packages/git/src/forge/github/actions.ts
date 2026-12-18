@@ -266,6 +266,10 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       throw new ForgeError(400, 'GitHub applies a suggestion only from its own page')
     case 'viewFile':
       return mutate(repository, token, action.viewed ? 'markFileAsViewed' : 'unmarkFileAsViewed', { pullRequestId: detail.id, path: action.path })
+    case 'editPending':
+      return mutate(repository, token, 'updatePullRequestReviewComment', { pullRequestReviewCommentId: action.id, body: action.body })
+    case 'deletePending':
+      return mutate(repository, token, 'deletePullRequestReviewComment', { id: action.id })
     case 'state':
       return pullRequests
         ? mutate(repository, token, action.open ? 'reopenPullRequest' : 'closePullRequest', { pullRequestId: detail.id })

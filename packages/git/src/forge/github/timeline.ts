@@ -94,7 +94,7 @@ export const GITHUB_REVIEW_THREADS_QUERY = `query ($owner: String!, $name: Strin
         nodes {
           id isResolved isOutdated path line startLine originalLine originalStartLine diffSide subjectType viewerCanResolve viewerCanUnresolve viewerCanReply
           resolvedBy { ${USER_FIELDS} }
-          comments(first: 100) { nodes { ${NOTE_FIELDS} diffHunk } }
+          comments(first: 100) { nodes { ${NOTE_FIELDS} diffHunk state } }
         }
       }
     }
@@ -121,6 +121,8 @@ export interface GithubNoteNode {
   viewerCanReact: boolean
   url?: string | null
   authorAssociation?: string | null
+  /** The state of a comment of a review, `PENDING` while its review waits to be submitted. */
+  state?: string
   reactionGroups: { content: string, viewerHasReacted: boolean, reactors: { totalCount: number } }[] | null
 }
 
@@ -193,6 +195,7 @@ function noteOf (note: GithubNoteNode): ForgeNote {
     canReact: note.viewerCanReact,
     role: ROLES[note.authorAssociation ?? ''] ?? null,
     url: note.url ?? null,
+    pending: note.state === 'PENDING',
     suggestions: []
   }
 }

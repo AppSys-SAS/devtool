@@ -583,6 +583,71 @@ describe('the detail of a GitLab merge request', () => {
     answerFor('rebase_merge')
     expect((await gitlab.detail({ ...REPOSITORY, webUrl: 'https://semi.example.dev/team/api' }, 'token', 'pullRequests', 7))?.pullRequest?.merge).toMatchObject({ fastForward: false })
   })
+
+  /**
+   * Answers the reads of the detail of a merge request with the draft notes given, and keeps the addresses read.
+   * @param drafts The draft notes of the person.
+   * @returns The addresses read, in order.
+   */
+  function answerDrafts (drafts: unknown[]): string[] {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      urls.push(url)
+      if (url.endsWith('/graphql')) {
+        return Response.json({
+          data: {
+            currentUser: { username: 'ada' },
+            project: { item: { id: 'gid://gitlab/MergeRequest/7', descriptionHtml: '', targetBranch: 'main', commitCount: 1, subscribed: false, discussionLocked: false, timeEstimate: 0, totalTimeSpent: 0, userPermissions: { updateMergeRequest: true, createNote: true } } }
+          }
+        })
+      }
+      if (url.includes('/draft_notes')) {
+        return Response.json(drafts)
+      }
+      if (url.endsWith('/api/v4/user')) {
+        return Response.json({ username: 'ada', name: 'Ada', avatar_url: 'https://drafts.example.dev/ada.png', web_url: 'https://drafts.example.dev/ada' })
+      }
+      return Response.json({ merge_method: 'merge' })
+    }))
+    return urls
+  }
+
+  it('lists the comments waiting in the review of the person, written by the person the token belongs to', async () => {
+    answerDrafts([
+      { id: 5, note: 'On a removed line', discussion_id: null, position: { position_type: 'text', new_path: 'src/a.ts', old_path: 'src/a.ts', new_line: null, old_line: 4 } },
+      { id: 6, note: 'On the file', discussion_id: null, position: { position_type: 'file', new_path: 'src/b.ts', old_path: 'src/b.ts', new_line: null, old_line: null } },
+      { id: 7, note: 'A reply', discussion_id: 'ca9e0ed2', position: null }
+    ])
+
+    const detail = await gitlab.detail({ ...REPOSITORY, webUrl: 'https://drafts.example.dev/team/api' }, 'token', 'pullRequests', 7)
+
+    const ada = { username: 'ada', name: 'Ada', avatarUrl: 'https://drafts.example.dev/ada.png', url: 'https://drafts.example.dev/ada' }
+    expect(detail?.pullRequest?.pendingComments).toBe(3)
+    expect(detail?.pullRequest?.pending).toEqual([
+      { id: '5', author: ada, body: 'On a removed line', path: 'src/a.ts', file: false, line: 4, side: 'old', reply: false, discussionId: null },
+      { id: '6', author: ada, body: 'On the file', path: 'src/b.ts', file: true, line: null, side: 'new', reply: false, discussionId: null },
+      { id: '7', author: ada, body: 'A reply', path: null, file: false, line: null, side: 'new', reply: true, discussionId: 'gid://gitlab/Discussion/ca9e0ed2' }
+    ])
+  })
+
+  it('lists the comments without their author when GitLab refuses to tell who the token belongs to', async () => {
+    answerDrafts([{ id: 5, note: 'Later', discussion_id: null, position: null }])
+    const answered = vi.mocked(fetch).getMockImplementation()
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => (url.endsWith('/api/v4/user') ? new Response('{}', { status: 403 }) : answered!(url, init))))
+
+    const detail = await gitlab.detail({ ...REPOSITORY, webUrl: 'https://refused-user.example.dev/team/api' }, 'token', 'pullRequests', 7)
+
+    expect(detail?.pullRequest?.pending).toEqual([{ id: '5', author: null, body: 'Later', path: null, file: false, line: null, side: 'new', reply: false, discussionId: null }])
+  })
+
+  it('reads no person when no comment waits in the review', async () => {
+    const urls = answerDrafts([])
+
+    const detail = await gitlab.detail({ ...REPOSITORY, webUrl: 'https://no-drafts.example.dev/team/api' }, 'token', 'pullRequests', 7)
+
+    expect(detail?.pullRequest?.pending).toEqual([])
+    expect(urls.filter(url => url.endsWith('/user'))).toEqual([])
+  })
 })
 
 describe('the detail of a GitLab issue', () => {

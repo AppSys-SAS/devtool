@@ -1,4 +1,4 @@
-import type { ForgeCheck, ForgeCheckState, ForgeItemDetail, ForgeMergeCheck, ForgeMergeCheckState, ForgeItemState, ForgeLabel, ForgeListQuery, ForgeListState, ForgeMergeMethod, ForgeReviewer, ForgeReviewerState, ForgeUser, IssuePayload, PullRequestChecks, PullRequestPayload, PullRequestReview } from '@appsys-sas/devtool-shared'
+import type { ForgeCheck, ForgeCheckState, ForgeItemDetail, ForgeMergeCheck, ForgeMergeCheckState, ForgeItemState, ForgeLabel, ForgeListQuery, ForgeListState, ForgeMergeMethod, ForgePendingComment, ForgeReviewer, ForgeReviewerState, ForgeUser, IssuePayload, PullRequestChecks, PullRequestPayload, PullRequestReview } from '@appsys-sas/devtool-shared'
 import { type ForgeList, labelColor, LIST_PAGE_SIZE } from '../forge.js'
 import { type GithubNoteNode, REACTION_FIELDS, reactionsOf } from './timeline.js'
 
@@ -234,7 +234,7 @@ const PULL_REQUEST_DETAIL = `id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS
   mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE) mergeBody: viewerMergeBodyText(mergeType: MERGE)
   squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH) squashBody: viewerMergeBodyText(mergeType: SQUASH)
   autoMergeRequest { mergeMethod } viewerLatestReview { state }
-  pendingReviews: reviews(states: PENDING, first: 5) { nodes { author { login } comments { totalCount } } }
+  pendingReviews: reviews(states: PENDING, first: 5) { nodes { author { ${USER_FIELDS} } comments(first: 100) { totalCount nodes { id body path line subjectType replyTo { id } } } } }
   latestOpinionatedReviews(first: 50) { nodes { state author { ${USER_FIELDS} } } }
   reviewThreads(first: 100) { totalCount nodes { isResolved } }
   mergedAt mergedBy { ${USER_FIELDS} } mergeCommit { oid } headRef { name } closingIssuesReferences(first: 20) { nodes { number title url } }
@@ -255,6 +255,16 @@ export function githubDetailQuery (pullRequests: boolean): string {
     item: ${pullRequests ? `pullRequest(number: $number) { ${PULL_REQUEST_DETAIL} }` : `issue(number: $number) { id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS} viewerSubscription viewerCanSubscribe locked viewerCanUpdate viewerCanReact viewerCanClose viewerCanReopen }`}
   }
 }`
+}
+
+/** A comment of the review of the person waiting to be submitted, as GitHub gives it. */
+interface GithubPendingNode {
+  id: string
+  body: string
+  path: string | null
+  line: number | null
+  subjectType: string | null
+  replyTo: { id: string } | null
 }
 
 /** A check of GitHub: a check run or a commit status. */
@@ -311,7 +321,7 @@ export interface GithubDetailAnswer {
       squashHeadline?: string
       squashBody?: string
       autoMergeRequest?: { mergeMethod: string } | null
-      pendingReviews?: { nodes: { author: { login: string } | null, comments: { totalCount: number } }[] }
+      pendingReviews?: { nodes: { author: GithubActor | null, comments: { totalCount: number, nodes?: GithubPendingNode[] } }[] }
       viewerLatestReview?: { state: string } | null
       latestOpinionatedReviews?: { nodes: { state: string, author: GithubActor | null }[] }
       reviewThreads?: { totalCount: number, nodes: { isResolved: boolean }[] }
@@ -483,6 +493,17 @@ export function githubDetail (answer: GithubDetailAnswer, pullRequests: boolean)
           approved: item.viewerLatestReview?.state === 'APPROVED' || approvedBy.some(user => user.username === viewer),
           approvalRevocable: false,
           pendingComments: (item.pendingReviews?.nodes ?? []).filter(review => review.author?.login === viewer).reduce((sum, review) => sum + review.comments.totalCount, 0),
+          pending: (item.pendingReviews?.nodes ?? []).filter(review => review.author?.login === viewer).flatMap(review => (review.comments.nodes ?? []).map((comment): ForgePendingComment => ({
+            id: comment.id,
+            author: review.author ? userOf(review.author) : null,
+            body: comment.body,
+            path: comment.path,
+            file: comment.subjectType === 'FILE',
+            line: comment.line,
+            side: null,
+            reply: comment.replyTo !== null,
+            discussionId: null
+          }))),
           approvals: { approvedBy, rules: [] },
           checks: rollup
             ? {

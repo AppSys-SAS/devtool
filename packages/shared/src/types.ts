@@ -685,6 +685,8 @@ export type ForgeAction = (
   | { type: 'applySuggestions', ids: string[], message: string | null }
   | { type: 'viewFile', path: string, viewed: boolean }
   | { type: 'fileComment', path: string, oldPath: string | null, body: string, pending: boolean }
+  | { type: 'editPending', id: string, body: string }
+  | { type: 'deletePending', id: string }
   | { type: 'state', open: boolean }
   | { type: 'description', body: string, base: string }
   | { type: 'cancelAutoMerge' }
@@ -889,6 +891,8 @@ export interface ForgeItemDetail {
     approvalRevocable: boolean
     /** How many comments of the review of the person wait to be submitted. */
     pendingComments: number
+    /** The comments of the review of the person waiting to be submitted, as many as the forge gives. */
+    pending: ForgePendingComment[]
     /** Who approved it, and the rules of the approvals it needs, none when the forge has no rules. */
     approvals: { approvedBy: ForgeUser[], rules: ForgeApprovalRule[] }
     /** The checks of its last commit, null when it has none. */
@@ -987,8 +991,31 @@ export interface ForgeNote {
   role: string | null
   /** Its address on the forge, null when unknown. */
   url: string | null
+  /** Whether it waits in the review of the person, which no one else sees until it is submitted. */
+  pending: boolean
   /** The changes of the code it suggests, in the order of its text; none when the forge draws them itself or keeps none. */
   suggestions: ForgeSuggestion[]
+}
+
+/** A comment of the review of the person waiting to be submitted. */
+export interface ForgePendingComment {
+  /** Its identifier for the forge, given back to change it or delete it. */
+  id: string
+  /** The person writing it, null when unknown. */
+  author: ForgeUser | null
+  body: string
+  /** The file it is about, null for a comment about the item. */
+  path: string | null
+  /** Whether it is about the whole file rather than some of its lines. */
+  file: boolean
+  /** The last line it is about, null for the whole file, the item, or a line the forge no longer places. */
+  line: number | null
+  /** Whether the line is one removed or one of the new code, null when the forge does not tell. */
+  side: 'old' | 'new' | null
+  /** Whether it replies to a discussion rather than starting one. */
+  reply: boolean
+  /** The discussion it replies to when the forge lists it apart from that discussion, null otherwise. */
+  discussionId: string | null
 }
 
 /** A change of the code a comment suggests, which the forge applies to the branch when asked. */

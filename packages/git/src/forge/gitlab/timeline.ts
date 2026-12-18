@@ -131,6 +131,7 @@ function noteOf (note: GitlabNoteNode, viewer: string | null, origin: string, su
     canReact: note.userPermissions.awardEmoji,
     role: note.maxAccessLevelOfAuthor ?? (note.authorIsContributor ? 'Contributor' : null),
     url: note.url,
+    pending: false,
     suggestions
   }
 }

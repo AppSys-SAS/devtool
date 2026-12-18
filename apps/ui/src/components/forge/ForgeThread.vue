@@ -8,6 +8,7 @@ import ForgeComposer, { type ForgeComposerOptions } from '@/components/forge/For
 import ForgeNoteView from '@/components/forge/ForgeNoteView.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { pendingNote } from '@/lib/forge-pending'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import appearanceStore from '@/stores/appearance'
 
@@ -116,9 +117,14 @@ function resolveWithIssue (): void {
 }
 
 const position = computed(() => props.discussion.position)
-const replies = computed(() => props.discussion.notes.length - 1)
+/** The notes of the discussion, followed by the replies to it waiting in the review of the person. */
+const notes = computed(() => [
+  ...props.discussion.notes,
+  ...(context?.pending ?? []).filter(comment => comment.discussionId === props.discussion.id).map(pendingNote)
+])
+const replies = computed(() => notes.value.length - 1)
 /** Whether the discussion is a single comment about the item, shown as a comment rather than a thread. */
-const comment = computed(() => position.value === null && !props.discussion.resolvable && props.discussion.notes.length === 1)
+const comment = computed(() => position.value === null && !props.discussion.resolvable && notes.value.length === 1)
 
 const lines = computed(() => {
   const at = position.value
@@ -184,7 +190,7 @@ const colored = computedAsync(async () => {
     class="rounded-lg border bg-card shadow-xs"
   >
     <ForgeNoteView
-      :note="discussion.notes[0]"
+      :note="notes[0]"
       :base-url="baseUrl"
       :media="media"
       :replyable="context !== null && discussion.canReply"
@@ -278,7 +284,7 @@ const colored = computedAsync(async () => {
     </div>
     <div class="divide-y">
       <ForgeNoteView
-        v-for="note in discussion.notes"
+        v-for="note in notes"
         :key="note.id"
         :note="note"
         :base-url="baseUrl"

@@ -5,7 +5,7 @@ import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import { useIntervalFn, useLocalStorage } from '@vueuse/core'
 import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, ChevronDown, ChevronUp, CircleCheck, LoaderCircle, Lock, MessagesSquare, Pencil } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
-import type { ForgeAction, ForgeChangesTarget, ForgeEntry, ForgeItemsPayload, ForgeKind, IntegrationDefinition } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeChangesTarget, ForgeEntry, ForgeItemsPayload, ForgeKind, ForgeTimelineEvent, IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { forgeEntries } from '@appsys-sas/devtool-shared'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
 import ForgeChangesView from '@/components/forge/ForgeChangesView.vue'
@@ -25,6 +25,7 @@ import { Button } from '@/components/ui/button'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import type { AgentPlace } from '@/lib/agents'
 import { FORGE_CHECK_STATES, type ForgeActivityFilter, forgeItemIcon, forgeItemReference, forgeLink, startForgeAction, toggleTask, withListQuery } from '@/lib/forge'
+import { pendingDiscussion } from '@/lib/forge-pending'
 import { FORGE_ITEM_CONTEXT, type ForgeItemContext } from '@/lib/forge-context'
 import forgeItemsStore from '@/stores/forge-items'
 import forgeListsStore from '@/stores/forge-lists'
@@ -88,6 +89,23 @@ watch([() => props.forgeKey, () => props.number, wsStore.ready], ([integration, 
 }, { immediate: true })
 const icon = computed(() => (entry.value ? forgeItemIcon(entry.value) : null))
 const timeline = computed(() => forgeItemsStore.timelineOf(props.forgeKey, props.number))
+/** The comments waiting in the review of the person that the discussions of the timeline do not hold, none until it is read. */
+const pending = computed(() => {
+  if (!timeline.value) {
+    return []
+  }
+  const shown = new Set(timeline.value.events
+    .flatMap(event => (event.type === 'discussion' ? [event.discussion] : event.type === 'review' ? event.discussions : []))
+    .flatMap(discussion => discussion.notes.map(note => note.id)))
+  return (detail.value?.pullRequest?.pending ?? []).filter(comment => !shown.has(comment.id))
+})
+/** The events of the timeline, followed by the comments about the item waiting in the review of the person. */
+const shownEvents = computed((): ForgeTimelineEvent[] => [
+  ...timeline.value?.events ?? [],
+  ...pending.value
+    .filter(comment => comment.path === null && !comment.reply)
+    .map((comment): ForgeTimelineEvent => ({ type: 'discussion', actor: comment.author, createdAt: '', discussion: pendingDiscussion(comment) }))
+])
 const loadingPrevious = ref(false)
 const pullRequest = computed(() => (entry.value?.kind === 'pullRequests' ? entry.value.item : null))
 /** The tabs of a pull request, the conversation being the one shown when the address names none. */
@@ -235,6 +253,7 @@ const context: ForgeItemContext = reactive({
   baseUrl: computed(() => props.integration.url),
   permissions: computed(() => detail.value?.permissions ?? null),
   pendingComments: computed(() => detail.value?.pullRequest?.pendingComments ?? 0),
+  pending,
   author: computed(() => entry.value?.item.author?.username ?? null)
 })
 provide(FORGE_ITEM_CONTEXT, context)
@@ -916,14 +935,14 @@ const closeLabel = computed(() => {
               {{ timeline.error }}
             </p>
             <p
-              v-else-if="!timeline.events.length && !timeline.before"
+              v-else-if="!shownEvents.length && !timeline.before"
               class="text-sm text-muted-foreground"
             >
               Nothing happened yet.
             </p>
             <ForgeTimeline
               v-else
-              :events="timeline.events"
+              :events="shownEvents"
               :remaining="timeline.before ? timeline.remaining : 0"
               :loading="loadingPrevious"
               :base-url="integration.url"

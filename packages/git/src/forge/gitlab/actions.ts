@@ -337,6 +337,12 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
       return
     case 'viewFile':
       throw new ForgeError(400, 'GitLab keeps the files viewed in the browser, not on the forge')
+    case 'editPending':
+      await rest(repository, token, 'PUT', `merge_requests/${number}/draft_notes/${encodeURIComponent(action.id)}`, { note: action.body })
+      return
+    case 'deletePending':
+      await rest(repository, token, 'DELETE', `merge_requests/${number}/draft_notes/${encodeURIComponent(action.id)}`)
+      return
     case 'state':
       return mergeRequests
         ? mutate(repository, token, 'mergeRequestUpdate', { ...item, state: action.open ? 'OPEN' : 'CLOSED' })

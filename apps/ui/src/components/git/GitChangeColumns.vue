@@ -66,6 +66,8 @@ const commit = defineModel<string | null>('commit', { default: null })
 const through = defineModel<string | null>('through', { default: null })
 /** The path of the file chosen. */
 const file = defineModel<string | null>('file', { default: null })
+/** The key of the place of the diff to bring into view once it is placed, set back to null when it is shown. */
+const revealed = defineModel<string | null>('revealed', { default: null })
 
 const expanded = ref(false)
 const sideHidden = ref(false)
@@ -354,6 +356,7 @@ function toggleFolder (key: string): void {
         :order="3"
       >
         <GitDiffView
+          v-model:revealed="revealed"
           :path="file"
           :content="content"
           :error="diffError"

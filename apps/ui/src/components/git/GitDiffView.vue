@@ -53,6 +53,9 @@ const emit = defineEmits<{
   comment: [target: DiffCommentTarget]
 }>()
 
+/** The key of the place of the diff to bring into view once it is placed, set back to null when it is shown. */
+const revealed = defineModel<string | null>('revealed', { default: null })
+
 const diffEditor = useTemplateRef<{
   save: () => void
   discardEdits: () => void
@@ -478,6 +481,7 @@ const note = computed(() => {
       <DiffEditor
         v-else-if="shownContent.kind === 'text' && shown"
         ref="diffEditor"
+        v-model:revealed="revealed"
         :path="shown.path"
         :before="shownContent.before"
         :after="shownContent.after"

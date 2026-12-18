@@ -54,7 +54,7 @@ async function remove (): Promise<void> {
     return
   }
   busy.value = true
-  error.value = await context.act({ type: 'deleteNote', noteId: props.note.id })
+  error.value = await context.act(props.note.pending ? { type: 'deletePending', id: props.note.id } : { type: 'deleteNote', noteId: props.note.id })
   busy.value = false
 }
 
@@ -99,7 +99,10 @@ function quote (): void {
  * @returns Why the forge refused it, null once written.
  */
 async function save (body: string): Promise<string | null> {
-  return context ? context.act({ type: 'editNote', noteId: props.note.id, body }) : 'Nothing can be changed here'
+  if (!context) {
+    return 'Nothing can be changed here'
+  }
+  return context.act(props.note.pending ? { type: 'editPending', id: props.note.id, body } : { type: 'editNote', noteId: props.note.id, body })
 }
 </script>
 
@@ -111,7 +114,7 @@ async function save (body: string): Promise<string | null> {
       confirm-label="Delete"
       @confirm="remove"
     >
-      The forge deletes it for everyone.
+      {{ note.pending ? "It is taken out of your review." : "The forge deletes it for everyone." }}
     </ConfirmDialog>
     <GitAuthorAvatar
       v-if="note.author"
@@ -134,9 +137,19 @@ async function save (body: string): Promise<string | null> {
           class="text-sm font-semibold text-foreground hover:underline"
         >{{ note.author?.name ?? "Someone" }}</a>
         <span v-if="note.author">@{{ note.author.username }}</span>
-        <span>·</span>
-        <span :title="new Date(note.createdAt).toLocaleString()">{{ formatRelativeDate(note.createdAt) }}</span>
+        <template v-if="note.createdAt">
+          <span>·</span>
+          <span :title="new Date(note.createdAt).toLocaleString()">{{ formatRelativeDate(note.createdAt) }}</span>
+        </template>
         <span v-if="note.edited">· edited</span>
+        <Badge
+          v-if="note.pending"
+          variant="outline"
+          class="border-transparent bg-sky-500/15 text-[10px] text-sky-700 dark:text-sky-400"
+          title="Only you see it until you submit your review"
+        >
+          Pending
+        </Badge>
         <Badge
           v-if="note.internal"
           variant="outline"
@@ -263,10 +276,10 @@ async function save (body: string): Promise<string | null> {
         @sent="editing = false"
       />
       <MarkdownPreview
-        v-else-if="note.html.trim()"
+        v-else-if="note.html.trim() || note.body.trim()"
         compact
         :source="note.body"
-        :html="note.html"
+        :html="note.html || undefined"
         :base-url="baseUrl"
         :media="media"
         :suggestions="note.suggestions"
