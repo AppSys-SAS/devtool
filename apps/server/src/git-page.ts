@@ -49,6 +49,8 @@ import {
   readPushRange,
   readReflog,
   readEntryModes,
+  readFileHistory,
+  diffOf,
   readIndexCheckedOut,
   readRequestChanges,
   readRevisionSides,
@@ -77,6 +79,9 @@ import type {
   GitStashEntry,
   GitStashFilesPayload,
   GitBlamePayload,
+  GitFileHistoryCursor,
+  GitFileHistoryPayload,
+  GitHistoryStart,
   GitOpenTarget,
   GitStashListPayload,
   GitChange,
@@ -947,13 +952,28 @@ export class DevtoolGitPage {
    * Reads the diff of a file: a change of a checkout, found in the group asked for of the status the page shows, or of
    * its status read now when that one does not list it, the working tree of a file the index holds without a change
    * there being read against the index, a file
-   * a range of commits changes, found among the files it changes, or a file of a stash of the repository; a file of a
-   * checkout is read only inside it, whatever links lead elsewhere.
+   * a range of commits changes, found among the files it changes, a file of a stash of the repository, or a file of a
+   * checkout as on disk against its version in a commit; a file of a checkout is read only inside it, whatever links
+   * lead elsewhere.
    * @param target The file.
    * @returns The diff, or why it cannot be read.
    */
   async diff (target: GitDiffTarget): Promise<GitDiffPayload> {
     try {
+      if ('worktree' in target) {
+        if (typeof target.commit !== 'string' || typeof target.from !== 'string' || !target.from) {
+          throw new Error('not a version of a file to compare with the disk')
+        }
+        const { worktree } = await this.checkout(target.repository, target.worktree)
+        this.checkInside(worktree.path, target.path)
+        const commit = await resolveCommit(worktree.path, target.commit)
+        if (!commit) {
+          throw new Error(`${target.commit} is not a commit of the repository`)
+        }
+        const [before] = await readRevisionSides(worktree.path, [`${commit}:${target.from}`])
+        const after = await readWorkingSide(path.join(worktree.path, target.path))
+        return { target, content: diffOf(before, after), seen: null, error: null }
+      }
       if ('checkout' in target) {
         const { worktree } = await this.checkout(target.repository, target.checkout)
         const keep = target.staged ? isStaged : isUnstaged
@@ -1878,6 +1898,21 @@ export class DevtoolGitPage {
         this.checkInside(worktree.path, target)
         return untrackCommand(target)
       }
+      case 'restoreFile': {
+        const target = typeof request.path === 'string' ? request.path.replace(/\/+$/, '') : ''
+        if (!target) {
+          throw new Error('no file to bring back')
+        }
+        this.checkInside(worktree.path, target)
+        const commit = await resolveCommit(worktree.path, request.commit)
+        if (!commit) {
+          throw new Error(`${request.commit} is not a commit of the repository`)
+        }
+        if (request.overwrite !== true && (await readCheckoutStatus(worktree.path)).changes.some(change => change.path === target)) {
+          throw new Error(`${target} has changes in this checkout: confirm losing them`)
+        }
+        return ['--literal-pathspecs', 'restore', `--source=${commit}`, '--worktree', '--', target]
+      }
       case 'cherryPick':
       case 'revert':
       case 'checkoutCommit':
@@ -2417,23 +2452,99 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Reads which commit last changed each line of a file of a checkout, as it is on disk.
+   * Reads which commit last changed each line of a file: of a checkout, as it is on disk, or as a commit of the
+   * repository holds it.
    * @param id The identifier of the repository.
-   * @param folder The folder of the checkout.
-   * @param file The path of the file, from the root of the checkout.
+   * @param folder The folder of the checkout, null for a file read in a commit.
+   * @param file The path of the file, from the root of the checkout or of the commit.
+   * @param commit The commit the file is read in, null for the file of the checkout.
    * @returns The lines and their commits, or why they cannot be read.
    */
-  async blame (id: string, folder: string, file: string): Promise<GitBlamePayload> {
+  async blame (id: string, folder: string | null, file: string, commit: string | null = null): Promise<GitBlamePayload> {
+    const told = { repository: id, checkout: folder, commit, path: file }
     try {
-      const { worktree } = await this.checkout(id, folder)
       if (typeof file !== 'string' || !file) {
         throw new Error('no file to blame')
       }
+      if (commit !== null) {
+        const repository = await this.repository(id)
+        const hash = typeof commit === 'string' ? await resolveCommit(repository.path, commit) : null
+        if (!hash) {
+          throw new Error(`${String(commit)} is not a commit of the repository`)
+        }
+        return { ...told, ...await readBlame(repository.path, file, hash), error: null }
+      }
+      if (typeof folder !== 'string') {
+        throw new Error('no checkout to blame the file in')
+      }
+      const { worktree } = await this.checkout(id, folder)
       this.checkInside(worktree.path, file)
-      return { repository: id, checkout: folder, path: file, ...await readBlame(worktree.path, file), error: null }
+      return { ...told, ...await readBlame(worktree.path, file), error: null }
     } catch (error) {
-      return { repository: id, checkout: folder, path: file, lines: [], commits: {}, error: messageOf(error) }
+      return { ...told, lines: [], commits: {}, error: messageOf(error) }
     }
+  }
+
+  /**
+   * Reads a page of the history of a file, renames followed, the newest commit first: the first page from the commit a
+   * checkout has checked out, or from a commit of the repository, the commit the main working tree has checked out
+   * standing for one the repository does not hold; the next pages from where the page before ended.
+   * @param id The identifier of the repository.
+   * @param request The number of the request, given back with the page.
+   * @param start Where the first page is read from.
+   * @param file The path of the file, from the root of the repository.
+   * @param after Where the page starts, as the page before told it, null for the first page.
+   * @returns The page, or why it cannot be read.
+   */
+  async fileHistory (id: string, request: number, start: GitHistoryStart, file: string, after: GitFileHistoryCursor | null): Promise<GitFileHistoryPayload> {
+    const empty: GitFileHistoryPayload = { repository: id, request, path: typeof file === 'string' ? file : '', after, next: null, fallback: false, commits: [], error: null }
+    try {
+      if (typeof file !== 'string' || !file) {
+        throw new Error('not a history of a file to read')
+      }
+      const repository = await this.repository(id)
+      const checkout = typeof start === 'object' && start !== null && 'checkout' in start && typeof start.checkout === 'string' ? start.checkout : null
+      const commit = typeof start === 'object' && start !== null && 'commit' in start && typeof start.commit === 'string' ? start.commit : null
+      if (checkout === null && commit === null) {
+        throw new Error('not a place to read the history of a file from')
+      }
+      const folder = checkout === null ? repository.path : (await this.checkout(id, checkout)).worktree.path
+      if (after !== null) {
+        return { ...empty, ...await readFileHistory(folder, await this.historyCursor(folder, after)) }
+      }
+      let head = commit === null ? (await readLastCommit(folder))?.hash ?? null : await resolveCommit(folder, commit)
+      const fallback = commit !== null && head === null
+      if (fallback) {
+        head = (await readLastCommit(folder))?.hash ?? null
+      }
+      return head ? { ...empty, fallback, ...await readFileHistory(folder, { revisions: [head], path: file, skip: 0 }) } : { ...empty, fallback }
+    } catch (error) {
+      return { ...empty, error: messageOf(error) }
+    }
+  }
+
+  /**
+   * Checks where a page of the history of a file starts, as the client gives it back: commits of the repository by
+   * their hash, a path and a count.
+   * @param folder A folder of the repository.
+   * @param cursor Where the page starts.
+   * @returns The same place, its commits by whole hash.
+   * @throws {Error} When it is not such a place or names a commit the repository does not hold.
+   */
+  private async historyCursor (folder: string, cursor: unknown): Promise<GitFileHistoryCursor> {
+    const { revisions, path: file, skip } = (typeof cursor === 'object' && cursor !== null ? cursor : {}) as Partial<Record<keyof GitFileHistoryCursor, unknown>>
+    if (!Array.isArray(revisions) || !revisions.length || typeof file !== 'string' || !file || typeof skip !== 'number' || !Number.isInteger(skip) || skip < 0) {
+      throw new Error('not a place of the history of a file')
+    }
+    const hashes: string[] = []
+    for (const revision of revisions) {
+      const hash = typeof revision === 'string' ? await resolveCommit(folder, revision) : null
+      if (!hash) {
+        throw new Error(`${String(revision)} is not a commit of the repository`)
+      }
+      hashes.push(hash)
+    }
+    return { revisions: hashes, path: file, skip }
   }
 
   /**

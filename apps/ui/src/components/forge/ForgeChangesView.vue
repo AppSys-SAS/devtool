@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, inject, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useLocalStorage } from '@vueuse/core'
-import { Check, Copy, ExternalLink, Eye, EyeOff, LoaderCircle, MessageSquarePlus, X } from '@lucide/vue'
+import { Check, Copy, ExternalLink, Eye, EyeOff, History, LoaderCircle, MessageSquarePlus, X } from '@lucide/vue'
 import type { ForgeChangesTarget, ForgeDiscussion, ForgePendingComment, GitFileChange } from '@appsys-sas/devtool-shared'
 import { forgeChangesTargetName } from '@appsys-sas/devtool-shared'
 import type { ContextMenuEntry } from '@/components/ContextMenu.vue'
@@ -14,6 +15,7 @@ import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useRouteQuery } from '@/composables/useRouteQuery'
+import { FILE_HISTORY } from '@/lib/file-history'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import { pendingDiscussion } from '@/lib/forge-pending'
 import { fileRows, FILES_TREE_KEY, shortHash } from '@/lib/git'
@@ -32,6 +34,9 @@ const props = defineProps<{
 /** Which changes of the pull request are shown, null for the whole pull request. */
 const target = defineModel<ForgeChangesTarget | null>('target', { default: null })
 const context = inject(FORGE_ITEM_CONTEXT, null)
+/** Opens the history of a file, null outside the Git page. */
+const showFileHistory = inject(FILE_HISTORY, null)
+const route = useRoute()
 const file = ref<string | null>(null)
 const whole = computed(() => gitStore.forgeChanges.value[forgeChangesKey(props.forgeKey, props.number, null)] ?? null)
 /** The commits of the pull request, the newest first. */
@@ -360,7 +365,8 @@ function toggleViewed (): void {
 }
 
 /**
- * Gives the entries of the menu a right click on a file opens: for the files picked when it is one of them.
+ * Gives the entries of the menu a right click on a file opens: for the files picked when it is one of them, else for
+ * the file, its history from the commit of the pull request holding it included.
  * @param change The file.
  * @returns The entries.
  */
@@ -373,9 +379,16 @@ function fileMenu (change: GitFileChange): ContextMenuEntry[] {
     ]
   }
   const marked = viewed.value.has(change.path)
-  return whole.value?.files.some(entry => entry.path === change.path)
-    ? [{ label: marked ? 'Mark as not viewed' : 'Mark as viewed', icon: marked ? EyeOff : Eye, run: () => void markViewed(change.path, !marked) }]
-    : []
+  const repository = typeof route.params.repository === 'string' ? route.params.repository : null
+  const commit = change.status === 'D' ? changes.value?.base : changes.value?.head
+  return [
+    ...(whole.value?.files.some(entry => entry.path === change.path)
+      ? [{ label: marked ? 'Mark as not viewed' : 'Mark as viewed', icon: marked ? EyeOff : Eye, run: () => void markViewed(change.path, !marked) }]
+      : []),
+    ...(showFileHistory && repository && commit
+      ? [{ label: 'Show the history of the file…', icon: History, run: () => showFileHistory({ repository, path: change.path, start: { commit }, checkout: null }) }]
+      : [])
+  ]
 }
 
 /**

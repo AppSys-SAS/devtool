@@ -836,7 +836,9 @@ export class DevtoolServer implements McpServerHost {
       case 'gitStashFilesRead':
         return send('gitStashFiles', await git.stashFiles(message.data.repository, message.data.stash))
       case 'gitBlameRead':
-        return send('gitBlame', await git.blame(message.data.repository, message.data.checkout, message.data.path))
+        return send('gitBlame', await git.blame(message.data.repository, message.data.checkout, message.data.path, message.data.commit ?? null))
+      case 'gitFileHistoryRead':
+        return send('gitFileHistory', await git.fileHistory(message.data.repository, message.data.request, message.data.start, message.data.path, message.data.after ?? null))
       case 'gitOpen':
         return send('gitResult', await git.open(message.data.repository, message.data.checkout, message.data.path, message.data.target))
       case 'gitConflictRead':

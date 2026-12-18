@@ -1345,6 +1345,82 @@ describe('blame', () => {
     expect((await page.blame('shop', shop, 'new.txt')).error).toMatch(/no such path/)
     expect((await page.blame('shop', shop, '../outside.txt')).error).toMatch(/lies outside/)
   })
+
+  it('blames a file as a commit holds it, without a checkout, and refuses a commit the repository does not hold', async () => {
+    const shop = await createRepository('shop')
+    const first = git(shop, 'rev-parse', 'HEAD')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'one\ntwo\n')
+    git(shop, 'commit', '-q', '-am', 'second line')
+    const { page } = createPage([{ path: shop }])
+
+    const blame = await page.blame('shop', null, 'a.txt', first)
+    expect(blame).toMatchObject({ checkout: null, commit: first, path: 'a.txt', error: null })
+    expect(blame.lines).toEqual([{ commit: first, text: 'one' }])
+    expect((await page.blame('shop', null, 'a.txt', 'f'.repeat(40))).error).toMatch(/not a commit/)
+  })
+})
+
+describe('history of a file', () => {
+  it('reads the history of a file from a checkout by pages, renames followed, and from a commit, or from HEAD for a commit the repository does not hold', async () => {
+    const shop = await createRepository('shop')
+    const first = git(shop, 'rev-parse', 'HEAD')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'one\ntwo\n')
+    git(shop, 'commit', '-q', '-am', 'edit a')
+    git(shop, 'mv', 'a.txt', 'b.txt')
+    git(shop, 'commit', '-q', '-m', 'move a')
+    const { page } = createPage([{ path: shop }])
+
+    const whole = await page.fileHistory('shop', 7, { checkout: shop }, 'b.txt', null)
+    expect(whole).toMatchObject({ request: 7, after: null, next: null, fallback: false, error: null })
+    expect(whole.commits.map(entry => [entry.subject, entry.status, entry.path])).toEqual([['move a', 'R', 'b.txt'], ['edit a', 'M', 'a.txt'], ['first', 'A', 'a.txt']])
+
+    const old = await page.fileHistory('shop', 8, { commit: first }, 'a.txt', null)
+    expect(old.commits.map(entry => entry.subject)).toEqual(['first'])
+    const missing = await page.fileHistory('shop', 9, { commit: 'f'.repeat(40) }, 'b.txt', null)
+    expect(missing).toMatchObject({ fallback: true, error: null })
+    expect(missing.commits).toHaveLength(3)
+  })
+
+  it('reads a next page only from commits of the repository, and refuses what is not a place of the history', async () => {
+    const shop = await createRepository('shop')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.fileHistory('shop', 1, { checkout: shop }, 'a.txt', { revisions: ['--all'], path: 'a.txt', skip: 0 })).error).toMatch(/not a commit/)
+    expect((await page.fileHistory('shop', 1, { checkout: shop }, 'a.txt', { revisions: [], path: 'a.txt', skip: 0 })).error).toMatch(/not a place/)
+    expect((await page.fileHistory('shop', 1, { checkout: shop }, 'a.txt', { revisions: [git(shop, 'rev-parse', 'HEAD')], path: 'a.txt', skip: -1 })).error).toMatch(/not a place/)
+    expect((await page.fileHistory('shop', 1, 'HEAD' as never, 'a.txt', null)).error).toMatch(/not a place/)
+  })
+
+  it('compares the file on disk with its version in a commit, at the path it had there, only inside the checkout', async () => {
+    const shop = await createRepository('shop')
+    const first = git(shop, 'rev-parse', 'HEAD')
+    git(shop, 'mv', 'a.txt', 'b.txt')
+    git(shop, 'commit', '-q', '-m', 'move a')
+    await fs.writeFile(path.join(shop, 'b.txt'), 'one\nlocal\n')
+    const { page } = createPage([{ path: shop }])
+
+    const diff = await page.diff({ repository: 'shop', worktree: shop, commit: first, from: 'a.txt', path: 'b.txt' })
+    expect(diff).toMatchObject({ error: null, content: { kind: 'text', before: 'one\n', after: 'one\nlocal\n' } })
+    expect((await page.diff({ repository: 'shop', worktree: shop, commit: first, from: 'a.txt', path: '../outside.txt' })).error).toMatch(/lies outside/)
+  })
+
+  it('brings a file back on disk as a commit holds it, refusing to lose its changes unless asked, its index left as it is', async () => {
+    const shop = await createRepository('shop')
+    const first = git(shop, 'rev-parse', 'HEAD')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'one\ntwo\n')
+    git(shop, 'commit', '-q', '-am', 'edit a')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'local\n')
+    const { page } = createPage([{ path: shop }])
+
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'restoreFile', commit: first, path: 'a.txt', overwrite: false })).error).toMatch(/confirm losing them/)
+    expect(await fs.readFile(path.join(shop, 'a.txt'), 'utf8')).toBe('local\n')
+
+    await page.run({ repository: 'shop', checkout: shop, action: 'restoreFile', commit: first, path: 'a.txt', overwrite: true })
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'succeeded' })
+    expect(await fs.readFile(path.join(shop, 'a.txt'), 'utf8')).toBe('one\n')
+    expect(git(shop, 'diff', '--cached', '--name-only')).toBe('')
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'restoreFile', commit: first, path: '../outside.txt', overwrite: true })).error).toMatch(/lies outside/)
+  })
 })
 
 describe('opening a file', () => {

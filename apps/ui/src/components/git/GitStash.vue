@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
-import { ArchiveRestore, FileDown, Plus, Trash2, Upload, X } from '@lucide/vue'
+import { computed, inject, onActivated, onDeactivated, ref, watch } from 'vue'
+import { ArchiveRestore, FileDown, History, Plus, Trash2, Upload, X } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import { type GitFileChange, type GitRepositoryPayload, type GitStashEntry, isStaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import type { ContextMenuEntry } from '@/components/ContextMenu.vue'
 import GitActionLine from '@/components/git/GitActionLine.vue'
 import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
 import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
@@ -17,6 +18,7 @@ import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { useGitDrafts } from '@/composables/useGitDrafts'
 import { useRangePick } from '@/composables/useRangePick'
 import { useVirtualRows } from '@/composables/useVirtualRows'
+import { FILE_HISTORY } from '@/lib/file-history'
 import { formatRelativeDate } from '@/lib/format'
 import { shortHash } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -255,6 +257,25 @@ function askRestore (entry: GitStashEntry, changes: GitFileChange[]): void {
   restoring.value = changes.filter(change => change.status !== 'D').map(change => change.path)
   skipped.value = changes.filter(change => change.status === 'D').map(change => change.path)
   restoreOpen.value = true
+}
+
+/** Opens the history of a file, null outside the Git page. */
+const showFileHistory = inject(FILE_HISTORY, null)
+
+/**
+ * Gives the entries of the menu of a file of a stash: bringing it back in the checkout chosen, and its history from
+ * the commit that checkout has checked out.
+ * @param entry The stash.
+ * @param change The file.
+ * @returns The entries.
+ */
+function fileMenu (entry: GitStashEntry, change: GitFileChange): ContextMenuEntry[] {
+  return [
+    { label: `Restore in ${targetLabel.value}`, icon: FileDown, disabled: busy.value || !target.value || change.status === 'D', run: () => askRestore(entry, [change]) },
+    ...(showFileHistory && target.value
+      ? [{ label: 'Show the history of the file…', icon: History, run: () => showFileHistory({ repository: props.repository.id, path: change.path, start: { checkout: target.value }, checkout: target.value }) }]
+      : [])
+  ]
 }
 
 /**
@@ -535,7 +556,7 @@ function refOf (entry: GitStashEntry): string {
           :files-error="files?.error"
           :content="diff?.content ?? null"
           :diff-error="diff?.error"
-          :file-menu="change => [{ label: `Restore in ${targetLabel}`, icon: FileDown, disabled: busy || !target || change.status === 'D', run: () => askRestore(stash!, [change]) }]"
+          :file-menu="change => fileMenu(stash!, change)"
           :folder-menu="(_, changes) => [{ label: `Restore the folder in ${targetLabel}`, icon: FileDown, disabled: busy || !target, run: () => askRestore(stash!, changes) }]"
         />
       </template>

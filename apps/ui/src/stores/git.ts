@@ -18,6 +18,7 @@ import type {
   GitCommitFilesPayload,
   GitDiffPayload,
   GitDiffTarget,
+  GitFileHistoryPayload,
   GitRepositoriesPayload,
   GitRepositoryPayload,
   GitResultPayload,
@@ -34,10 +35,24 @@ import type { GitTreeLoader } from '@/lib/git-tree'
  * @returns The name.
  */
 export function diffKey (target: GitDiffTarget): string {
+  if ('worktree' in target) {
+    return `${target.repository}\0${target.worktree}\0disk\0${target.commit}\0${target.from}\0${target.path}`
+  }
   if ('checkout' in target) {
     return `${target.repository}\0${target.checkout}\0${target.staged}\0${target.path}`
   }
   return 'stash' in target ? `${target.repository}\0stash\0${target.stash}\0${target.path}` : `${target.repository}\0${target.base ?? ''}\0${target.tip}\0${target.path}`
+}
+
+/**
+ * Names the blame of a file: of a checkout, as on disk, or as a commit holds it.
+ * @param checkout The folder of the checkout, null for a file read in a commit.
+ * @param commit The commit the file is read in, null for a file of a checkout.
+ * @param path The path of the file.
+ * @returns The name.
+ */
+export function blameKey (checkout: string | null, commit: string | null, path: string): string {
+  return JSON.stringify([checkout, commit, path])
 }
 
 /**
@@ -152,8 +167,10 @@ class GitStore {
   stashFiles = shallowRef<Record<string, GitStashFilesPayload>>({})
   /** The versions of each conflicted file read, by checkout and path, as `checkoutKey` joins them. */
   conflicts = shallowRef<Record<string, GitConflictPayload>>({})
-  /** The blame of each file read and still shown, by checkout and path, as `checkoutKey` joins them. */
+  /** The blame of each file read and still shown, as {@link blameKey} names them. */
   blames = shallowRef<Record<string, GitBlamePayload>>({})
+  /** The pages of the history of a file read for the request asked last, the first page first; null for none. */
+  fileHistory = shallowRef<{ request: number, pages: GitFileHistoryPayload[] } | null>(null)
   /** The authors of the commits of each repository read, by identifier of the repository, kept for the session. */
   authors = keptForSession<Record<string, GitAuthorsPayload>>('devtool-git-authors', {}, isRecord)
   /**
@@ -223,19 +240,42 @@ class GitStore {
    * @param payload The blame.
    */
   loadBlame (payload: GitBlamePayload): void {
-    this.blames.value = { ...this.blames.value, [checkoutKey(payload.checkout, payload.path)]: payload }
+    this.blames.value = { ...this.blames.value, [blameKey(payload.checkout, payload.commit, payload.path)]: payload }
   }
 
   /**
    * Forgets the blame of a file, before it is read again or once it is no longer shown.
-   * @param checkout The folder of the checkout.
+   * @param checkout The folder of the checkout, null for a file read in a commit.
+   * @param commit The commit the file is read in, null for a file of a checkout.
    * @param path The path of the file.
    */
-  forgetBlame (checkout: string, path: string): void {
-    const key = checkoutKey(checkout, path)
+  forgetBlame (checkout: string | null, commit: string | null, path: string): void {
+    const key = blameKey(checkout, commit, path)
     if (key in this.blames.value) {
       const { [key]: _forgotten, ...rest } = this.blames.value
       this.blames.value = rest
+    }
+  }
+
+  /**
+   * Starts the history of a file asked by a request, the pages read before for another request forgotten.
+   * @param request The number of the request, null to forget the history shown.
+   */
+  askFileHistory (request: number | null): void {
+    this.fileHistory.value = request === null ? null : { request, pages: [] }
+  }
+
+  /**
+   * Takes a page of the history of a file, kept only for the request asked last and when it starts where the pages
+   * read end.
+   * @param payload The page.
+   */
+  loadFileHistory (payload: GitFileHistoryPayload): void {
+    const shown = this.fileHistory.value
+    const last = shown?.pages.at(-1)
+    const follows = last ? JSON.stringify(last.next) === JSON.stringify(payload.after) : payload.after === null
+    if (shown?.request === payload.request && follows) {
+      this.fileHistory.value = { request: shown.request, pages: [...shown.pages, payload] }
     }
   }
 

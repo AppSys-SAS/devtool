@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, provide, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useEventListener, useLocalStorage } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
@@ -10,6 +10,7 @@ import ForgeItemDetail from '@/components/forge/ForgeItemDetail.vue'
 import ForgeItemList from '@/components/forge/ForgeItemList.vue'
 import ForgeRefreshButton from '@/components/forge/ForgeRefreshButton.vue'
 import GitBranches from '@/components/git/GitBranches.vue'
+import GitFileHistoryDialog from '@/components/git/GitFileHistoryDialog.vue'
 import GitOptimizeDialog from '@/components/git/GitOptimizeDialog.vue'
 import GitOrderDialog from '@/components/git/GitOrderDialog.vue'
 import GitCheckouts from '@/components/git/GitCheckouts.vue'
@@ -18,6 +19,7 @@ import GitTree from '@/components/git/GitTree.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
 import { Button } from '@/components/ui/button'
 import { useArrowKeys } from '@/composables/useArrowKeys'
+import { FILE_HISTORY, type FileHistoryRequest } from '@/lib/file-history'
 import { badgeCount, BADGE_COUNT_CLASS } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import commandRunsStore from '@/stores/command-runs'
@@ -42,6 +44,13 @@ const router = useRouter()
 const repositories = computed(() => gitStore.repositories.value ?? [])
 /** Whether the window ordering and grouping the repositories is open. */
 const orderOpen = ref(false)
+/** The history of a file shown in its window, null before one is asked for. */
+const fileHistory = shallowRef<FileHistoryRequest | null>(null)
+const fileHistoryOpen = ref(false)
+provide(FILE_HISTORY, request => {
+  fileHistory.value = request
+  fileHistoryOpen.value = true
+})
 /** The groups of the list folded, by name, kept in this browser. */
 const foldedGroups = useLocalStorage<string[]>('devtool-git-folded-groups', [])
 
@@ -260,6 +269,11 @@ watch([() => current.value?.id, active], ([id, shown]) => {
         <ArrowUpDown class="size-3.5" />
       </Button>
       <GitOrderDialog v-model:open="orderOpen" />
+      <GitFileHistoryDialog
+        v-if="fileHistory"
+        v-model:open="fileHistoryOpen"
+        :request="fileHistory"
+      />
       <Button
         size="icon"
         variant="ghost"

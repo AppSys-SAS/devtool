@@ -10,17 +10,19 @@ import { DialogPortal } from '@/components/ui/dialog'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { formatRelativeDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import gitStore, { checkoutKey } from '@/stores/git'
+import gitStore, { blameKey } from '@/stores/git'
 import wsStore from '@/stores/ws'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   /** The identifier of the repository. */
   repository: string
-  /** The folder of the checkout. */
-  checkout: string
-  /** The path of the file, from the root of the checkout, null when none is chosen. */
+  /** The folder of the checkout whose file on disk is blamed, null for a file read in a commit. */
+  checkout: string | null
+  /** The path of the file, from the root of the checkout or of the commit, null when none is chosen. */
   path: string | null
-}>()
+  /** The commit the file is read in, null for the file of the checkout. */
+  commit?: string | null
+}>(), { commit: null })
 
 const open = defineModel<boolean>('open', { required: true })
 
@@ -31,7 +33,7 @@ const router = useRouter()
 
 /** The blame of the file chosen, once read since the window opened on it. */
 const blame = computed(() => {
-  const read = props.path === null ? null : gitStore.blames.value[checkoutKey(props.checkout, props.path)] ?? null
+  const read = props.path === null ? null : gitStore.blames.value[blameKey(props.checkout, props.commit, props.path)] ?? null
   return read?.repository === props.repository ? read : null
 })
 
@@ -59,17 +61,17 @@ const rowWidth = computed(() => {
   return `calc(21.5rem + ${longest}ch)`
 })
 
-watch([open, () => props.path], ([shown, path], previous) => {
-  const [, before] = previous ?? [false, null]
-  if (before && before !== path) {
-    gitStore.forgetBlame(props.checkout, before)
+watch([open, () => props.path, () => props.commit], ([shown, path, commit], previous) => {
+  const [, before, beforeCommit] = previous ?? [false, null, null]
+  if (before && (before !== path || beforeCommit !== commit)) {
+    gitStore.forgetBlame(props.checkout, beforeCommit ?? null, before)
   }
   if (!path) {
     return
   }
-  gitStore.forgetBlame(props.checkout, path)
+  gitStore.forgetBlame(props.checkout, commit, path)
   if (shown) {
-    wsStore.gitBlameRead(props.repository, props.checkout, path)
+    wsStore.gitBlameRead(props.repository, props.checkout, path, commit)
   }
 }, { immediate: true })
 
@@ -114,7 +116,9 @@ function showCommit (hash: string): void {
       >
         <div class="flex items-center justify-between gap-2">
           <DialogTitle class="min-w-0 truncate font-mono text-sm font-semibold">
-            Blame · {{ path }}
+            Blame · {{ path }}<template v-if="commit">
+              · {{ commit.slice(0, 7) }}
+            </template>
           </DialogTitle>
           <DialogClose
             class="rounded-sm p-1 text-muted-foreground hover:bg-accent hover:text-foreground"

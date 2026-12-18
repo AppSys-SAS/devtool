@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
 import type { WsConfigPayload } from '@/types'
 import configStore from './config'
@@ -241,6 +241,9 @@ class WsStore {
             break
           case 'gitCommitFiles':
             gitStore.loadCommitFiles(payload.data as never)
+            break
+          case 'gitFileHistory':
+            gitStore.loadFileHistory(payload.data as never)
             break
           case 'gitSync':
             gitStore.loadSync(payload.data as never)
@@ -760,13 +763,26 @@ class WsStore {
   }
 
   /**
-   * Asks the server which commit last changed each line of a file of a checkout.
+   * Asks the server which commit last changed each line of a file: of a checkout, as on disk, or as a commit holds it.
    * @param repository The identifier of the repository.
-   * @param checkout The folder of the checkout.
-   * @param path The path of the file, from the root of the checkout.
+   * @param checkout The folder of the checkout, null for a file read in a commit.
+   * @param path The path of the file, from the root of the checkout or of the commit.
+   * @param commit The commit the file is read in, null for a file of a checkout.
    */
-  gitBlameRead (repository: string, checkout: string, path: string): void {
-    this.send('gitBlameRead', { repository, checkout, path })
+  gitBlameRead (repository: string, checkout: string | null, path: string, commit: string | null = null): void {
+    this.send('gitBlameRead', { repository, checkout, path, commit })
+  }
+
+  /**
+   * Asks the server for a page of the history of a file, renames followed.
+   * @param repository The identifier of the repository.
+   * @param request The number of the request, given back with the page.
+   * @param start Where the first page is read from.
+   * @param path The path of the file, from the root of the repository.
+   * @param after Where the page starts, as the page before told it, null for the first page.
+   */
+  gitFileHistoryRead (repository: string, request: number, start: GitHistoryStart, path: string, after: GitFileHistoryCursor | null): void {
+    this.send('gitFileHistoryRead', { repository, request, start, path, after })
   }
 
   /**

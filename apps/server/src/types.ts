@@ -1,7 +1,7 @@
 import type { ConfigSources, RawConfig } from '@appsys-sas/devtool-config'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { McpUiMessage } from '@appsys-sas/devtool-mcp'
-import type { CommandInputValue, EnvironmentAction, FileEntryPayload, ForgeAction, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { CommandInputValue, EnvironmentAction, FileEntryPayload, ForgeAction, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
@@ -300,8 +300,14 @@ export type ConnectionMessage
     data: { repository: string, stash: string }
   }
   | {
+    /** `checkout`: the checkout whose file on disk is blamed, null with `commit`, the commit the file is read in. */
     type: 'gitBlameRead'
-    data: { repository: string, checkout: string, path: string }
+    data: { repository: string, checkout: string | null, path: string, commit?: string | null }
+  }
+  | {
+    /** `request`: echoed by the page; `after`: where the page starts, as the page before told it, null for the first. */
+    type: 'gitFileHistoryRead'
+    data: { repository: string, request: number, start: GitHistoryStart, path: string, after: GitFileHistoryCursor | null }
   }
   | {
     /** Opens a file of a checkout in the file manager or VS Code. */

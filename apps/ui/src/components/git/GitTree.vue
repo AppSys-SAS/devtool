@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue'
 import { useElementSize, useLocalStorage } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { Copy, EyeOff, Focus, FolderGit2, GitBranchPlus, GitCommitHorizontal, GitCompare, History, LoaderCircle, Search, Tag, Undo2, X } from '@lucide/vue'
@@ -34,6 +34,7 @@ import { collapseLinearBranches, foldCommits, type LinearFragment } from '@/lib/
 import { layoutLanes, recommendedWidth, SHORT_LONG_EDGES, SHOWN_LONG_EDGES } from '@/lib/git-lanes'
 import { GitTreeLoader } from '@/lib/git-tree'
 import { authorHue, authorInitials, commitDate, shortHash } from '@/lib/git'
+import { FILE_HISTORY } from '@/lib/file-history'
 import { cn } from '@/lib/utils'
 import gitStore, { commitFilesKey, diffKey } from '@/stores/git'
 import wsStore from '@/stores/ws'
@@ -246,6 +247,8 @@ const compareBase = ref<string | null>(null)
 const marked = ref<string | null>(null)
 const file = ref<string | null>(null)
 const commit = computed(() => loader.commits.value.find(entry => entry.hash === selected.value) ?? null)
+/** Opens the history of a file, null outside the Git page. */
+const showFileHistory = inject(FILE_HISTORY, null)
 const files = computed(() => (selected.value ? gitStore.commitFiles.value[commitFilesKey(props.repository.id, compareBase.value, selected.value)] ?? null : null))
 const target = computed(() => (selected.value && file.value ? { repository: props.repository.id, base: compareBase.value, tip: selected.value, path: file.value } : null))
 const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.value)] ?? null : null))
@@ -708,6 +711,19 @@ function createBranch (): void {
  */
 function worktreeNameOf (branch: string): string {
   return branch.replaceAll('/', '-')
+}
+
+/**
+ * Shows the history of a file from the commit chosen in its window, compared with the checkout the history follows,
+ * or filters the history by the file outside the Git page.
+ * @param path The path of the file in the commit.
+ */
+function historyOf (path: string): void {
+  if (showFileHistory && selected.value) {
+    showFileHistory({ repository: props.repository.id, path, start: { commit: selected.value }, checkout: placeCheckout.value?.path ?? null })
+  } else {
+    searchPath.value = path
+  }
 }
 
 /**
@@ -1569,7 +1585,7 @@ function refClass (label: GitRef): string {
         :files-error="files?.error"
         :content="diff?.content ?? null"
         :diff-error="diff?.error"
-        :file-menu="change => [{ label: 'Show the history of the file', icon: History, run: () => { searchPath = change.path } }, { label: 'Copy the path', icon: Copy, run: () => void copyText(change.path) }]"
+        :file-menu="change => [{ label: showFileHistory ? 'Show the history of the file…' : 'Show the history of the file', icon: History, run: () => historyOf(change.path) }, { label: 'Copy the path', icon: Copy, run: () => void copyText(change.path) }]"
         :folder-menu="folder => [{ label: 'Show the history of the folder', icon: History, run: () => { searchPath = folder.replace(/\/$/, '') } }]"
       />
     </template>

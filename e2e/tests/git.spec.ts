@@ -168,6 +168,34 @@ test.describe('the Git page', () => {
     await expect(tree.locator(`[data-commit="${side}"]`)).toHaveClass(/(^|\s)bg-accent(\s|$)/)
   })
 
+  test('shows the history of a file of a commit in its window, its diff, the file it gives, and moves with the arrows', async ({ page }) => {
+    await page.goto('/git/tools/tree')
+    const tree = page.getByTestId('git-tree')
+    await tree.getByRole('button', { name: /feat: side work/ }).click()
+    await page.getByRole('button', { name: /side\.txt/ }).click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Show the history of the file…' }).click()
+
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('heading')).toContainText('side.txt')
+    const commits = dialog.getByRole('option')
+    await expect(commits.first()).toContainText('feat: side work')
+    await expect(commits.first()).toHaveAttribute('aria-selected', 'true')
+    await expect(dialog.locator('.monaco-diff-editor')).toContainText('side')
+    await dialog.getByRole('tab', { name: 'File' }).click()
+    await expect(dialog.getByRole('tab', { name: 'File' })).toHaveAttribute('aria-selected', 'true')
+    await expect(dialog.locator('.monaco-diff-editor')).toContainText('side')
+    await expect(dialog.getByRole('button', { name: 'Restore this version…' })).toBeVisible()
+
+    const count = await commits.count()
+    if (count > 1) {
+      await dialog.getByRole('listbox').focus()
+      await page.keyboard.press('ArrowDown')
+      await expect(commits.nth(1)).toHaveAttribute('aria-selected', 'true')
+    }
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+  })
+
   test('puts a diff filling the window back in its page once the page is left', async ({ page }) => {
     await page.goto('/git/tools/checkouts')
     await page.getByRole('link', { name: 'Tree', exact: true }).click()

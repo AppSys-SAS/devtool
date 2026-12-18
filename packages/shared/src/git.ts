@@ -375,11 +375,59 @@ export interface GitBranchLostPayload {
   error: string | null
 }
 
-/** A file whose diff is asked for: a change of a checkout, a file a commit or a range of commits changes, or a file of a stash. */
+/**
+ * A file whose diff is asked for: a change of a checkout, a file a commit or a range of commits changes, a file of a
+ * stash, or a file of a checkout as on disk against its version in a commit, at the path it had there.
+ */
 export type GitDiffTarget
   = | { repository: string, checkout: string, path: string, staged: boolean }
     | { repository: string, base: string | null, tip: string, path: string }
     | { repository: string, stash: string, path: string }
+    | { repository: string, worktree: string, commit: string, from: string, path: string }
+
+/** Where the history of a file is read from: the commit a checkout has checked out, or a commit of the repository. */
+export type GitHistoryStart = { checkout: string } | { commit: string }
+
+/** A commit of the history of a file, with what it did to the file. */
+export interface GitFileHistoryCommit extends GitCommit {
+  email: string
+  /** What the commit did to the file, as git tells it: `A`, `M`, `D`, `R`, `C` or `T`. */
+  status: string
+  /** The path of the file once the commit is made. */
+  path: string
+  /** For a rename or a copy, the path the file had before the commit, null otherwise. */
+  from: string | null
+  /** How many lines the commit adds to the file and takes off it, null for a binary file. */
+  additions: number | null
+  deletions: number | null
+}
+
+/**
+ * Where a page of the history of a file starts: the commits its history is read from, the path the file has there,
+ * and how many commits of that path were read before.
+ */
+export interface GitFileHistoryCursor {
+  /** The whole hashes of the commits. */
+  revisions: string[]
+  path: string
+  skip: number
+}
+
+/** A page of the history of a file, renames followed, the newest commit first. */
+export interface GitFileHistoryPayload {
+  repository: string
+  /** The number of the request it answers. */
+  request: number
+  path: string
+  /** Where the page was asked to start, null for the first page. */
+  after: GitFileHistoryCursor | null
+  /** Where the next page starts, null once the page ends the history. */
+  next: GitFileHistoryCursor | null
+  /** Whether the commit asked for is not in the repository, the history then read from its HEAD. */
+  fallback: boolean
+  commits: GitFileHistoryCommit[]
+  error: string | null
+}
 
 /** The diff of a file. */
 export interface GitDiffPayload {
@@ -561,7 +609,7 @@ export interface GitBlameCommit {
   summary: string
 }
 
-/** The lines of a file of a checkout, as on disk, each with the commit it last changed in. */
+/** The lines of a file, each with the commit it last changed in. */
 export interface GitBlame {
   /** Each line, with the whole hash of its commit, made of zeros for a line not committed yet. */
   lines: { commit: string, text: string }[]
@@ -569,10 +617,13 @@ export interface GitBlame {
   commits: Record<string, GitBlameCommit>
 }
 
-/** The blame of a file of a checkout, or why it cannot be read. */
+/** The blame of a file of a checkout as on disk, or of a file as a commit holds it, or why it cannot be read. */
 export interface GitBlamePayload extends GitBlame {
   repository: string
-  checkout: string
+  /** The folder of the checkout, null for a file read in a commit. */
+  checkout: string | null
+  /** The commit the file is read in, null for a file of a checkout. */
+  commit: string | null
   path: string
   error: string | null
 }
@@ -609,7 +660,8 @@ export interface GitAvatarAuthor {
  * branch or from HEAD, forget a worktree whose folder is gone, its branch kept, or, from the main working tree, create
  * or rename a local branch, delete local branches, `lost` being for each the commits only it holds someone accepted to
  * lose, or delete a branch of a remote on that remote; stash the changes of the checkout, apply or pop a stash in it,
- * drop a stash, or bring back files of a stash in it, `overwrite` accepting to lose the changes of those files. A
+ * drop a stash, or bring back files of a stash in it, `overwrite` accepting to lose the changes of those files; bring
+ * a file back on disk as a commit holds it at the same path, `overwrite` accepting to lose its changes. A
  * stash is named by its place and its hash, which must still match. A conflicted file is resolved with the content
  * given, written only while the file is still the one `seen` names, one side as it is, or deleted; the operation in
  * conflict is aborted, continued once nothing conflicts, or goes on past its current commit. A commit of the
@@ -649,6 +701,7 @@ export type GitActionRequest = { repository: string, checkout: string } & (
   | { action: 'stashApply', stash: string, index: number, pop: boolean }
   | { action: 'stashDrop', stashes: { stash: string, index: number }[] }
   | { action: 'stashRestoreFiles', stash: string, index: number, paths: string[], overwrite: boolean }
+  | { action: 'restoreFile', commit: string, path: string, overwrite: boolean }
   | { action: 'switch' | 'merge' | 'rebase', branch: string }
   | { action: 'commit', message: string, amend?: boolean, head?: string, include?: string[], signOff?: boolean, noVerify?: boolean, all?: 'everything' | 'tracked', push?: boolean }
   | { action: 'worktreeAdd', name: string, branch: string, base: string | null }

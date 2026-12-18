@@ -33,13 +33,18 @@ A repository has six tabs:
   rather than as code. The up and down arrows move from file to file in the lists of files. Write a message and **Commit**, or tick **Amend** to replace the last commit
   with what the index holds and the message, the last message given first. **Undo**, next to the last commit, takes
   it off the branch, its changes back in the index. The menu of a file not tracked adds it, its folder or every file
-  of its extension to the `.gitignore` of the checkout; the menu of a tracked file shows its history in Tree.
+  of its extension to the `.gitignore` of the checkout; the menu of a tracked file shows its history (see
+  [History of a file](#history-of-a-file)), and the menu of a tracked folder shows its history in Tree. **Open a
+  terminal in the checkout**, in the menu of a file or on the card of the checkout, opens a terminal of the devtool
+  at its root, among the terminals of the project leading to the repository (its copy in a worktree when the
+  worktree holds one).
   **New worktree** adds one in
   `.worktrees/<name>` on a new branch; a worktree whose folder is gone can be removed from its card.
 - **Stash**: the stashes of the repository, shared by its checkouts. **New stash** puts the changes of a
   checkout aside, with or without its untracked files, or only what is staged; **Keep the index** leaves what is
   staged in the index as well; **Apply**, **Pop** and **Drop** act on a stash; a file
-  or a folder of a stash can be brought back alone, after a confirmation when it would lose changes.
+  or a folder of a stash can be brought back alone, after a confirmation when it would lose changes, and the menu of
+  a file shows its history from the checkout chosen.
 - **Tree**: the history of every branch, drawn as a graph. Filter it by a text of the message, authors (you, as
   `user.email` of the repository, or anyone who committed, several at once), a period (the last hours, days, weeks,
   months or years, or an interval to the minute), a file or folder the commits change; **Clear** shows it all again.
@@ -60,7 +65,8 @@ A repository has six tabs:
   alone (detached HEAD), reset the branch of that checkout to it (soft keeps the changes staged, mixed keeps them
   unstaged, hard throws them away), or copy its hash or message. A merge commit is cherry-picked or reverted against
   its first parent. Cmd-click (Ctrl-click off macOS) a second commit, or **Mark for comparison** then **Compare
-  with** from the menus, to see what changes from one to the other. The menu of a file of a commit shows its history.
+  with** from the menus, to see what changes from one to the other. The menu of a file of a commit shows its history
+  from that commit.
   **Reflog** lists every place HEAD of the checkout was, to bring back a commit a reset or a deleted branch left:
   create a branch on it, or reset to it.
 - **Branches**: the local branches and those of the remotes, as a tree of their names. Each one tells the
@@ -82,6 +88,19 @@ branch of another name is never pushed there, as git refuses by default. Once th
 one it follows diverged (after an amend, an undo or a rebase of pushed commits), **Force push** replaces the remote
 branch after a confirmation, with `--force-with-lease --force-if-includes`: git refuses when the remote branch holds
 commits not fetched yet, so that nobody else's work is lost. A protected branch (see below) is never force pushed.
+
+## History of a file
+
+**Show the history of the file**, in the menu of a file of a checkout, of a commit, of a stash or of a pull request,
+opens a window listing the commits that changed the file, the newest first, read by pages as the list scrolls, and
+followed through its renames as `git log --follow` follows them. The history starts from the commit the checkout has
+checked out, from the commit shown, or from the last commit of the pull request (the commit the main folder has
+checked out when the repository does not hold it, as the window tells). Filter the commits by message, author or
+hash, and move with the up and down arrows. For the commit chosen, **Diff** shows what it changed in the file, **File**
+the file it gives, and **Against the working copy** that file against the one on disk in the checkout (the main folder
+when none is chosen). **Show in Tree** opens the commit in the history of the repository, **Blame here** tells which
+commit last changed each line of the file as that commit holds it, and **Restore this version** writes the file on
+disk as that commit holds it, its index left as it is, after a confirmation that tells when its changes are lost.
 
 ## Conflicts
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from 'vue'
+import { computed, inject, ref, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from 'reka-ui'
@@ -25,6 +25,7 @@ import { draftKey, useGitDrafts } from '@/composables/useGitDrafts'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { changeLetter, fileFolderKeys, type FileRow, fileRows, FILES_TREE_KEY, statusClass } from '@/lib/git'
 import { openCheckoutTerminal } from '@/lib/checkout-terminal'
+import { FILE_HISTORY } from '@/lib/file-history'
 import { cn } from '@/lib/utils'
 import gitStore, { checkoutKey, diffKey } from '@/stores/git'
 import wsStore from '@/stores/ws'
@@ -53,6 +54,8 @@ const props = defineProps<{
 }>()
 
 const router = useRouter()
+/** Opens the history of a file, null outside the Git page. */
+const showFileHistory = inject(FILE_HISTORY, null)
 const selected = ref<{ path: string, staged: boolean } | null>(null)
 const diffView = useTemplateRef<{ discardEdits: () => void, revertLines: (changes: GitLineChange[], from: string) => boolean, flushEdits: () => void }>('diffView')
 const { drafts, saving, keep, drop, saveDrafts, draftedFiles, isWritten, settle } = useGitDrafts()
@@ -390,7 +393,11 @@ function menuOf (inIndex: boolean, changes: GitChange[], path: string, folder: b
       : [{ label: folder ? 'Discard the changes of the folder' : removed ? 'Remove the file' : 'Discard the changes', icon: Undo2, destructive: true, disabled: !thrown.length, run: () => askDiscard(thrown) }]),
     ...(ignores.length || untracking.length ? ['separator' as const, ...ignores, ...untracking] : []),
     'separator',
-    ...(untracked ? [] : [{ label: folder ? 'Show the history of the folder' : 'Show the history of the file', icon: History, run: () => void router.push({ name: 'git', params: { repository: props.repository, tab: 'tree' }, query: { path: path.replace(/\/+$/, '') } }) }]),
+    ...(untracked
+      ? []
+      : folder || !showFileHistory
+        ? [{ label: folder ? 'Show the history of the folder' : 'Show the history of the file', icon: History, run: () => void router.push({ name: 'git', params: { repository: props.repository, tab: 'tree' }, query: { path: path.replace(/\/+$/, '') } }) }]
+        : [{ label: 'Show the history of the file…', icon: History, run: () => showFileHistory({ repository: props.repository, path, start: { checkout: props.checkout.path }, checkout: props.checkout.path }) }]),
     ...(untracked || folder || changes.some(change => change.status[1] === 'D' || change.status === 'D ')
       ? []
       : [{ label: 'Blame the file', icon: ScanText, run: () => showBlame(path) }]),
