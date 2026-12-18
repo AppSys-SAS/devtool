@@ -307,6 +307,23 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
         throw new ForgeError(400, 'GitLab: only a merge request has a target branch')
       }
       return mutate(repository, token, 'mergeRequestUpdate', { ...item, targetBranch: action.branch })
+    case 'linkItems': {
+      if (!mergeRequests) {
+        throw new ForgeError(400, 'GitLab: only a merge request links work items')
+      }
+      const found = await queryGitlab<{ project: { workItems: { nodes: { id: string, iid: string }[] } | null } | null }>(repository, token, () => 'query ($path: ID!, $iids: [String!]) { project(fullPath: $path) { workItems(iids: $iids) { nodes { id iid } } } }', { path: repository.path, iids: action.numbers.map(String) })
+      const nodes = found.project?.workItems?.nodes ?? []
+      const unknown = action.numbers.filter(wanted => !nodes.some(node => node.iid === String(wanted)))
+      if (unknown.length) {
+        throw new ForgeError(404, `GitLab: no work item ${unknown.map(wanted => `#${wanted}`).join(', ')} in this project`)
+      }
+      return mutate(repository, token, 'mergeRequestCreateWorkItemRelations', { ...item, workItemIds: nodes.map(node => node.id), linkType: action.link === 'closes' ? 'CLOSES' : 'RELATED' })
+    }
+    case 'unlinkItem':
+      if (!mergeRequests) {
+        throw new ForgeError(400, 'GitLab: only a merge request links work items')
+      }
+      return mutate(repository, token, 'mergeRequestDestroyWorkItemRelations', { ...item, ids: [action.id] })
     case 'labels':
       await rest(repository, token, 'PUT', `${mergeRequests ? 'merge_requests' : 'issues'}/${number}`, { labels: action.labels.join(',') })
       return

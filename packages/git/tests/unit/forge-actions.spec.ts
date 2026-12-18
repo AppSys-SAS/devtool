@@ -333,6 +333,25 @@ describe('the comments waiting in the review of the person', () => {
     ])
   })
 
+  it('links work items to a merge request by their numbers, refuses an unknown one, and removes a link', async () => {
+    const calls = answer({
+      'POST mergeRequestCreateWorkItemRelations': gitlabDone,
+      'POST mergeRequestDestroyWorkItemRelations': gitlabDone,
+      'POST api/graphql': () => Response.json({ data: { project: { workItems: { nodes: [{ id: 'gid://gitlab/WorkItem/7', iid: '12' }, { id: 'gid://gitlab/WorkItem/8', iid: '14' }] } } } })
+    })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'linkItems', numbers: [12, 14], link: 'related' })
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'linkItems', numbers: [12, 99], link: 'closes' })).rejects.toThrow('no work item #99')
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'unlinkItem', id: 'gid://gitlab/MergeRequestIssue/5' })
+
+    const mutations = calls.filter(call => typeof call.body?.query === 'string' && call.body.query.startsWith('mutation'))
+    expect(mutations.map(call => call.body?.variables)).toEqual([
+      { input: { projectPath: 'team/api', iid: '3', workItemIds: ['gid://gitlab/WorkItem/7', 'gid://gitlab/WorkItem/8'], linkType: 'RELATED' } },
+      { input: { projectPath: 'team/api', iid: '3', ids: ['gid://gitlab/MergeRequestIssue/5'] } }
+    ])
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'linkItems', numbers: [12], link: 'closes' })).rejects.toThrow('from its own page')
+  })
+
   it('changes the branch a pull request merges into, and refuses it for an issue', async () => {
     const calls = answer({ 'POST mergeRequestUpdate': gitlabDone, 'POST updatePullRequest': githubDone })
 

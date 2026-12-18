@@ -238,7 +238,7 @@ const PULL_REQUEST_DETAIL = `id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS
   pendingReviews: reviews(states: PENDING, first: 5) { nodes { author { ${USER_FIELDS} } comments(first: 100) { totalCount nodes { id body path line subjectType replyTo { id } } } } }
   latestOpinionatedReviews(first: 50) { nodes { state author { ${USER_FIELDS} } } }
   reviewThreads(first: 100) { totalCount nodes { isResolved } }
-  mergedAt mergedBy { ${USER_FIELDS} } mergeCommit { oid } headRef { name } closingIssuesReferences(first: 20) { nodes { number title url } }
+  mergedAt mergedBy { ${USER_FIELDS} } mergeCommit { oid } headRef { name } closingIssuesReferences(first: 20) { nodes { number title url state } }
   closedAt isCrossRepository closedEvents: timelineItems(itemTypes: CLOSED_EVENT, last: 1) { nodes { ... on ClosedEvent { actor { ${USER_FIELDS} } } } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename
     ... on CheckRun { databaseId name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber: $number) checkSuite { workflowRun { workflow { name } } } }
@@ -249,6 +249,24 @@ const QUEUE_FIELDS = 'isMergeQueueEnabled mergeQueueEntry { position } mergeQueu
 
 /** The refusal of GitHub naming a field of {@link QUEUE_FIELDS}. */
 export const REFUSED_QUEUE_FIELD = /Field '(?:isMergeQueueEnabled|mergeQueueEntry|mergeQueue)' doesn't exist/
+
+/** The query of the projects a pull request belongs to, with its status in each. */
+export const GITHUB_PROJECTS_QUERY = `query ($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+  projectItems(first: 10) { nodes { project { title url } status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } }`
+
+/** The projects of a pull request, as GitHub gives them. */
+export interface GithubProjectsAnswer {
+  repository: { pullRequest: { projectItems: { nodes: { project: { title: string, url: string | null } | null, status: { name?: string | null } | null }[] } | null } | null } | null
+}
+
+/**
+ * Reads the projects a pull request belongs to, with its status in each.
+ * @param answer The answer of GitHub.
+ * @returns The projects, none when GitHub gives none.
+ */
+export function githubProjects (answer: GithubProjectsAnswer): { title: string, url: string | null, status: string | null }[] {
+  return (answer.repository?.pullRequest?.projectItems?.nodes ?? []).flatMap(item => (item.project ? [{ title: item.project.title, url: item.project.url, status: item.status?.name ?? null }] : []))
+}
 
 /**
  * Writes the query reading what the page of a pull request or an issue of GitHub shows besides its row.
@@ -353,7 +371,7 @@ export interface GithubDetailAnswer {
       mergedBy?: GithubActor | null
       mergeCommit?: { oid: string } | null
       headRef?: { name: string } | null
-      closingIssuesReferences?: { nodes: { number: number, title: string, url: string | null }[] }
+      closingIssuesReferences?: { nodes: { number: number, title: string, url: string | null, state?: string | null }[] }
       closedAt?: string | null
       isCrossRepository?: boolean
       closedEvents?: { nodes: { actor?: GithubActor | null }[] }
@@ -583,7 +601,19 @@ export function githubDetail (answer: GithubDetailAnswer, pullRequests: boolean)
                 sourceBranchExists: Boolean(item.headRef)
               }
             : null,
-          fromFork: item.isCrossRepository === true
+          fromFork: item.isCrossRepository === true,
+          linkedItems: item.closingIssuesReferences
+            ? item.closingIssuesReferences.nodes.map(issue => ({
+                id: null,
+                link: 'closes' as const,
+                number: issue.number,
+                title: issue.title,
+                state: issue.state === 'OPEN' ? 'open' as const : issue.state === 'CLOSED' ? 'closed' as const : null,
+                url: issue.url,
+                type: null
+              }))
+            : null,
+          projects: null
         }
       : null
   }

@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, inject, ref, useTemplateRef, watch } from 'vue'
-import { Check, CircleDashed, MessageSquareWarning, RotateCw, Settings2 } from '@lucide/vue'
-import type { ForgeAction, ForgeEntry, ForgeItemDetail, ForgeOptionField, ForgeReviewerState, ForgeUser } from '@appsys-sas/devtool-shared'
+import { Check, CircleCheck, CircleDashed, CircleDot, MessageSquareWarning, RotateCw, Settings2, X } from '@lucide/vue'
+import type { ForgeAction, ForgeEntry, ForgeItemDetail, ForgeLinkedItem, ForgeOptionField, ForgeReviewerState, ForgeUser } from '@appsys-sas/devtool-shared'
 import ForgeFilterMenu from '@/components/forge/ForgeFilterMenu.vue'
 import ForgeLabelBadge from '@/components/forge/ForgeLabelBadge.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Select } from '@/components/ui/select'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import { formatDuration } from '@/lib/format'
+import forgeItemsStore from '@/stores/forge-items'
 
 const props = defineProps<{
   entry: ForgeEntry
@@ -147,6 +149,79 @@ async function rerequest (username: string): Promise<void> {
   }
 }
 
+/** The username of the person signed in to the forge, null when unknown. */
+const viewer = computed(() => forgeItemsStore.get(props.forgeKey)?.viewer ?? null)
+
+/**
+ * Makes the person signed in the only assignee or a reviewer of the item, as the part of the sidebar asks.
+ * @param field The part of the sidebar.
+ */
+async function assignYourself (field: Field): Promise<void> {
+  if (context && viewer.value) {
+    error.value = await context.act(field.action([viewer.value], field.current))
+  }
+}
+
+/**
+ * Removes a label from the item.
+ * @param name The name of the label.
+ */
+async function removeLabel (name: string): Promise<void> {
+  if (context) {
+    error.value = await context.act({ type: 'labels', labels: props.entry.item.labels.map(label => label.name).filter(label => label !== name) })
+  }
+}
+
+/** The groups of the items linked to a pull request, in the order of the forge. */
+const LINK_GROUPS: { link: ForgeLinkedItem['link'], label: string }[] = [
+  { link: 'closes', label: 'Closing' },
+  { link: 'related', label: 'Related' },
+  { link: 'mentioned', label: 'Mentioned' }
+]
+
+/** The kinds of link an item may be added with. */
+const LINK_TYPES = [{ label: 'Closes', value: 'closes' }, { label: 'Relates to', value: 'related' }]
+
+/** The items linked to the pull request, null when the forge does not tell. */
+const linkedItems = computed(() => props.detail?.pullRequest?.linkedItems ?? null)
+/** Whether the person may link items to the pull request and remove links from the devtool, as GitLab lets them. */
+const linksEditable = computed(() => context?.provider === 'gitlab' && context.permissions?.update === true)
+/** The numbers of the items to link, as typed, such as `#12 #14`. */
+const linking = ref('')
+/** How the items typed are linked. */
+const linkType = ref<'closes' | 'related'>('closes')
+/** Whether a link is being changed. */
+const linkBusy = ref(false)
+
+/**
+ * Links the items typed to the pull request.
+ */
+async function linkItems (): Promise<void> {
+  const numbers = [...linking.value.matchAll(/\d+/g)].map(found => Number(found[0]))
+  if (!context || linkBusy.value || !numbers.length) {
+    return
+  }
+  linkBusy.value = true
+  error.value = await context.act({ type: 'linkItems', numbers, link: linkType.value })
+  linkBusy.value = false
+  if (error.value === null) {
+    linking.value = ''
+  }
+}
+
+/**
+ * Removes the link of an item to the pull request.
+ * @param id The link.
+ */
+async function unlinkItem (id: string): Promise<void> {
+  if (!context || linkBusy.value) {
+    return
+  }
+  linkBusy.value = true
+  error.value = await context.act({ type: 'unlinkItem', id })
+  linkBusy.value = false
+}
+
 /**
  * Gives the people a part of the sidebar shows.
  * @param name The name of the part.
@@ -204,7 +279,16 @@ function people (name: string): (ForgeUser & { state?: ForgeReviewerState })[] {
         v-if="!field.current.length"
         class="text-xs text-muted-foreground"
       >
-        None
+        None<template v-if="field.field === 'users' && field.editable && viewer && !(field.name === 'Reviewers' && viewer === entry.item.author?.username)">
+          -
+          <button
+            type="button"
+            class="hover:text-foreground hover:underline"
+            @click="assignYourself(field)"
+          >
+            assign yourself
+          </button>
+        </template>
       </p>
       <template v-else-if="field.field === 'users'">
         <div
@@ -245,15 +329,147 @@ function people (name: string): (ForgeUser & { state?: ForgeReviewerState })[] {
         v-else-if="field.field === 'labels'"
         class="flex flex-wrap gap-1"
       >
-        <ForgeLabelBadge
+        <span
           v-for="label in entry.item.labels"
           :key="label.name"
-          :label="label"
-        />
+          class="group/label inline-flex min-w-0 items-center gap-0.5"
+        >
+          <ForgeLabelBadge :label="label" />
+          <button
+            v-if="field.editable"
+            type="button"
+            class="rounded-full p-0.5 text-muted-foreground opacity-0 group-hover/label:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100"
+            :aria-label="`Remove the label ${label.name}`"
+            @click="removeLabel(label.name)"
+          >
+            <X class="size-3" />
+          </button>
+        </span>
       </div>
       <p v-else>
         {{ entry.item.milestone }}
       </p>
+    </section>
+    <section
+      v-if="linkedItems"
+      class="space-y-1.5 border-b pb-3"
+    >
+      <p class="text-xs font-semibold text-muted-foreground">
+        {{ context?.provider === "gitlab" ? "Work items" : "Development" }}
+      </p>
+      <p
+        v-if="!linkedItems.length"
+        class="text-xs text-muted-foreground"
+      >
+        None
+      </p>
+      <p
+        v-else-if="context?.provider !== 'gitlab'"
+        class="text-xs text-muted-foreground"
+      >
+        Successfully merging this pull request may close these issues.
+      </p>
+      <template
+        v-for="group in LINK_GROUPS"
+        :key="group.link"
+      >
+        <div
+          v-if="linkedItems.some(item => item.link === group.link)"
+          class="space-y-1"
+        >
+          <p
+            v-if="context?.provider === 'gitlab'"
+            class="text-[11px] text-muted-foreground"
+          >
+            {{ group.label }}
+          </p>
+          <div
+            v-for="item in linkedItems.filter(linked => linked.link === group.link)"
+            :key="`${item.link}:${item.number}`"
+            class="flex items-center gap-1.5 text-xs"
+          >
+            <component
+              :is="item.state === 'closed' ? CircleCheck : CircleDot"
+              class="size-3.5 shrink-0"
+              :class="item.state === 'closed' ? 'text-violet-600 dark:text-violet-400' : 'text-emerald-600 dark:text-emerald-500'"
+            />
+            <button
+              type="button"
+              class="min-w-0 flex-1 truncate text-left hover:underline"
+              :title="`${item.type ?? 'Issue'} #${item.number}: ${item.title}`"
+              @click="item.url && context?.openLink(item.url)"
+            >
+              <span class="text-muted-foreground">#{{ item.number }}</span> {{ item.title }}
+            </button>
+            <button
+              v-if="linksEditable && item.id"
+              type="button"
+              class="rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              :aria-label="`Remove the link to #${item.number}`"
+              :disabled="linkBusy"
+              @click="unlinkItem(item.id)"
+            >
+              <X class="size-3" />
+            </button>
+          </div>
+        </div>
+      </template>
+      <div
+        v-if="linksEditable"
+        class="flex items-center gap-1 pt-1"
+      >
+        <Select
+          v-model="linkType"
+          :options="LINK_TYPES"
+          class="h-7 w-28 shrink-0 text-xs"
+          aria-label="Kind of link"
+        />
+        <input
+          v-model="linking"
+          class="h-7 min-w-0 flex-1 rounded-md border border-input bg-card px-2 text-xs"
+          placeholder="#12"
+          aria-label="Numbers of the items to link"
+        >
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          class="h-7 px-2 text-xs"
+          :disabled="linkBusy || !/\d/.test(linking)"
+          @click="linkItems"
+        >
+          Add
+        </Button>
+      </div>
+    </section>
+    <section
+      v-if="detail?.pullRequest?.projects?.length"
+      class="space-y-1.5 border-b pb-3"
+    >
+      <p class="text-xs font-semibold text-muted-foreground">
+        Projects
+      </p>
+      <div
+        v-for="project in detail.pullRequest.projects"
+        :key="project.title"
+        class="flex items-center gap-1.5 text-xs"
+      >
+        <a
+          v-if="project.url"
+          :href="project.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="min-w-0 flex-1 truncate hover:underline"
+        >{{ project.title }}</a>
+        <span
+          v-else
+          class="min-w-0 flex-1 truncate"
+        >{{ project.title }}</span>
+        <span
+          v-if="project.status"
+          class="shrink-0 rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground"
+        >{{ project.status }}</span>
+      </div>
     </section>
     <section
       v-if="detail?.time"

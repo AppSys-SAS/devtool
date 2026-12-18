@@ -1,4 +1,4 @@
-import type { ForgeCheck, ForgeChecks, ForgeCheckState, ForgeItemDetail, ForgeMergeCheck, ForgeMergeCheckState, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeListState, ForgeReaction, ForgeReviewer, ForgeReviewerState, ForgeUser, IssuePayload, PullRequestChecks, PullRequestPayload } from '@appsys-sas/devtool-shared'
+import type { ForgeCheck, ForgeChecks, ForgeCheckState, ForgeItemDetail, ForgeLinkedItem, ForgeMergeCheck, ForgeMergeCheckState, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeListState, ForgeReaction, ForgeReviewer, ForgeReviewerState, ForgeUser, IssuePayload, PullRequestChecks, PullRequestPayload } from '@appsys-sas/devtool-shared'
 import { absoluteUrl, ForgeError, type ForgeList, type ForgeOptions, labelColor, LIST_PAGE_SIZE, requestJson } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 
@@ -43,6 +43,7 @@ const OPTIONAL_FIELDS: Record<string, string> = {
   codeQualityReportSummary: 'codeQualityReportSummary { count }',
   securityReportSummary: `securityReportSummary { ${['sast', 'dast', 'dependencyScanning', 'containerScanning', 'secretDetection', 'coverageFuzzing', 'apiFuzzing', 'clusterImageScanning'].map(scanner => `${scanner} { vulnerabilitiesCount }`).join(' ')} }`,
   enabledSecurityScans: 'enabledSecurityScans { ready sast dast dependencyScanning containerScanning secretDetection coverageFuzzing apiFuzzing }',
+  workItemRelations: 'workItemRelations(first: 50) { nodes { id fromMrDescription linkType workItem { iid title state webUrl workItemType { name } } } }',
   codequalityReportsComparer: `codequalityReportsComparer { status report { ${['newErrors', 'resolvedErrors'].map(list => `${list} { description engineName filePath line severity webUrl }`).join(' ')} } }`
 }
 
@@ -73,6 +74,11 @@ const MISSING_NAMES: Record<string, string> = {
   resolvedErrors: 'codequalityReportsComparer',
   engineName: 'codequalityReportsComparer',
   findingReportsComparer: 'findingReportsComparer',
+  workItemRelations: 'workItemRelations',
+  fromMrDescription: 'workItemRelations',
+  linkType: 'workItemRelations',
+  workItem: 'workItemRelations',
+  workItemType: 'workItemRelations',
   ...Object.fromEntries(['sast', 'dast', 'dependencyScanning', 'containerScanning', 'secretDetection', 'coverageFuzzing', 'apiFuzzing', 'clusterImageScanning', 'vulnerabilitiesCount'].map(scanner => [scanner, 'securityReportSummary']))
 }
 
@@ -568,6 +574,7 @@ interface GitlabDetailNode extends GitlabAwarded {
   state?: string
   closedAt?: string | null
   sourceProjectId?: number | null
+  workItemRelations?: { nodes: { id: string, fromMrDescription: boolean, linkType: string, workItem: { iid: string, title: string, state: string | null, webUrl: string | null, workItemType: { name: string } | null } | null }[] } | null
   targetProjectId?: number | null
   availableAutoMergeStrategies?: string[] | null
   mergeTrainCar?: { id: string, index: number | null } | null
@@ -631,7 +638,7 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
   const fields = (refused: ReadonlySet<string>): string => (mergeRequest
     ? `id descriptionHtml ${AWARD_FIELDS} diffHeadSha detailedMergeStatus conflicts squash squashOnMerge squashReadOnly shouldRemoveSourceBranch forceRemoveSourceBranch autoMergeEnabled
        resolvableDiscussionsCount resolvedDiscussionsCount defaultMergeCommitMessage defaultSquashCommitMessage commitCount targetBranch shouldBeRebased rebaseInProgress
-       mergedAt mergeUser { ${USER_FIELDS} } author { username } mergeCommitSha sourceBranchExists state closedAt sourceProjectId targetProjectId
+       mergedAt mergeUser { ${USER_FIELDS} } author { username } mergeCommitSha sourceBranchExists state closedAt sourceProjectId targetProjectId ${optionalField(refused, 'workItemRelations')}
        ${optionalField(refused, 'approvedBy')} ${optionalField(refused, 'approvalState')} ${optionalField(refused, 'mergeabilityChecks')} ${optionalField(refused, 'availableAutoMergeStrategies')} ${optionalField(refused, 'mergeTrainCar')} ${optionalField(refused, 'autoMergeStrategy')}
        headPipeline { id iid sha createdAt warnings status path userPermissions { updatePipeline } stages { nodes { name jobs { nodes { id name status duration allowFailure detailedStatus { detailsPath } } } } }
          testReportSummary { total { count failed skipped error } } ${optionalField(refused, 'codeQualityReportSummary')} ${optionalField(refused, 'securityReportSummary')} }
@@ -779,10 +786,33 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
           closed: item.state === 'closed'
             ? { by: null, at: item.closedAt ?? null, sourceBranchExists: item.sourceBranchExists !== false }
             : null,
-          fromFork: item.targetProjectId != null && (item.sourceProjectId ?? null) !== item.targetProjectId
+          fromFork: item.targetProjectId != null && (item.sourceProjectId ?? null) !== item.targetProjectId,
+          linkedItems: item.workItemRelations ? item.workItemRelations.nodes.flatMap(linkedItemOf) : null,
+          projects: null
         }
       : null
   }
+}
+
+/**
+ * Reads a work item linked to a merge request, the link removable from the devtool unless the description writes it.
+ * @param relation The link as GitLab gives it.
+ * @returns The item, none when GitLab gives no work item, such as one the person may not see.
+ */
+function linkedItemOf (relation: NonNullable<GitlabDetailNode['workItemRelations']>['nodes'][number]): ForgeLinkedItem[] {
+  const item = relation.workItem
+  if (!item) {
+    return []
+  }
+  return [{
+    id: relation.fromMrDescription ? null : relation.id,
+    link: relation.linkType === 'CLOSES' ? 'closes' : relation.linkType === 'RELATED' ? 'related' : 'mentioned',
+    number: Number(item.iid),
+    title: item.title,
+    state: item.state === 'OPEN' ? 'open' : item.state === 'CLOSED' ? 'closed' : null,
+    url: item.webUrl,
+    type: item.workItemType?.name ?? null
+  }]
 }
 
 /** The query of each field the filters of a list suggest, under the name `found`. */

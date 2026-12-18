@@ -365,9 +365,22 @@ describe('the page of a pull request of GitHub', () => {
     }))
 
     expect(await github.detail(REPOSITORY, 'token', 'pullRequests', 3)).toMatchObject({ id: 'PR_1', pullRequest: { merge: { queue: null } } })
-    expect(queries.map(query => query.includes('isMergeQueueEnabled'))).toEqual([true, false])
+    expect(queries.filter(query => !query.includes('projectItems')).map(query => query.includes('isMergeQueueEnabled'))).toEqual([true, false])
     refusal = 'Something went wrong'
     await expect(github.detail(REPOSITORY, 'token', 'pullRequests', 3)).rejects.toThrow('Something went wrong')
+  })
+
+  it('reads the projects of a pull request apart, none told when the token may not read them', async () => {
+    const detail = { data: { viewer: { login: 'ada' }, repository: { viewerPermission: 'WRITE', item: { id: 'PR_1', bodyHTML: '', reactionGroups: [], participants: { nodes: [] }, locked: false, viewerCanUpdate: true, viewerCanReact: true, viewerCanClose: true, viewerCanReopen: false, closingIssuesReferences: { nodes: [{ number: 12, title: 'Login fails', url: 'https://github.com/acme/api/issues/12', state: 'OPEN' }] } } } } }
+    let projects: unknown = { data: { repository: { pullRequest: { projectItems: { nodes: [{ project: { title: 'Roadmap', url: 'https://github.com/orgs/acme/projects/1' }, status: { name: 'In progress' } }, { project: null, status: null }] } } } } }
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => Response.json((JSON.parse(init.body as string) as { query: string }).query.includes('projectItems') ? projects : detail)))
+
+    expect((await github.detail(REPOSITORY, 'token', 'pullRequests', 3))?.pullRequest).toMatchObject({
+      projects: [{ title: 'Roadmap', url: 'https://github.com/orgs/acme/projects/1', status: 'In progress' }],
+      linkedItems: [{ id: null, link: 'closes', number: 12, title: 'Login fails', state: 'open', url: 'https://github.com/acme/api/issues/12', type: null }]
+    })
+    projects = { errors: [{ type: 'INSUFFICIENT_SCOPES', message: 'The \'title\' field requires one of the following scopes: [\'read:project\']' }] }
+    expect((await github.detail(REPOSITORY, 'token', 'pullRequests', 3))?.pullRequest).toMatchObject({ projects: null, linkedItems: [{ number: 12 }] })
   })
 })
 

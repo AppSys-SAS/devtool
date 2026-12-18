@@ -5,6 +5,9 @@ import {
   GITHUB_ISSUE_FIELDS,
   GITHUB_PULL_REQUEST_FIELDS,
   githubDetail,
+  GITHUB_PROJECTS_QUERY,
+  type GithubProjectsAnswer,
+  githubProjects,
   type GithubDetailAnswer,
   githubDetailQuery,
   REFUSED_QUEUE_FIELD,
@@ -400,13 +403,17 @@ export const github: GitForge = {
   async detail (repository, token, kind, number) {
     const pullRequests = kind === 'pullRequests'
     const read = async (queue: boolean): Promise<GithubDetailAnswer> => queryGithub<GithubDetailAnswer>(repository, token, githubDetailQuery(pullRequests, queue), { number }, true)
-    const answer = await read(pullRequests).catch(async (error: unknown) => {
-      if (!pullRequests || !(error instanceof ForgeError) || !REFUSED_QUEUE_FIELD.test(error.message)) {
-        throw error
-      }
-      return read(false)
-    })
-    return githubDetail(answer, pullRequests)
+    const [answer, projects] = await Promise.all([
+      read(pullRequests).catch(async (error: unknown) => {
+        if (!pullRequests || !(error instanceof ForgeError) || !REFUSED_QUEUE_FIELD.test(error.message)) {
+          throw error
+        }
+        return read(false)
+      }),
+      pullRequests ? queryGithub<GithubProjectsAnswer>(repository, token, GITHUB_PROJECTS_QUERY, { number }).then(githubProjects, () => null) : Promise.resolve(null)
+    ])
+    const detail = githubDetail(answer, pullRequests)
+    return detail?.pullRequest ? { ...detail, pullRequest: { ...detail.pullRequest, projects } } : detail
   },
 
   upload () {

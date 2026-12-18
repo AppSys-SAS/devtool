@@ -769,6 +769,8 @@ export type ForgeAction = (
   | { type: 'cancelAutoMerge' }
   | { type: 'title', title: string }
   | { type: 'base', branch: string }
+  | { type: 'linkItems', numbers: number[], link: 'closes' | 'related' }
+  | { type: 'unlinkItem', id: string }
   | { type: 'labels', labels: string[] }
   | { type: 'assignees', usernames: string[] }
   | { type: 'reviewers', add: string[], remove: string[] }
@@ -1174,7 +1176,26 @@ export interface ForgeItemDetail {
     closed: ForgeClosed | null
     /** Whether its source branch belongs to another repository, which the devtool neither deletes nor restores. */
     fromFork: boolean
+    /** The issues and work items linked to it, null when the forge does not tell. */
+    linkedItems: ForgeLinkedItem[] | null
+    /** The projects it belongs to, with its status in each, null when the forge does not tell or the token may not read them. */
+    projects: { title: string, url: string | null, status: string | null }[] | null
   } | null
+}
+
+/** An issue or a work item linked to a pull request. */
+export interface ForgeLinkedItem {
+  /** The link, given back to remove it, null when it cannot be removed from the devtool, such as one the description writes. */
+  id: string | null
+  /** Whether merging the pull request closes it, it relates to it, or it is only mentioned. */
+  link: 'closes' | 'related' | 'mentioned'
+  number: number
+  title: string
+  /** Where it stands, null when the forge does not tell. */
+  state: 'open' | 'closed' | null
+  url: string | null
+  /** The kind of item, such as `Issue` or `Task`, null when the forge does not tell. */
+  type: string | null
 }
 
 /** How a pull request was closed without being merged. */

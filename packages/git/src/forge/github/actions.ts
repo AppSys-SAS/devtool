@@ -271,6 +271,9 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
         throw new ForgeError(400, 'GitHub: only a pull request has a base branch')
       }
       return mutate(repository, token, 'updatePullRequest', { pullRequestId: detail.id, baseRefName: action.branch })
+    case 'linkItems':
+    case 'unlinkItem':
+      throw new ForgeError(400, 'GitHub links issues to a pull request from its own page or with a closing keyword in the description')
     case 'labels':
       return patchIssue(repository, token, number, { labels: action.labels })
     case 'assignees':
