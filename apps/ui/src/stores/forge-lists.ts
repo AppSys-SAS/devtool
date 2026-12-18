@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeIssueFormPayload, ForgeIssueInput } from '@appsys-sas/devtool-shared'
 import { MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
 import wsStore from './ws'
 
@@ -46,6 +46,17 @@ export function forgeListViewKey (key: string, query: ForgeListQuery): string {
  */
 function entriesOf (payload: ForgeListPayload): ForgeEntry[] {
   return payload.kind === 'pullRequests' ? payload.items.map(item => ({ kind: 'pullRequests', item })) : payload.items.map(item => ({ kind: 'issues', item }))
+}
+
+/**
+ * Gives the form opening an issue that could not be read, offering nothing.
+ * @param key The integration.
+ * @param id The number of the read.
+ * @param error Why it could not be read.
+ * @returns The form.
+ */
+function unreadIssueForm (key: string, id: number, error: string): ForgeIssueFormPayload {
+  return { key, id, canCreate: false, templates: [], defaultTemplate: null, defaultBody: null, blank: true, contactLinks: [], types: [], error }
 }
 
 /**
@@ -156,11 +167,10 @@ class ForgeListsStore {
   /**
    * Opens an issue in the repository of an integration listing issues.
    * @param key The integration.
-   * @param title The title of the issue.
-   * @param body Its description, in Markdown.
+   * @param input What the issue is opened with.
    * @returns The issue opened, or why it was not.
    */
-  createIssue (key: string, title: string, body: string): Promise<ForgeIssueCreatedPayload> {
+  createIssue (key: string, input: ForgeIssueInput): Promise<ForgeIssueCreatedPayload> {
     this._lastId += 1
     const id = this._lastId
     if (!wsStore.ready.value) {
@@ -168,8 +178,39 @@ class ForgeListsStore {
     }
     return new Promise(resolve => {
       this._creations.set(id, resolve)
-      wsStore.send('forgeIssueCreate', { key, id, title, body })
+      wsStore.send('forgeIssueCreate', { key, id, input })
     })
+  }
+
+  /** The forms opening an issue read last, by integration, null while one is read. */
+  issueForms = shallowRef<Record<string, ForgeIssueFormPayload | null>>({})
+  /** The number of the last read of the form of each integration, an older answer then left aside. */
+  private readonly _issueFormReads = new Map<string, number>()
+
+  /**
+   * Reads again what the form opening an issue in the repository of an integration offers.
+   * @param key The integration listing the issues.
+   */
+  readIssueForm (key: string): void {
+    this._lastId += 1
+    const id = this._lastId
+    this._issueFormReads.set(key, id)
+    if (!wsStore.ready.value) {
+      this.issueForms.value = { ...this.issueForms.value, [key]: unreadIssueForm(key, id, 'The devtool is not connected') }
+      return
+    }
+    this.issueForms.value = { ...this.issueForms.value, [key]: null }
+    wsStore.send('forgeIssueFormRead', { key, id })
+  }
+
+  /**
+   * Takes the form opening an issue sent by the server, unless a later read was asked for.
+   * @param payload The form, or why it could not be read.
+   */
+  loadIssueForm (payload: ForgeIssueFormPayload): void {
+    if (this._issueFormReads.get(payload.key) === payload.id) {
+      this.issueForms.value = { ...this.issueForms.value, [payload.key]: payload }
+    }
   }
 
   /**
@@ -615,6 +656,7 @@ class ForgeListsStore {
     this._creations.clear()
     this._commitReads.forEach((resolve, id) => resolve({ key: '', id, sha: '', numbers: [], error: 'The connection to the devtool closed before the forge answered' }))
     this._commitReads.clear()
+    this.issueForms.value = Object.fromEntries(Object.entries(this.issueForms.value).map(([key, form]) => [key, form ?? unreadIssueForm(key, 0, 'The connection to the devtool closed before the forge answered')]))
     this.noteVersions.value = Object.fromEntries(Object.entries(this.noteVersions.value).map(([name, payload]) => {
       const [key, noteId] = name.split('\0')
       return [name, payload ?? { key, noteId, versions: [], error: 'The connection to the devtool closed before the forge answered' }]

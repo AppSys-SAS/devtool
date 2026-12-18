@@ -29,6 +29,7 @@ import {
 } from './timeline.js'
 import type { ForgeRepository } from '../../repository.js'
 import { githubAct } from './actions.js'
+import { createGithubIssue, readGithubChoices, readGithubIssueForm } from './creation.js'
 import { readGithubJobLog, readGithubPipelines } from './pipelines.js'
 import { readGithubReferences } from './references.js'
 import { queryGithub, restApi, restInit } from './api.js'
@@ -228,12 +229,6 @@ interface GithubEditNode {
   diff: string | null
   editor: { login: string, avatarUrl: string | null, url: string | null, name?: string | null } | null
 }
-
-/** The query reading the identifier of the repository. */
-const REPOSITORY_ID_QUERY = 'query ($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } }'
-
-/** The mutation opening an issue. */
-const CREATE_ISSUE_MUTATION = 'mutation ($input: CreateIssueInput!) { result: createIssue(input: $input) { issue { number url } } }'
 
 /** The query reading what GitHub tells of a person. */
 const USER_CARD_QUERY = 'query ($login: String!) { user(login: $login) { login name avatarUrl url bio company location pronouns status { message } } }'
@@ -457,6 +452,9 @@ export const github: GitForge = {
   },
 
   async options (repository, token, field, search, after) {
+    if (field === 'iterations' || field === 'epics' || field === 'issues' || field === 'contacts' || field === 'projects') {
+      return { field, ...(await readGithubChoices(repository, token, field, search, after)) }
+    }
     const query = `query ($owner: String!, $name: String!, $search: String, $after: String) { viewer { login } repository(owner: $owner, name: $name) { ${OPTION_QUERIES[field]} } }`
     const { repository: found } = await queryRepository<{ found: { nodes: GithubOption[], pageInfo: { hasNextPage: boolean, endCursor: string | null } } }>(repository, token, query, { search: search || null, after })
     const { nodes, pageInfo } = found.found
@@ -551,13 +549,12 @@ export const github: GitForge = {
       .sort((first, second) => second.at.localeCompare(first.at))
   },
 
-  async createIssue (repository, token, title, body) {
-    const found = (await queryGithub<{ repository: { id: string } | null }>(repository, token, REPOSITORY_ID_QUERY)).repository
-    if (!found) {
-      throw new ForgeError(404, `GitHub: no repository ${repository.path}`)
-    }
-    const answer = await queryGithub<{ result: { issue: { number: number, url: string } } }>(repository, token, CREATE_ISSUE_MUTATION, { input: { repositoryId: found.id, title, body } })
-    return answer.result.issue
+  issueForm (repository, token) {
+    return readGithubIssueForm(repository, token)
+  },
+
+  createIssue (repository, token, input) {
+    return createGithubIssue(repository, token, input)
   },
 
   async user (repository, token, username) {

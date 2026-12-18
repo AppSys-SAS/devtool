@@ -186,8 +186,12 @@ export type ConnectionMessage
     data: { key: string, id: number, sha: string }
   }
   | {
+    type: 'forgeIssueFormRead'
+    data: { key: string, id: number }
+  }
+  | {
     type: 'forgeIssueCreate'
-    data: { key: string, id: number, title: string, body: string }
+    data: { key: string, id: number, input: unknown }
   }
   | {
     type: 'forgeUpload'

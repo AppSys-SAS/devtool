@@ -16,6 +16,7 @@ import type {
   ForgeUploadPayload,
   ForgeCommitRequestsPayload,
   ForgeIssueCreatedPayload,
+  ForgeIssueFormPayload,
   ForgeNoteVersionsPayload,
   ForgePipelinesPayload,
   ForgeUserPayload,
@@ -37,6 +38,7 @@ import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type
 import type { GitMediaShelf } from './git-media.js'
 import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
 import { integrationAutomationKey } from './configure.js'
+import { issueInputOf } from './forge-issue-input.js'
 
 const execFileAsync = promisify(execFile)
 const MINUTE_MS = 60_000
@@ -57,6 +59,8 @@ const KEPT_READS = 100
 const KEPT_USERS = 200
 /** How long a person read stays kept before it is read again, in milliseconds. */
 const USER_KEPT_MS = 60 * MINUTE_MS
+/** Every kind of suggestion a forge reads. */
+const OPTION_FIELDS: readonly ForgeOptionField[] = ['users', 'labels', 'milestones', 'branches', 'references', 'iterations', 'epics', 'issues', 'contacts', 'projects']
 /** The hash of a commit, whole or its start. */
 const COMMIT_START = /^[\da-f]{4,64}$/
 /** A username GitLab or GitHub accepts. */
@@ -696,7 +700,7 @@ export class DevtoolForgeItems {
    * @returns A page of the suggestions, or why they could not be read.
    */
   async options (key: string, id: number, field: unknown, search: unknown, after: unknown, kinds: unknown): Promise<ForgeOptionsPayload> {
-    const asked: ForgeOptionField = field === 'labels' || field === 'milestones' || field === 'branches' || field === 'references' ? field : 'users'
+    const asked: ForgeOptionField = OPTION_FIELDS.find(known => known === field) ?? 'users'
     const start = typeof after === 'string' && after ? after : null
     const source = this._sources.get(key)
     if (!source) {
@@ -920,29 +924,51 @@ export class DevtoolForgeItems {
   }
 
   /**
+   * Reads what the form opening an issue in the repository of an integration listing issues offers, read again each
+   * time.
+   * @param key The integration.
+   * @param id The number the interface gave the read.
+   * @returns The form, or why it could not be read.
+   */
+  async issueForm (key: string, id: number): Promise<ForgeIssueFormPayload> {
+    const empty = { key, id, canCreate: false, templates: [], defaultTemplate: null, defaultBody: null, blank: true, contactLinks: [], types: [] }
+    const source = this._sources.get(key)
+    if (source?.kind !== 'issues') {
+      return { ...empty, error: `no integration ${key} listing issues` }
+    }
+    let used: Promise<string | null> | null = null
+    try {
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      return { ...empty, ...(await forge.issueForm(repository, await used)), error: null }
+    } catch (error) {
+      return { ...empty, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
    * Opens an issue in the repository of an integration listing issues, then reads its items again.
    * @param key The integration.
    * @param id The number the interface gave the creation.
-   * @param title The title of the issue.
-   * @param body Its description, in Markdown.
+   * @param input What the issue is opened with, as the interface sent it.
    * @returns The issue opened, or why it was not.
    */
-  async createIssue (key: string, id: number, title: unknown, body: unknown): Promise<ForgeIssueCreatedPayload> {
+  async createIssue (key: string, id: number, input: unknown): Promise<ForgeIssueCreatedPayload> {
     const answer = { key, id, issue: null }
     const source = this._sources.get(key)
     if (source?.kind !== 'issues') {
       return { ...answer, error: `no integration ${key} listing issues` }
     }
-    const named = typeof title === 'string' ? title.trim() : ''
-    if (!named || typeof body !== 'string') {
-      return { ...answer, error: 'An issue needs a title' }
+    const read = issueInputOf(input)
+    if (typeof read === 'string') {
+      return { ...answer, error: read }
     }
     let used: Promise<string | null> | null = null
     let created: ForgeIssueCreatedPayload
     try {
       const { repository, forge } = this.forgeOf(source)
       used = this.token(key, source)
-      created = { ...answer, issue: await forge.createIssue(repository, await used, named, body), error: null }
+      created = { ...answer, issue: await forge.createIssue(repository, await used, read), error: null }
     } catch (error) {
       return { ...answer, error: this.failure(key, error, used) }
     }

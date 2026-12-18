@@ -453,8 +453,13 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'forgeIssueFormRead') {
+      await this.http.sendToWsConnections('forgeIssueForm', await this.forgeItems.issueForm(message.data.key, Number(message.data.id)), ws)
+      return
+    }
+
     if (message.type === 'forgeIssueCreate') {
-      await this.http.sendToWsConnections('forgeIssueCreated', await this.forgeItems.createIssue(message.data.key, Number(message.data.id), message.data.title, message.data.body), ws)
+      await this.http.sendToWsConnections('forgeIssueCreated', await this.forgeItems.createIssue(message.data.key, Number(message.data.id), message.data.input), ws)
       return
     }
 

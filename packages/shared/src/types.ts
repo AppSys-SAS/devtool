@@ -521,7 +521,13 @@ export type ForgeListPayload = {
 } & ({ kind: 'pullRequests', items: PullRequestPayload[] } | { kind: 'issues', items: IssuePayload[] })
 
 /** What the filters of a list can suggest: people, labels or milestones. */
-export type ForgeOptionField = 'users' | 'labels' | 'milestones' | 'branches' | 'references'
+export type ForgeOptionField = 'users' | 'labels' | 'milestones' | 'branches' | 'references' | ForgeChoiceField
+
+/**
+ * What a forge lists as choices kept by their identifier: iterations, epics, the open issues of the repository,
+ * contacts, projects.
+ */
+export type ForgeChoiceField = 'iterations' | 'epics' | 'issues' | 'contacts' | 'projects'
 
 /** A pull request or an issue a text may refer to. */
 export interface ForgeReference {
@@ -549,6 +555,7 @@ export type ForgeOptionsPayload = {
   | { field: 'milestones', options: string[] }
   | { field: 'branches', options: string[] }
   | { field: 'references', options: ForgeReference[] }
+  | { field: ForgeChoiceField, options: ForgeChoice[] }
 )
 
 /** Where a check of a pull request, or a pipeline, stands. */
@@ -1100,6 +1107,166 @@ export interface ForgeCommitRequestsPayload {
   numbers: number[]
   /** Why they could not be read, null when they were. */
   error: string | null
+}
+
+/** A value the person picks among those a forge lists, kept by its identifier. */
+export interface ForgeChoice {
+  /** Its identifier for the forge. */
+  id: string
+  /** What it is called. */
+  label: string
+  /** What tells it apart, such as its dates or its reference, null for nothing. */
+  detail: string | null
+}
+
+/** A field of its own a project or an organization gives its issues. */
+export interface ForgeCustomField {
+  /** Its identifier for the forge. */
+  id: string
+  name: string
+  type: 'singleSelect' | 'multiSelect' | 'number' | 'text' | 'date'
+  /** The values to pick from, for a select. */
+  options: { id: string, name: string, color: string | null }[]
+}
+
+/** An element of an issue form of GitHub, as its YAML file describes it. */
+export type ForgeIssueFormElement = (
+  | { type: 'markdown', value: string }
+  | { type: 'input' | 'textarea', id: string | null, label: string, description: string | null, placeholder: string | null, value: string | null, render: string | null, required: boolean }
+  | { type: 'dropdown', id: string | null, label: string, description: string | null, options: string[], multiple: boolean, default: number | null, required: boolean }
+  | { type: 'checkboxes', id: string | null, label: string, description: string | null, options: { label: string, required: boolean }[] }
+)
+
+/** A template an issue starts from. */
+export interface ForgeIssueTemplate {
+  name: string
+  /** Where it comes from, such as the project or its group, null when the forge does not tell. */
+  section: string | null
+  /** What it is for, null for nothing. */
+  about: string | null
+  /** The title it starts with, null for none. */
+  title: string | null
+  /** The description it starts with, in Markdown; null for a form, which writes the description itself. */
+  body: string | null
+  /** The elements of its form, null for a template written as Markdown. */
+  form: ForgeIssueFormElement[] | null
+  /** What it sets on the issue opened. */
+  labels: string[]
+  assignees: string[]
+  /** Its type of issue, null for none. */
+  type: string | null
+}
+
+/** What the form opening an issue offers, read when asked for. */
+export interface ForgeIssueForm {
+  /** The integration of the issues, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** Whether the person may open an issue in the repository. */
+  canCreate: boolean
+  templates: ForgeIssueTemplate[]
+  /** The template applied when the form opens, null for none. */
+  defaultTemplate: string | null
+  /** The description the project gives an issue that no template starts, null for none. */
+  defaultBody: string | null
+  /** Whether an issue may start from no template. */
+  blank: boolean
+  /** The places the project sends people to instead of opening an issue. */
+  contactLinks: { name: string, url: string, about: string | null }[]
+  /** The types of issues, the first one by default, each with what an issue of its type takes. */
+  types: ForgeIssueType[]
+  /** Why it could not be read, null when it was. */
+  error: string | null
+}
+
+/** Where an issue stands in its work, which draws its status. */
+export type ForgeIssueStatusState = 'triage' | 'toDo' | 'inProgress' | 'done' | 'canceled'
+
+/** A status an issue may be in. */
+export interface ForgeIssueStatus {
+  id: string
+  label: string
+  /** The color the forge draws it with, null for none. */
+  color: string | null
+  state: ForgeIssueStatusState
+}
+
+/** A type of issue, with what an issue of that type takes. */
+export interface ForgeIssueType extends ForgeChoice {
+  /** The statuses an issue may start in, in the order of the forge; none when the forge has none. */
+  statuses: ForgeIssueStatus[]
+  /** The identifier of the status an issue starts in, null for none. */
+  defaultStatus: string | null
+  customFields: ForgeCustomField[]
+  /** What its parent is picked among, null when it has none. */
+  parents: 'epics' | 'issues' | null
+  /** The fields offered, each when the forge, its plan and the rights of the person allow it. */
+  fields: ForgeIssueFields
+}
+
+/** The fields of the form opening an issue, each offered or not. */
+export interface ForgeIssueFields {
+  assignees: boolean
+  /** Whether more than one person may be assigned. */
+  multipleAssignees: boolean
+  labels: boolean
+  milestone: boolean
+  confidential: boolean
+  dates: boolean
+  weight: boolean
+  healthStatus: boolean
+  iteration: boolean
+  parent: boolean
+  linkedItems: boolean
+  contacts: boolean
+  projects: boolean
+}
+
+/** The value given to a custom field. */
+export type ForgeCustomFieldValue = (
+  | { id: string, type: 'singleSelect' | 'multiSelect', options: string[] }
+  | { id: string, type: 'number', value: number }
+  | { id: string, type: 'text' | 'date', value: string }
+)
+
+/** Why an issue is linked to others. */
+export type ForgeLinkType = 'related' | 'blocks' | 'blockedBy'
+
+/** What an issue is opened with; each field set only when the form offered it. */
+export interface ForgeIssueInput {
+  title: string
+  body: string
+  /** The identifier of its type, one the form listed. */
+  type: string
+  confidential: boolean
+  /** Usernames. */
+  assignees: string[]
+  /** Names. */
+  labels: string[]
+  /** Title, null for none. */
+  milestone: string | null
+  /** ISO dates, null for none. */
+  startDate: string | null
+  dueDate: string | null
+  weight: number | null
+  healthStatus: 'onTrack' | 'needsAttention' | 'atRisk' | null
+  /** Identifiers of choices the forge listed, null for none. */
+  status: string | null
+  iteration: string | null
+  parent: string | null
+  /** The identifiers of the issues it is linked to, as the forge listed them, and why. */
+  linkedItems: { ids: string[], type: ForgeLinkType }
+  contacts: string[]
+  projects: string[]
+  /** The values of the custom fields given. */
+  customFields: ForgeCustomFieldValue[]
+  /** The name of the template it started from, null for none. */
+  template: string | null
+}
+
+/** The form opening an issue, read when asked for. */
+export interface ForgeIssueFormPayload extends ForgeIssueForm {
+  /** The number the interface gave the read. */
+  id: number
 }
 
 /** The end of the creation of an issue. */

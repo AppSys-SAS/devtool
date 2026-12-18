@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ForgeIssueInput } from '@appsys-sas/devtool-shared'
 import { gitlab } from '../../src/forge/gitlab/gitlab.js'
 import { readGitlabDetail } from '../../src/forge/gitlab/items.js'
 import type { ForgeRepository } from '../../src/repository.js'
@@ -820,15 +821,19 @@ describe('the merge requests holding a commit on GitLab', () => {
 })
 
 describe('an issue opened on GitLab', () => {
-  it('opens the issue with its title and description, and gives its number and address', async () => {
-    const sent: { url: string, method: string | undefined, body: unknown }[] = []
-    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      sent.push({ url, method: init.method, body: JSON.parse(init.body as string) })
-      return Response.json({ iid: 12, web_url: 'https://gitlab.example.dev/team/api/-/issues/12' })
+  it('opens the issue as a work item of its type, and gives its number and address', async () => {
+    const bodies: { query: string, variables: Record<string, unknown> }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string) as { query: string, variables: Record<string, unknown> }
+      bodies.push(body)
+      return Response.json(body.query.startsWith('mutation')
+        ? { data: { result: { errors: [], workItem: { iid: '12', webUrl: 'https://gitlab.example.dev/team/api/-/work_items/12' } } } }
+        : { data: { users: null, project: {} } })
     }))
 
-    expect(await gitlab.createIssue(REPOSITORY, 'token', 'Broken link', '> quote')).toEqual({ number: 12, url: 'https://gitlab.example.dev/team/api/-/issues/12' })
-    expect(sent).toEqual([{ url: 'https://gitlab.example.dev/api/v4/projects/team%2Fapi/issues', method: 'POST', body: { title: 'Broken link', description: '> quote' } }])
+    const input: ForgeIssueInput = { title: 'Broken link', body: '> quote', type: 'gid://gitlab/WorkItems::Type/1', confidential: false, assignees: [], labels: [], milestone: null, startDate: null, dueDate: null, weight: null, healthStatus: null, status: null, iteration: null, parent: null, linkedItems: { ids: [], type: 'related' }, contacts: [], projects: [], customFields: [], template: null }
+    expect(await gitlab.createIssue(REPOSITORY, 'token', input)).toEqual({ number: 12, url: 'https://gitlab.example.dev/team/api/-/work_items/12' })
+    expect(bodies[1].variables).toEqual({ input: { projectPath: 'team/api', workItemTypeId: 'gid://gitlab/WorkItems::Type/1', title: 'Broken link', descriptionWidget: { description: '> quote' }, confidential: false } })
   })
 
   it('refuses to read the versions of a comment, which GitLab does not keep', async () => {

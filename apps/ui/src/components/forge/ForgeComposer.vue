@@ -2,7 +2,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useDebounceFn, useEventListener, useLocalStorage } from '@vueuse/core'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
-import { AtSign, Bold, Check, ChevronDown, Code, FileDiff, Hash, Heading, Italic, Link, List, ListCollapse, ListOrdered, ListTodo, LoaderCircle, Maximize2, Minimize2, Paperclip, Strikethrough, Table, TextQuote } from '@lucide/vue'
+import { AtSign, Bold, Check, ChevronDown, Code, FileDiff, GitMerge, Hash, Heading, Italic, Link, List, ListCollapse, ListOrdered, ListTodo, LoaderCircle, Maximize2, Minimize2, Paperclip, Strikethrough, Table, TextQuote } from '@lucide/vue'
 import type { ForgeKind, ForgeOptionField } from '@appsys-sas/devtool-shared'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
 import Hint from '@/components/Hint.vue'
@@ -13,7 +13,7 @@ import LoadMore from '@/components/LoadMore.vue'
 import { commandCompletions, completionQuery, emojiCompletions, type ForgeCompletion, type ForgeCompletionKind, type ForgeCompletionQuery, quotedReference } from '@/lib/forge-completion'
 import { caretRect } from '@/lib/caret'
 import { forgeReferenceIcon } from '@/lib/forge'
-import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
+import { FORGE_ITEM_CONTEXT, type ForgeItemContext } from '@/lib/forge-context'
 import { forgeUploads } from '@/lib/sanitize'
 import ForgeRichEditor, { type ForgeRichCommand, type ForgeRichTyping } from '@/components/forge/ForgeRichEditor.vue'
 import { HEADING_LEVELS } from '@/lib/forge-rich'
@@ -34,9 +34,18 @@ export interface ForgeComposerOptions {
   close: boolean
 }
 
+/** The repository of a forge a composer writes for, and what its text is about. */
+export type ForgeComposerRepository = Pick<ForgeItemContext, 'forgeKey' | 'provider' | 'kind' | 'baseUrl'>
+
 const props = defineProps<{
   /** The words of the button sending the text. */
-  submitLabel: string
+  submitLabel?: string
+  /** The text, for a composer that is a field of a form, sending nothing itself. */
+  modelValue?: string
+  /** The repository written for, in place of the item of the page. */
+  repository?: ForgeComposerRepository
+  /** Whether it sits in a dialog, where it takes the height given instead of filling the window. */
+  inDialog?: boolean
   /** What the empty field invites to write. */
   placeholder?: string
   /** The text the field starts with. */
@@ -60,17 +69,18 @@ const props = defineProps<{
   /** The place the text is written in, under which the devtool keeps it until it is sent or cancelled; none keeps nothing. */
   draftSlot?: string
   /**
-   * Sends the text.
+   * Sends the text; none for a composer that is a field of a form, which shows no buttons to send it.
    * @param body The text, in Markdown.
    * @param options What is sent with it.
    * @returns Why it was refused, null once sent.
    */
-  send: (body: string, options: ForgeComposerOptions) => Promise<string | null>
+  send?: (body: string, options: ForgeComposerOptions) => Promise<string | null>
 }>()
 
 const emit = defineEmits<{
-  cancel: []
-  sent: []
+  'cancel': []
+  'sent': []
+  'update:modelValue': [text: string]
 }>()
 
 /** A button of the toolbar: what it writes around the text chosen, or before each of its lines. */
@@ -106,12 +116,21 @@ const TOOLS: Tool[][] = [
     { label: 'Task list', icon: ListTodo, lines: '- [ ] ', rich: 'taskList' },
     { label: 'Table', icon: Table, insert: '\n| Header | Header |\n| ------ | ------ |\n| {} | Cell |\n', rich: 'table' },
     { label: 'Collapsible section', icon: ListCollapse, insert: '<details>\n<summary>Details</summary>\n\n{}\n\n</details>\n', rich: 'details' }
-  ],
-  [
-    { label: 'Mention someone', icon: AtSign, insert: '@{}' },
-    { label: 'Refer to an issue or a pull request', icon: Hash, insert: '#{}' }
   ]
 ]
+
+/** The buttons mentioning a person or referring to an item, by forge, as each forge writes its references. */
+const REFERENCE_TOOLS: Record<string, Tool[]> = {
+  github: [
+    { label: 'Mention someone', icon: AtSign, insert: '@{}' },
+    { label: 'Refer to an issue or a pull request', icon: Hash, insert: '#{}' }
+  ],
+  gitlab: [
+    { label: 'Mention someone', icon: AtSign, insert: '@{}' },
+    { label: 'Refer to an issue', icon: Hash, insert: '#{}' },
+    { label: 'Refer to a merge request', icon: GitMerge, insert: '!{}' }
+  ]
+}
 
 /** How the text is written: in the rich editor, or as Markdown. */
 type ComposerMode = 'rich' | 'text'
@@ -133,10 +152,25 @@ const OPTION_FIELDS: Partial<Record<ForgeCompletionKind, ForgeOptionField>> = {
 }
 
 const context = inject(FORGE_ITEM_CONTEXT, null)
+/** The repository written for: the one given, else the one of the item of the page, null outside both. */
+const forge = computed((): ForgeComposerRepository | null => props.repository ?? context)
+/** The groups of buttons of the toolbar, those referring to items written as the forge writes them. */
+const tools = computed(() => [...TOOLS, REFERENCE_TOOLS[forge.value?.provider ?? ''] ?? REFERENCE_TOOLS.github])
 const field = useTemplateRef<HTMLTextAreaElement>('field')
 /** The text the devtool keeps as being written in the place of the composer, null for none. */
 const keptDraft = computed(() => (props.draftSlot && context ? context.draftOf(props.draftSlot) : null))
-const body = ref(keptDraft.value ?? props.initial ?? '')
+const body = ref(keptDraft.value ?? props.modelValue ?? props.initial ?? '')
+
+watch(() => props.modelValue, text => {
+  if (text !== undefined && text !== body.value) {
+    body.value = text
+  }
+})
+watch(body, text => {
+  if (text !== props.modelValue) {
+    emit('update:modelValue', text)
+  }
+})
 /** The timer writing the text being written once the person stops typing, null when nothing waits. */
 let keeping: ReturnType<typeof setTimeout> | null = null
 /** Whether the text changed since the composer opened, after which a text kept by the devtool no longer replaces it. */
@@ -158,6 +192,8 @@ function keepNow (text: string): void {
 }
 /** Whether the composer fills the window. */
 const expanded = ref(false)
+/** Whether the composer takes the whole height given, its text scrolling inside it. */
+const filling = computed(() => expanded.value || props.inDialog === true)
 /** How the person writes, the last way chosen kept for the next composers. */
 const mode = useLocalStorage<ComposerMode>('devtool-forge-composer-mode', 'text')
 const richEditor = useTemplateRef<InstanceType<typeof ForgeRichEditor>>('richEditor')
@@ -191,7 +227,7 @@ const listSearch = ref<string | null>(null)
 
 /** The suggestion being typed, null when none is or it was closed. */
 const query = computed((): ForgeCompletionQuery | null => {
-  const provider = context?.provider ?? null
+  const provider = forge.value?.provider ?? null
   const typing = richTyping.value
   const found = preview.value
     ? null
@@ -210,16 +246,17 @@ const asked = computed(() => (query.value ? OPTION_FIELDS[query.value.kind] : un
 /** The suggestions for what is being typed, the forge read for people, labels, milestones and references. */
 const completions = computed((): ForgeCompletion[] => {
   const typed = query.value
-  const key = context?.forgeKey
-  if (!typed || !key) {
+  const repository = forge.value
+  if (!typed || !repository) {
     return []
   }
-  const gitlab = context.provider === 'gitlab'
+  const key = repository.forgeKey
+  const gitlab = repository.provider === 'gitlab'
   switch (typed.kind) {
     case 'emoji':
       return emojiCompletions(searched.value)
     case 'commands':
-      return commandCompletions(searched.value, context.kind)
+      return commandCompletions(searched.value, repository.kind)
     case 'users':
       return (forgeListsStore.optionsOf(key, 'users')?.options ?? []).map(user => ({ text: `@${user.username} `, label: user.name, detail: `@${user.username}`, user }))
     case 'labels':
@@ -240,10 +277,10 @@ const completions = computed((): ForgeCompletion[] => {
 })
 
 /** The suggestions the forge answered last, for those it is asked for. */
-const answered = computed(() => (asked.value && context ? forgeListsStore.optionsOf(context.forgeKey, asked.value) : null))
+const answered = computed(() => (asked.value && forge.value ? forgeListsStore.optionsOf(forge.value.forgeKey, asked.value) : null))
 
 /** Whether the forge is reading suggestions for what is being typed. */
-const reading = computed(() => asked.value !== undefined && context !== null && forgeListsStore.readingOptions(context.forgeKey, asked.value))
+const reading = computed(() => asked.value !== undefined && forge.value !== null && forgeListsStore.readingOptions(forge.value.forgeKey, asked.value))
 
 /**
  * Tells which kinds of items a suggestion of references offers.
@@ -291,8 +328,8 @@ watch(() => (query.value ? `${query.value.start}\n${query.value.kind}` : null), 
 watch(() => (query.value ? `${query.value.kind}\n${searched.value}` : null), () => {
   active.value = 0
   const typed = query.value
-  if (typed && asked.value && context) {
-    void readOptions(context.forgeKey, asked.value, searched.value, asked.value === 'references' ? referenceKinds(typed.kind) : null)
+  if (typed && asked.value && forge.value) {
+    void readOptions(forge.value.forgeKey, asked.value, searched.value, asked.value === 'references' ? referenceKinds(typed.kind) : null)
   }
 })
 
@@ -314,7 +351,7 @@ function blurred (event: FocusEvent): void {
 }
 
 watch(richTyping, typing => {
-  if (dismissed.value !== null && (!typing || completionQuery(typing.before, typing.before.length, context?.provider ?? null)?.start !== dismissed.value)) {
+  if (dismissed.value !== null && (!typing || completionQuery(typing.before, typing.before.length, forge.value?.provider ?? null)?.start !== dismissed.value)) {
     dismissed.value = null
   }
 })
@@ -324,7 +361,7 @@ watch(richTyping, typing => {
  */
 function track (): void {
   caret.value = field.value?.selectionStart ?? body.value.length
-  if (dismissed.value !== null && completionQuery(body.value, caret.value, context?.provider ?? null)?.start !== dismissed.value) {
+  if (dismissed.value !== null && completionQuery(body.value, caret.value, forge.value?.provider ?? null)?.start !== dismissed.value) {
     dismissed.value = null
   }
 }
@@ -423,7 +460,7 @@ async function apply (tool: Tool): Promise<void> {
 }
 
 /** Whether the forge takes files attached to a text from its API. */
-const attachable = computed(() => context?.provider === 'gitlab')
+const attachable = computed(() => forge.value?.provider === 'gitlab')
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
 /** How many files are being sent. */
 const uploading = ref(0)
@@ -434,13 +471,14 @@ const uploading = ref(0)
  * @param files The files.
  */
 async function attach (files: File[]): Promise<void> {
-  if (!context || !attachable.value) {
+  const key = forge.value?.forgeKey
+  if (!key || !attachable.value) {
     return
   }
   if (mode.value === 'rich') {
     await Promise.all(files.map(async file => {
       uploading.value += 1
-      const answer = await forgeListsStore.upload(context.forgeKey, file)
+      const answer = await forgeListsStore.upload(key, file)
       uploading.value -= 1
       if (answer.markdown) {
         richEditor.value?.insertMarkdown(answer.markdown)
@@ -455,7 +493,7 @@ async function attach (files: File[]): Promise<void> {
     const end = field.value?.selectionEnd ?? body.value.length
     body.value = `${body.value.slice(0, start)}${mark}${body.value.slice(end)}`
     uploading.value += 1
-    const answer = await forgeListsStore.upload(context.forgeKey, file)
+    const answer = await forgeListsStore.upload(key, file)
     uploading.value -= 1
     body.value = body.value.replace(mark, answer.markdown ?? '')
     error.value = answer.error ?? error.value
@@ -480,11 +518,12 @@ const rendered = ref<{ html: string, media: Record<string, string> } | null>(nul
 
 watch(preview, async shown => {
   rendered.value = null
-  if (!shown || !context || !body.value.trim()) {
+  const key = forge.value?.forgeKey
+  if (!shown || !key || !body.value.trim()) {
     return
   }
   const text = body.value
-  const answer = await forgeListsStore.renderMarkdown(context.forgeKey, text)
+  const answer = await forgeListsStore.renderMarkdown(key, text)
   if (preview.value && body.value === text && answer.html !== null) {
     rendered.value = { html: answer.html, media: answer.media }
   }
@@ -495,10 +534,11 @@ watch(preview, async shown => {
  */
 const readRichMedia = useDebounceFn(async () => {
   const unknown = forgeUploads(body.value).filter(path => !(path in richMedia.value))
-  if (mode.value !== 'rich' || preview.value || !context || !unknown.length) {
+  const key = forge.value?.forgeKey
+  if (mode.value !== 'rich' || preview.value || !key || !unknown.length) {
     return
   }
-  const answer = await forgeListsStore.renderMarkdown(context.forgeKey, unknown.map(path => `![](/uploads/${path})`).join('\n'))
+  const answer = await forgeListsStore.renderMarkdown(key, unknown.map(path => `![](/uploads/${path})`).join('\n'))
   if (Object.keys(answer.media).length) {
     richMedia.value = { ...richMedia.value, ...answer.media }
   }
@@ -607,7 +647,7 @@ defineExpose({ append })
  * @param close Whether the item is closed, or opened again, once it is sent.
  */
 async function submit (pending = false, close = false): Promise<void> {
-  if ((!body.value.trim() && !props.optional) || sending.value) {
+  if (!props.send || (!body.value.trim() && !props.optional) || sending.value) {
     return
   }
   sending.value = true
@@ -662,12 +702,12 @@ onBeforeUnmount(() => {
   >
     <div
       class="space-y-2"
-      :class="expanded && 'flex min-h-0 flex-1 flex-col p-4'"
+      :class="[filling && 'flex min-h-0 flex-1 flex-col', expanded && 'p-4']"
     >
       <div
         ref="box"
         class="relative rounded-lg border bg-card focus-within:border-ring"
-        :class="expanded && 'flex min-h-0 flex-1 flex-col'"
+        :class="filling && 'flex min-h-0 flex-1 flex-col'"
       >
         <div class="group/toolbar relative flex items-center rounded-t-lg border-b bg-muted/40 py-1 pl-1.5 text-xs">
           <div class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-scroll pr-9 whitespace-nowrap *:shrink-0 [&::-webkit-scrollbar]:h-0.5 [&::-webkit-scrollbar-thumb]:border-0 [&::-webkit-scrollbar-thumb]:bg-transparent group-hover/toolbar:[&::-webkit-scrollbar-thumb]:bg-muted-foreground/40">
@@ -734,7 +774,7 @@ onBeforeUnmount(() => {
                 </DropdownMenuPortal>
               </DropdownMenuRoot>
               <template
-                v-for="(group, index) in TOOLS"
+                v-for="(group, index) in tools"
                 :key="index"
               >
                 <span class="mx-1 h-4 w-px bg-border" />
@@ -805,7 +845,10 @@ onBeforeUnmount(() => {
               >
             </template>
           </div>
-          <div class="absolute inset-y-0 right-0 rounded-tr-lg bg-card">
+          <div
+            v-if="!inDialog"
+            class="absolute inset-y-0 right-0 rounded-tr-lg bg-card"
+          >
             <div class="flex h-full items-center rounded-tr-lg bg-muted/40 px-1.5 pb-0.5">
               <Hint :label="expanded ? 'Back to the page' : 'Full screen'">
                 <button
@@ -858,10 +901,10 @@ onBeforeUnmount(() => {
           v-if="!preview && mode === 'rich'"
           ref="richEditor"
           v-model="body"
-          :class="expanded && 'min-h-0 flex-1 overflow-auto [&_.forge-rich-content]:max-h-none [&_.forge-rich-content]:min-h-full'"
+          :class="filling && 'min-h-0 flex-1 overflow-auto [&_.forge-rich-content]:max-h-none [&_.forge-rich-content]:min-h-full'"
           :placeholder="placeholder ?? 'Write a comment'"
           :takes-files="attachable"
-          :base-url="context?.baseUrl"
+          :base-url="forge?.baseUrl"
           :media="richMedia"
           :handle-key="richKey"
           @typing="typing => richTyping = typing"
@@ -874,7 +917,7 @@ onBeforeUnmount(() => {
           ref="field"
           v-model="body"
           class="block min-h-24 w-full bg-transparent px-3 py-2 text-sm leading-relaxed field-sizing-content outline-none placeholder:text-muted-foreground"
-          :class="expanded ? 'flex-1' : 'max-h-[60vh] resize-y'"
+          :class="filling ? 'flex-1' : 'max-h-[60vh] resize-y'"
           :placeholder="placeholder ?? 'Write a comment, in Markdown'"
           :aria-label="placeholder ?? 'Comment'"
           :aria-expanded="completions.length > 0"
@@ -892,7 +935,7 @@ onBeforeUnmount(() => {
           <div
             v-if="query && anchor && (completions.length || asked)"
             ref="suggestionBox"
-            class="fixed z-50 flex max-w-[calc(100vw-16px)] flex-col rounded-md border bg-popover p-1 text-popover-foreground shadow-lg"
+            class="pointer-events-auto fixed z-50 flex max-w-[calc(100vw-16px)] flex-col rounded-md border bg-popover p-1 text-popover-foreground shadow-lg"
             :style="{ left: `${anchor.left}px`, top: anchor.top === null ? undefined : `${anchor.top}px`, bottom: anchor.bottom === null ? undefined : `${anchor.bottom}px`, width: `${SUGGESTIONS_WIDTH}px`, maxHeight: `${SUGGESTIONS_HEIGHT}px` }"
           >
             <input
@@ -972,12 +1015,12 @@ onBeforeUnmount(() => {
                 >{{ completion.detail }}</span>
               </button>
               <LoadMore
-                v-if="asked && context"
+                v-if="asked && forge"
                 :loading="reading"
                 :available="Boolean(answered?.next)"
                 :count="completions.length"
                 margin="0px 0px 80px 0px"
-                @more="forgeListsStore.readMoreOptions(context.forgeKey, asked)"
+                @more="forgeListsStore.readMoreOptions(forge.forgeKey, asked)"
               />
             </div>
           </div>
@@ -985,10 +1028,11 @@ onBeforeUnmount(() => {
         <MarkdownPreview
           v-if="preview"
           class="min-h-24 px-3 py-2"
+          :class="filling && 'min-h-0 flex-1 overflow-auto'"
           compact
           :source="body || '*Nothing to preview*'"
           :html="rendered?.html"
-          :base-url="context?.baseUrl"
+          :base-url="forge?.baseUrl"
           :media="rendered?.media"
         />
         <p
@@ -998,7 +1042,10 @@ onBeforeUnmount(() => {
           {{ error }}
         </p>
       </div>
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div
+        v-if="send"
+        class="flex flex-wrap items-center gap-x-4 gap-y-2"
+      >
         <label
           v-if="resolveLabel"
           class="flex items-center gap-1.5 text-xs"

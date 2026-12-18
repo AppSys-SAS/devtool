@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useDebounceFn } from '@vueuse/core'
 import { Check, ChevronDown, RotateCcw } from '@lucide/vue'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
-import type { ForgeLabel, ForgeOptionField, ForgeUser } from '@appsys-sas/devtool-shared'
+import type { ForgeChoice, ForgeLabel, ForgeOptionField, ForgeUser } from '@appsys-sas/devtool-shared'
 import ForgeLabelBadge from '@/components/forge/ForgeLabelBadge.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
@@ -27,8 +27,10 @@ const props = defineProps<{
   me?: string | null
   /** Which edge of the button the menu lines up with, its start by default. */
   align?: 'start' | 'end'
-  /** People and labels already known, drawn in full when chosen but not among the suggestions. */
-  known?: (ForgeUser | ForgeLabel)[]
+  /** Whether its button takes the whole width given, as a field of a form. */
+  block?: boolean
+  /** People, labels and choices already known, drawn in full when chosen but not among the suggestions. */
+  known?: (ForgeUser | ForgeLabel | ForgeChoice)[]
 }>()
 
 /** The usernames, label names or milestone titles chosen, none for any. */
@@ -48,27 +50,46 @@ interface Entry {
   value: string
   user: ForgeUser | null
   label: ForgeLabel | null
+  choice: ForgeChoice | null
 }
 
 /** The values offered: the person first, then those chosen the forge did not suggest, then the suggestions. */
 const entries = computed((): Entry[] => {
   const found = suggestions.value
-  const offered: Entry[] = !found
-    ? []
-    : found.field === 'users'
-      ? found.options.map(user => ({ value: user.username, user, label: null }))
-      : found.field === 'labels'
-        ? found.options.map(label => ({ value: label.name, user: null, label }))
-        : found.options.map(title => ({ value: title, user: null, label: null }))
-  const me = props.field === 'users' && props.me && !search.value.trim() ? [{ value: props.me, user: null, label: null }] : []
+  const offered: Entry[] = !found ? [] : entriesOf(found)
+  const me = props.field === 'users' && props.me && !search.value.trim() ? [{ value: props.me, user: null, label: null, choice: null }] : []
   const known = new Set([...me, ...offered].map(entry => entry.value))
   const missing = chosen.value.filter(value => !known.has(value)).map((value): Entry => {
-    const found = props.known?.find(entry => ('username' in entry ? entry.username : entry.name) === value)
-    return { value, user: found && 'username' in found ? found : null, label: found && !('username' in found) ? found : null }
+    const found = props.known?.find(entry => ('username' in entry ? entry.username : 'id' in entry ? entry.id : entry.name) === value)
+    return {
+      value,
+      user: found && 'username' in found ? found : null,
+      label: found && 'color' in found ? found : null,
+      choice: found && 'id' in found ? found : null
+    }
   })
   const seen = new Set<string>()
   return [...me, ...missing, ...offered].filter(entry => !seen.has(entry.value) && seen.add(entry.value))
 })
+
+/**
+ * Gives the values the forge suggested, each with what draws it.
+ * @param found The suggestions.
+ * @returns The values.
+ */
+function entriesOf (found: NonNullable<typeof suggestions.value>): Entry[] {
+  switch (found.field) {
+    case 'users':
+      return found.options.map(user => ({ value: user.username, user, label: null, choice: null }))
+    case 'labels':
+      return found.options.map(label => ({ value: label.name, user: null, label, choice: null }))
+    case 'milestones':
+    case 'branches':
+      return found.options.map(title => ({ value: title, user: null, label: null, choice: null }))
+    default:
+      return found.options.map(choice => ({ value: choice.id, user: null, label: null, choice }))
+  }
+}
 
 const read = useDebounceFn(() => forgeListsStore.readOptions(props.integration, props.field, search.value.trim()), 300)
 
@@ -120,7 +141,7 @@ function toggle (value: string): void {
       <button
         v-else
         type="button"
-        :class="cn('flex h-8 max-w-48 min-w-0 shrink items-center gap-1.5 rounded-md border border-input bg-card px-2.5 text-xs shadow-xs outline-none dark:bg-input/30 dark:hover:bg-input/50 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50', chosen.length && 'border-primary/50')"
+        :class="cn('flex h-8 max-w-48 min-w-0 shrink items-center gap-1.5 rounded-md border border-input bg-card px-2.5 text-xs shadow-xs outline-none dark:bg-input/30 dark:hover:bg-input/50 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50', chosen.length && 'border-primary/50', block && 'w-full max-w-none justify-between')"
         :aria-label="name"
         :title="label"
       >
@@ -211,6 +232,17 @@ function toggle (value: string): void {
               v-else-if="entry.label"
               :label="entry.label"
             />
+            <template v-else-if="entry.choice">
+              <span
+                class="min-w-0 truncate"
+                :title="entry.choice.label"
+              >{{ entry.choice.label }}</span>
+              <span
+                v-if="entry.choice.detail"
+                class="ml-auto max-w-[50%] min-w-0 shrink truncate text-xs text-muted-foreground"
+                :title="entry.choice.detail"
+              >{{ entry.choice.detail }}</span>
+            </template>
             <span
               v-else
               class="min-w-0 truncate"

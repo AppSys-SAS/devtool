@@ -1,7 +1,7 @@
 import type { Component } from 'vue'
 import type { LocationQuery, LocationQueryValue, RouteLocationRaw } from 'vue-router'
-import { CircleArrowRight, CircleCheck, CircleDashed, CircleDot, CircleMinus, CirclePlay, CircleSlash, CircleX, GitMerge, GitPullRequest, GitPullRequestClosed, LoaderCircle } from '@lucide/vue'
-import type { AgentDefinition, ForgeAgentAction, ForgeChangesTarget, ForgeCheckState, ForgeEntry, ForgeItemState, ForgeKind, ForgeListQuery, ForgePersonFilter } from '@appsys-sas/devtool-shared'
+import { Circle, CircleArrowRight, CircleCheck, CircleDashed, Contrast, CircleDot, CircleMinus, CirclePlay, CircleSlash, CircleX, GitMerge, GitPullRequest, GitPullRequestClosed, LoaderCircle } from '@lucide/vue'
+import type { AgentDefinition, ForgeAgentAction, ForgeChangesTarget, ForgeCheckState, ForgeEntry, ForgeIssueStatusState, ForgeItemState, ForgeKind, ForgeListQuery, ForgePersonFilter } from '@appsys-sas/devtool-shared'
 import { agentPrompt, DEFAULT_FORGE_LIST_QUERY, forgeListQuery } from '@appsys-sas/devtool-shared'
 import { type AgentPlace, startAgent } from '@/lib/agents'
 
@@ -14,6 +14,15 @@ export const PULL_REQUEST_CHECKS = {
   pending: { icon: LoaderCircle, class: 'text-amber-500', title: 'Checks running' },
   failure: { icon: CircleX, class: 'text-destructive', title: 'Checks failed' }
 } as const
+
+/** The icon of a status of an issue, by where an issue in it stands. */
+export const FORGE_STATUS_ICONS: Record<ForgeIssueStatusState, Component> = {
+  triage: CircleDashed,
+  toDo: Circle,
+  inProgress: Contrast,
+  done: CircleCheck,
+  canceled: CircleSlash
+}
 
 /** What the timeline of an item shows: everything, the comments and reviews only, or the other events only. */
 export type ForgeActivityFilter = 'all' | 'comments' | 'history'

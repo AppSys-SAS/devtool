@@ -2,11 +2,13 @@
 import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { type LocationQuery, type RouteLocationRaw, useRoute, useRouter } from 'vue-router'
 import { useDebounceFn, useIntersectionObserver, useLocalStorage } from '@vueuse/core'
-import { LoaderCircle, Search, X } from '@lucide/vue'
+import { LoaderCircle, Plus, Search, X } from '@lucide/vue'
 import type { ForgeItemsPayload, ForgeListQuery, IntegrationDefinition } from '@appsys-sas/devtool-shared'
 import { DEFAULT_FORGE_LIST_QUERY, forgeCriteriaKeep, forgeCriteriaQuery, forgeEntries } from '@appsys-sas/devtool-shared'
 import ForgeFilterMenu from '@/components/forge/ForgeFilterMenu.vue'
 import ForgeItemRow from '@/components/forge/ForgeItemRow.vue'
+import ForgeNewIssueDialog from '@/components/forge/ForgeNewIssueDialog.vue'
+import Hint from '@/components/Hint.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
@@ -44,6 +46,22 @@ const router = useRouter()
 const key = computed(() => props.state.key)
 const kind = computed(() => props.state.kind)
 const pullRequests = computed(() => kind.value === 'pullRequests')
+const newIssue = ref(false)
+watch([key, pullRequests, wsStore.ready], ([integration, requests, ready]) => {
+  const known = forgeListsStore.issueForms.value[integration]
+  if (!requests && ready && (!known || known.error)) {
+    forgeListsStore.readIssueForm(integration)
+  }
+}, { immediate: true })
+/** Whether the person may open issues, as the last form read told, kept while the form is read again. */
+const creatable = ref(false)
+watch(() => [key.value, forgeListsStore.issueForms.value[key.value]] as const, ([integration, read], previous) => {
+  if (read) {
+    creatable.value = read.canCreate
+  } else if (previous?.[0] !== integration) {
+    creatable.value = false
+  }
+}, { immediate: true })
 const viewer = computed(() => props.state.viewer)
 
 /** The tabs: the filters of the integration, each a query of the list, counted by the forge or among the items read. */
@@ -185,7 +203,7 @@ watch(() => props.state.updatedAt, () => {
     ref="container"
     class="min-h-0 flex-1 overflow-auto"
   >
-    <div class="sticky top-0 z-10 space-y-2 border-b bg-background px-4 pt-2 pb-2">
+    <div class="@container/bar sticky top-0 z-10 space-y-2 border-b bg-background px-4 pt-2 pb-2">
       <div class="flex items-center gap-3">
         <nav
           class="flex min-w-0 flex-1 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -211,6 +229,28 @@ watch(() => props.state.updatedAt, () => {
           class="size-3.5 shrink-0 animate-spin text-muted-foreground"
           role="status"
           aria-label="Reading"
+        />
+        <Hint
+          v-if="!pullRequests && creatable"
+          label="New issue"
+        >
+          <Button
+            size="sm"
+            class="h-7 shrink-0 gap-1.5 px-2 @2xl/bar:px-3"
+            aria-label="New issue"
+            @click="newIssue = true"
+          >
+            <Plus class="size-3.5" />
+            <span class="hidden @2xl/bar:inline">New issue</span>
+          </Button>
+        </Hint>
+        <ForgeNewIssueDialog
+          v-if="!pullRequests"
+          v-model:open="newIssue"
+          :issues-key="key"
+          :provider="integration.provider?.name ?? null"
+          :base-url="integration.url"
+          @open="issue => router.push(itemRoute(issue.number))"
         />
       </div>
       <div class="flex flex-wrap items-center gap-2">

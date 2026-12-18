@@ -740,11 +740,20 @@ describe('an issue opened from the devtool', () => {
     return { items, asked }
   }
 
+  /**
+   * Writes what an issue is opened with, nothing set but its title and its description.
+   * @param changes What it is opened with besides.
+   * @returns What the issue is opened with, as the interface sends it.
+   */
+  function input (changes: Record<string, unknown> = {}): Record<string, unknown> {
+    return { title: 'Broken link', body: '> quote', type: '', confidential: false, assignees: [], labels: [], milestone: null, startDate: null, dueDate: null, weight: null, healthStatus: null, status: null, iteration: null, parent: null, linkedItems: { ids: [], type: 'related' }, contacts: [], projects: [], customFields: [], template: null, ...changes }
+  }
+
   it('opens the issue with its title trimmed, then reads the issues again', async () => {
     const { items, asked } = withForge(async () => ({ number: 12, url: 'https://github.com/example/api/issues/12' }))
 
-    expect(await items.createIssue('main/issues', 3, '  Broken link ', '> quote')).toEqual({ key: 'main/issues', id: 3, issue: { number: 12, url: 'https://github.com/example/api/issues/12' }, error: null })
-    expect(asked).toEqual([['Broken link', '> quote']])
+    expect(await items.createIssue('main/issues', 3, input({ title: '  Broken link ', linkedItems: { ids: ['w7'], type: 'blocks' } }))).toEqual({ key: 'main/issues', id: 3, issue: { number: 12, url: 'https://github.com/example/api/issues/12' }, error: null })
+    expect(asked).toEqual([[input({ linkedItems: { ids: ['w7'], type: 'blocks' } })]])
     expect(items.refresh).toHaveBeenCalledWith('main/issues')
   })
 
@@ -753,18 +762,39 @@ describe('an issue opened from the devtool', () => {
       throw new ForgeError(403, 'forbidden')
     })
 
-    const refused = await items.createIssue('main/issues', 3, 'Broken link', '')
+    const refused = await items.createIssue('main/issues', 3, input())
     expect(refused.issue).toBeNull()
     expect(refused.error).toContain('forbidden')
     expect(items.refresh).not.toHaveBeenCalled()
   })
 
-  it('refuses an issue with no title, or on an integration listing no issues, without asking the forge', async () => {
+  it.each([
+    [input({ title: '  ' }), 'An issue needs a title'],
+    [input({ title: 'x'.repeat(256) }), 'The title of an issue holds at most 255 characters'],
+    [input({ body: 42 }), 'The description of an issue is a text of at most 1048576 characters'],
+    [input({ type: null }), 'The type of the issue cannot be read'],
+    [input({ labels: [''] }), 'The labels of the issue cannot be read'],
+    [input({ assignees: Array.from({ length: 101 }, (_, index) => `user${index}`) }), 'The assignees of the issue cannot be read'],
+    [input({ dueDate: '31/12/2026' }), 'The dueDate of the issue cannot be read'],
+    [input({ confidential: 'yes' }), 'Whether the issue is confidential cannot be read'],
+    [input({ weight: -1 }), 'The weight of an issue is a whole number from 0'],
+    [input({ weight: 1.5 }), 'The weight of an issue is a whole number from 0'],
+    [input({ healthStatus: 'fine' }), 'The health status of the issue cannot be read'],
+    [input({ linkedItems: { ids: [7], type: 'related' } }), 'The issues linked to the issue cannot be read'],
+    [input({ linkedItems: { ids: [], type: 'duplicates' } }), 'The issues linked to the issue cannot be read'],
+    [input({ customFields: [{ id: 'f1', type: 'number', value: 'two' }] }), 'The custom fields of the issue cannot be read'],
+    ['Broken link', 'No issue to open']
+  ])('refuses %j without asking the forge', async (sent, error) => {
     const { items, asked } = withForge(async () => ({ number: 1, url: '' }))
 
-    expect(await items.createIssue('main/issues', 1, '  ', 'body')).toMatchObject({ issue: null, error: 'An issue needs a title' })
-    expect(await items.createIssue('main/issues', 2, 'Title', 42)).toMatchObject({ issue: null, error: 'An issue needs a title' })
-    expect(await items.createIssue('main/pulls', 3, 'Title', 'body')).toMatchObject({ issue: null, error: 'no integration main/pulls listing issues' })
+    expect(await items.createIssue('main/issues', 1, sent)).toMatchObject({ issue: null, error })
+    expect(asked).toEqual([])
+  })
+
+  it('refuses an issue on an integration listing no issues, without asking the forge', async () => {
+    const { items, asked } = withForge(async () => ({ number: 1, url: '' }))
+
+    expect(await items.createIssue('main/pulls', 3, input())).toMatchObject({ issue: null, error: 'no integration main/pulls listing issues' })
     expect(asked).toEqual([])
   })
 })

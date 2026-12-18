@@ -205,9 +205,10 @@ async function save (body: string): Promise<string | null> {
       v-model:open="newIssue"
       :issues-key="issuesKey"
       :provider="context?.provider ?? null"
+      :base-url="baseUrl"
       :initial-title="issueTitle"
       :initial-body="issueBody"
-      @open="url => context?.openLink(url)"
+      @open="issue => context?.openLink(issue.url)"
     />
     <GitAuthorAvatar
       v-if="note.author"

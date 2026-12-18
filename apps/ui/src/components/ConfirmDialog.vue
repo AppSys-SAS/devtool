@@ -20,6 +20,8 @@ defineProps<{
   alternateLabel?: string
   /** Whether the action loses nothing, its button then not drawn as destructive. */
   safe?: boolean
+  /** The words of the button closing it without acting, Cancel by default. */
+  cancelLabel?: string
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
@@ -48,7 +50,7 @@ const emit = defineEmits<{
         </AlertDialogDescription>
         <div class="flex justify-end gap-2">
           <AlertDialogCancel :class="buttonVariants({ variant: 'outline' })">
-            Cancel
+            {{ cancelLabel ?? "Cancel" }}
           </AlertDialogCancel>
           <AlertDialogAction
             v-if="alternateLabel"

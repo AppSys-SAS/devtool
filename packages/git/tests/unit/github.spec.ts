@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ForgeListQuery } from '@appsys-sas/devtool-shared'
+import type { ForgeIssueInput, ForgeListQuery } from '@appsys-sas/devtool-shared'
 import { github } from '../../src/forge/github/github.js'
 import { githubDetail, githubSearch } from '../../src/forge/github/items.js'
 import { githubReviewThread, type GithubReviewThreadNode, githubTimelineEvent } from '../../src/forge/github/timeline.js'
@@ -576,13 +576,14 @@ describe('an issue opened on GitHub', () => {
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
       const body = JSON.parse(init.body as string) as { query: string, variables: Record<string, unknown> }
       bodies.push(body)
-      return Response.json(body.query.includes('createIssue')
+      return Response.json(body.query.startsWith('mutation')
         ? { data: { result: { issue: { number: 12, url: 'https://github.com/example/api/issues/12' } } } }
         : { data: { repository: { id: 'R_1' } } })
     }))
 
-    expect(await github.createIssue(REPOSITORY, 'token', 'Broken link', '> quote')).toEqual({ number: 12, url: 'https://github.com/example/api/issues/12' })
-    expect(bodies.map(body => body.variables)).toEqual([{ owner: 'example', name: 'api' }, { input: { repositoryId: 'R_1', title: 'Broken link', body: '> quote' } }])
+    const input: ForgeIssueInput = { title: 'Broken link', body: '> quote', type: '', confidential: false, assignees: [], labels: [], milestone: null, startDate: null, dueDate: null, weight: null, healthStatus: null, status: null, iteration: null, parent: null, linkedItems: { ids: [], type: 'related' }, contacts: [], projects: [], customFields: [], template: null }
+    expect(await github.createIssue(REPOSITORY, 'token', input)).toEqual({ number: 12, url: 'https://github.com/example/api/issues/12' })
+    expect(bodies.map(body => body.variables)).toEqual([{ owner: 'example', name: 'api', milestone: '', milestoned: false }, { input: { repositoryId: 'R_1', title: 'Broken link', body: '> quote' } }])
   })
 })
 

@@ -8,6 +8,10 @@ import type {
   ForgeItemState,
   ForgeJobLogSection,
   ForgeKind,
+  ForgeChoice,
+  ForgeChoiceField,
+  ForgeIssueForm,
+  ForgeIssueInput,
   ForgeLabel,
   ForgeListQuery,
   ForgeNoteVersion,
@@ -52,7 +56,7 @@ export interface ForgeList<T> extends ForgeItems<T> {
 }
 
 /** A page of what a forge suggests for a filter of a list, with where the next page starts, null after the last. */
-export type ForgeOptions = { next: string | null } & ({ field: 'users', options: ForgeUser[] } | { field: 'labels', options: ForgeLabel[] } | { field: 'milestones', options: string[] } | { field: 'branches', options: string[] })
+export type ForgeOptions = { next: string | null } & ({ field: 'users', options: ForgeUser[] } | { field: 'labels', options: ForgeLabel[] } | { field: 'milestones', options: string[] } | { field: 'branches', options: string[] } | { field: ForgeChoiceField, options: ForgeChoice[] })
 
 /**
  * Reads the color of a label, `#rrggbb` with or without its `#`.
@@ -332,15 +336,23 @@ export interface GitForge {
    */
   noteVersions(repository: ForgeRepository, token: string | null, noteId: string): Promise<ForgeNoteVersion[]>
   /**
+   * Reads what the form opening an issue offers: its templates, types, statuses, custom fields, and the fields the
+   * forge, its plan and the rights of the person allow.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @returns The form, without its integration.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  issueForm(repository: ForgeRepository, token: string | null): Promise<Omit<ForgeIssueForm, 'key' | 'error'>>
+  /**
    * Opens an issue in the repository.
    * @param repository The repository.
    * @param token The access token.
-   * @param title The title of the issue.
-   * @param body Its description, in Markdown.
+   * @param input What the issue is opened with.
    * @returns The number of the issue and its address.
    * @throws {ForgeError} When the forge refuses or fails.
    */
-  createIssue(repository: ForgeRepository, token: string | null, title: string, body: string): Promise<{ number: number, url: string }>
+  createIssue(repository: ForgeRepository, token: string | null, input: ForgeIssueInput): Promise<{ number: number, url: string }>
   /**
    * Finds the pull requests holding a commit.
    * @param repository The repository.

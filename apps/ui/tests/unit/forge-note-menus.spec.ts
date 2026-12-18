@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ForgeIssueInput } from '@appsys-sas/devtool-shared'
 
 const sent: [string, unknown][] = []
 const ready = ref(true)
@@ -13,9 +14,19 @@ beforeEach(() => {
   ready.value = true
 })
 
+/**
+ * Writes what an issue is opened with, nothing but its title and its description.
+ * @param title The title.
+ * @param body The description.
+ * @returns What the issue is opened with.
+ */
+function issue (title: string, body: string): ForgeIssueInput {
+  return { title, body, type: '', confidential: false, assignees: [], labels: [], milestone: null, startDate: null, dueDate: null, weight: null, healthStatus: null, status: null, iteration: null, parent: null, linkedItems: { ids: [], type: 'related' }, contacts: [], projects: [], customFields: [], template: null }
+}
+
 describe('an issue opened from a comment', () => {
   it('waits for the answer of its own creation', async () => {
-    const created = forgeListsStore.createIssue('main/issues', 'Broken link', '> quote')
+    const created = forgeListsStore.createIssue('main/issues', issue('Broken link', '> quote'))
     const [[type, data]] = sent as [[string, { id: number }]]
     expect(type).toBe('forgeIssueCreate')
 
@@ -23,16 +34,16 @@ describe('an issue opened from a comment', () => {
     forgeListsStore.loadIssueCreated({ key: 'main/issues', id: data.id, issue: { number: 12, url: 'https://example.dev/12' }, error: null })
 
     expect(await created).toMatchObject({ issue: { number: 12 }, error: null })
-    expect(data).toMatchObject({ key: 'main/issues', title: 'Broken link', body: '> quote' })
+    expect(data).toMatchObject({ key: 'main/issues', input: { title: 'Broken link', body: '> quote' } })
   })
 
   it('tells why when the devtool is not connected, or the connection closes before the answer', async () => {
     ready.value = false
-    expect(await forgeListsStore.createIssue('main/issues', 'Title', '')).toMatchObject({ issue: null, error: 'The devtool is not connected' })
+    expect(await forgeListsStore.createIssue('main/issues', issue('Title', ''))).toMatchObject({ issue: null, error: 'The devtool is not connected' })
     expect(sent).toEqual([])
 
     ready.value = true
-    const created = forgeListsStore.createIssue('main/issues', 'Title', '')
+    const created = forgeListsStore.createIssue('main/issues', issue('Title', ''))
     forgeListsStore.disconnected()
     expect(await created).toMatchObject({ issue: null, error: 'The connection to the devtool closed before the forge answered' })
   })
