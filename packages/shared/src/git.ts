@@ -94,6 +94,8 @@ export interface GitCheckoutPayload {
   gone: boolean
   /** The operation git stopped in it to let conflicts be resolved, null when none runs. */
   operation: GitOperation | null
+  /** The message its commits start from, as its `commit.template` gives it without comments, null for none. */
+  commitTemplate: string | null
   /** Why it could not be read, null when it was. */
   error: string | null
 }

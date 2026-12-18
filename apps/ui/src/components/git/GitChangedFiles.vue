@@ -299,7 +299,7 @@ watch(() => props.checkout.action, action => {
   }
   committedAfter.value = null
   if (action.status === 'succeeded' || props.checkout.lastCommit?.hash !== committedFrom) {
-    message.value = ''
+    message.value = props.checkout.commitTemplate ?? ''
     amend.value = false
     noVerify.value = false
     coAuthors.value = []
@@ -851,10 +851,15 @@ function confirmCommit (event: KeyboardEvent): void {
 }
 
 watch(amend, value => {
-  if (value && !message.value.trim()) {
+  if (value && (!message.value.trim() || message.value === (props.checkout.commitTemplate ?? null))) {
     message.value = props.checkout.lastCommit?.subject ?? ''
   }
 })
+watch(() => props.checkout.commitTemplate ?? null, (template, previous) => {
+  if (!amend.value && (!message.value || message.value === previous)) {
+    message.value = template ?? ''
+  }
+}, { immediate: true })
 
 const discardTitle = computed(() => {
   const changes = discarding.value

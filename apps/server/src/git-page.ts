@@ -19,6 +19,7 @@ import {
   MAX_CHANGE_BYTES,
   readConflict,
   readOperation,
+  readCommitTemplate,
   listBranchDetails,
   listStashes,
   listStashFiles,
@@ -787,7 +788,7 @@ export class DevtoolGitPage {
     const real = realPathOf(worktree.path)
     const sections = Object.values(this._host.config().projects).filter(project => project.worktree && realPathOf(project.worktree.path) === real).map(project => project.slug)
     const action = this._actions.get(worktree.path)?.state ?? null
-    const checkout: GitCheckoutPayload = { path: worktree.path, main, head: '', branch: worktree.branch, upstream: null, ahead: null, behind: null, lastCommit: null, changes: [], sections, action, gone: false, operation: null, error: null }
+    const checkout: GitCheckoutPayload = { path: worktree.path, main, head: '', branch: worktree.branch, upstream: null, ahead: null, behind: null, lastCommit: null, changes: [], sections, action, gone: false, operation: null, commitTemplate: null, error: null }
     this._statuses.delete(worktree.path)
     if (!main && isGone(worktree)) {
       return { ...checkout, gone: true, error: 'Its folder is gone: git still lists this worktree.' }
@@ -799,8 +800,8 @@ export class DevtoolGitPage {
       const status = await readCheckoutStatus(worktree.path)
       this._statuses.set(worktree.path, status)
       const { changes, ...state } = status
-      const [lastCommit, operation] = await Promise.all([readLastCommit(worktree.path), readOperation(worktree.path)])
-      return { ...checkout, ...state, changes, lastCommit, operation }
+      const [lastCommit, operation, commitTemplate] = await Promise.all([readLastCommit(worktree.path), readOperation(worktree.path), readCommitTemplate(worktree.path)])
+      return { ...checkout, ...state, changes, lastCommit, operation, commitTemplate }
     } catch (error) {
       return { ...checkout, error: messageOf(error) }
     }

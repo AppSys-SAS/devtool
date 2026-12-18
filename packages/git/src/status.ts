@@ -338,6 +338,42 @@ export async function gitPath (folder: string, name: string): Promise<string> {
   return (await git(folder, ['rev-parse', '--path-format=absolute', '--git-path', name])).replace(/\n$/, '')
 }
 
+/** The most bytes of a template of commit messages read; a larger one is left aside. */
+export const MAX_COMMIT_TEMPLATE_BYTES = 64 * 1024
+
+/**
+ * Reads the template of commit messages a checkout is configured with (`commit.template`), as VS Code offers it: the
+ * path expanded by git and taken from the checkout when relative, its comment lines and runs of blank lines removed.
+ * @param folder The folder of the checkout.
+ * @returns The message it starts with, null when none is configured, git cannot expand its path, it cannot be read, is
+ * too large or says nothing.
+ * @throws When git cannot be run or does not answer in time.
+ */
+export async function readCommitTemplate (folder: string): Promise<string | null> {
+  const configured = await git(folder, ['config', '--type=path', '--get', 'commit.template']).then(output => output.replace(/\n$/, ''), (error: unknown) => {
+    if (isGitRefusal(error)) {
+      return ''
+    }
+    throw error
+  })
+  if (!configured) {
+    return null
+  }
+  const file = path.resolve(folder, configured)
+  const text = await fs.stat(file).then(
+    async stats => (stats.isFile() && stats.size <= MAX_COMMIT_TEMPLATE_BYTES ? fs.readFile(file, 'utf8') : ''),
+    () => ''
+  ).catch(() => '')
+  const message = text
+    .split(/\r?\n/)
+    .filter(line => !/^\s*#/.test(line))
+    .map(line => (line.trim() ? line : ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return message || null
+}
+
 /**
  * Reads a file as a revision of git names it, such as `HEAD:<path>` or `:0:<path>`, as git holds it, without any
  * filter or conversion, so that nothing is downloaded.
