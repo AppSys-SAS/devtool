@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, useTemplateRef, watch } from 'vue'
 import {
   AlertDialogAction,
   AlertDialogCancel,
@@ -36,6 +36,17 @@ const emit = defineEmits<{
 
 /** Whether the focus was moved with Tab since the window opened, Enter then acting on the button reached. */
 const tabbed = ref(false)
+
+/** The content of the window, once open. */
+const content = useTemplateRef<{ $el: HTMLElement | undefined }>('content')
+
+/**
+ * Moves the focus, once the window opened, to the element of its content marked `data-autofocus`, such as a field to
+ * fill, after the window gave it to its cancel button.
+ */
+function focusField (): void {
+  setTimeout(() => content.value?.$el?.querySelector<HTMLElement>('[data-autofocus]')?.focus(), 0)
+}
 watch(open, () => {
   tabbed.value = false
 })
@@ -82,16 +93,18 @@ function confirmOnEnter (event: KeyboardEvent): void {
     <DialogPortal>
       <AlertDialogOverlay class="data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/50" />
       <AlertDialogContent
+        ref="content"
         class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto] gap-4 rounded-lg border p-6 wrap-anywhere shadow-lg sm:max-w-lg"
         @keydown.capture="noteTab"
         @keydown.enter.capture="confirmOnEnter"
+        @open-auto-focus="focusField"
       >
         <AlertDialogTitle class="text-lg font-semibold">
           {{ title }}
         </AlertDialogTitle>
         <AlertDialogDescription
           as="div"
-          class="min-h-0 overflow-y-auto text-sm break-words text-muted-foreground"
+          class="-m-1 min-h-0 overflow-y-auto p-1 text-sm break-words text-muted-foreground"
         >
           <slot />
         </AlertDialogDescription>
