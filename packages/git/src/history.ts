@@ -205,9 +205,9 @@ async function readTreePageNow (folder: string, skip: number, after: string | nu
 }
 
 /**
- * Reads the order of the whole history of a repository, as its pages list it, so that its graph is placed from the
- * first page as it is once every page is read: the hash of every commit, in order, read in one command, the order read
- * last kept until a reference changes.
+ * Reads the order of the whole history of a repository, as its pages list it, so that the graph of the commits shown
+ * is placed from the whole history: the hash of every commit, in order, read in one command, the order read last kept
+ * until a reference changes.
  * @param folder A folder of the repository.
  * @param filter Which commits are read.
  * @returns The hashes in order, and the version of the references they were read with, null when it changed meanwhile
@@ -225,7 +225,7 @@ export async function readTreeOrder (folder: string, filter: GitTreeFilter = NO_
  * Reads the order of the whole history of a repository from git, as {@link readTreeOrder} gives it.
  * @param folder A folder of the repository.
  * @param filter Which commits are read.
- * @returns The hashes in order, and the version of the references they were read with.
+ * @returns The hashes in order and the version of the references they were read with.
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 async function readTreeOrderNow (folder: string, filter: GitTreeFilter): Promise<{ hashes: string[], version: string | null }> {

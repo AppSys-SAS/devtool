@@ -28,7 +28,7 @@ import type {
   GitTreePayload
 } from '@appsys-sas/devtool-shared'
 import { type ForgeChangesTarget, forgeChangesTargetName } from '@appsys-sas/devtool-shared'
-import type { GitTreeLoader } from '@/lib/git-tree'
+import type { GitTreeLoader, KeptTreeGraph } from '@/lib/git-tree'
 
 /**
  * Names the diff of a file.
@@ -109,11 +109,14 @@ export function branchesKey (repository: string, branches: readonly string[]): s
   return [repository, ...[...branches].sort()].join('\0')
 }
 
-/** The most diffs kept, of the repositories and of the pull requests each, those read least lately dropped first. */
-const KEPT_DIFFS = 100
+/**
+ * The most answers kept of each kind, such as diffs or files of commits, of the repositories and of the pull requests,
+ * those read least lately dropped first.
+ */
+const KEPT_READS = 100
 
 /**
- * Adds an entry read last to entries kept, dropping those read least lately past {@link KEPT_DIFFS}.
+ * Adds an entry read last to entries kept, dropping those read least lately past {@link KEPT_READS}.
  * @param entries The entries, by name, those read least lately first.
  * @param key The name of the entry.
  * @param value The entry.
@@ -123,7 +126,7 @@ function keptLatest<T> (entries: Readonly<Record<string, T>>, key: string, value
   const next = { ...entries }
   delete next[key]
   next[key] = value
-  for (const old of Object.keys(next).slice(0, -KEPT_DIFFS)) {
+  for (const old of Object.keys(next).slice(0, -KEPT_READS)) {
     delete next[old]
   }
   return next
@@ -159,6 +162,48 @@ export function keptForSession<T> (key: string, initial: T, valid: (value: unkno
 }
 
 /**
+ * Gives entries kept across a reload of the browser tab, written as the tab is left and taken back as it starts, so
+ * that a reload shows them at once until the server answers; past what the tab can keep, the entries kept first are
+ * left out, and entries written by another version of the interface are not taken back. They are taken out of the
+ * storage of the tab once read back, leaving its room to the states written while the tab is shown.
+ * @param name The name they are kept under.
+ * @param version Names the version of the interface writing and reading them.
+ * @returns The entries, by name, those kept first first.
+ */
+export function keptUntilReload<T> (name: string, version: string = import.meta.url): ShallowRef<Record<string, T>> {
+  const key = `${name}:${version}`
+  let start: Record<string, T> = {}
+  try {
+    const read: unknown = JSON.parse(globalThis.sessionStorage?.getItem(key) ?? 'null')
+    if (isRecord(read)) {
+      start = read
+    }
+  } catch {
+    start = {}
+  }
+  const storage = globalThis.sessionStorage as Storage | undefined
+  const stored = storage ? Array.from({ length: storage.length }, (_entry, index) => storage.key(index)) : []
+  for (const entry of stored) {
+    if (entry?.startsWith(`${name}:`)) {
+      storage?.removeItem(entry)
+    }
+  }
+  const value = shallowRef<Record<string, T>>(start)
+  globalThis.addEventListener?.('pagehide', () => {
+    const entries = Object.entries(value.value)
+    for (let count = entries.length; count > 0; count = Math.floor(count / 2)) {
+      try {
+        globalThis.sessionStorage?.setItem(key, JSON.stringify(Object.fromEntries(entries.slice(-count))))
+        return
+      } catch {
+        globalThis.sessionStorage?.removeItem(key)
+      }
+    }
+  })
+  return value
+}
+
+/**
  * Tells whether a value is an object of values by key, as kept by {@link keptForSession}.
  * @param value The value.
  * @returns Whether it is.
@@ -184,8 +229,8 @@ class GitStore {
   branchLost = shallowRef<Record<string, GitBranchLostPayload>>({})
   /** The stashes of each repository, kept for the session so that a reload shows them at once. */
   stashLists = keptForSession<Record<string, GitStashListPayload>>('devtool-git-stashes', {}, isRecord)
-  /** The files of each stash, by repository and hash, as `checkoutKey` joins them. */
-  stashFiles = shallowRef<Record<string, GitStashFilesPayload>>({})
+  /** The files of each stash, by repository and hash, as `checkoutKey` joins them, kept across a reload. */
+  stashFiles = keptUntilReload<GitStashFilesPayload>('devtool-git-stash-files')
   /** The versions of each conflicted file read, by checkout and path, as `checkoutKey` joins them. */
   conflicts = shallowRef<Record<string, GitConflictPayload>>({})
   /** The blame of each file read and still shown, as {@link blameKey} names them. */
@@ -205,15 +250,24 @@ class GitStore {
   reflogs = shallowRef<Record<string, GitReflogPayload>>({})
   /** The prompt read last of an agent resolving the conflicts of each checkout, by folder. */
   conflictPrompts = shallowRef<Record<string, GitConflictPromptPayload>>({})
-  diffs = shallowRef<Record<string, GitDiffPayload>>({})
-  commitFiles = shallowRef<Record<string, GitCommitFilesPayload>>({})
+  /** The files of each commit or range read, as {@link commitFilesKey} names them, kept across a reload. */
+  commitFiles = keptUntilReload<GitCommitFilesPayload>('devtool-git-commit-files')
   sync = shallowRef<GitSyncPayload | null>(null)
   /** Why the last change asked in a checkout was refused, by checkout. */
   results = shallowRef<Record<string, string | null>>({})
   /** The answers to writes of files with their edits, not taken yet. */
   saved = shallowRef<GitSavedPayload[]>([])
-  forgeChanges = shallowRef<Record<string, ForgeChangesPayload>>({})
-  forgeDiffs = shallowRef<Record<string, ForgeDiffPayload>>({})
+  /** The changes of each pull request read, by key, number and target, kept across a reload. */
+  forgeChanges = keptUntilReload<ForgeChangesPayload>('devtool-forge-changes')
+  /** The graph of the top of the history of each repository, by identifier, kept across a reload. */
+  treeGraphs = keptUntilReload<KeptTreeGraph>('devtool-git-graphs')
+  /**
+   * The diffs read, as {@link diffKey} names them, those read least lately first, kept across a reload after the lists
+   * of files and the graphs, which take less room.
+   */
+  diffs = keptUntilReload<GitDiffPayload>('devtool-git-diffs')
+  /** The diffs of pull requests read, those read least lately first, kept across a reload. */
+  forgeDiffs = keptUntilReload<ForgeDiffPayload>('devtool-forge-diffs')
   /** The history of each repository, by identifier, kept while the page is left so that it shows again at once. */
   readonly treeLoaders = new Map<string, GitTreeLoader>()
 
@@ -410,7 +464,7 @@ class GitStore {
    * @param payload The files.
    */
   loadStashFiles (payload: GitStashFilesPayload): void {
-    this.stashFiles.value = { ...this.stashFiles.value, [checkoutKey(payload.repository, payload.stash)]: payload }
+    this.stashFiles.value = keptLatest(this.stashFiles.value, checkoutKey(payload.repository, payload.stash), payload)
   }
 
   /**
@@ -444,7 +498,7 @@ class GitStore {
    * @param payload The files.
    */
   loadCommitFiles (payload: GitCommitFilesPayload): void {
-    this.commitFiles.value = { ...this.commitFiles.value, [commitFilesKey(payload.repository, payload.base, payload.tip)]: payload }
+    this.commitFiles.value = keptLatest(this.commitFiles.value, commitFilesKey(payload.repository, payload.base, payload.tip), payload)
   }
 
   /**
@@ -472,6 +526,15 @@ class GitStore {
    */
   loadTree (payload: GitTreePayload): void {
     this.treeLoaders.get(payload.repository)?.receive(payload)
+  }
+
+  /**
+   * Keeps the graph of the top of the history of a repository across a reload.
+   * @param repository The identifier of the repository.
+   * @param graph The graph.
+   */
+  keepTreeGraph (repository: string, graph: KeptTreeGraph): void {
+    this.treeGraphs.value = { ...this.treeGraphs.value, [repository]: graph }
   }
 
   /**
@@ -529,7 +592,7 @@ class GitStore {
     if (this.forgeChanges.value[key]?.head !== payload.head) {
       this.forgeDiffs.value = Object.fromEntries(Object.entries(this.forgeDiffs.value).filter(([diff]) => !diff.startsWith(`${key}\0`)))
     }
-    this.forgeChanges.value = { ...this.forgeChanges.value, [key]: payload }
+    this.forgeChanges.value = keptLatest(this.forgeChanges.value, key, payload)
   }
 
   /**

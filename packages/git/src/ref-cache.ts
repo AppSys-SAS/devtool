@@ -16,6 +16,10 @@ export const EVERY_REF_ARGS: readonly string[] = ['--branches', '--remotes', '--
 interface RefState {
   /** What changes whenever a reference of the repository or the HEAD of the folder changes. */
   fingerprint: string
+  /** Whether the tags are read, the branches and HEAD alone being read first. */
+  tags: boolean
+  /** Whether the repository holds tags, the references read without them then lacking some; false until they are read. */
+  tagged: boolean
   /** The references of each commit, as `git log --decorate` shows them. */
   byCommit: Map<string, GitRef[]>
   /**
@@ -37,8 +41,21 @@ interface RefState {
 const places = new Map<string, Promise<{ common: string, head: string }>>()
 /** The references read last, by folder. */
 const states = new Map<string, RefState>()
-/** The read of the references running for each folder, with the fingerprint it started at. */
-const reading = new Map<string, { fingerprint: string, state: Promise<RefState> }>()
+/** The reads of the references running for each folder, the branches alone and with the tags, with the fingerprint each started at. */
+const reading = new Map<string, { fingerprint: string, tags: boolean, state: Promise<RefState> }[]>()
+/** What is told once the tags of a folder are read after its branches, by the listener. */
+const tagListeners = new Set<(folder: string) => void>()
+
+/**
+ * Tells a listener each time the tags of a folder holding tags are read after its branches and HEAD, the references
+ * then naming another version.
+ * @param listener What is told, with the folder.
+ * @returns What stops telling it.
+ */
+export function onTagsRead (listener: (folder: string) => void): () => void {
+  tagListeners.add(listener)
+  return () => tagListeners.delete(listener)
+}
 
 /**
  * Finds where git keeps the references of the repository of a folder and the HEAD of the folder, found once.
@@ -63,7 +80,8 @@ async function placesOf (folder: string): Promise<{ common: string, head: string
  * Tells what changes whenever a reference of a repository changes, without reading them: the last change of each
  * folder of loose references, git replacing a reference through a new file in its folder, of the packed references,
  * of a reference table, of the HEAD and the location of each worktree, of the HEAD of the folder, of the configuration,
- * which names the branches followed, and of the shallow boundary.
+ * which names the branches followed, and of the shallow boundary, and the `.git` of the folder; a folder among these
+ * files, such as the `.git` folder whose entries git adds and removes as it works, counts only for what it is.
  * @param folder A folder of the repository.
  * @returns The fingerprint.
  * @throws When git cannot be run or refuses.
@@ -82,7 +100,7 @@ async function fingerprintOf (folder: string): Promise<string> {
   const worktreeFiles = worktrees.filter(entry => entry.isDirectory()).flatMap(entry => ['HEAD', 'gitdir'].map(name => path.join(common, 'worktrees', entry.name, name)))
   for (const file of [path.join(common, 'packed-refs'), path.join(common, 'shallow'), path.join(common, 'config'), head, path.join(folder, '.git'), ...worktreeFiles]) {
     const stat = await fs.stat(file).catch(() => null)
-    parts.push(`${file}:${stat ? `${stat.ino}:${stat.size}:${stat.mtimeMs}` : '-'}`)
+    parts.push(`${file}:${stat ? (stat.isDirectory() ? `${stat.ino}` : `${stat.ino}:${stat.size}:${stat.mtimeMs}`) : '-'}`)
     if (!stat && file === head) {
       places.delete(folder)
     }
@@ -94,15 +112,17 @@ async function fingerprintOf (folder: string): Promise<string> {
  * Reads the references of a repository by the commit each points at, as `git log --decorate` shows them: the branch
  * checked out first and marked, HEAD alone when it is detached, local branches, remote branches but their HEAD, and
  * tags, an annotated one at the commit it names; the stash and other references left out. The commits all of them
- * point at, those of a remote `HEAD` included, are the roots the history is read from.
+ * point at, those of a remote `HEAD` included, are the roots the history is read from. Without the tags, which a
+ * repository may hold by the thousands, one file and one tag object each, the branches and HEAD alone are read.
  * @param folder A folder of the repository, whose HEAD is read.
+ * @param tags Whether the tags are read.
  * @returns The references of each commit, by its hash, the roots of the history and the commit each annotated tag
  * names.
  * @throws When git cannot be run, refuses otherwise or does not answer in time.
  */
-async function readRefs (folder: string): Promise<{ byCommit: Map<string, GitRef[]>, roots: string[], peeled: Map<string, string> }> {
+async function readRefs (folder: string, tags: boolean): Promise<{ byCommit: Map<string, GitRef[]>, roots: string[], peeled: Map<string, string>, tagged: boolean }> {
   const [listed, head, branch] = await Promise.all([
-    git(folder, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(*objectname)', 'refs/heads', 'refs/remotes', 'refs/tags'], { timeout: GIT_SCAN_TIMEOUT_MS }),
+    git(folder, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(*objectname)', 'refs/heads', 'refs/remotes', ...(tags ? ['refs/tags'] : [])], { timeout: GIT_SCAN_TIMEOUT_MS }),
     unlessAbsent(git(folder, ['rev-parse', '-q', '--verify', 'HEAD^{commit}'])),
     unlessAbsent(git(folder, ['symbolic-ref', '-q', 'HEAD']))
   ])
@@ -138,37 +158,74 @@ async function readRefs (folder: string): Promise<{ byCommit: Map<string, GitRef
   if (head.trim()) {
     roots.add(head.trim())
   }
-  return { byCommit, roots: [...roots], peeled }
+  return { byCommit, roots: [...roots], peeled, tagged: [...byCommit.values()].some(refs => refs.some(ref => ref.kind === 'tag')) }
 }
 
 /**
- * Gives the references of a repository as read for a folder, read again only once one of them changed.
+ * Gives the references of a repository as read for a folder, read again only once one of them changed: as IntelliJ
+ * shows its log before its tags, the branches and HEAD are read first and given while the tags are read behind, the
+ * references with the tags then taking their place and the listeners of {@link onTagsRead} told.
  * @param folder A folder of the repository.
+ * @param tags Whether the tags are waited for.
+ * @returns The references, with the tags once read or when they are waited for.
+ * @throws When git cannot be run, refuses otherwise or does not answer in time.
+ */
+async function refStateOf (folder: string, tags = false): Promise<RefState> {
+  const fingerprint = await fingerprintOf(folder)
+  const kept = states.get(folder)
+  if (kept?.fingerprint === fingerprint && (kept.tags || !tags)) {
+    if (!kept.tags) {
+      readRefState(folder, fingerprint, true).catch(() => undefined)
+    }
+    return kept
+  }
+  if (tags) {
+    return readRefState(folder, fingerprint, true)
+  }
+  readRefState(folder, fingerprint, true).catch(() => undefined)
+  return readRefState(folder, fingerprint, false)
+}
+
+/**
+ * Reads the references of a repository for a folder, a read of the same references running meanwhile shared, and
+ * keeps them while none changed, references with the tags never replaced by the branches alone.
+ * @param folder A folder of the repository.
+ * @param fingerprint What the references are read at.
+ * @param tags Whether the tags are read.
  * @returns The references.
  * @throws When git cannot be run, refuses otherwise or does not answer in time.
  */
-async function refStateOf (folder: string): Promise<RefState> {
-  const fingerprint = await fingerprintOf(folder)
-  const kept = states.get(folder)
-  if (kept?.fingerprint === fingerprint) {
-    return kept
-  }
-  const running = reading.get(folder)
-  if (running?.fingerprint === fingerprint) {
+async function readRefState (folder: string, fingerprint: string, tags: boolean): Promise<RefState> {
+  const running = reading.get(folder)?.find(entry => entry.fingerprint === fingerprint && entry.tags === tags)
+  if (running) {
     return running.state
   }
   const state = (async (): Promise<RefState> => {
-    const read: RefState = { fingerprint, ...await readRefs(folder), revisions: new Map<string, string[]>(), values: new Map<string, Promise<unknown>>(), latest: new Map<string, string>() }
-    if (await fingerprintOf(folder) === fingerprint) {
+    const read: RefState = { fingerprint, tags, ...await readRefs(folder, tags), revisions: new Map<string, string[]>(), values: new Map<string, Promise<unknown>>(), latest: new Map<string, string>() }
+    const kept = states.get(folder)
+    if (kept?.fingerprint === fingerprint && (kept.tags || (tags && !read.tagged))) {
+      kept.tags = true
+      return kept
+    }
+    if (await fingerprintOf(folder) === fingerprint && !(kept?.fingerprint === fingerprint && kept.tags && !tags)) {
       states.set(folder, read)
+      if (read.tagged) {
+        for (const listener of tagListeners) {
+          listener(folder)
+        }
+      }
     }
     return read
   })()
-  reading.set(folder, { fingerprint, state })
+  const entry = { fingerprint, tags, state }
+  reading.set(folder, [...reading.get(folder) ?? [], entry])
   try {
     return await state
   } finally {
-    if (reading.get(folder)?.state === state) {
+    const left = (reading.get(folder) ?? []).filter(other => other !== entry)
+    if (left.length) {
+      reading.set(folder, left)
+    } else {
       reading.delete(folder)
     }
   }
@@ -187,13 +244,15 @@ export async function keptRefsByCommit (folder: string): Promise<Map<string, Git
 
 /**
  * Names the state of the references of a repository as read for a folder, the same name standing for the same
- * references, commits and HEAD.
+ * references, commits and HEAD: those read before the tags of a repository holding tags name another state than
+ * those read with them.
  * @param folder A folder of the repository, whose HEAD is read.
  * @returns The name.
  * @throws When git cannot be run, refuses otherwise or does not answer in time.
  */
 export async function keptRefsVersion (folder: string): Promise<string> {
-  return createHash('sha1').update((await refStateOf(folder)).fingerprint).digest('hex')
+  const state = await refStateOf(folder)
+  return createHash('sha1').update(state.fingerprint).update(state.tagged ? '' : '\0without tags').digest('hex')
 }
 
 /**

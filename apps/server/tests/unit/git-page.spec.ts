@@ -10,6 +10,8 @@ import { GitMediaShelf } from '../../src/git-media.js'
 import { DevtoolGitPage } from '../../src/git-page.js'
 
 let folder: string
+/** The pages created by a test, their watching stopped once it ends. */
+const pages: DevtoolGitPage[] = []
 
 /**
  * Runs git in a folder, without the configuration of the machine.
@@ -82,6 +84,7 @@ function createPage (
     forgeAvatars,
     media: new GitMediaShelf()
   })
+  pages.push(page)
   return { page, published }
 }
 
@@ -126,6 +129,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  await Promise.all(pages.splice(0).map(async page => page.close()))
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
   await fs.rm(folder, { recursive: true, force: true })
@@ -238,6 +242,30 @@ describe('the repositories of the Git page', () => {
     expect(published[0].repositories[0].checkouts.map(checkout => checkout.branch)).toEqual(['main', 'side'])
   })
 
+  it('publishes a file changed and a commit made outside the page without being asked, once a page read the repository', async () => {
+    const shop = await createRepository('shop')
+    const { page, published } = createPage([{ path: shop }])
+    await page.repositories()
+
+    await fs.writeFile(path.join(shop, 'a.txt'), 'changed\n')
+    await vi.waitFor(() => expect(published.at(-1)?.repositories[0].checkouts[0].changes.map(change => change.path)).toEqual(['a.txt']), { timeout: 10_000 })
+    git(shop, 'commit', '-q', '-am', 'second')
+    await vi.waitFor(() => expect(published.at(-1)?.repositories[0].checkouts[0].changes).toEqual([]), { timeout: 10_000 })
+  }, 30_000)
+
+  it('publishes a repository holding tags again once its tags are read after its branches, its references then named anew', async () => {
+    const shop = await createRepository('shop')
+    git(shop, 'tag', '-a', '-m', 'a release', 'v1')
+    const { page, published } = createPage([{ path: shop }])
+    const { repositories } = await page.repositories()
+
+    await vi.waitFor(async () => {
+      const history = await page.tree('shop', 1, 0, null)
+      expect(history.commits[0].refs).toContainEqual({ name: 'v1', kind: 'tag', current: false })
+      expect(published.at(-1)?.repositories[0].refs ?? repositories[0].refs).toBe(history.version)
+    }, { timeout: 10_000 })
+  })
+
   it('shows the error of a repository whose checkout cannot be read, the others read', async () => {
     const shop = await createRepository('shop')
     const tools = await createRepository('tools')
@@ -250,6 +278,21 @@ describe('the repositories of the Git page', () => {
 })
 
 describe('changes of a checkout', () => {
+  it('reads a checkout added after the repositories were read, and refuses one whose folder is gone', async () => {
+    const shop = await createRepository('shop')
+    const { page } = createPage([{ path: shop }])
+    await page.repositories()
+    const side = path.join(folder, 'side')
+    git(shop, 'worktree', 'add', '-q', '-b', 'side', side)
+    await fs.writeFile(path.join(side, 'a.txt'), 'two\n')
+    await page.repositories()
+    const read = async (): Promise<unknown> => page.diff({ repository: 'shop', checkout: side, path: 'a.txt', staged: false })
+
+    expect(await read()).toMatchObject({ content: { kind: 'text', before: 'one\n', after: 'two\n' }, error: null })
+    await fs.rm(side, { recursive: true, force: true })
+    expect(await read()).toMatchObject({ error: expect.stringMatching(/not a checkout/) as unknown })
+  })
+
   it('refuses a checkout or a file the repository does not hold now, changing nothing', async () => {
     const shop = await createRepository('shop')
     await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
@@ -1706,6 +1749,7 @@ describe('stashes', () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/shop', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 }
     const config = { adt: { git: { repositories: [{ path: shop, integrations: [pulls], restore: null }], ignore: [], conflictPrompt: '', sort: 'config', order: [], groups: [] } }, projects: {} } as unknown as RuntimeConfig
     const page = new DevtoolGitPage({ config: () => config, publish: async () => undefined, forgeProtected: async () => checked.then(() => []), forgeAvatars: async () => ({}), media: new GitMediaShelf() })
+    pages.push(page)
     await page.repositories()
 
     const started = page.run({ repository: 'shop', checkout: shop, action: 'branchDelete', branches: [{ branch: 'feat/old', lost: 0 }] })
