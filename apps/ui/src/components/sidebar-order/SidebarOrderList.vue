@@ -16,7 +16,10 @@ const emit = defineEmits<{
 }>()
 
 defineSlots<{
+  /** What shows under an item. */
   default?: (props: { item: SidebarOrderItem }) => unknown
+  /** What shows at the end of the row of an item. */
+  actions?: (props: { item: SidebarOrderItem }) => unknown
 }>()
 
 const dragged = ref<string | null>(null)
@@ -76,6 +79,10 @@ function drop (key: string): void {
           class="size-3.5 shrink-0 text-muted-foreground"
         />
         <span class="min-w-0 flex-1 truncate">{{ item.name }}</span>
+        <slot
+          name="actions"
+          :item="item"
+        />
       </div>
       <slot :item="item" />
     </li>

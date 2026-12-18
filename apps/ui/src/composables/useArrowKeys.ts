@@ -65,21 +65,35 @@ export function useArrowKeys<T> (rows: MaybeRefOrGetter<readonly T[]>, options: 
     if (event.target instanceof Element && event.target.closest(KEYS_KEPT)) {
       return
     }
-    const list = toValue(rows)
-    const from = list.findIndex(options.chosen)
-    const step = from === -1 || event.key === 'ArrowDown' ? 1 : -1
-    for (let index = from === -1 ? 0 : from + step; index >= 0 && index < list.length; index += step) {
-      if (!options.choosable(list[index])) {
-        continue
-      }
+    if (moveChoice(rows, options, event.key === 'ArrowDown' ? 1 : -1)) {
       event.preventDefault()
-      options.choose(list[index])
-      const container = options.container.value
-      if (container) {
-        scrollToRow(container, index - (options.rowsBefore ?? 0), options.rowHeight)
-        container.focus({ preventScroll: true })
-      }
-      return
     }
   }
+}
+
+/**
+ * Moves the choice of a list to the next or the previous row that can be chosen, scrolling it into view and giving the
+ * list the focus, the first row that can be chosen being taken when none is.
+ * @param rows The rows, in order.
+ * @param options How the list chooses its rows.
+ * @param step 1 for the next row, -1 for the previous one.
+ * @returns Whether a row was chosen.
+ */
+export function moveChoice<T> (rows: MaybeRefOrGetter<readonly T[]>, options: ArrowKeysOptions<T>, step: 1 | -1): boolean {
+  const list = toValue(rows)
+  const from = list.findIndex(options.chosen)
+  const direction = from === -1 ? 1 : step
+  for (let index = from === -1 ? 0 : from + direction; index >= 0 && index < list.length; index += direction) {
+    if (!options.choosable(list[index])) {
+      continue
+    }
+    options.choose(list[index])
+    const container = options.container.value
+    if (container) {
+      scrollToRow(container, index - (options.rowsBefore ?? 0), options.rowHeight)
+      container.focus({ preventScroll: true })
+    }
+    return true
+  }
+  return false
 }

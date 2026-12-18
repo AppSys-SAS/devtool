@@ -1,7 +1,7 @@
 import type { ConfigSources, RawConfig } from '@appsys-sas/devtool-config'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { McpUiMessage } from '@appsys-sas/devtool-mcp'
-import type { CommandInputValue, EnvironmentAction, FileEntryPayload, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { CommandInputValue, EnvironmentAction, FileEntryPayload, ForgeAction, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
@@ -161,6 +161,100 @@ export type ConnectionMessage
     data: { key: string }
   }
   | {
+    type: 'forgeListRead'
+    /** `id`: numbers the read, given back with the page; `after`: where the page starts, absent for the first page. */
+    data: { key: string, id: number, query: unknown, after?: string | null }
+  }
+  | {
+    type: 'forgeItemRead'
+    data: { key: string, number: number }
+  }
+  | {
+    type: 'forgeMarkdownRead'
+    data: { key: string, id: number, text: string }
+  }
+  | {
+    type: 'forgeUserRead'
+    data: { key: string, username: string }
+  }
+  | {
+    type: 'forgeNoteVersionsRead'
+    data: { key: string, noteId: string }
+  }
+  | {
+    type: 'forgeCommitRequestsRead'
+    data: { key: string, id: number, sha: string }
+  }
+  | {
+    type: 'forgeIssueFormRead'
+    data: { key: string, id: number }
+  }
+  | {
+    type: 'forgeIssueCreate'
+    data: { key: string, id: number, input: unknown }
+  }
+  | {
+    /** `source`: the source branch, null before one is chosen. `target`: the target branch, null for the default one. */
+    type: 'forgePullRequestFormRead'
+    data: { key: string, id: number, source: unknown, target: unknown }
+  }
+  | {
+    /** `number`: the pull request opened before whose fields are set again, null to open one. */
+    type: 'forgePullRequestCreate'
+    data: { key: string, id: number, input: unknown, number: unknown }
+  }
+  | {
+    /** `number`: the issue the branch is for. */
+    type: 'forgeIssueBranchCreate'
+    data: { key: string, id: number, number: unknown }
+  }
+  | {
+    type: 'forgeArtifactsRead'
+    data: { key: string, id: number, number: number, pipelineId: string }
+  }
+  | {
+    type: 'forgeArtifactAddressRead'
+    data: { key: string, id: number, pipelineId: string, artifactId: string }
+  }
+  | {
+    type: 'forgeUpload'
+    /** `data`: the content of the file, in base64. */
+    data: { key: string, id: number, name: string, mime: string, data: string }
+  }
+  | {
+    type: 'forgePipelinesRead'
+    data: { key: string, number: number }
+  }
+  | {
+    type: 'forgeJobLogRead'
+    data: { key: string, number: number, job: string }
+  }
+  | {
+    type: 'forgeReportsRead'
+    data: { key: string, number: number, pipelineId: unknown }
+  }
+  | {
+    type: 'forgeFindingsRead'
+    data: { key: string, id: number, number: number, pipelineId: string, after: unknown }
+  }
+  | {
+    type: 'forgeTestCasesRead'
+    data: { key: string, id: number, number: number, pipelineId: string, jobs: unknown, after: unknown }
+  }
+  | {
+    type: 'forgeAction'
+    /** `id`: numbers the action, given back with its end. */
+    data: { key: string, number: number, id: number, action: ForgeAction }
+  }
+  | {
+    type: 'forgeOptionsRead'
+    /**
+     * `id`: numbers the read, given back with the suggestions. `after`: where the page starts, as the page before it
+     * gave it. `kinds`: for references, the kinds of items suggested.
+     */
+    data: { key: string, id: number, field: unknown, search: unknown, after?: unknown, kinds?: unknown }
+  }
+  | {
     type: 'forgeTimelineRead'
     /** `before`: where the events read start, as a previous part gave it, absent for the last events. */
     data: { key: string, number: number, before?: string | null }
@@ -170,13 +264,27 @@ export type ConnectionMessage
     data: AgentStartPayload
   }
   | {
-    /** `commit`: one of its commits, null or absent for the whole pull request. */
+    /** `target`: which of its changes, null or absent for the whole pull request. */
     type: 'forgeChangesRead'
-    data: { key: string, number: number, commit?: string | null }
+    data: { key: string, number: number, target?: ForgeChangesTarget | null }
   }
   | {
     type: 'forgeDiffRead'
-    data: { key: string, number: number, commit?: string | null, path: string }
+    data: { key: string, number: number, target?: ForgeChangesTarget | null, path: string }
+  }
+  | {
+    type: 'forgeLocalRead'
+    data: { key: string, number: number }
+  }
+  | {
+    /** `text`: null or blank to forget the text. */
+    type: 'forgeDraftWrite'
+    data: { key: string, number: number, slot: string, text: string | null }
+  }
+  | {
+    /** `fingerprint`: null to forget the mark. */
+    type: 'forgeViewedWrite'
+    data: { key: string, number: number, path: string, fingerprint: string | null }
   }
   | {
     type: 'gitRead'
@@ -190,6 +298,21 @@ export type ConnectionMessage
   | {
     type: 'gitStashFilesRead'
     data: { repository: string, stash: string }
+  }
+  | {
+    /** `checkout`: the checkout whose file on disk is blamed, null with `commit`, the commit the file is read in. */
+    type: 'gitBlameRead'
+    data: { repository: string, checkout: string | null, path: string, commit?: string | null }
+  }
+  | {
+    /** `request`: echoed by the page; `after`: where the page starts, as the page before told it, null for the first. */
+    type: 'gitFileHistoryRead'
+    data: { repository: string, request: number, start: GitHistoryStart, path: string, after: GitFileHistoryCursor | null }
+  }
+  | {
+    /** Opens a file of a checkout in the file manager or VS Code. */
+    type: 'gitOpen'
+    data: { repository: string, checkout: string, path: string, target: GitOpenTarget }
   }
   | {
     type: 'gitConflictRead'
@@ -230,6 +353,10 @@ export type ConnectionMessage
     data: { repository: string, authors: GitAvatarAuthor[] }
   }
   | {
+    type: 'gitRequestDownloadRead'
+    data: GitRequestDownloadRequest
+  }
+  | {
     type: 'gitReflogRead'
     data: { repository: string, checkout: string }
   }
@@ -265,6 +392,11 @@ export type ConnectionMessage
   | {
     type: 'sidebarSetOrder'
     data: { changes: SidebarOrderChange[] }
+  }
+  | {
+    /** How the repositories of the Git page are ordered and grouped, written to the personal override or where declared. */
+    type: 'gitOrderSet'
+    data: { ordering: GitOrdering, file: 'local' | 'declared' }
   }
   | {
     /** `approved`: copies the files approved between the folders approved, else only lists the files missing. */

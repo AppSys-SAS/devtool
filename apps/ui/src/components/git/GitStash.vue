@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
-import { ArchiveRestore, FileDown, Plus, Trash2, Upload } from '@lucide/vue'
+import { computed, inject, onActivated, onDeactivated, ref, watch } from 'vue'
+import { ArchiveRestore, FileDown, History, Plus, Trash2, Upload, X } from '@lucide/vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import { type GitFileChange, type GitRepositoryPayload, type GitStashEntry, isStaged } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import type { ContextMenuEntry } from '@/components/ContextMenu.vue'
 import GitActionLine from '@/components/git/GitActionLine.vue'
 import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
 import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
@@ -15,7 +16,9 @@ import { Select } from '@/components/ui/select'
 import { useArrowKeys } from '@/composables/useArrowKeys'
 import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { useGitDrafts } from '@/composables/useGitDrafts'
+import { useRangePick } from '@/composables/useRangePick'
 import { useVirtualRows } from '@/composables/useVirtualRows'
+import { FILE_HISTORY } from '@/lib/file-history'
 import { formatRelativeDate } from '@/lib/format'
 import { shortHash } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -42,6 +45,10 @@ const file = ref<string | null>(null)
 /** The stash an action asks to confirm, kept until its dialog closes. */
 const confirming = ref<GitStashEntry | null>(null)
 const dropOpen = ref(false)
+/** The stashes asked to be dropped, kept until their confirmation closes. */
+const dropping = ref<GitStashEntry[]>([])
+/** The hashes of the stashes chosen for an action. */
+const picked = ref(new Set<string>())
 const restoreOpen = ref(false)
 /** The files asked to be brought back, kept until their confirmation closes. */
 const restoring = ref<string[]>([])
@@ -65,6 +72,14 @@ const targetCheckout = computed(() => checkouts.value.find(checkout => checkout.
 const targets = computed(() => checkouts.value.map(checkout => ({ label: checkout.main ? 'Main folder' : checkout.path.split('/').pop() ?? checkout.path, value: checkout.path })))
 const list = computed(() => gitStore.stashLists.value[props.repository.id] ?? null)
 const stashes = computed(() => list.value?.stashes ?? [])
+/** The stashes chosen for an action, among those read last. */
+const pickedStashes = computed(() => stashes.value.filter(entry => picked.value.has(entry.hash)))
+/** How the boxes of the stashes pick them, Shift picking those between two. */
+const stashPick = useRangePick(() => stashes.value, entry => entry.hash, (entries, on) => {
+  const next = new Set(picked.value)
+  entries.forEach(entry => (on ? next.add(entry.hash) : next.delete(entry.hash)))
+  picked.value = next
+})
 const { list: shownStashes, containerProps, wrapperProps } = useVirtualRows(stashes, { itemHeight: ROW_HEIGHT })
 const moveWithArrows = useArrowKeys(stashes, {
   container: containerProps.ref,
@@ -145,7 +160,7 @@ watch(diffTarget, value => {
  * Runs a change of the stashes in the target checkout, its outcome shown above the list.
  * @param request The change, without the repository and the checkout.
  */
-function run (request: { action: 'stashPush', message: string, untracked: boolean, staged: boolean, keepIndex: boolean } | { action: 'stashApply', stash: string, index: number, pop: boolean } | { action: 'stashDrop', stash: string, index: number } | { action: 'stashRestoreFiles', stash: string, index: number, paths: string[], overwrite: boolean }): void {
+function run (request: { action: 'stashPush', message: string, untracked: boolean, staged: boolean, keepIndex: boolean } | { action: 'stashApply', stash: string, index: number, pop: boolean } | { action: 'stashDrop', stashes: { stash: string, index: number }[] } | { action: 'stashRestoreFiles', stash: string, index: number, paths: string[], overwrite: boolean }): void {
   if (target.value) {
     wsStore.gitRun({ repository: props.repository.id, checkout: target.value, ...request })
   }
@@ -217,6 +232,22 @@ async function saveAndPush (): Promise<void> {
 }
 
 /**
+ * Asks to confirm dropping stashes.
+ * @param entries The stashes.
+ */
+function askDrop (entries: GitStashEntry[]): void {
+  dropping.value = entries
+  dropOpen.value = true
+}
+
+/**
+ * Drops the stashes confirmed, those gone leaving the stashes chosen once the list is read again.
+ */
+function drop (): void {
+  run({ action: 'stashDrop', stashes: dropping.value.map(entry => ({ stash: entry.hash, index: entry.index })) })
+}
+
+/**
  * Asks to confirm bringing back files of a stash in the target checkout, those it deletes left out.
  * @param entry The stash.
  * @param changes The files.
@@ -226,6 +257,25 @@ function askRestore (entry: GitStashEntry, changes: GitFileChange[]): void {
   restoring.value = changes.filter(change => change.status !== 'D').map(change => change.path)
   skipped.value = changes.filter(change => change.status === 'D').map(change => change.path)
   restoreOpen.value = true
+}
+
+/** Opens the history of a file, null outside the Git page. */
+const showFileHistory = inject(FILE_HISTORY, null)
+
+/**
+ * Gives the entries of the menu of a file of a stash: bringing it back in the checkout chosen, and its history from
+ * the commit that checkout has checked out.
+ * @param entry The stash.
+ * @param change The file.
+ * @returns The entries.
+ */
+function fileMenu (entry: GitStashEntry, change: GitFileChange): ContextMenuEntry[] {
+  return [
+    { label: `Restore in ${targetLabel.value}`, icon: FileDown, disabled: busy.value || !target.value || change.status === 'D', run: () => askRestore(entry, [change]) },
+    ...(showFileHistory && target.value
+      ? [{ label: 'Show the history of the file…', icon: History, run: () => showFileHistory({ repository: props.repository.id, path: change.path, start: { checkout: target.value }, checkout: target.value }) }]
+      : [])
+  ]
 }
 
 /**
@@ -344,8 +394,39 @@ function refOf (entry: GitStashEntry): string {
     </p>
     <template v-else>
       <div
+        v-if="pickedStashes.length"
+        class="flex shrink-0 items-center gap-2 rounded-md border bg-accent/40 px-2 py-1 text-xs"
+      >
+        <Checkbox
+          :model-value="pickedStashes.length === stashes.length ? true : 'indeterminate'"
+          aria-label="Select every stash"
+          @update:model-value="on => picked = new Set(on === true ? stashes.map(entry => entry.hash) : [])"
+        />
+        <span class="min-w-0 flex-1 truncate">{{ pickedStashes.length }} {{ pickedStashes.length === 1 ? 'stash' : 'stashes' }} selected</span>
+        <Button
+          size="sm"
+          variant="ghost"
+          class="h-6 gap-1 px-2 text-xs text-destructive"
+          :disabled="busy"
+          @click="askDrop(pickedStashes)"
+        >
+          <Trash2 class="size-3.5" />
+          Drop
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          class="size-6"
+          title="Clear the selection"
+          aria-label="Clear the selection"
+          @click="picked = new Set()"
+        >
+          <X class="size-3.5" />
+        </Button>
+      </div>
+      <div
         v-bind="containerProps"
-        class="surface max-h-56 shrink-0 rounded-md border p-1 outline-none"
+        class="surface @container max-h-56 shrink-0 rounded-md border p-1 outline-none"
         role="list"
         aria-label="Stashes"
         tabindex="-1"
@@ -355,11 +436,18 @@ function refOf (entry: GitStashEntry): string {
           <div
             v-for="{ data: entry } in shownStashes"
             :key="entry.hash"
-            :class="cn('group flex h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-accent/50', selected === entry.hash && 'bg-accent')"
+            :class="cn('group relative flex h-8 cursor-pointer items-center gap-2 rounded px-2 text-sm hover:bg-accent/50', selected === entry.hash && 'bg-accent')"
             role="listitem"
             :data-stash="entry.index"
             @click="selected = entry.hash"
           >
+            <Checkbox
+              :model-value="picked.has(entry.hash)"
+              :aria-label="`Select ${refOf(entry)}`"
+              @click.stop
+              @mousedown="stashPick.press"
+              @update:model-value="on => stashPick.pick(entry, on === true)"
+            />
             <span class="w-16 shrink-0 font-mono text-xs text-muted-foreground">{{ refOf(entry) }}</span>
             <span
               class="min-w-0 flex-1 truncate"
@@ -369,9 +457,9 @@ function refOf (entry: GitStashEntry): string {
               v-if="entry.untracked"
               class="shrink-0 rounded-full border px-1.5 text-[11px] text-muted-foreground"
             >untracked</span>
-            <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(entry.date).toISOString()) }}</span>
+            <span class="hidden w-24 shrink-0 truncate text-right text-xs text-muted-foreground @xl:block">{{ formatRelativeDate(new Date(entry.date).toISOString()) }}</span>
             <span class="w-16 shrink-0 text-right font-mono text-xs text-primary">{{ shortHash(entry.hash) }}</span>
-            <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+            <div class="pointer-events-none absolute inset-y-0 right-1 flex items-center gap-0.5 rounded bg-popover pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
               <Button
                 size="sm"
                 variant="ghost"
@@ -400,7 +488,7 @@ function refOf (entry: GitStashEntry): string {
                 class="size-6 text-destructive"
                 :disabled="busy"
                 :title="`Drop ${refOf(entry)}`"
-                @click.stop="confirming = entry; dropOpen = true"
+                @click.stop="askDrop([entry])"
               >
                 <Trash2 class="size-3.5" />
               </Button>
@@ -452,7 +540,7 @@ function refOf (entry: GitStashEntry): string {
               variant="ghost"
               class="h-7 gap-1 rounded-none px-2 text-xs text-destructive"
               :disabled="busy"
-              @click="confirming = stash; dropOpen = true"
+              @click="askDrop([stash])"
             >
               <Trash2 class="size-3.5" />
               Drop
@@ -468,7 +556,7 @@ function refOf (entry: GitStashEntry): string {
           :files-error="files?.error"
           :content="diff?.content ?? null"
           :diff-error="diff?.error"
-          :file-menu="change => [{ label: `Restore in ${targetLabel}`, icon: FileDown, disabled: busy || !target || change.status === 'D', run: () => askRestore(stash!, [change]) }]"
+          :file-menu="change => fileMenu(stash!, change)"
           :folder-menu="(_, changes) => [{ label: `Restore the folder in ${targetLabel}`, icon: FileDown, disabled: busy || !target, run: () => askRestore(stash!, changes) }]"
         />
       </template>
@@ -481,14 +569,22 @@ function refOf (entry: GitStashEntry): string {
     </template>
     <ConfirmDialog
       v-model:open="dropOpen"
-      title="Drop a stash"
+      :title="dropping.length === 1 ? 'Drop a stash' : `Drop ${dropping.length} stashes`"
       confirm-label="Drop"
-      @confirm="confirming && run({ action: 'stashDrop', stash: confirming.hash, index: confirming.index })"
+      @confirm="drop"
     >
       <p>
-        <span class="font-mono">{{ confirming && refOf(confirming) }}</span> · {{ confirming?.subject }} is dropped: its changes are lost
-        unless they were applied somewhere.
+        {{ dropping.length === 1 ? 'This stash is dropped' : 'These stashes are dropped' }}: their changes are lost unless they were applied somewhere.
       </p>
+      <ul class="mt-2 space-y-0.5">
+        <li
+          v-for="entry in dropping"
+          :key="entry.hash"
+          class="truncate"
+        >
+          <span class="font-mono">{{ refOf(entry) }}</span> · {{ entry.subject }}
+        </li>
+      </ul>
     </ConfirmDialog>
     <ConfirmDialog
       v-model:open="restoreOpen"

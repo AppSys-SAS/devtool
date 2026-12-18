@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useLocalStorage } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
-import { ArrowDownUp, Bookmark, Bot, ChevronsDownUp, ChevronsUpDown, Download, FileCog, FolderDot, FolderTree, FolderX, GitBranch, Play, RefreshCw, RotateCcw, Square, Trash2, Waypoints } from '@lucide/vue'
+import { ArrowDownUp, Bookmark, Bot, ChevronsDownUp, ChevronsUpDown, Download, FileCog, FolderDot, FolderTree, FolderX, GitBranch, Layers, Play, RefreshCw, RotateCcw, Square, Trash2, Waypoints } from '@lucide/vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import AuthSession from '@/components/AuthSession.vue'
 import PaletteMenu from '@/components/PaletteMenu.vue'
@@ -11,7 +12,7 @@ import SidebarWorktreeMenu from '@/components/SidebarWorktreeMenu.vue'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
-import type { CommandArg, DirectoryDefaultAction, DirectoryDefinition, ProjectRestore } from '@appsys-sas/devtool-shared'
+import type { CommandArg, DirectoryDefaultAction, DirectoryDefinition, ProjectDefinition, ProjectRestore } from '@appsys-sas/devtool-shared'
 import ShortcutLine from '@/components/ShortcutLine.vue'
 import { useArrowKeys } from '@/composables/useArrowKeys'
 import { defaultShortcut, directoryShortcuts, integrationShortcuts, type SidebarShortcut } from '@/lib/shortcuts'
@@ -91,6 +92,10 @@ const route = useRoute()
 const router = useRouter()
 const mcpWaiting = computed(() => mcpStore.state.value?.pending.length ?? 0)
 const bookmarkedOnly = ref(false)
+/** Whether each project lists the terminals of every worktree, whichever worktree its section shows, as chosen. */
+const everyWorktree = useLocalStorage('devtool-sidebar-every-worktree', false)
+/** Whether the worktrees are offered, some exist, and the terminals of every worktree are listed. */
+const everyWorktreeShown = computed(() => everyWorktree.value && configStore.sidebar.value.worktrees && worktreesStore.byRepository.value.size > 0)
 const appVersion = window.devtool?.version ?? '0.0.0'
 
 watch(
@@ -107,6 +112,22 @@ const allStreams = computed(() => configStore.commandStreams.value)
 const sidebarSettings = computed(() => configStore.sidebar.value)
 const rootIcons = computed(() => integrationShortcuts(configStore.integrations.value, sidebarSettings.value.icons))
 const rootLines = computed(() => integrationShortcuts(configStore.integrations.value, sidebarSettings.value.lines))
+
+/**
+ * Tells whether a command of a section itself shows in the sidebar: one running in a worktree holding copies of the
+ * section shows only while that worktree is shown, any other only while the sections themselves are shown.
+ * @param stream The command.
+ * @param copies The copies of the section in worktrees.
+ * @param copyShown Whether the sidebar shows the copy of the project or section the command belongs to.
+ * @returns Whether it shows.
+ */
+function inShownFolder (stream: CommandStream, copies: ProjectDefinition[], copyShown: boolean): boolean {
+  if (!configStore.sidebar.value.worktrees) {
+    return true
+  }
+  const holder = copies.map(copy => copy.worktree).find(worktree => worktree && (stream.cwd === worktree.path || stream.cwd.startsWith(`${worktree.path}/`)))
+  return holder ? worktreesStore.shown(holder.repository) === holder.name : !copyShown
+}
 
 const sidebarData = computed(() => {
   const projects: SidebarProject[] = []
@@ -154,10 +175,10 @@ const sidebarData = computed(() => {
         for (const stream of allStreams.value) {
           if (stream.projectSlug !== null && variants.has(stream.projectSlug) && stream.directorySlug === directorySlug) {
             usedStreamSlugs.add(stream.slug)
-            if (stream.projectSlug !== ownerSlug) {
+            if (!everyWorktreeShown.value && (stream.projectSlug === projectSlug ? !inShownFolder(stream, copies, ownerSlug !== projectSlug) : stream.projectSlug !== ownerSlug)) {
               continue
             }
-            if (stream.primary) {
+            if (stream.primary && (!directoryItem.stream || stream.projectSlug === ownerSlug)) {
               directoryItem.stream = stream
             } else if (!lineStreams.has(stream.slug)) {
               directoryItem.streams.push(stream)
@@ -192,7 +213,9 @@ const sidebarData = computed(() => {
       for (const stream of allStreams.value) {
         if (stream.projectSlug !== null && variants.has(stream.projectSlug) && stream.directorySlug === null) {
           usedStreamSlugs.add(stream.slug)
-          projectItem.streams.push(stream)
+          if (everyWorktreeShown.value || stream.projectSlug !== projectSlug || inShownFolder(stream, copies, false)) {
+            projectItem.streams.push(stream)
+          }
         }
       }
 
@@ -927,10 +950,25 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
         />
       </Button>
       <Button
+        v-if="sidebarSettings.worktrees && worktreesStore.byRepository.value.size"
         size="icon"
         variant="ghost"
         class="size-8 shrink-0"
         :class="{ 'ml-auto': !foldable || !projects.length }"
+        :title="everyWorktree ? 'Show the terminals of the worktree shown only' : 'Show the terminals of every worktree'"
+        :aria-pressed="everyWorktree"
+        @click="everyWorktree = !everyWorktree"
+      >
+        <Layers
+          class="size-3.5"
+          :class="{ 'fill-current': everyWorktree }"
+        />
+      </Button>
+      <Button
+        size="icon"
+        variant="ghost"
+        class="size-8 shrink-0"
+        :class="{ 'ml-auto': (!foldable || !projects.length) && !(sidebarSettings.worktrees && worktreesStore.byRepository.value.size) }"
         title="Bookmarks only"
         @click="bookmarkedOnly = !bookmarkedOnly"
       >

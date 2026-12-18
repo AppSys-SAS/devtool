@@ -2,6 +2,7 @@
 import type { Component } from 'vue'
 import { ChevronRight } from '@lucide/vue'
 import { ContextMenuContent, ContextMenuItem, ContextMenuPortal, ContextMenuRoot, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from 'reka-ui'
+import MenuLabel from '@/components/MenuLabel.vue'
 import { cn } from '@/lib/utils'
 
 /** An entry of a menu running an action, or a separator. */
@@ -20,7 +21,7 @@ defineProps<{
 }>()
 
 const ITEM_CLASS = 'flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground'
-const CONTENT_CLASS = 'z-50 min-w-44 rounded-md border bg-popover p-1 text-popover-foreground shadow-md'
+const CONTENT_CLASS = 'z-50 min-w-44 max-w-[28rem] rounded-md border bg-popover p-1 text-popover-foreground shadow-md'
 </script>
 
 <template>
@@ -54,7 +55,7 @@ const CONTENT_CLASS = 'z-50 min-w-44 rounded-md border bg-popover p-1 text-popov
                 v-if="entry.icon"
                 class="size-3.5 shrink-0"
               />
-              {{ entry.label }}
+              <MenuLabel :text="entry.label" />
               <ChevronRight class="ml-auto size-3.5 shrink-0" />
             </ContextMenuSubTrigger>
             <ContextMenuPortal>
@@ -81,7 +82,7 @@ const CONTENT_CLASS = 'z-50 min-w-44 rounded-md border bg-popover p-1 text-popov
                       v-if="child.icon"
                       class="size-3.5 shrink-0"
                     />
-                    {{ child.label }}
+                    <MenuLabel :text="child.label" />
                   </ContextMenuItem>
                 </template>
               </ContextMenuSubContent>
@@ -98,7 +99,7 @@ const CONTENT_CLASS = 'z-50 min-w-44 rounded-md border bg-popover p-1 text-popov
               v-if="entry.icon"
               class="size-3.5 shrink-0"
             />
-            {{ entry.label }}
+            <MenuLabel :text="entry.label" />
           </ContextMenuItem>
         </template>
       </ContextMenuContent>

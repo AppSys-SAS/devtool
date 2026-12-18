@@ -349,7 +349,7 @@ export function environmentTools (host: McpHost): McpTool[] {
       name: 'list_pull_requests',
       title: 'List pull requests',
       description:
-        'Lists the open pull requests of the repositories of the sections (project null) and projects, as last read from their forge: number, title, link, author, description, labels, assignees, branches, draft, checks, review, whether a review of the user is requested and whether the user wrote it or is assigned to it.',
+        'Lists the open pull requests of the repositories of the sections (project null) and projects, as last read from their forge: number, title, link, author, description, labels, dates, milestone, number of comments, assignees, reviewers and their review, approvals, branches, draft, checks, review, whether a review of the user is requested and whether the user wrote it or is assigned to it.',
       input: {},
       readOnly: true,
       run: (_input, call) => listForgeItems(host, 'pullRequests', call)
@@ -358,7 +358,7 @@ export function environmentTools (host: McpHost): McpTool[] {
       name: 'list_issues',
       title: 'List issues',
       description:
-        'Lists the open issues of the repositories of the sections (project null) and projects, as last read from their forge: number, title, link, author, description, labels, assignees, number of comments, whether it is assigned to the user and whether the user wrote it.',
+        'Lists the open issues of the repositories of the sections (project null) and projects, as last read from their forge: number, title, link, author, description, labels, dates, milestone, number of comments, assignees, whether it is assigned to the user and whether the user wrote it.',
       input: {},
       readOnly: true,
       run: (_input, call) => listForgeItems(host, 'issues', call)

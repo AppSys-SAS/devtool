@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitLineChange, GitLinesAction, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
 import type { WsConfigPayload } from '@/types'
 import configStore from './config'
@@ -8,6 +8,7 @@ import { connectStreamOutput } from './command-stream-output'
 import filesStore from './files'
 import certificatesStore from './certificates'
 import forgeItemsStore from './forge-items'
+import forgeListsStore from './forge-lists'
 import gitStore from './git'
 import environmentStore from './environment'
 import mcpStore from './mcp'
@@ -138,6 +139,70 @@ class WsStore {
           case 'forgeTimeline':
             forgeItemsStore.loadTimeline(payload.data as never)
             break
+          case 'forgeList':
+            forgeListsStore.load(payload.data as never)
+            break
+          case 'forgeItem':
+            forgeListsStore.loadItem(payload.data as never)
+            break
+          case 'forgeUser':
+            forgeListsStore.loadUser(payload.data as never)
+            break
+          case 'forgeNoteVersions':
+            forgeListsStore.loadNoteVersions(payload.data as never)
+            break
+          case 'forgeIssueCreated':
+            forgeListsStore.loadIssueCreated(payload.data as never)
+            break
+          case 'forgeIssueForm':
+            forgeListsStore.loadIssueForm(payload.data as never)
+            break
+          case 'forgePullRequestForm':
+            forgeListsStore.loadPullRequestForm(payload.data as never)
+            break
+          case 'forgePullRequestCreated':
+            forgeListsStore.loadPullRequestCreated(payload.data as never)
+            break
+          case 'forgeIssueBranchCreated':
+            forgeListsStore.loadIssueBranch(payload.data as never)
+            break
+          case 'forgeArtifacts':
+            forgeListsStore.loadArtifacts(payload.data as never)
+            break
+          case 'forgeArtifactAddress':
+            forgeListsStore.loadArtifactAddress(payload.data as never)
+            break
+          case 'forgeCommitRequests':
+            forgeListsStore.loadCommitRequests(payload.data as never)
+            break
+          case 'forgeAction':
+            forgeListsStore.loadAction(payload.data as never)
+            break
+          case 'forgePipelines':
+            forgeListsStore.loadPipelines(payload.data as never)
+            break
+          case 'forgeReports':
+            forgeListsStore.loadReports(payload.data as never)
+            break
+          case 'forgeTestCases':
+            forgeListsStore.loadTestCases(payload.data as never)
+            break
+          case 'forgeFindings':
+            forgeListsStore.loadFindings(payload.data as never)
+            break
+          case 'forgeJobLog':
+            forgeListsStore.loadJobLog(payload.data as never)
+            break
+          case 'forgeMarkdown':
+          case 'forgeUpload':
+            forgeListsStore.loadAnswer(payload.data as never)
+            break
+          case 'forgeOptions':
+            forgeListsStore.loadOptions(payload.data as never)
+            break
+          case 'forgeLocal':
+            forgeListsStore.loadLocal(payload.data as never)
+            break
           case 'worktreeFiles':
             worktreesStore.loadFiles(payload.data as never)
             break
@@ -162,6 +227,9 @@ class WsStore {
           case 'gitStashFiles':
             gitStore.loadStashFiles(payload.data as never)
             break
+          case 'gitBlame':
+            gitStore.loadBlame(payload.data as never)
+            break
           case 'gitConflict':
             gitStore.loadConflict(payload.data as never)
             break
@@ -174,6 +242,9 @@ class WsStore {
           case 'gitCommitFiles':
             gitStore.loadCommitFiles(payload.data as never)
             break
+          case 'gitFileHistory':
+            gitStore.loadFileHistory(payload.data as never)
+            break
           case 'gitSync':
             gitStore.loadSync(payload.data as never)
             break
@@ -185,6 +256,9 @@ class WsStore {
             break
           case 'gitAvatars':
             gitStore.loadAvatars(payload.data as never)
+            break
+          case 'gitRequestDownload':
+            gitStore.loadRequestDownload(payload.data as never)
             break
           case 'gitReflog':
             gitStore.loadReflog(payload.data as never)
@@ -458,24 +532,24 @@ class WsStore {
   }
 
   /**
-   * Asks the server for the commits of a pull request and the files it, or one of its commits, changes.
+   * Asks the server for the commits of a pull request and the files it, or part of it, changes.
    * @param key The integration.
    * @param number The number of the pull request.
-   * @param commit One of its commits, null for the whole pull request.
+   * @param target Which of its changes, null for the whole pull request.
    */
-  forgeChangesRead (key: string, number: number, commit: string | null): void {
-    this.send('forgeChangesRead', { key, number, commit })
+  forgeChangesRead (key: string, number: number, target: ForgeChangesTarget | null): void {
+    this.send('forgeChangesRead', { key, number, target })
   }
 
   /**
-   * Asks the server for the diff of a file of a pull request, or of one of its commits.
+   * Asks the server for the diff of a file of a pull request, or of part of it.
    * @param key The integration.
    * @param number The number of the pull request.
-   * @param commit One of its commits, null for the whole pull request.
+   * @param target Which of its changes, null for the whole pull request.
    * @param path The path of the file.
    */
-  forgeDiffRead (key: string, number: number, commit: string | null, path: string): void {
-    this.send('forgeDiffRead', { key, number, commit, path })
+  forgeDiffRead (key: string, number: number, target: ForgeChangesTarget | null, path: string): void {
+    this.send('forgeDiffRead', { key, number, target, path })
   }
 
   /**
@@ -567,6 +641,14 @@ class WsStore {
    */
   gitAvatarsRead (repository: string, authors: GitAvatarAuthor[]): void {
     this.send('gitAvatarsRead', { repository, authors })
+  }
+
+  /**
+   * Asks the server for the address of the patch or the diff of a pull request, git making it from the repository.
+   * @param request The pull request and the format.
+   */
+  gitRequestDownloadRead (request: GitRequestDownloadRequest): void {
+    this.send('gitRequestDownloadRead', request)
   }
 
   /**
@@ -681,6 +763,40 @@ class WsStore {
   }
 
   /**
+   * Asks the server which commit last changed each line of a file: of a checkout, as on disk, or as a commit holds it.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout, null for a file read in a commit.
+   * @param path The path of the file, from the root of the checkout or of the commit.
+   * @param commit The commit the file is read in, null for a file of a checkout.
+   */
+  gitBlameRead (repository: string, checkout: string | null, path: string, commit: string | null = null): void {
+    this.send('gitBlameRead', { repository, checkout, path, commit })
+  }
+
+  /**
+   * Asks the server for a page of the history of a file, renames followed.
+   * @param repository The identifier of the repository.
+   * @param request The number of the request, given back with the page.
+   * @param start Where the first page is read from.
+   * @param path The path of the file, from the root of the repository.
+   * @param after Where the page starts, as the page before told it, null for the first page.
+   */
+  gitFileHistoryRead (repository: string, request: number, start: GitHistoryStart, path: string, after: GitFileHistoryCursor | null): void {
+    this.send('gitFileHistoryRead', { repository, request, start, path, after })
+  }
+
+  /**
+   * Asks the server to open a file of a checkout in the file manager or VS Code.
+   * @param repository The identifier of the repository.
+   * @param checkout The folder of the checkout.
+   * @param path The path of the file, from the root of the checkout.
+   * @param target Where it is opened.
+   */
+  gitOpen (repository: string, checkout: string, path: string, target: GitOpenTarget): void {
+    this.send('gitOpen', { repository, checkout, path, target })
+  }
+
+  /**
    * Asks the server for the local files a worktree is missing, or to copy those shown.
    * @param section The copy of a section in the worktree.
    * @param approved The files shown and their folders, to copy them; null to list the files missing only.
@@ -751,6 +867,15 @@ class WsStore {
    */
   sidebarSetOrder (changes: SidebarOrderChange[]): void {
     this.send('sidebarSetOrder', { changes })
+  }
+
+  /**
+   * Asks the server to write how the repositories of the Git page are ordered and grouped.
+   * @param ordering The mode, the order chosen by hand and the groups.
+   * @param file The file written: the personal override, or the file declaring `adt.git`.
+   */
+  gitOrderSet (ordering: GitOrdering, file: 'local' | 'declared'): void {
+    this.send('gitOrderSet', { ordering, file })
   }
 
   /**
@@ -880,6 +1005,7 @@ class WsStore {
     secretsStore.reset()
     certificatesStore.load([])
     forgeItemsStore.load([])
+    forgeListsStore.disconnected()
   }
 }
 

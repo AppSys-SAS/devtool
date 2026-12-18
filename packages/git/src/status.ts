@@ -1,5 +1,6 @@
 import { constants } from 'node:fs'
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import type { GitChange, GitCommit, GitDiffContent } from '@appsys-sas/devtool-shared'
 import { isConflict, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
@@ -176,6 +177,18 @@ export async function readLastCommit (folder: string): Promise<GitCommit | null>
 }
 
 /**
+ * Reads the branch of a remote a local branch follows, as the remote names it.
+ * @param folder A folder of the repository.
+ * @param branch The local branch.
+ * @returns The remote and the reference of the branch on it, such as `refs/heads/dev`, null when it follows none.
+ * @throws When git cannot be run, refuses or does not answer in time.
+ */
+export async function readUpstream (folder: string, branch: string): Promise<{ remote: string, ref: string } | null> {
+  const [remote = '', ref = ''] = (await git(folder, ['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', `refs/heads/${branch}`])).trim().split('\0')
+  return remote && ref ? { remote, ref } : null
+}
+
+/**
  * Lists the local branches of a repository, the branches of its remotes as it last fetched them, without the
  * references naming the default branch of a remote, and its remotes.
  * @param folder A folder of the repository.
@@ -234,6 +247,55 @@ export async function isIgnored (folder: string, target: string): Promise<boolea
 }
 
 /**
+ * Tells which paths a pattern of an ignore file, alone, would not make git ignore, as git reads such a pattern from
+ * `.gitignore` at the root of a checkout or from `info/exclude`: it is judged in an empty repository made apart without
+ * any template, so that no rule of a real one, nor of the person, weighs in.
+ * @param pattern The pattern, one line.
+ * @param targets The paths, from the root of a checkout, a folder ending with `/`.
+ * @returns The paths the pattern does not leave out, none when it leaves them all out.
+ * @throws When git cannot be run, refuses otherwise or does not answer in time, or the repository cannot be made apart.
+ */
+export async function patternMisses (pattern: string, targets: readonly string[]): Promise<string[]> {
+  if (!targets.length) {
+    return []
+  }
+  const apart = await fs.mkdtemp(path.join(os.tmpdir(), 'devtool-pattern-'))
+  try {
+    const file = path.join(apart, 'exclude')
+    await fs.writeFile(file, `${pattern}\n`)
+    await git(apart, ['init', '-q', '--template=', 'repository'])
+    const ignored = await git(path.join(apart, 'repository'), ['-c', `core.excludesFile=${file}`, 'check-ignore', '--no-index', '--stdin', '-z'], { input: targets.map(target => `${target}\0`).join('') }).then(output => new Set(output.split('\0')), (error: unknown) => {
+      if ((error as { code?: unknown }).code === 1) {
+        return new Set<string>()
+      }
+      throw error
+    })
+    return targets.filter(target => !ignored.has(target))
+  } finally {
+    await fs.rm(apart, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Tells why git would refuse to take a file, or the files of a folder, out of the index of a checkout, as `git rm
+ * --cached` does for a path it does not track or one whose staged content would be lost, by asking git without
+ * changing anything.
+ * @param folder The folder of the checkout.
+ * @param target The path, from the root of the checkout.
+ * @returns What git answers when it refuses, null when it would take the path out.
+ * @throws When git cannot be run or does not answer in time.
+ */
+export async function untrackRefusal (folder: string, target: string): Promise<string | null> {
+  return git(folder, ['--literal-pathspecs', 'rm', '--cached', '-r', '-n', '-q', '--', target]).then(() => null, (error: unknown) => {
+    if (!isGitRefusal(error)) {
+      throw error
+    }
+    const told = (error as { stderr?: unknown }).stderr
+    return (typeof told === 'string' || Buffer.isBuffer(told) ? told.toString() : '').trim() || `git refuses to stop tracking ${target}`
+  })
+}
+
+/**
  * Tells whether a name is one git accepts for a tag, never one git would read as an option.
  * @param folder A folder of the repository.
  * @param name The name.
@@ -274,6 +336,42 @@ export async function isBranchName (folder: string, name: string): Promise<boole
  */
 export async function gitPath (folder: string, name: string): Promise<string> {
   return (await git(folder, ['rev-parse', '--path-format=absolute', '--git-path', name])).replace(/\n$/, '')
+}
+
+/** The most bytes of a template of commit messages read; a larger one is left aside. */
+export const MAX_COMMIT_TEMPLATE_BYTES = 64 * 1024
+
+/**
+ * Reads the template of commit messages a checkout is configured with (`commit.template`), as VS Code offers it: the
+ * path expanded by git and taken from the checkout when relative, its comment lines and runs of blank lines removed.
+ * @param folder The folder of the checkout.
+ * @returns The message it starts with, null when none is configured, git cannot expand its path, it cannot be read, is
+ * too large or says nothing.
+ * @throws When git cannot be run or does not answer in time.
+ */
+export async function readCommitTemplate (folder: string): Promise<string | null> {
+  const configured = await git(folder, ['config', '--type=path', '--get', 'commit.template']).then(output => output.replace(/\n$/, ''), (error: unknown) => {
+    if (isGitRefusal(error)) {
+      return ''
+    }
+    throw error
+  })
+  if (!configured) {
+    return null
+  }
+  const file = path.resolve(folder, configured)
+  const text = await fs.stat(file).then(
+    async stats => (stats.isFile() && stats.size <= MAX_COMMIT_TEMPLATE_BYTES ? fs.readFile(file, 'utf8') : ''),
+    () => ''
+  ).catch(() => '')
+  const message = text
+    .split(/\r?\n/)
+    .filter(line => !/^\s*#/.test(line))
+    .map(line => (line.trim() ? line : ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return message || null
 }
 
 /**
@@ -453,7 +551,8 @@ export async function stageChanges (folder: string, paths: readonly string[]): P
 }
 
 /**
- * Takes the changes of files of a checkout out of its index, leaving the files on disk as they are; before the first
+ * Takes the changes of files of a checkout out of its index, leaving the files on disk as they are, as VS Code does:
+ * the index takes them back from the last commit, a file with no change in the index left as it is; before the first
  * commit, the files leave the index.
  * @param folder The folder of the checkout.
  * @param paths The paths, from the root of the checkout, a renamed file named by both of its paths.
@@ -461,7 +560,7 @@ export async function stageChanges (folder: string, paths: readonly string[]): P
  * @throws When git cannot be run, refuses or does not answer in time.
  */
 export async function unstageChanges (folder: string, paths: readonly string[], initial: boolean): Promise<void> {
-  await onPaths(folder, initial ? ['rm', '--cached', '-r', '-q', '--ignore-unmatch'] : ['restore', '--staged'], paths)
+  await onPaths(folder, initial ? ['rm', '--cached', '-r', '-q', '--ignore-unmatch'] : ['reset', '-q', 'HEAD'], paths)
 }
 
 /**

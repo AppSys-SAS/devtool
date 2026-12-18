@@ -486,6 +486,37 @@ describe('the Git page', () => {
     ])
   })
 
+  it('reads the order and the groups of the repositories, a repository kept in its first group', async () => {
+    const { adt, warnings } = await load({
+      workspace,
+      adt: {
+        git: {
+          sort: 'manual',
+          order: ['shop', 'tools'],
+          groups: [
+            { name: 'Tools', repositories: ['tools', 'infra'] },
+            { name: 'Tools', repositories: ['shop'] },
+            { name: ' ', repositories: [] },
+            { name: 'Services', repositories: ['shop', 'infra'] },
+            'nope'
+          ]
+        }
+      }
+    })
+    expect(adt.git).toMatchObject({ sort: 'manual', order: ['shop', 'tools'], groups: [{ name: 'Tools', repositories: ['tools', 'infra'] }, { name: 'Services', repositories: ['shop'] }] })
+    expect(warnings).toEqual([
+      'adt.git.groups[1].name: Tools names another group already.',
+      'adt.git.groups[2]: must be { name, repositories }, a name that is not empty and a list of repositories.',
+      'adt.git.groups[3].repositories: infra is in an earlier group already.',
+      'adt.git.groups[4]: must be { name, repositories }, a name that is not empty and a list of repositories.'
+    ])
+    expect((await load({ workspace, adt: { git: { sort: 'date', order: 'shop', groups: {} } } })).warnings).toEqual([
+      'adt.git.sort: must be config, name, manual.',
+      'adt.git.order: must be a list.',
+      'adt.git.groups: must be a list of { name, repositories }.'
+    ])
+  })
+
   it('reads the pull requests and issues of a repository under a key of its own, a web page refused', async () => {
     const shop = await makeRepository('shop')
     const { adt, warnings, integrationTokens } = await load({
@@ -514,7 +545,7 @@ describe('the Git page', () => {
       'adt.git.ignore: must be a list of folders.'
     ])
     expect((await load({ adt: { git: { repositories: 'shop' } } })).warnings).toEqual(['adt.git.repositories: must be a list of folders or { path, integrations, restore }.'])
-    expect((await load({ adt: { git: true } })).warnings).toEqual(['adt.git: must be a map of repositories, ignore and conflictPrompt.'])
+    expect((await load({ adt: { git: true } })).warnings).toEqual(['adt.git: must be a map of repositories, ignore, conflictPrompt, sort, order and groups.'])
   })
 
   it('takes the prompt of the agent resolving conflicts, the default one when it is missing or not a text', async () => {

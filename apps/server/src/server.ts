@@ -5,7 +5,7 @@ import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
 import { listGitWorktrees, readWorktreeContent, removeGitWorktree, stampCheckout, stampCheckouts, WORKTREE_HEAD_FILE, WORKTREE_INDEX_FILE, WORKTREE_LOGS_FOLDER, WORKTREES_FOLDER } from '@appsys-sas/devtool-git'
 import { SKILLS_FOLDER } from '@appsys-sas/devtool-skills'
-import type { DirectoryDependency, DirectoryExtra, FilePayload, FileTreePayload, McpMessagePayload, PortOwner, ProjectDefinition, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
+import type { DirectoryDependency, DirectoryExtra, FilePayload, FileTreePayload, GitOrdering, McpMessagePayload, PortOwner, ProjectDefinition, RuntimeConfig, SidebarOrderChange, SortMode, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { DevtoolAuthSession } from './auth-session.js'
@@ -24,6 +24,7 @@ import { DevtoolLB } from './lb.js'
 import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange, type McpServerHost, type McpUiMessage } from '@appsys-sas/devtool-mcp'
 import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
+import { ForgeLocalStore } from './forge-local.js'
 import { GitMediaShelf } from './git-media.js'
 import { DevtoolGitPage, fingerprint } from './git-page.js'
 import { SecretPrompts } from './secret-prompts.js'
@@ -96,6 +97,8 @@ export class DevtoolServer implements McpServerHost {
   readonly certificates: DevtoolCertificates
 
   readonly forgeItems: DevtoolForgeItems
+  /** What the forges do not keep about their items: the texts being written and the files marked viewed. */
+  readonly forgeLocal = new ForgeLocalStore()
   /** The versions of the media of the diffs, served at addresses of their own. */
   private readonly gitMedia = new GitMediaShelf()
 
@@ -296,6 +299,42 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
+   * Writes how the repositories of the Git page are ordered and grouped, changed from an interface, in turn with the
+   * other changes of files, to the personal override or to the file declaring `adt.git`, then reloads the
+   * configuration; a failure is shown in the interfaces.
+   * @param ordering The mode, the order chosen by hand and the groups.
+   * @param target The file written.
+   */
+  private async setGitOrder (ordering: GitOrdering, target: 'local' | 'declared'): Promise<void> {
+    try {
+      const value = ordering as { sort?: unknown, order?: unknown, groups?: unknown } | null
+      const strings = (list: unknown): list is string[] => Array.isArray(list) && list.every(entry => typeof entry === 'string')
+      const sort = value?.sort
+      if (!value || typeof sort !== 'string' || !SORT_MODES.includes(sort as SortMode) || !strings(value.order)) {
+        throw new Error('not a way to order the repositories')
+      }
+      const groups = Array.isArray(value.groups) ? (value.groups as { name?: unknown, repositories?: unknown }[]) : null
+      const names = groups?.map(group => (typeof group?.name === 'string' ? group.name.trim() : ''))
+      if (!groups || !names || names.some(name => !name) || new Set(names).size !== names.length || !groups.every(group => strings(group.repositories))) {
+        throw new Error('the groups must each have a name of their own and a list of repositories')
+      }
+      const file = target === 'local' ? this.configWrapper.localPath : this.configWrapper.settingTarget(['adt', 'git', 'sort']).declaredIn
+      if (!file) {
+        throw new Error(target === 'local' ? 'no personal override is loaded' : 'no configuration file declares it')
+      }
+      await this.serializeFileChange(async () => {
+        await writeSetting(file, ['adt', 'git', 'sort'], value.sort)
+        await writeSetting(file, ['adt', 'git', 'order'], value.sort === 'manual' ? value.order : null)
+        await writeSetting(file, ['adt', 'git', 'groups'], groups.length ? groups.map((group, index) => ({ name: names[index], repositories: group.repositories })) : null)
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      await this.notifyUser({ id: randomUUID(), client: 'devtool', message: `Order of the repositories not changed: ${message}`, level: 'error', date: Date.now() })
+    }
+    await this.reconfigure()
+  }
+
+  /**
    * Answers a request of an agent to the MCP server.
    * @param req The request.
    * @param res Its response.
@@ -420,8 +459,129 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'forgeListRead') {
+      await this.forgeItems.list(message.data.key, message.data.id, message.data.query, message.data.after ?? null, payload => this.http.sendToWsConnections('forgeList', payload, ws))
+      return
+    }
+
+    if (message.type === 'forgeItemRead') {
+      await this.forgeItems.item(message.data.key, message.data.number, payload => this.http.sendToWsConnections('forgeItem', payload, ws))
+      return
+    }
+
+    if (message.type === 'forgeAction') {
+      await this.forgeItems.act(message.data.key, message.data.number, message.data.id, message.data.action, {
+        action: payload => this.http.sendToWsConnections('forgeAction', payload, ws),
+        item: payload => this.http.sendToWsConnections('forgeItem', payload, ws),
+        timeline: payload => this.http.sendToWsConnections('forgeTimeline', payload, ws),
+        pipelines: payload => this.http.sendToWsConnections('forgePipelines', payload, ws)
+      })
+      return
+    }
+
+    if (message.type === 'forgeNoteVersionsRead') {
+      await this.http.sendToWsConnections('forgeNoteVersions', await this.forgeItems.noteVersions(message.data.key, message.data.noteId), ws)
+      return
+    }
+
+    if (message.type === 'forgeCommitRequestsRead') {
+      await this.http.sendToWsConnections('forgeCommitRequests', await this.forgeItems.commitRequests(message.data.key, Number(message.data.id), message.data.sha), ws)
+      return
+    }
+
+    if (message.type === 'forgeIssueFormRead') {
+      await this.http.sendToWsConnections('forgeIssueForm', await this.forgeItems.issueForm(message.data.key, Number(message.data.id)), ws)
+      return
+    }
+
+    if (message.type === 'forgeIssueCreate') {
+      await this.http.sendToWsConnections('forgeIssueCreated', await this.forgeItems.createIssue(message.data.key, Number(message.data.id), message.data.input), ws)
+      return
+    }
+
+    if (message.type === 'forgePullRequestFormRead') {
+      const { key, id, source, target } = message.data
+      await this.http.sendToWsConnections('forgePullRequestForm', await this.forgeItems.pullRequestForm(key, Number(id), source ?? null, target ?? null), ws)
+      return
+    }
+
+    if (message.type === 'forgePullRequestCreate') {
+      const { key, id, input, number } = message.data
+      await this.http.sendToWsConnections('forgePullRequestCreated', await this.forgeItems.createPullRequest(key, Number(id), input, number ?? null), ws)
+      return
+    }
+
+    if (message.type === 'forgeArtifactsRead') {
+      const { key, id, number, pipelineId } = message.data
+      await this.http.sendToWsConnections('forgeArtifacts', await this.forgeItems.artifacts(key, Number(id), Number(number), String(pipelineId)), ws)
+      return
+    }
+
+    if (message.type === 'forgeArtifactAddressRead') {
+      const { key, id, pipelineId, artifactId } = message.data
+      await this.http.sendToWsConnections('forgeArtifactAddress', this.forgeItems.artifactAddress(key, Number(id), String(pipelineId), String(artifactId)), ws)
+      return
+    }
+
+    if (message.type === 'forgeIssueBranchCreate') {
+      const { key, id, number } = message.data
+      await this.http.sendToWsConnections('forgeIssueBranchCreated', await this.forgeItems.createIssueBranch(key, Number(id), number), ws)
+      return
+    }
+
+    if (message.type === 'forgeUserRead') {
+      await this.http.sendToWsConnections('forgeUser', await this.forgeItems.user(message.data.key, message.data.username), ws)
+      return
+    }
+
+    if (message.type === 'forgeMarkdownRead') {
+      await this.http.sendToWsConnections('forgeMarkdown', await this.forgeItems.markdown(message.data.key, message.data.id, String(message.data.text)), ws)
+      return
+    }
+
+    if (message.type === 'forgeUpload') {
+      const { key, id, name, mime, data } = message.data
+      await this.http.sendToWsConnections('forgeUpload', await this.forgeItems.upload(key, id, String(name), String(mime), String(data)), ws)
+      return
+    }
+
+    if (message.type === 'forgePipelinesRead') {
+      await this.forgeItems.pipelines(message.data.key, message.data.number, payload => this.http.sendToWsConnections('forgePipelines', payload, ws))
+      return
+    }
+
+    if (message.type === 'forgeReportsRead') {
+      const { key, number, pipelineId } = message.data
+      await this.forgeItems.reports(key, Number(number), typeof pipelineId === 'string' ? pipelineId : null, payload => this.http.sendToWsConnections('forgeReports', payload, ws))
+      return
+    }
+
+    if (message.type === 'forgeFindingsRead') {
+      const { key, id, number, pipelineId, after } = message.data
+      const read = await this.forgeItems.findings(key, Number(id), Number(number), String(pipelineId), typeof after === 'string' ? after : null)
+      await this.http.sendToWsConnections('forgeFindings', read, ws)
+      return
+    }
+
+    if (message.type === 'forgeTestCasesRead') {
+      const { key, id, number, pipelineId, jobs, after } = message.data
+      const read = await this.forgeItems.testCases(key, Number(id), Number(number), String(pipelineId), Array.isArray(jobs) ? jobs.map(String) : [], typeof after === 'string' ? after : null)
+      await this.http.sendToWsConnections('forgeTestCases', read, ws)
+      return
+    }
+
+    if (message.type === 'forgeJobLogRead') {
+      await this.forgeItems.jobLog(message.data.key, message.data.number, message.data.job, payload => this.http.sendToWsConnections('forgeJobLog', payload, ws))
+      return
+    }
+
+    if (message.type === 'forgeOptionsRead') {
+      await this.http.sendToWsConnections('forgeOptions', await this.forgeItems.options(message.data.key, message.data.id, message.data.field, message.data.search, message.data.after, message.data.kinds), ws)
+      return
+    }
+
     if (message.type === 'forgeTimelineRead') {
-      await this.http.sendToWsConnections('forgeTimeline', await this.forgeItems.timeline(message.data.key, message.data.number, message.data.before ?? null), ws)
+      await this.forgeItems.timeline(message.data.key, message.data.number, message.data.before ?? null, payload => this.http.sendToWsConnections('forgeTimeline', payload, ws))
       return
     }
 
@@ -431,13 +591,23 @@ export class DevtoolServer implements McpServerHost {
     }
 
     if (message.type === 'forgeChangesRead') {
-      await this.http.sendToWsConnections('forgeChanges', await this.forgeItems.changes(message.data.key, message.data.number, message.data.commit ?? null), ws)
+      await this.http.sendToWsConnections('forgeChanges', await this.forgeItems.changes(message.data.key, message.data.number, message.data.target ?? null), ws)
       return
     }
 
     if (message.type === 'forgeDiffRead') {
-      const { key, number, commit, path: file } = message.data
-      await this.http.sendToWsConnections('forgeDiff', await this.forgeItems.diff(key, number, commit ?? null, file), ws)
+      const { key, number, target, path: file } = message.data
+      await this.http.sendToWsConnections('forgeDiff', await this.forgeItems.diff(key, number, target ?? null, file), ws)
+      return
+    }
+
+    if (message.type === 'forgeLocalRead' || message.type === 'forgeDraftWrite' || message.type === 'forgeViewedWrite') {
+      await this.onForgeLocalMessage(message, ws)
+      return
+    }
+
+    if (message.type === 'gitOrderSet') {
+      await this.setGitOrder(message.data.ordering, message.data.file)
       return
     }
 
@@ -616,6 +786,33 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
+   * Handles a message about what the devtool keeps of an item of a forge: a read is answered to the interface asking,
+   * a change to every interface, so that each window holds the same texts and marks; why it failed goes to the
+   * interface asking only.
+   * @param message The message.
+   * @param ws The connection of the interface.
+   */
+  private async onForgeLocalMessage (message: Extract<ConnectionMessage, { type: 'forgeLocalRead' | 'forgeDraftWrite' | 'forgeViewedWrite' }>, ws: WebSocket): Promise<void> {
+    const { key, number } = message.data
+    if (typeof key !== 'string' || !Number.isInteger(number)) {
+      return
+    }
+    try {
+      if (message.type === 'forgeLocalRead') {
+        await this.http.sendToWsConnections('forgeLocal', await this.forgeLocal.read(key, number), ws)
+        return
+      }
+      const changed = message.type === 'forgeDraftWrite'
+        ? await this.forgeLocal.writeDraft(key, number, String(message.data.slot), typeof message.data.text === 'string' ? message.data.text : null)
+        : await this.forgeLocal.writeViewed(key, number, String(message.data.path), typeof message.data.fingerprint === 'string' ? message.data.fingerprint : null)
+      await this.http.sendToWsConnections('forgeLocal', changed)
+    } catch (error) {
+      logger.warn('Server', 'Forges', `${key}#${number}: ${error instanceof Error ? error.message : String(error)}`)
+      await this.http.sendToWsConnections('forgeLocal', { key, number, drafts: {}, viewed: {}, error: error instanceof Error ? error.message : String(error) }, ws)
+    }
+  }
+
+  /**
    * Handles a message of the Git page: the reads are answered to the interface asking, a change of a checkout tells it
    * why it was refused, and the repository changed is read again and sent to every interface; a command started from
    * the page sends the repositories itself when it starts and when it ends.
@@ -638,6 +835,12 @@ export class DevtoolServer implements McpServerHost {
         return send('gitStashList', await git.stashList(message.data.repository))
       case 'gitStashFilesRead':
         return send('gitStashFiles', await git.stashFiles(message.data.repository, message.data.stash))
+      case 'gitBlameRead':
+        return send('gitBlame', await git.blame(message.data.repository, message.data.checkout, message.data.path, message.data.commit ?? null))
+      case 'gitFileHistoryRead':
+        return send('gitFileHistory', await git.fileHistory(message.data.repository, message.data.request, message.data.start, message.data.path, message.data.after ?? null))
+      case 'gitOpen':
+        return send('gitResult', await git.open(message.data.repository, message.data.checkout, message.data.path, message.data.target))
       case 'gitConflictRead':
         return send('gitConflict', await git.conflict(message.data.repository, message.data.checkout, message.data.path))
       case 'gitConflictPromptRead':
@@ -654,6 +857,8 @@ export class DevtoolServer implements McpServerHost {
         return send('gitAuthors', await git.authors(message.data.repository))
       case 'gitAvatarsRead':
         return send('gitAvatars', await git.avatars(message.data.repository, message.data.authors))
+      case 'gitRequestDownloadRead':
+        return send('gitRequestDownload', await git.requestDownload(message.data))
       case 'gitReflogRead':
         return send('gitReflog', await git.reflog(message.data.repository, message.data.checkout))
       case 'gitStage':
@@ -1472,7 +1677,7 @@ export class DevtoolServer implements McpServerHost {
    * turn of the changes of files as the load balancer may wait for its connections to end. The interfaces get the
    * configuration even when the load balancer cannot take it, then each terminal whose command the configuration now
    * gives other values than those it took, or again the same ones. The commands of worktrees that are gone are
-   * stopped alongside.
+   * stopped alongside, and the Git page reads its repositories again, its checkouts following the configuration.
    * @returns Resolves once applied, rejects with the failure of the load balancer, if any.
    */
   private async applyConfig (): Promise<void> {
@@ -1496,6 +1701,7 @@ export class DevtoolServer implements McpServerHost {
       void this.publishInstance()
     }
     await this.http.sendToWsConnections('config', this.configWrapper.getForClient(this.version))
+    this.gitPage.refreshShown()
     for (const stream of this.commandStreams) {
       await stream.configChanged()
     }
@@ -1668,6 +1874,7 @@ export class DevtoolServer implements McpServerHost {
     this.environment.configure(nextConfig.raw)
     await this.certificates.configure(this.config, this.configWrapper.automations)
     this.forgeItems.configure(this.config, this.configWrapper.automations, this.configWrapper.integrationTokens)
+    this.forgeLocal.configure(this.config.adt.cacheDir)
     this.fileSpaces.configure(nextConfig.raw, nextConfig.files, this.config.projects, () => Promise.resolve(this.refreshEnvironment()))
     this._readConfigFiles = readFiles
     await this.mcp.configure()

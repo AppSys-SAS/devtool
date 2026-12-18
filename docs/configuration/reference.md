@@ -72,6 +72,8 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `adt.git.repositories[].restore.name`, `.args` | string, list | `Restore` | [The Git page](/configuration/git#a-repository-missing-on-this-machine) |
 | `adt.git.ignore` | list of folders | none | [The Git page](/configuration/git#hide-a-repository) |
 | `adt.git.conflictPrompt` | text | asks to resolve and stage the files | [The Git page](/configuration/git#conflicts) |
+| `adt.git.sort`, `adt.git.order` | `config`, `name` or `manual`; list | `config` | [The Git page](/configuration/git#order-and-groups) |
+| `adt.git.groups[].name`, `.repositories` | string, list | none | [The Git page](/configuration/git#order-and-groups) |
 | `adt.terminals.history` | megabytes | `8` | [The devtool](/configuration/devtool) |
 | `adt.terminals.scrollback` | lines | `10000` | [The devtool](/configuration/devtool) |
 | `adt.terminals.colors`, `adt.editor.colors` | `palette`, `black`, `white` or `palette:<slug>` | `palette` | [The devtool](/configuration/devtool#colors-of-the-terminals-and-of-the-editor) |
@@ -191,7 +193,7 @@ Also under `sections.<slug>.integrations.<slug>`, `projects.<slug>.integrations.
 | `token`, `opAccount` | string | none | [Integrations](/configuration/integrations#pull-requests-and-issues) |
 | `refresh` | number | `5` | [Integrations](/configuration/integrations#what-you-see) |
 | `badge` | boolean | `true` | [Integrations](/configuration/integrations#tabs-and-the-sidebar-count) |
-| `filters.<slug>` | filter | Open, Review requested or Assigned, Mine, Draft | [Integrations](/configuration/integrations#filter) |
+| `filters.<slug>` | filter | Open, Merged, Closed, All, Mine, Review requested; for issues Open, Closed, All, Assigned, Mine | [Integrations](/configuration/integrations#filter) |
 | `filters.<slug>.name`, `.badge` | string, boolean | required, `false` | [Integrations](/configuration/integrations#filter) |
 | `filters.<slug>.state`, `.labels`, `.author`, `.reviewer`, `.assignee`, `.draft` | criteria | `state: open` | [Integrations](/configuration/integrations#filter) |
 | `agentActions` | `true`, `false` or map of actions | none | [Integrations](/configuration/integrations#action-of-agents) |

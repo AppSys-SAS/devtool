@@ -122,6 +122,13 @@ describe('config schema', () => {
     expect(validate({ adt: { git: { conflictPrompt: '  ' } } })).toBe(false)
   })
 
+  it('accepts the order and the groups of the Git page, and rejects a group without a name', () => {
+    expect(validate({ adt: { git: { sort: 'manual', order: ['shop'], groups: [{ name: 'Tools', repositories: ['infra'] }] } } })).toBe(true)
+    expect(validate({ adt: { git: { sort: 'date' } } })).toBe(false)
+    expect(validate({ adt: { git: { groups: [{ name: ' ', repositories: [] }] } } })).toBe(false)
+    expect(validate({ adt: { git: { groups: [{ repositories: ['shop'] }] } } })).toBe(false)
+  })
+
   it('accepts the worktrees, ports, folding and variables of sections and projects', () => {
     expect(validate({
       adt: { worktrees: { ports: '20000-29999' }, sidebar: { worktrees: false } },

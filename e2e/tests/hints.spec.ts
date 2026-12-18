@@ -1,0 +1,97 @@
+import { expect, type Page, test } from '@playwright/test'
+
+const TRUNCATED = 'A text far too long to fit on the one line of this narrow box'
+const CLAMPED = 'Another text far too long to fit on the two lines this narrow box gives it, by far'
+
+/**
+ * Adds elements to the page, in a narrow box over everything else.
+ * @param page - The page.
+ * @param html - The elements, as HTML.
+ */
+async function addBox (page: Page, html: string): Promise<void> {
+  await page.evaluate(content => {
+    const box = document.createElement('div')
+    box.style.cssText = 'position: fixed; top: 80px; left: 80px; z-index: 1000; width: 120px; background: white'
+    box.innerHTML = content
+    document.body.append(box)
+  }, html)
+}
+
+test.describe('hints', () => {
+  test('shows the whole text of a cut element as its hint on hover, and none for a text that fits', async ({ page }) => {
+    await page.goto('/')
+    await addBox(page, `<span class="block truncate" data-test="truncated">${TRUNCATED}</span><span class="line-clamp-2" data-test="clamped">${CLAMPED}</span><span class="block truncate" data-test="fitting">Short</span><span data-test="away">away</span>`)
+    const hint = page.getByRole('tooltip')
+
+    await page.locator('[data-test="truncated"]').hover()
+    await expect(hint).toHaveText(TRUNCATED)
+    await page.locator('[data-test="clamped"]').hover()
+    await expect(hint).toHaveText(CLAMPED)
+    await page.locator('[data-test="fitting"]').hover()
+    await expect(hint).toHaveCount(0)
+    await page.waitForTimeout(500)
+    await expect(hint).toHaveCount(0)
+    await expect(page.locator('[data-test="truncated"]')).not.toHaveAttribute('title')
+  })
+
+  test('shows the title of an element as its hint, its name kept while it shows and its title given back once left', async ({ page }) => {
+    await page.goto('/')
+    await addBox(page, '<button type="button" title="Read the list again" data-test="titled"><svg width="12" height="12" aria-hidden="true"></svg></button><button type="button" title="Save the file" data-test="named">Save</button><span data-test="away">away</span>')
+    const titled = page.locator('[data-test="titled"]')
+    const hint = page.getByRole('tooltip')
+
+    await titled.hover()
+    await expect(hint).toHaveText('Read the list again')
+    await expect(titled).toHaveAttribute('title', '')
+    await expect(page.getByRole('button', { name: 'Read the list again' })).toHaveCount(1)
+    await page.locator('[data-test="named"]').hover()
+    await expect(hint).toHaveText('Save the file')
+    await expect(titled).toHaveAttribute('title', 'Read the list again')
+    await expect(titled).not.toHaveAttribute('aria-label')
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(1)
+
+    await page.locator('[data-test="away"]').hover()
+    await expect(hint).toHaveCount(0)
+    await expect(page.locator('[data-test="named"]')).toHaveAttribute('title', 'Save the file')
+    await expect(page.locator('[data-test="named"]')).not.toHaveAttribute('aria-label')
+  })
+
+  test('follows a title the page changes while its hint shows, and gives back none the page removed', async ({ page }) => {
+    await page.goto('/')
+    await addBox(page, '<button type="button" title="Stage the file" data-test="changing">+</button><span data-test="away">away</span>')
+    const changing = page.locator('[data-test="changing"]')
+    const hint = page.getByRole('tooltip')
+
+    await changing.hover()
+    await expect(hint).toHaveText('Stage the file')
+    await changing.evaluate(element => element.setAttribute('title', 'Unstage the file'))
+    await expect(hint).toHaveText('Unstage the file')
+    await expect(changing).toHaveAttribute('title', '')
+    await changing.evaluate(element => element.removeAttribute('title'))
+    await expect(hint).toHaveCount(0)
+
+    await page.locator('[data-test="away"]').hover()
+    await expect(changing).not.toHaveAttribute('title')
+    await expect(changing).not.toHaveAttribute('aria-label')
+  })
+
+  test('lets a first Escape close the window a hint shows in', async ({ page }) => {
+    await page.goto('/git/tools/checkouts')
+    await page.getByRole('button', { name: 'Order and group the repositories' }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    await dialog.evaluate(element => {
+      const titled = document.createElement('span')
+      titled.title = 'A hint inside the window'
+      titled.dataset.test = 'inside'
+      titled.textContent = 'inside'
+      element.prepend(titled)
+    })
+
+    await page.locator('[data-test="inside"]').hover()
+    await expect(page.getByRole('tooltip')).toHaveText('A hint inside the window')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByRole('tooltip')).toHaveCount(0)
+  })
+})

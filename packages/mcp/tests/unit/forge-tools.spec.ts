@@ -85,11 +85,14 @@ describe('list_pull_requests', () => {
       number,
       title: `#${number}`,
       url: `https://github.com/example/api/pull/${number}`,
-      author: 'ada',
+      author: { username: 'ada', name: 'Ada', avatarUrl: null, url: null },
       body: '',
       labels: [],
+      createdAt: '2026-11-30T10:00:00Z',
       updatedAt: '2026-12-01T10:00:00Z',
       state,
+      milestone: null,
+      comments: 0,
       mine: false,
       assignees: [],
       assigned: false,
@@ -98,9 +101,11 @@ describe('list_pull_requests', () => {
       draft: false,
       checks: null,
       review: null,
-      reviewRequested: false
+      reviewRequested: false,
+      reviewers: [],
+      approvals: { given: 0, required: null }
     })
-    const states: ForgeItemsPayload[] = [{ key: 'main/api', kind: 'pullRequests', viewer: 'ada', updatedAt: null, loading: false, error: null, items: [read(1, 'open'), read(2, 'merged'), read(3, 'closed'), read(4, 'open')] }]
+    const states: ForgeItemsPayload[] = [{ key: 'main/api', kind: 'pullRequests', counts: {}, viewer: 'ada', updatedAt: null, loading: false, error: null, items: [read(1, 'open'), read(2, 'merged'), read(3, 'closed'), read(4, 'open')] }]
 
     expect((await listPullRequests([pulls('api', 'allow')], states)).numbers).toEqual([[1, 4]])
   })

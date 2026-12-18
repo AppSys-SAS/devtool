@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import WorktreeMark from '@/components/WorktreeMark.vue'
 import { hoverButtonsClass } from '@/lib/utils'
-import { worktreeOf } from '@/stores/worktrees'
+import { worktreeAt, worktreeOf } from '@/stores/worktrees'
 import type { CommandStream } from '@/types'
 
 const props = defineProps<{
@@ -29,7 +29,7 @@ const emit = defineEmits<{
 const isRunning = computed(() => props.stream.status === 'RUNNING')
 
 /** Whether marks follow the buttons of the row, pushed aside while the buttons show. */
-const hasMarks = computed(() => !!props.stream.origin || worktreeOf(props.stream.projectSlug) !== null)
+const hasMarks = computed(() => !!props.stream.origin || (worktreeOf(props.stream.projectSlug) ?? worktreeAt(props.stream.cwd)) !== null)
 </script>
 
 <template>
@@ -63,6 +63,7 @@ const hasMarks = computed(() => !!props.stream.origin || worktreeOf(props.stream
     <span class="min-w-0 flex-1 truncate">{{ label }}</span>
     <WorktreeMark
       :project-slug="stream.projectSlug"
+      :cwd="stream.cwd"
       compact
     />
     <Badge

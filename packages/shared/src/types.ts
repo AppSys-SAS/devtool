@@ -1,4 +1,4 @@
-import type { ForgeChangesPayload, ForgeDiffPayload, GitAuthorsPayload, GitAvatarsPayload, GitBranchesPayload, GitBranchListPayload, GitBranchLostPayload, GitCommitFilesPayload, GitConflictPayload, GitConflictPromptPayload, GitReflogPayload, GitStashFilesPayload, GitStashListPayload, GitDiffPayload, GitRepositoriesPayload, GitResultPayload, GitSyncPayload, GitTreePayload } from './git.js'
+import type { ForgeChangesPayload, ForgeCommit, ForgeDiffPayload, ForgeFileChange, GitAuthorsPayload, GitAvatarsPayload, GitBlamePayload, GitBranchesPayload, GitBranchListPayload, GitBranchLostPayload, GitCommitFilesPayload, GitConflictPayload, GitFileHistoryPayload, GitConflictPromptPayload, GitReflogPayload, GitStashFilesPayload, GitStashListPayload, GitDiffPayload, GitRepositoriesPayload, GitResultPayload, GitSyncPayload, GitTreePayload } from './git.js'
 import type { AppearanceSettings, EditorSettings, PaletteColors } from './palettes.js'
 
 /** Who reaches a host through the load balancer: clients of this machine only, or any client. */
@@ -49,6 +49,26 @@ export interface GitSettings {
   ignore: string[]
   /** The prompt an agent resolving conflicts is started with, its variables not replaced yet. */
   conflictPrompt: string
+  /** How the repositories are ordered in the list of the page, within each group. */
+  sort: SortMode
+  /** The identifiers of the repositories in the order chosen by hand. */
+  order: string[]
+  /** The groups the list shows its repositories in, in their order, the repositories of none shown first. */
+  groups: GitRepositoryGroup[]
+}
+
+/** A group of repositories of the Git page, as `adt.git.groups` declares it. */
+export interface GitRepositoryGroup {
+  name: string
+  /** The identifiers of its repositories. */
+  repositories: string[]
+}
+
+/** How the repositories of the Git page are ordered and grouped, as the interfaces see and change it. */
+export interface GitOrdering {
+  sort: SortMode
+  order: string[]
+  groups: GitRepositoryGroup[]
 }
 
 /** A repository the Git page shows, as `adt.git.repositories` declares it. */
@@ -383,32 +403,76 @@ export interface ForgeLabel {
   color: string | null
 }
 
+/** A person, or a team, of a forge. */
+export interface ForgeUser {
+  username: string
+  /** The name shown, the username when the forge gives none. */
+  name: string
+  /** The address of the avatar, null when the forge gives none. */
+  avatarUrl: string | null
+  /** The page on the forge, null when unknown. */
+  url: string | null
+}
+
+/** What a forge tells of a person, shown when the pointer rests on their name. */
+export interface ForgeUserCard extends ForgeUser {
+  bio: string | null
+  /** Their job and their organization, as one line, null for none. */
+  work: string | null
+  location: string | null
+  pronouns: string | null
+  /** The status they set, null for none. */
+  status: string | null
+}
+
+/** What a forge tells of a person, read when asked for. */
+export interface ForgeUserPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  username: string
+  /** The person, null when the forge knows no such person or could not be read. */
+  user: ForgeUserCard | null
+  /** Why it could not be read, null when it was. */
+  error: string | null
+}
+
+/** Where the review of a person asked to review a pull request stands. */
+export type ForgeReviewerState = 'approved' | 'changesRequested' | 'commented' | 'pending'
+
+/** A person, or a team, asked to review a pull request, or who reviewed it. */
+export interface ForgeReviewer extends ForgeUser {
+  state: ForgeReviewerState
+}
+
 /** What every item of a forge has. */
 export interface ForgeItemBase {
   number: number
   title: string
   url: string
-  /** The username of its author, null when unknown. */
-  author: string | null
+  /** Its author, null when unknown. */
+  author: ForgeUser | null
   /** Its description, in Markdown. */
   body: string
   labels: ForgeLabel[]
+  /** When it was opened, in ISO format. */
+  createdAt: string
   /** Its last change, in ISO format. */
   updatedAt: string
   state: ForgeItemState
+  /** The title of its milestone, null when it has none. */
+  milestone: string | null
+  /** Its number of comments, changes of the forge left out. */
+  comments: number
   /** Whether the person wrote it. */
   mine: boolean
-  /** The usernames of the people it is assigned to. */
-  assignees: string[]
+  /** The people it is assigned to. */
+  assignees: ForgeUser[]
   /** Whether it is assigned to the person. */
   assigned: boolean
 }
 
 /** An issue of a repository. */
-export interface IssuePayload extends ForgeItemBase {
-  /** Its number of comments. */
-  comments: number
-}
+export type IssuePayload = ForgeItemBase
 
 /** A pull request of a repository. */
 export interface PullRequestPayload extends ForgeItemBase {
@@ -423,7 +487,789 @@ export interface PullRequestPayload extends ForgeItemBase {
   review: PullRequestReview | null
   /** Whether a review of the person is requested. */
   reviewRequested: boolean
+  /** The people and teams asked to review it, or who reviewed it, with where their review stands. */
+  reviewers: ForgeReviewer[]
+  /** How many approvals it has, and how many it needs, null when the forge does not tell. */
+  approvals: { given: number, required: number | null }
 }
+
+/** The state of the items a list shows, or all of them. */
+export type ForgeListState = ForgeItemState | 'all'
+
+/** The order of the items of a list. */
+export type ForgeListSort = 'createdDesc' | 'createdAsc' | 'updatedDesc' | 'updatedAsc'
+
+/** A person the items of a list must, or must not, be about. */
+export interface ForgePersonFilter {
+  username: string
+  /** Whether the items must not be about the person. */
+  exclude: boolean
+}
+
+/** What the items of a list of a forge must match, every criterion together, and their order. */
+export interface ForgeListQuery {
+  state: ForgeListState
+  /** Words the title or the description must hold, empty for any. */
+  search: string
+  author: ForgePersonFilter | null
+  assignee: ForgePersonFilter | null
+  /** The person whose review is asked for, for pull requests. */
+  reviewer: ForgePersonFilter | null
+  /** The labels the items must all have. */
+  labels: string[]
+  /** The title of the milestone of the items, null for any. */
+  milestone: string | null
+  /** Whether pull requests must, or must not, be drafts, null for either. */
+  draft: boolean | null
+  sort: ForgeListSort
+}
+
+/** A page of a list of the items of an integration, read when asked for. */
+export type ForgeListPayload = {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The read the page answers, as the interface numbered it. */
+  id: number
+  /** Where the page starts, as the page before it gave it, null for the first page. */
+  after: string | null
+  /** Whether the page is the one the server kept from an earlier read, the page read again from the forge following it. */
+  cached: boolean
+  /** Where the next page starts, null after the last page. */
+  next: string | null
+  /** Why the page could not be read. */
+  error: string | null
+} & ({ kind: 'pullRequests', items: PullRequestPayload[] } | { kind: 'issues', items: IssuePayload[] })
+
+/** What the filters of a list can suggest: people, labels or milestones. */
+export type ForgeOptionField = 'users' | 'labels' | 'milestones' | 'branches' | 'references' | 'savedReplies' | ForgeChoiceField
+
+/** A text kept on the forge to write again in a comment. */
+export interface ForgeSavedReply {
+  /** Its identifier for the forge. */
+  id: string
+  name: string
+  /** Its text, in Markdown. */
+  content: string
+  /** Who it is kept for: the person, the project or the group of the project. */
+  scope: 'personal' | 'project' | 'group'
+}
+
+/**
+ * What a forge lists as choices kept by their identifier: iterations, epics, the open issues of the repository,
+ * contacts, projects.
+ */
+export type ForgeChoiceField = 'iterations' | 'epics' | 'issues' | 'contacts' | 'projects'
+
+/** A pull request or an issue a text may refer to. */
+export interface ForgeReference {
+  kind: ForgeKind
+  number: number
+  title: string
+  state: ForgeItemState
+}
+
+/** What a forge suggests for a filter of a list or for a text, read when asked for. */
+export type ForgeOptionsPayload = {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The read the suggestions answer, as the interface numbered it. */
+  id: number
+  /** Where the suggestions start, as the page before them gave it, null for the first page. */
+  after: string | null
+  /** Where the next suggestions start, null after the last ones. */
+  next: string | null
+  /** Why they could not be read. */
+  error: string | null
+} & (
+  | { field: 'users', options: ForgeUser[] }
+  | { field: 'labels', options: ForgeLabel[] }
+  | { field: 'milestones', options: string[] }
+  | { field: 'branches', options: string[] }
+  | { field: 'references', options: ForgeReference[] }
+  | { field: 'savedReplies', options: ForgeSavedReply[] }
+  | { field: ForgeChoiceField, options: ForgeChoice[] }
+)
+
+/** Where a check of a pull request, or a pipeline, stands. */
+export type ForgeCheckState = 'success' | 'failure' | 'pending' | 'running' | 'canceled' | 'skipped' | 'manual' | 'neutral'
+
+/** A check of the last commit of a pull request: a job of its pipeline, a check run or a commit status. */
+export interface ForgeCheck {
+  /** Its identifier for the forge, given back to run it again, null when it cannot be. */
+  id: string | null
+  name: string
+  /** What it belongs to: the stage of a job, the workflow of a check run, null when nothing. */
+  group: string | null
+  state: ForgeCheckState
+  /** Its page on the forge, null when unknown. */
+  url: string | null
+  /** How long it ran, in seconds, null while it has not run or when unknown. */
+  duration: number | null
+  /** Whether the pull request needs it to pass before merging, null when the forge does not tell. */
+  required: boolean | null
+  /** Whether it may fail without failing the checks. */
+  allowFailure: boolean
+  /** Whether it is a job of the pipelines the devtool shows, found there under the same identifier with its log. */
+  job: boolean
+}
+
+/** The checks of the last commit of a pull request. */
+export interface ForgeChecks {
+  state: ForgeCheckState
+  /** Its identifier for the forge, given back to run it again or cancel it, null when it has none. */
+  id: string | null
+  /** Its number as the forge shows it, null when it has none. */
+  label: string | null
+  /** The whole hash of the commit it ran on, null when unknown. */
+  sha: string | null
+  createdAt: string | null
+  /** Whether it passed with jobs allowed to fail failing. */
+  warnings: boolean
+  /** The page of the pipeline, null when the forge has none. */
+  url: string | null
+  checks: ForgeCheck[]
+  reports: ForgeCheckReports
+}
+
+/** What the jobs of a pipeline reported, each null when they reported nothing of it. */
+export interface ForgeCheckReports {
+  tests: { total: number, failed: number, skipped: number, errors: number } | null
+  /** How many problems the analysis of the quality of the code found. */
+  codeQuality: number | null
+  /** How many vulnerabilities the security scans found. */
+  vulnerabilities: number | null
+}
+
+/** Where a condition of a merge stands. */
+export type ForgeMergeCheckState = 'success' | 'failure' | 'pending' | 'warning'
+
+/** A condition the forge checks before merging a pull request. */
+export interface ForgeMergeCheck {
+  /** Its name for the forge. */
+  id: string
+  /** What it asks, in words. */
+  label: string
+  state: ForgeMergeCheckState
+  /** What the person may do to meet it from the page, null when nothing. */
+  fix: 'threads' | 'reviewers' | 'update' | 'ready' | 'conflicts' | null
+}
+
+/** A rule of the approvals a pull request needs. */
+export interface ForgeApprovalRule {
+  name: string
+  required: number
+  approved: boolean
+  approvedBy: ForgeUser[]
+}
+
+/** How a pull request may be merged. */
+export type ForgeMergeMethod = 'merge' | 'squash' | 'rebase'
+
+/** The queue the pull requests of a branch merge through one after the other, each tested on top of those before. */
+export interface ForgeMergeQueue {
+  /** What the forge calls it: a merge queue on GitHub, a merge train on GitLab. */
+  name: 'queue' | 'train'
+  /** The place of the pull request in it, counted from 1, null when the pull request is not in it. */
+  position: number | null
+  /** How many pull requests it holds, null when unknown. */
+  size: number | null
+}
+
+/** Where the merge of a pull request stands. */
+export interface ForgeMergeStatus {
+  /** Whether the forge would merge it now. */
+  mergeable: boolean
+  /** The conditions of the merge, those not met first, empty when the forge tells none. */
+  checks: ForgeMergeCheck[]
+  /** Whether its target moved since and it holds conflicts with it. */
+  conflicts: boolean
+  /** The branch it merges into. */
+  target: string
+  /** How many commits merging it adds to its target, null when unknown. */
+  commits: number | null
+  /** The messages the forge writes by default for the merge commit and for the squashed commit, null for none. */
+  messages: { merge: string | null, squash: string | null }
+  /** How its branch may be brought up to date with its target when behind, null when it need not or cannot be. */
+  update: { rebase: boolean, merge: boolean, inProgress: boolean } | null
+  /** Whether it may be set to merge by itself once its checks pass. */
+  autoMergeAvailable: boolean
+  /**
+   * Whether the person may merge it now without waiting for what is left, such as a pipeline still running, required
+   * checks, or the queue its target merges through.
+   */
+  immediate: boolean
+  /** The queue its target merges through, null when it merges directly. */
+  queue: ForgeMergeQueue | null
+  /** The ways the repository allows merging it. */
+  methods: ForgeMergeMethod[]
+  /** Whether merging it moves its target onto its commits rather than adding a merge commit, whatever the way. */
+  fastForward: boolean
+  /**
+   * Whether its commits are squashed when merged, and whether the person may choose it; null when the forge squashes
+   * through a way of merging instead.
+   */
+  squash: { value: boolean, editable: boolean } | null
+  /** Whether its branch is deleted once merged, null when the forge asks at merge time. */
+  deleteBranch: boolean | null
+  /** Whether it merges by itself once its checks pass. */
+  autoMerge: boolean
+}
+
+/** What the person may do with an item. */
+export interface ForgePermissions {
+  /** Change its title, description, people, labels and milestone. */
+  update: boolean
+  /** Comment on it. */
+  comment: boolean
+  /** Give a reaction to it, or take one back. */
+  react: boolean
+  /** Close or reopen it. */
+  close: boolean
+  /** Approve a pull request. */
+  approve: boolean
+  /** Merge a pull request, take it out of the queue of its target. */
+  merge: boolean
+  /** Stop a pull request from merging by itself once its checks pass. */
+  cancelAutoMerge: boolean
+  /** Change its labels. */
+  labels: boolean
+  /** Change its assignees. */
+  assign: boolean
+  /** Change its milestone and its reviewers, track its time. */
+  triage: boolean
+  /** Lock or unlock its discussion. */
+  lock: boolean
+  /** Write comments only the members of the project see. */
+  internal: boolean
+  /** Push to the branch of a pull request: bring it up to date, apply suggestions. */
+  push: boolean
+  /** Create branches in its repository, such as the deleted branch of a pull request restored. */
+  createBranch: boolean
+  /** Delete the branch of a pull request. */
+  deleteBranch: boolean
+  /** Revert the changes of a merged pull request. */
+  revert: boolean
+  /** Pick the changes of a merged pull request onto another branch. */
+  cherryPick: boolean
+  /** Retry or cancel the pipelines and the jobs of a pull request. */
+  pipelines: boolean
+  /** Open an issue in its repository. */
+  createIssue: boolean
+}
+
+/** The pull request opened with the changes of a merged pull request reverted or picked onto a branch. */
+export interface ForgePickRequest {
+  title: string
+  /** Whether it opens as a draft. */
+  draft: boolean
+  /** Whether it takes the description of the merged pull request. */
+  copyDescription: boolean
+}
+
+/** Something the person does to an item of a forge, or to one of its comments, discussions or checks. */
+export type ForgeAction = (
+  | { type: 'comment', body: string, internal: boolean, discussionId: string | null, thread: boolean, pending: boolean, resolve: boolean | null }
+  | { type: 'editNote', noteId: string, body: string }
+  | { type: 'deleteNote', noteId: string }
+  | { type: 'hideNote', noteId: string, reason: ForgeHideReason }
+  | { type: 'unhideNote', noteId: string }
+  | { type: 'resolve', discussionId: string, resolved: boolean }
+  | { type: 'resolveWithIssue', discussionId: string }
+  | { type: 'react', subjectId: string, name: string, add: boolean }
+  | { type: 'approve', approved: boolean }
+  | { type: 'requestChanges', body: string }
+  | { type: 'merge', method: ForgeMergeMethod, squash: boolean, deleteBranch: boolean, auto: boolean, queue: boolean, head: string | null, message: string | null, squashMessage: string | null }
+  | { type: 'dequeue' }
+  | { type: 'updateBranch', rebase: boolean }
+  | { type: 'subscribe', subscribed: boolean }
+  | { type: 'lock', locked: boolean }
+  | { type: 'todo', done: string | null }
+  | { type: 'time', estimate: string | null, spend: string | null }
+  | { type: 'codeComment', target: ForgeCodeTarget, body: string, pending: boolean }
+  | { type: 'submitReview', event: ForgeReviewEvent, body: string }
+  | { type: 'revert' | 'cherryPick', branch: string, newRequest: ForgePickRequest | null }
+  | { type: 'sourceBranch', exists: boolean }
+  | { type: 'discardReview' }
+  | { type: 'draft', draft: boolean }
+  | { type: 'applySuggestions', ids: string[], message: string | null }
+  | { type: 'viewFile', path: string, viewed: boolean }
+  | { type: 'fileComment', path: string, oldPath: string | null, body: string, pending: boolean }
+  | { type: 'editPending', id: string, body: string }
+  | { type: 'deletePending', id: string }
+  | { type: 'state', open: boolean }
+  | { type: 'description', body: string, base: string }
+  | { type: 'cancelAutoMerge' }
+  | { type: 'title', title: string }
+  | { type: 'base', branch: string }
+  | { type: 'linkItems', numbers: number[], link: 'closes' | 'related' }
+  | { type: 'unlinkItem', id: string }
+  | { type: 'labels', labels: string[] }
+  | { type: 'assignees', usernames: string[] }
+  | { type: 'reviewers', add: string[], remove: string[] }
+  | { type: 'rerequestReview', username: string }
+  | { type: 'milestone', title: string | null }
+  | { type: 'job', jobId: string, operation: ForgeJobOperation }
+  | { type: 'pipeline', pipelineId: string, operation: ForgePipelineOperation }
+  | { type: 'runPipeline' }
+)
+
+/** A line of one version of a file of a pull request, with where it stands in the other version. */
+export interface ForgeCodeLine {
+  line: number
+  /**
+   * The line of the other version at the same place: the same line when it is unchanged, else the line the other
+   * version is at there, as a unified diff counts them.
+   */
+  other: number
+  /** Whether the line is the same in both versions. */
+  unchanged: boolean
+}
+
+/** Lines of a file of a pull request a comment is about. */
+export interface ForgeCodeTarget {
+  path: string
+  /** The path of the file before, when it was renamed, null otherwise. */
+  oldPath: string | null
+  /** The version the lines belong to. */
+  side: 'old' | 'new'
+  /** The last line. */
+  end: ForgeCodeLine
+  /** The first line of several lines, null for one line. */
+  start: ForgeCodeLine | null
+}
+
+/** How a review ends: with comments only, an approval, or a request for changes. */
+export type ForgeReviewEvent = 'comment' | 'approve' | 'requestChanges'
+
+/** What may be done to a job of a pipeline. */
+export type ForgeJobOperation = 'retry' | 'play' | 'cancel'
+
+/** What may be done to a pipeline as a whole: run its failed jobs again, run every job again, or cancel it. */
+export type ForgePipelineOperation = 'retry' | 'rerun' | 'cancel'
+
+/** A file a pipeline kept: the archive of a job of GitLab, an artifact of a workflow run of GitHub. */
+export interface ForgeArtifact {
+  /** Its identifier for the forge, given back to download it: on GitLab, that of the job holding it. */
+  id: string
+  name: string
+  /** Its size in bytes, null when unknown. */
+  size: number | null
+  /** The job that made it, null when the forge tells none. */
+  job: string | null
+  /** Whether the forge no longer keeps it. */
+  expired: boolean
+}
+
+/** The files a pipeline of a pull request kept, read when asked for. */
+export interface ForgeArtifactsPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the read. */
+  id: number
+  artifacts: ForgeArtifact[]
+  /** Why they could not be read, null when they were. */
+  error: string | null
+}
+
+/** The address the devtool serves a file kept by a pipeline at, made when asked for. */
+export interface ForgeArtifactAddressPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the request. */
+  id: number
+  /** The address, null when the file cannot be served. */
+  address: string | null
+  /** Why it cannot be served, null when it can. */
+  error: string | null
+}
+
+/** A job of a pipeline: a job of GitLab, a job of a workflow run of GitHub. */
+export interface ForgeJob {
+  /** Its identifier for the forge, given back to act on it or read its log. */
+  id: string
+  name: string
+  /** The stage it runs in, null when the forge has no stages. */
+  stage: string | null
+  state: ForgeCheckState
+  /** Whether its failure lets the pipeline pass. */
+  allowFailure: boolean
+  startedAt: string | null
+  /** How long it took, in seconds, null while it has not ended. */
+  duration: number | null
+  /** Its page on the forge, null when unknown. */
+  url: string | null
+  /** What the person may do to it now. */
+  operations: ForgeJobOperation[]
+  /** The identifiers of the jobs of its pipeline it waits for, empty when none or unknown. */
+  needs: string[]
+}
+
+/** A pipeline of a pull request: a pipeline of GitLab, a workflow run of GitHub. */
+export interface ForgePipeline {
+  /** Its identifier for the forge, given back to act on it. */
+  id: string
+  /** Its number, as the forge shows it. */
+  label: string
+  /** The name of its workflow or pipeline, null when it has none. */
+  name: string | null
+  state: ForgeCheckState
+  /** The branch or reference it ran on. */
+  ref: string | null
+  /** The whole hash of the commit it ran on. */
+  sha: string | null
+  /** What started it, as the forge names it. */
+  source: string | null
+  author: ForgeUser | null
+  createdAt: string
+  /** How long it took, in seconds, null while it has not ended. */
+  duration: number | null
+  /** Its page on the forge, null when unknown. */
+  url: string | null
+  /** What the person may do to it now. */
+  operations: ForgePipelineOperation[]
+  /** Its jobs, in the order of their stages. */
+  jobs: ForgeJob[]
+}
+
+/** The pipelines of a pull request, the last first. */
+export interface ForgePipelinesPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  number: number
+  /** Whether they are the pipelines the server kept from an earlier read, read again following them. */
+  cached: boolean
+  /** Why they could not be read. */
+  error: string | null
+  pipelines: ForgePipeline[]
+}
+
+/** The severity of a finding of a security scan or of the analysis of the quality of the code, most severe last. */
+export type ForgeFindingSeverity = 'unknown' | 'info' | 'low' | 'medium' | 'high' | 'critical'
+
+/** A finding of a security scan. */
+export interface ForgeSecurityFinding {
+  id: string
+  /** The kind of scan that found it, such as `SAST`, null when the forge does not tell. */
+  type: string | null
+  title: string
+  severity: ForgeFindingSeverity
+  /** Where the forge keeps it: detected, confirmed, dismissed, resolved. */
+  state: string | null
+  description: string | null
+  /** The tool that found it. */
+  scanner: string | null
+  /** Where it is: a file and its line, a dependency and its version, an image or an address. */
+  location: string | null
+  /** The file it is in, null when it is not in a file. */
+  file: string | null
+  /** The page of the file it is in, null when it is not in a file. */
+  url: string | null
+  /** Its names in the catalogs of weaknesses (CVE, CWE...), with their pages. */
+  identifiers: { name: string, url: string | null }[]
+}
+
+/** The comparison of one security scan of a pull request with its target branch. */
+export interface ForgeSecurityScan {
+  /** The kind of scan, such as `SAST` or `DEPENDENCY_SCANNING`. */
+  type: string
+  /** Whether the forge still compares the scans, the report being read again later. */
+  parsing: boolean
+  /** Why the scan could not be compared, null when it was. */
+  error: string | null
+  /** Whether the target branch has no such scan to compare with, every finding then being of the source branch. */
+  notCompared: boolean
+  added: ForgeSecurityFinding[]
+  fixed: ForgeSecurityFinding[]
+}
+
+/** A problem the analysis of the quality of the code found, that a pull request adds or fixes. */
+export interface ForgeQualityFinding {
+  severity: ForgeFindingSeverity
+  description: string
+  /** The tool that found it. */
+  engine: string | null
+  file: string | null
+  line: number | null
+  /** The page of the line, null when the forge gives none. */
+  url: string | null
+}
+
+/** A test of a suite. */
+export interface ForgeTestCase {
+  name: string
+  classname: string | null
+  file: string | null
+  /** `success`, `failed`, `error` or `skipped`. */
+  status: string
+  /** How long it ran, in seconds. */
+  time: number | null
+  /** What it wrote, and where it failed. */
+  output: string | null
+  trace: string | null
+  /** How often it failed on the target branch lately, null when the forge does not tell. */
+  recentFailures: { count: number, branch: string } | null
+}
+
+/** A suite of tests of the last pipeline of a pull request. */
+export interface ForgeTestSuite {
+  name: string
+  total: number
+  failed: number
+  errors: number
+  skipped: number
+  /** Why the forge could not read the results of the suite. */
+  error: string | null
+  /** The jobs whose results the suite gathers, given back to read all its tests. */
+  jobs: string[]
+  /** The tests that failed or broke. */
+  cases: ForgeTestCase[]
+}
+
+/** A page of the tests of a suite, read when asked for. */
+export interface ForgeTestCasesPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the read. */
+  id: number
+  /** The tests, those that failed first. */
+  cases: ForgeTestCase[]
+  /** Where the next page starts, null after the last one. */
+  next: string | null
+  /** Why they could not be read, null when they were. */
+  error: string | null
+}
+
+/** A page of all the findings of the security scans of a pipeline, read when asked for. */
+export interface ForgeFindingsPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the read. */
+  id: number
+  /** The findings, the most severe first. */
+  findings: ForgeSecurityFinding[]
+  /** Where the next page starts, null after the last one. */
+  next: string | null
+  /** Why they could not be read, null when they were. */
+  error: string | null
+}
+
+/** A check of a service outside the forge that a pull request must pass. */
+export interface ForgeStatusCheck {
+  id: string
+  name: string
+  url: string | null
+  /** `passed`, `pending` or `failed`. */
+  status: 'passed' | 'pending' | 'failed'
+}
+
+/** The reports the last pipeline of a pull request made, as the forge compares them with its target branch. */
+export interface ForgeReports {
+  /**
+   * The pipeline of the reports, null when none ran; `latest` tells whether it is the last one of the pull request,
+   * the only one the forge compares with the target branch.
+   */
+  pipeline: { id: string, label: string, sha: string | null, url: string | null, running: boolean, latest: boolean } | null
+  /** The branch the reports are compared with. */
+  target: string
+  /** Each report, null when the forge has none of it to give; the tests of an ended pipeline are always given. */
+  security: ForgeSecurityScan[] | null
+  /** Whether the forge still works out which security scans ran, the report being read again later. */
+  securityPending: boolean
+  /** How many findings the security scans of the pipeline hold, new or not, null when the forge does not tell. */
+  pipelineFindings: number | null
+  codeQuality: { parsing: boolean, error: string | null, added: ForgeQualityFinding[], fixed: ForgeQualityFinding[] } | null
+  tests: { total: number, failed: number, errors: number, skipped: number, time: number | null, suites: ForgeTestSuite[] } | null
+  statusChecks: ForgeStatusCheck[] | null
+}
+
+/** The reports of a pipeline of a pull request read from its forge. */
+export interface ForgeReportsPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  number: number
+  /** The pipeline asked for, null for the last one. */
+  pipelineId: string | null
+  /** Whether they are the reports the server kept from an earlier read, read again following them. */
+  cached: boolean
+  /** Why they could not be read. */
+  error: string | null
+  /** The reports, null when the forge has none to give. */
+  reports: ForgeReports | null
+}
+
+/** The most bytes of a file attached to a text of a forge. */
+export const MAX_FORGE_UPLOAD_BYTES = 25 * 1024 * 1024
+
+/** A text of a forge as the forge renders it, read to preview it. */
+export interface ForgeMarkdownPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The read, as the interface numbered it. */
+  id: number
+  /** The HTML the forge renders, null when it could not. */
+  html: string | null
+  /** The address of each file of the forge the text holds, by the path of the forge, served by the devtool. */
+  media: Record<string, string>
+  error: string | null
+}
+
+/** A file attached to a text of a forge, sent to the forge. */
+export interface ForgeUploadPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The sending, as the interface numbered it. */
+  id: number
+  /** The Markdown linking the file, null when the forge refused it. */
+  markdown: string | null
+  error: string | null
+}
+
+/** The log of a job of a pipeline. */
+export interface ForgeJobLogPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  number: number
+  /** The job, as its pipeline gives it. */
+  job: string
+  /** Why it could not be read. */
+  error: string | null
+  /** Its text with its terminal colors, by step or section, null when it could not be read. */
+  sections: ForgeJobLogSection[] | null
+  /** Whether only its end is kept, the log being too long. */
+  truncated: boolean
+}
+
+/** A part of the log of a job: a step of a job of GitHub, a section of a job of GitLab, or the text between them. */
+export interface ForgeJobLogSection {
+  /** Its name, null for the text outside any step or section. */
+  title: string | null
+  /** Its text with its terminal colors. */
+  log: string
+  /** How long it took, in seconds, null when unknown or not ended. */
+  duration: number | null
+  /** Where it stands, null when the forge does not tell. */
+  state: ForgeCheckState | null
+}
+
+/** The end of an action of the person on an item of a forge. */
+export interface ForgeActionPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  number: number
+  /** The action, as the interface numbered it. */
+  id: number
+  /** Why the forge refused it or could not be reached, null once done. */
+  error: string | null
+}
+
+/** What the page of an item shows besides what its row shows. */
+export interface ForgeItemDetail {
+  /** Its identifier for the forge, given back to act on it. */
+  id: string
+  /** Its description, as the forge renders it in HTML. */
+  html: string
+  /** The address of each file of the forge the description holds, by the path of the forge, served by the devtool. */
+  media: Record<string, string>
+  /** The reactions given to the item itself. */
+  reactions: ForgeReaction[]
+  /** Whether the person is notified of its activity, null when the forge does not let the person choose. */
+  subscribed: boolean | null
+  /** Whether only the members of the project may comment on it. */
+  locked: boolean
+  /** The to-do item the person has pending about it, null for none; undefined when the forge keeps no to-do items. */
+  todo?: string | null
+  /** The people who took part in it. */
+  participants: ForgeUser[]
+  /** The time it is estimated to take and the time spent on it, in seconds, null when the forge does not track time. */
+  time: { estimate: number, spent: number } | null
+  permissions: ForgePermissions
+  /** What only a pull request has, null for an issue. */
+  pullRequest: {
+    /** The whole hash of its last commit, null when unknown. */
+    head: string | null
+    merge: ForgeMergeStatus
+    /** Whether the person approved it. */
+    approved: boolean
+    /** Whether the forge lets the person take back an approval. */
+    approvalRevocable: boolean
+    /** How many comments of the review of the person wait to be submitted. */
+    pendingComments: number
+    /** The comments of the review of the person waiting to be submitted, as many as the forge gives. */
+    pending: ForgePendingComment[]
+    /** Who approved it, and the rules of the approvals it needs, none when the forge has no rules. */
+    approvals: { approvedBy: ForgeUser[], rules: ForgeApprovalRule[] }
+    /** The checks of its last commit, null when it has none. */
+    checks: ForgeChecks | null
+    /** How many of its threads are resolved, out of how many may be, null when the forge does not tell. */
+    threads: { resolved: number, resolvable: number } | null
+    /** How it was merged, null while it is not. */
+    merged: ForgeMerged | null
+    /** How it was closed without being merged, null while it is open or once merged. */
+    closed: ForgeClosed | null
+    /** Whether its source branch belongs to another repository, which the devtool neither deletes nor restores. */
+    fromFork: boolean
+    /** The issues and work items linked to it, null when the forge does not tell. */
+    linkedItems: ForgeLinkedItem[] | null
+    /** The projects it belongs to, with its status in each, null when the forge does not tell or the token may not read them. */
+    projects: { title: string, url: string | null, status: string | null }[] | null
+  } | null
+}
+
+/** An issue or a work item linked to a pull request. */
+export interface ForgeLinkedItem {
+  /** The link, given back to remove it, null when it cannot be removed from the devtool, such as one the description writes. */
+  id: string | null
+  /** Whether merging the pull request closes it, it relates to it, or it is only mentioned. */
+  link: 'closes' | 'related' | 'mentioned'
+  number: number
+  title: string
+  /** Where it stands, null when the forge does not tell. */
+  state: 'open' | 'closed' | null
+  url: string | null
+  /** The kind of item, such as `Issue` or `Task`, null when the forge does not tell. */
+  type: string | null
+}
+
+/** How a pull request was closed without being merged. */
+export interface ForgeClosed {
+  /** Who closed it, null when unknown. */
+  by: ForgeUser | null
+  /** When, in ISO format, null when unknown. */
+  at: string | null
+  /** Whether its source branch still exists. */
+  sourceBranchExists: boolean
+}
+
+/** How a pull request was merged into its target branch. */
+export interface ForgeMerged {
+  /** Who merged it, null when unknown. */
+  by: ForgeUser | null
+  /** When, in ISO format, null when unknown. */
+  at: string | null
+  /** The whole hash of the commit that brought its changes into its target branch, null when unknown. */
+  commit: string | null
+  /** Whether its commits were squashed into one. */
+  squashed: boolean
+  /** Whether its source branch still exists. */
+  sourceBranchExists: boolean
+  /** The issues it closed. */
+  closedIssues: { number: number, title: string, url: string | null }[]
+  /** Whether the forge picks its changes onto another branch, as GitLab does. */
+  cherryPickable: boolean
+}
+
+/** An item of an integration read alone, when asked for. */
+export type ForgeItemPayload = {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  number: number
+  /** Whether it is the item the server kept from an earlier read, the item read again following it. */
+  cached: boolean
+  /** Why it could not be read. */
+  error: string | null
+  /** What its page shows besides its row, null when it could not be read. */
+  detail: ForgeItemDetail | null
+} & ({ kind: 'pullRequests', item: PullRequestPayload | null } | { kind: 'issues', item: IssuePayload | null })
 
 /** The items of an integration listing what a forge holds: the open ones, and the others its filters or actions need. */
 export type ForgeItemsPayload = {
@@ -436,53 +1282,489 @@ export type ForgeItemsPayload = {
   loading: boolean
   /** Why the last read failed. */
   error: string | null
+  /** How many items each filter keeps, by slug, as the forge counts them; a filter it could not count left out. */
+  counts: Record<string, number>
 } & ({ kind: 'pullRequests', items: PullRequestPayload[] } | { kind: 'issues', items: IssuePayload[] })
 
 /** Where a review of a pull request leaves it. */
 export type ForgeReviewState = 'approved' | 'changesRequested' | 'commented' | 'dismissed'
 
 /** What a change of an item of a forge is about, telling its icon. */
-export type ForgeEventKind = 'label' | 'assign' | 'reviewRequest' | 'merge' | 'close' | 'reopen' | 'push' | 'rename' | 'reference' | 'draft' | 'other'
+export type ForgeEventKind = 'label' | 'assign' | 'reviewRequest' | 'merge' | 'close' | 'reopen' | 'push' | 'rename' | 'reference' | 'draft' | 'approve' | 'milestone' | 'description' | 'other'
+
+/** A reaction to a comment or an item, and how many people gave it. */
+export interface ForgeReaction {
+  /** Its name for the forge, given back to add or remove it. */
+  name: string
+  /** Its emoji. */
+  emoji: string
+  count: number
+  /** Whether the person gave it. */
+  mine: boolean
+}
+
+/** The last change of a comment. */
+export interface ForgeNoteEdit {
+  /** When, in ISO format. */
+  at: string
+  /** Who changed it, null when the forge does not tell. */
+  by: ForgeUser | null
+  /** Whether the forge keeps its versions, to be read apart. */
+  versions: boolean
+}
+
+/** A version of a comment the forge keeps. */
+export interface ForgeNoteVersion {
+  /** Who wrote it, null when the forge does not tell. */
+  editor: ForgeUser | null
+  /** When, in ISO format. */
+  at: string
+  /** Its text in Markdown, null once the forge deleted it. */
+  body: string | null
+}
+
+/** The versions of a comment, read when asked for. */
+export interface ForgeNoteVersionsPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  noteId: string
+  /** The versions, the last first. */
+  versions: ForgeNoteVersion[]
+  /** Why they could not be read, null when they were. */
+  error: string | null
+}
+
+/** Why a comment is hidden. */
+export type ForgeHideReason = 'spam' | 'abuse' | 'offTopic' | 'outdated' | 'duplicate' | 'resolved' | 'lowQuality'
+
+/** Every reason to hide a comment, in the order they are offered. */
+export const FORGE_HIDE_REASONS: readonly ForgeHideReason[] = ['spam', 'abuse', 'offTopic', 'outdated', 'duplicate', 'resolved', 'lowQuality']
+
+/** The pull requests holding a commit, read when asked for. */
+export interface ForgeCommitRequestsPayload {
+  /** The integration of the pull requests, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the read. */
+  id: number
+  /** The hash of the commit, whole or its start. */
+  sha: string
+  /** The numbers of the pull requests holding it, the open ones first, then the merged ones. */
+  numbers: number[]
+  /** Why they could not be read, null when they were. */
+  error: string | null
+}
+
+/** A value the person picks among those a forge lists, kept by its identifier. */
+export interface ForgeChoice {
+  /** Its identifier for the forge. */
+  id: string
+  /** What it is called. */
+  label: string
+  /** What tells it apart, such as its dates or its reference, null for nothing. */
+  detail: string | null
+}
+
+/** A field of its own a project or an organization gives its issues. */
+export interface ForgeCustomField {
+  /** Its identifier for the forge. */
+  id: string
+  name: string
+  type: 'singleSelect' | 'multiSelect' | 'number' | 'text' | 'date'
+  /** The values to pick from, for a select. */
+  options: { id: string, name: string, color: string | null }[]
+}
+
+/** An element of an issue form of GitHub, as its YAML file describes it. */
+export type ForgeIssueFormElement = (
+  | { type: 'markdown', value: string }
+  | { type: 'input' | 'textarea', id: string | null, label: string, description: string | null, placeholder: string | null, value: string | null, render: string | null, required: boolean }
+  | { type: 'dropdown', id: string | null, label: string, description: string | null, options: string[], multiple: boolean, default: number | null, required: boolean }
+  | { type: 'checkboxes', id: string | null, label: string, description: string | null, options: { label: string, required: boolean }[] }
+)
+
+/** A template an issue starts from. */
+export interface ForgeIssueTemplate {
+  name: string
+  /** Where it comes from, such as the project or its group, null when the forge does not tell. */
+  section: string | null
+  /** What it is for, null for nothing. */
+  about: string | null
+  /** The title it starts with, null for none. */
+  title: string | null
+  /** The description it starts with, in Markdown; null for a form, which writes the description itself. */
+  body: string | null
+  /** The elements of its form, null for a template written as Markdown. */
+  form: ForgeIssueFormElement[] | null
+  /** What it sets on the issue opened. */
+  labels: string[]
+  assignees: string[]
+  /** Its type of issue, null for none. */
+  type: string | null
+}
+
+/** What the form opening an issue offers, read when asked for. */
+export interface ForgeIssueForm {
+  /** The integration of the issues, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** Whether the person may open an issue in the repository. */
+  canCreate: boolean
+  templates: ForgeIssueTemplate[]
+  /** The template applied when the form opens, null for none. */
+  defaultTemplate: string | null
+  /** The description the project gives an issue that no template starts, null for none. */
+  defaultBody: string | null
+  /** Whether an issue may start from no template. */
+  blank: boolean
+  /** The places the project sends people to instead of opening an issue. */
+  contactLinks: { name: string, url: string, about: string | null }[]
+  /** The types of issues, the first one by default, each with what an issue of its type takes. */
+  types: ForgeIssueType[]
+  /** Why it could not be read, null when it was. */
+  error: string | null
+}
+
+/** Where an issue stands in its work, which draws its status. */
+export type ForgeIssueStatusState = 'triage' | 'toDo' | 'inProgress' | 'done' | 'canceled'
+
+/** A status an issue may be in. */
+export interface ForgeIssueStatus {
+  id: string
+  label: string
+  /** The color the forge draws it with, null for none. */
+  color: string | null
+  state: ForgeIssueStatusState
+}
+
+/** A type of issue, with what an issue of that type takes. */
+export interface ForgeIssueType extends ForgeChoice {
+  /** The statuses an issue may start in, in the order of the forge; none when the forge has none. */
+  statuses: ForgeIssueStatus[]
+  /** The identifier of the status an issue starts in, null for none. */
+  defaultStatus: string | null
+  customFields: ForgeCustomField[]
+  /** What its parent is picked among, null when it has none. */
+  parents: 'epics' | 'issues' | null
+  /** The fields offered, each when the forge, its plan and the rights of the person allow it. */
+  fields: ForgeIssueFields
+}
+
+/** The fields of the form opening an issue, each offered or not. */
+export interface ForgeIssueFields {
+  assignees: boolean
+  /** Whether more than one person may be assigned. */
+  multipleAssignees: boolean
+  labels: boolean
+  milestone: boolean
+  confidential: boolean
+  dates: boolean
+  weight: boolean
+  healthStatus: boolean
+  iteration: boolean
+  parent: boolean
+  linkedItems: boolean
+  contacts: boolean
+  projects: boolean
+}
+
+/** The value given to a custom field. */
+export type ForgeCustomFieldValue = (
+  | { id: string, type: 'singleSelect' | 'multiSelect', options: string[] }
+  | { id: string, type: 'number', value: number }
+  | { id: string, type: 'text' | 'date', value: string }
+)
+
+/** Why an issue is linked to others. */
+export type ForgeLinkType = 'related' | 'blocks' | 'blockedBy'
+
+/** What an issue is opened with; each field set only when the form offered it. */
+export interface ForgeIssueInput {
+  title: string
+  body: string
+  /** The identifier of its type, one the form listed. */
+  type: string
+  confidential: boolean
+  /** Usernames. */
+  assignees: string[]
+  /** Names. */
+  labels: string[]
+  /** Title, null for none. */
+  milestone: string | null
+  /** ISO dates, null for none. */
+  startDate: string | null
+  dueDate: string | null
+  weight: number | null
+  healthStatus: 'onTrack' | 'needsAttention' | 'atRisk' | null
+  /** Identifiers of choices the forge listed, null for none. */
+  status: string | null
+  iteration: string | null
+  parent: string | null
+  /** The identifiers of the issues it is linked to, as the forge listed them, and why. */
+  linkedItems: { ids: string[], type: ForgeLinkType }
+  contacts: string[]
+  projects: string[]
+  /** The values of the custom fields given. */
+  customFields: ForgeCustomFieldValue[]
+  /** The name of the template it started from, null for none. */
+  template: string | null
+}
+
+/** The form opening an issue, read when asked for. */
+export interface ForgeIssueFormPayload extends ForgeIssueForm {
+  /** The number the interface gave the read. */
+  id: number
+}
+
+/** The end of the creation of an issue. */
+export interface ForgeIssueCreatedPayload {
+  /** The integration of the issues, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the creation. */
+  id: number
+  /** The issue created, null when the forge refused it. */
+  issue: { number: number, url: string } | null
+  /** Why it was not created, null when it was. */
+  error: string | null
+}
+
+/** A description template of pull requests, with where the forge takes it from. */
+export interface ForgePullRequestTemplate {
+  name: string
+  /** Where it comes from, such as `Project` or `Group Acme`, null when the forge does not tell. */
+  section: string | null
+  /** Its text, its variables replaced for the branches compared. */
+  body: string
+}
+
+/** The fields of a new pull request offered, each when the forge, its settings and the rights of the person allow it. */
+export interface ForgePullRequestFields {
+  assignees: boolean
+  multipleAssignees: boolean
+  reviewers: boolean
+  labels: boolean
+  milestone: boolean
+  /** Whether the source branch is deleted once merged, as offered first; null when it is not offered. */
+  removeSourceBranch: boolean | null
+  /** Whether the commits are squashed when merged: not offered, always, or offered checked or not. */
+  squash: 'never' | 'always' | 'on' | 'off'
+  /** Whether a date before which it is not merged may be set. */
+  mergeAfter: boolean
+}
+
+/** What a source branch brings to a target branch: its commits and the files they change since their common ancestor. */
+export interface ForgeComparison {
+  /** The common ancestor of the branches, null when they have none. */
+  base: string | null
+  /** The last commit of the source branch. */
+  head: string
+  /** The commits, the oldest first. */
+  commits: ForgeCommit[]
+  files: ForgeFileChange[]
+  /** Whether the forge gave only part of the files, from its own limit. */
+  truncated: boolean
+}
+
+/** What the form opening a pull request offers for a source and a target branch. */
+export interface ForgePullRequestForm {
+  /** Whether the person may open a pull request in the repository. */
+  canCreate: boolean
+  /** The branch pull requests target unless another is chosen. */
+  defaultBranch: string
+  /** The source branch, null when none was chosen yet. */
+  source: string | null
+  /** The target branch. */
+  target: string
+  /** The pull request already open from the source branch to the target branch, null for none. */
+  existing: { number: number, url: string } | null
+  /** What the source branch brings, null when no source branch was chosen. */
+  comparison: ForgeComparison | null
+  templates: ForgePullRequestTemplate[]
+  /** The template the description starts from, null for none. */
+  defaultTemplate: string | null
+  /** The title, description, labels and milestone the pull request starts with, as the forge fills them. */
+  title: string
+  body: string
+  labels: string[]
+  milestone: string | null
+  /** Whether it starts as a draft. */
+  draft: boolean
+  fields: ForgePullRequestFields
+}
+
+/** The form opening a pull request, read when asked for. */
+export interface ForgePullRequestFormPayload extends ForgePullRequestForm {
+  key: string
+  /** The number the interface gave the read. */
+  id: number
+  /** Why it could not be read, null when it was. */
+  error: string | null
+}
+
+/** What a pull request is opened with. */
+export interface ForgePullRequestInput {
+  source: string
+  target: string
+  title: string
+  body: string
+  draft: boolean
+  /** The usernames of the people assigned and asked for a review, the names of the labels, the title of the milestone. */
+  assignees: string[]
+  reviewers: string[]
+  labels: string[]
+  milestone: string | null
+  removeSourceBranch: boolean
+  squash: boolean
+  /** The time before which it is not merged, as an ISO date and time, null for none. */
+  mergeAfter: string | null
+  /** The template the description started from, null for none. */
+  template: string | null
+}
+
+/** The end of the creation of a pull request. */
+export interface ForgePullRequestCreatedPayload {
+  /** The integration of the pull requests, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the creation. */
+  id: number
+  /** The pull request opened, null when the forge refused it. */
+  pullRequest: { number: number, url: string } | null
+  /** What the forge refused to set once the pull request was opened, set again by opening it with its number. */
+  failures: string[]
+  /** Why it was not opened, null when it was. */
+  error: string | null
+}
+
+/** The branch a pull request resolving an issue is opened from, made or found when asked for. */
+export interface ForgeIssueBranchPayload {
+  /** The integration of the issues, `<section>[/<project>]/<slug>`. */
+  key: string
+  /** The number the interface gave the request. */
+  id: number
+  /** The name of the branch, null when there is none. */
+  branch: string | null
+  /** Whether the branch was created now rather than found. */
+  created: boolean
+  /** Why there is no branch, null when there is one. */
+  error: string | null
+}
 
 /** A comment of an item of a forge. */
-export interface ForgeComment {
-  /** The username of its author, null when unknown. */
-  author: string | null
+export interface ForgeNote {
+  /** Its identifier for the forge, given back to change it. */
+  id: string
+  author: ForgeUser | null
+  /** Its text, as the forge renders it in HTML. */
+  html: string
   /** Its text, in Markdown. */
   body: string
   /** When it was written, in ISO format. */
   createdAt: string
+  /** Its last change since it was written, null when it never changed. */
+  edited: ForgeNoteEdit | null
+  /** Whether only the members of the project see it. */
+  internal: boolean
+  reactions: ForgeReaction[]
+  /** Whether it is hidden and why, the reason null when the forge gives none the devtool knows; null when shown. */
+  hidden: { reason: ForgeHideReason | null } | null
+  /** Whether the person may hide it. */
+  canHide: boolean
+  /** Whether the person may show it again once hidden. */
+  canUnhide: boolean
+  /** Whether the person may change it. */
+  canEdit: boolean
+  /** Whether the person may delete it. */
+  canDelete: boolean
+  /** Whether the person may give a reaction to it, or take one back. */
+  canReact: boolean
+  /** What its author is to the project, such as Owner or Maintainer, null when the forge does not tell. */
+  role: string | null
+  /** Its address on the forge, null when unknown. */
+  url: string | null
+  /** Whether it waits in the review of the person, which no one else sees until it is submitted. */
+  pending: boolean
+  /** The changes of the code it suggests, in the order of its text; none when the forge draws them itself or keeps none. */
+  suggestions: ForgeSuggestion[]
 }
 
-/** A discussion of an item of a forge, its first comment and the replies. */
-export interface ForgeThread {
-  resolved: boolean
-  comments: ForgeComment[]
-}
-
-/** A discussion about lines of the code of a pull request. */
-export interface ForgeReviewThread extends ForgeThread {
-  path: string
-  /** The line commented, null when the forge no longer places it. */
+/** A comment of the review of the person waiting to be submitted. */
+export interface ForgePendingComment {
+  /** Its identifier for the forge, given back to change it or delete it. */
+  id: string
+  /** The person writing it, null when unknown. */
+  author: ForgeUser | null
+  body: string
+  /** The file it is about, null for a comment about the item. */
+  path: string | null
+  /** Whether it is about the whole file rather than some of its lines. */
+  file: boolean
+  /** The last line it is about, null for the whole file, the item, or a line the forge no longer places. */
   line: number | null
+  /** Whether the line is one removed or one of the new code, null when the forge does not tell. */
+  side: 'old' | 'new' | null
+  /** Whether it replies to a discussion rather than starting one. */
+  reply: boolean
+  /** The discussion it replies to when the forge lists it apart from that discussion, null otherwise. */
+  discussionId: string | null
+}
+
+/** A change of the code a comment suggests, which the forge applies to the branch when asked. */
+export interface ForgeSuggestion {
+  /** Its identifier for the forge, given back to apply it. */
+  id: string
+  /** The lines it replaces. */
+  from: string
+  /** The lines it puts in their place. */
+  to: string
+  /** Whether it was applied. */
+  applied: boolean
+  /** Whether the person may apply it now. */
+  appliable: boolean
+}
+
+/** Where a discussion about the code of a pull request is. */
+export interface ForgeCodePosition {
+  path: string
+  /** Whether it is about the whole file rather than some of its lines. */
+  file: boolean
+  /** The last line commented, null for the whole file or when the forge no longer places it. */
+  line: number | null
+  /** The first line commented, null for a single line. */
+  startLine: number | null
+  /** Whether the lines are those removed or those of the new code. */
+  side: 'old' | 'new'
+  /** Whether the code changed since, the discussion then being about an older version. */
+  outdated: boolean
   /** The lines of the change up to the line commented, in the unified diff format, null when the forge gives none. */
   diffHunk: string | null
-  /** Whether the code changed since, the comment then being about an older version. */
-  outdated: boolean
+}
+
+/** A discussion of an item of a forge: its first comment and the replies. */
+export interface ForgeDiscussion {
+  /** Its identifier for the forge, given back to reply to it or resolve it. */
+  id: string
+  notes: ForgeNote[]
+  /** Whether it may be resolved. */
+  resolvable: boolean
+  resolved: boolean
+  resolvedBy: ForgeUser | null
+  /** Whether the person may reply to it. */
+  canReply: boolean
+  /** Whether the person may resolve it, or open it again. */
+  canResolve: boolean
+  /** Where it is in the code, null for a discussion about the item. */
+  position: ForgeCodePosition | null
 }
 
 /** Something that happened to an item of a forge, in its timeline. */
 export type ForgeTimelineEvent = {
-  /** The username of who did it, null when unknown. */
-  author: string | null
+  /** Who did it, null when unknown. */
+  actor: ForgeUser | null
   /** When it happened, in ISO format. */
   createdAt: string
 } & (
-  | { type: 'comment', body: string }
-  | ({ type: 'thread' } & ForgeThread)
-  | { type: 'review', state: ForgeReviewState, body: string, threads: ForgeReviewThread[] }
+  | { type: 'discussion', discussion: ForgeDiscussion }
+  | { type: 'review', state: ForgeReviewState, note: ForgeNote | null, discussions: ForgeDiscussion[] }
   | { type: 'commit', sha: string, message: string }
-  | { type: 'event', kind: ForgeEventKind, text: string, label: ForgeLabel | null }
+  | { type: 'event', kind: ForgeEventKind, html: string, label: ForgeLabel | null }
 )
 
 /** The timeline of an item of a forge, read when asked for. */
@@ -498,12 +1780,27 @@ export interface ForgeTimelinePayload {
   before: string | null
   /** About how many events come before these. */
   remaining: number
+  /** The address of each file of the forge the events hold, by the path of the forge, served by the devtool. */
+  media: Record<string, string>
   /** Why it could not be read. */
   error: string | null
 }
 
 /** A part of the timeline of an item: the last events, or every event before a place. */
 export type ForgeTimelinePage = { last: number } | { before: string }
+
+/** What the devtool keeps about an item of a forge that the forge itself does not keep, read when asked for. */
+export interface ForgeLocalPayload {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  number: number
+  /** The texts being written about the item, by the place they are written in. */
+  drafts: Record<string, string>
+  /** The fingerprint of the changes of each file marked viewed, by path, for a forge that keeps no such mark. */
+  viewed: Record<string, string>
+  /** Why it could not be read or kept. */
+  error: string | null
+}
 
 /** The events of a part of a timeline, and what comes before them. */
 export interface ForgeTimelinePart {
@@ -898,6 +2195,8 @@ export interface ClientConfigPayload {
   integrations: IntegrationDefinition[]
   projects: Record<string, ProjectDefinition>
   sidebar: SidebarSettings
+  /** How the repositories of the Git page are ordered and grouped, and where `adt.git` is declared. */
+  git: GitOrdering & { target: McpTarget }
   /** The AI agents the interface starts. */
   agents: AgentDefinition[]
   terminals: TerminalSettings
@@ -1195,17 +2494,27 @@ export interface WsPayloadMap {
   secretDone: { id: string }
   certificates: CertificatePayload[]
   forgeItems: ForgeItemsPayload[]
+  forgeList: ForgeListPayload
+  forgeOptions: ForgeOptionsPayload
+  forgeItem: ForgeItemPayload
+  forgeAction: ForgeActionPayload
+  forgePipelines: ForgePipelinesPayload
+  forgeJobLog: ForgeJobLogPayload
+  forgeMarkdown: ForgeMarkdownPayload
+  forgeUpload: ForgeUploadPayload
   forgeTimeline: ForgeTimelinePayload
   worktreeFiles: WorktreeFilesPayload
   worktreeRemoval: WorktreeRemovalPayload
   forgeChanges: ForgeChangesPayload
   forgeDiff: ForgeDiffPayload
+  forgeLocal: ForgeLocalPayload
   gitRepositories: GitRepositoriesPayload
   gitBranches: GitBranchesPayload
   gitBranchList: GitBranchListPayload
   gitBranchLost: GitBranchLostPayload
   gitStashList: GitStashListPayload
   gitStashFiles: GitStashFilesPayload
+  gitBlame: GitBlamePayload
   gitConflict: GitConflictPayload
   gitConflictPrompt: GitConflictPromptPayload
   gitAuthors: GitAuthorsPayload
@@ -1213,6 +2522,7 @@ export interface WsPayloadMap {
   gitReflog: GitReflogPayload
   gitDiff: GitDiffPayload
   gitCommitFiles: GitCommitFilesPayload
+  gitFileHistory: GitFileHistoryPayload
   gitSync: GitSyncPayload
   gitTree: GitTreePayload
   gitResult: GitResultPayload

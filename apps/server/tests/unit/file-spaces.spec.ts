@@ -6,6 +6,7 @@ import { loadMergedConfig } from '@appsys-sas/devtool-config'
 import { withItemLock } from '@appsys-sas/devtool-environment'
 import type { McpRules, ProjectDefinition } from '@appsys-sas/devtool-shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { parse as parseYaml } from 'yaml'
 import type { McpHost } from '../../../../packages/mcp/src/host.js'
 import { fileTools } from '../../../../packages/mcp/src/files.js'
 import type { McpCall } from '../../../../packages/mcp/src/tool.js'
@@ -140,6 +141,7 @@ describe('the files the configuration of the devtool includes', () => {
       loadConfig,
       lb: null,
       authSession: { publish: vi.fn(async () => undefined) },
+      gitPage: { refreshShown: vi.fn() },
       _instances: { publish: vi.fn(async () => undefined) },
       _applies: 0,
       _servedApply: 0,
@@ -559,6 +561,23 @@ describe('the files the configuration of the devtool includes', () => {
     expect(outcome).toMatchObject({ refused: false })
     expect(await fs.readFile(path.join(repo, 'notes.md'), 'utf-8')).toBe('agent notes\n')
     expect(await fs.readFile(local, 'utf-8')).toContain('sort: name')
+  })
+
+  it('writes the order and the groups of the Git page to the file chosen, and refuses an order a client made up', async () => {
+    const setGitOrder = (server as unknown as { setGitOrder: (ordering: unknown, file: string) => Promise<void> }).setGitOrder.bind(server)
+
+    const gitOf = async (): Promise<unknown> => (parseYaml(await fs.readFile(local, 'utf-8')) as { adt?: { git?: unknown } }).adt?.git
+
+    await setGitOrder({ sort: 'manual', order: ['shop', 'docs'], groups: [{ name: ' Tools ', repositories: ['infra'] }] }, 'local')
+    expect(await gitOf()).toEqual({ sort: 'manual', order: ['shop', 'docs'], groups: [{ name: 'Tools', repositories: ['infra'] }] })
+
+    const written = await fs.readFile(local, 'utf-8')
+    for (const ordering of [null, { sort: 'date', order: [], groups: [] }, { sort: 'name', order: [], groups: [{ name: 'A', repositories: [] }, { name: 'A', repositories: [] }] }, { sort: 'name', order: [], groups: [{ name: '', repositories: [] }] }]) {
+      await setGitOrder(ordering, 'local')
+      expect(await fs.readFile(local, 'utf-8')).toBe(written)
+    }
+    await setGitOrder({ sort: 'config', order: ['shop'], groups: [] }, 'local')
+    expect(await gitOf()).toEqual({ sort: 'config' })
   })
 
   it('never waits for an environment transfer holding a file of the configuration to save another file', async () => {

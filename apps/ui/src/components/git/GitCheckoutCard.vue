@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, ChevronDown, ChevronRight, FileDown, FolderGit2, GitMerge, RefreshCw, SquareArrowOutUpRight, Trash2, Undo2 } from '@lucide/vue'
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, ChevronDown, ChevronRight, FileDown, FolderGit2, GitMerge, RefreshCw, SquareArrowOutUpRight, SquareTerminal, Trash2, Undo2 } from '@lucide/vue'
 import type { GitCheckoutPayload, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
 import { forgeEntries, isConflict } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -12,6 +12,7 @@ import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
 import { Button } from '@/components/ui/button'
 import WorktreeFilesDialog from '@/components/WorktreeFilesDialog.vue'
 import WorktreeRemoveDialog from '@/components/WorktreeRemoveDialog.vue'
+import { openCheckoutTerminal } from '@/lib/checkout-terminal'
 import { forgeItemIcon, PULL_REQUEST_CHECKS, PULL_REQUEST_REVIEWS } from '@/lib/forge'
 import { commitDate, shortHash } from '@/lib/git'
 import { cn } from '@/lib/utils'
@@ -255,41 +256,50 @@ function askSwitch (branch: string): void {
             Push
           </Button>
         </div>
-        <div
-          v-if="copy"
-          class="flex overflow-hidden rounded-md border"
-        >
+        <div class="flex overflow-hidden rounded-md border">
           <Button
-            as-child
             size="icon"
             variant="ghost"
-            class="size-7 rounded-none border-r"
+            :class="cn('size-7 rounded-none', copy && 'border-r')"
+            title="Open a terminal in the checkout"
+            :disabled="checkout.gone"
+            @click="openCheckoutTerminal(repository.id, checkout)"
           >
-            <RouterLink
-              :to="{ name: 'project', params: { projectSlug: copy.slug } }"
-              title="Open the copy of the section"
+            <SquareTerminal class="size-3.5" />
+          </Button>
+          <template v-if="copy">
+            <Button
+              as-child
+              size="icon"
+              variant="ghost"
+              class="size-7 rounded-none border-r"
             >
-              <SquareArrowOutUpRight class="size-3.5" />
-            </RouterLink>
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            class="size-7 rounded-none border-r"
-            title="Copy the local files"
-            @click="filesOpen = true"
-          >
-            <FileDown class="size-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            class="size-7 rounded-none"
-            title="Remove the worktree"
-            @click="removeOpen = true"
-          >
-            <Trash2 class="size-3.5" />
-          </Button>
+              <RouterLink
+                :to="{ name: 'project', params: { projectSlug: copy.slug } }"
+                title="Open the copy of the section"
+              >
+                <SquareArrowOutUpRight class="size-3.5" />
+              </RouterLink>
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              class="size-7 rounded-none border-r"
+              title="Copy the local files"
+              @click="filesOpen = true"
+            >
+              <FileDown class="size-3.5" />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              class="size-7 rounded-none"
+              title="Remove the worktree"
+              @click="removeOpen = true"
+            >
+              <Trash2 class="size-3.5" />
+            </Button>
+          </template>
         </div>
       </div>
     </div>

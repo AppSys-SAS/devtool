@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onDeactivated, ref, useId, watch } from 'vue'
 import { useElementSize, useLocalStorage } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { Copy, EyeOff, Focus, FolderGit2, GitBranchPlus, GitCommitHorizontal, GitCompare, History, LoaderCircle, Search, Tag, Undo2, X } from '@lucide/vue'
@@ -34,6 +34,7 @@ import { collapseLinearBranches, foldCommits, type LinearFragment } from '@/lib/
 import { layoutLanes, recommendedWidth, SHORT_LONG_EDGES, SHOWN_LONG_EDGES } from '@/lib/git-lanes'
 import { GitTreeLoader } from '@/lib/git-tree'
 import { authorHue, authorInitials, commitDate, shortHash } from '@/lib/git'
+import { FILE_HISTORY } from '@/lib/file-history'
 import { cn } from '@/lib/utils'
 import gitStore, { commitFilesKey, diffKey } from '@/stores/git'
 import wsStore from '@/stores/ws'
@@ -246,6 +247,8 @@ const compareBase = ref<string | null>(null)
 const marked = ref<string | null>(null)
 const file = ref<string | null>(null)
 const commit = computed(() => loader.commits.value.find(entry => entry.hash === selected.value) ?? null)
+/** Opens the history of a file, null outside the Git page. */
+const showFileHistory = inject(FILE_HISTORY, null)
 const files = computed(() => (selected.value ? gitStore.commitFiles.value[commitFilesKey(props.repository.id, compareBase.value, selected.value)] ?? null : null))
 const target = computed(() => (selected.value && file.value ? { repository: props.repository.id, base: compareBase.value, tip: selected.value, path: file.value } : null))
 const diff = computed(() => (target.value ? gitStore.diffs.value[diffKey(target.value)] ?? null : null))
@@ -287,6 +290,95 @@ watch(() => route.query.path, value => {
   if (typeof value === 'string' && value && route.params.repository === props.repository.id) {
     searchPath.value = value
   }
+}, { immediate: true })
+
+/**
+ * The file the address asks to show, with the commit to show it in: selected once the history of the file is read,
+ * the latest commit of that history when it does not hold the commit asked for.
+ */
+const asked = ref<{ path: string | null, commit: string | null } | null>(null)
+/** Whether the history of the file was asked for since {@link asked} was set, the commits loaded before being stale. */
+let readSinceAsked = false
+/** The commit asked for alone, looked for through the whole history. */
+let askedJump: string | null = null
+/** The commit asked for that the repository does not hold, until it is fetched. */
+const missing = ref<string | null>(null)
+/** The commit asked for that the history loaded does not hold, while the repository is asked whether it holds it. */
+const checking = ref<string | null>(null)
+watch(() => (checking.value ? gitStore.commitFiles.value[commitFilesKey(props.repository.id, null, checking.value)] ?? null : null), read => {
+  const hash = checking.value
+  if (!read || !hash) {
+    return
+  }
+  checking.value = null
+  if (read.error) {
+    missing.value = hash
+  } else {
+    jumpTo(hash)
+  }
+})
+/** The file to open once the files of the commit selected for {@link asked} are read, with that commit. */
+let askedFile: { commit: string, path: string } | null = null
+watch([() => route.query.path, () => route.query.commit], ([path, commit]) => {
+  if (route.params.repository !== props.repository.id) {
+    return
+  }
+  const wanted = typeof path === 'string' && path ? path : null
+  const hash = typeof commit === 'string' && commit ? commit : null
+  if (wanted === null && hash === null) {
+    return
+  }
+  if (wanted === null && filtered.value) {
+    clearFilters()
+  }
+  asked.value = { path: wanted, commit: hash }
+  askedFile = null
+  readSinceAsked = loader.filtered.value.path === (wanted ?? '') && (wanted !== null || !filtered.value)
+  if (readSinceAsked) {
+    loader.start()
+  }
+}, { immediate: true })
+watch(loader.filtered, value => {
+  if (asked.value && value.path === (asked.value.path ?? '')) {
+    readSinceAsked = true
+  }
+})
+watch(selected, hash => {
+  if (askedFile && hash !== askedFile.commit) {
+    askedFile = null
+  }
+})
+watch([asked, loader.filtered, loader.loading, loader.commits], ([wanted, filtered, loading, commits]) => {
+  if (!wanted || loading || !readSinceAsked || filtered.path !== (wanted.path ?? '')) {
+    return
+  }
+  asked.value = null
+  if (wanted.path === null) {
+    if (wanted.commit !== null) {
+      missing.value = null
+      const loaded = commits.find(entry => entry.hash.startsWith(wanted.commit ?? ''))?.hash
+      askedJump = loaded ?? wanted.commit
+      if (loaded) {
+        jumpTo(loaded)
+      } else {
+        gitStore.forgetCommitFiles(props.repository.id, null, wanted.commit)
+        checking.value = wanted.commit
+        wsStore.gitCommitFilesRead(props.repository.id, null, wanted.commit)
+      }
+    }
+    return
+  }
+  const hash = commits.find(entry => wanted.commit !== null && entry.hash.startsWith(wanted.commit))?.hash ?? commits[0]?.hash ?? null
+  if (!hash) {
+    return
+  }
+  if (hash === selected.value && compareBase.value === null) {
+    file.value = wanted.path
+    return
+  }
+  askedFile = { commit: hash, path: wanted.path }
+  selected.value = hash
+  compareBase.value = null
 }, { immediate: true })
 loader.show(filter.value)
 wsStore.gitBranchesRead(props.repository.id)
@@ -377,6 +469,25 @@ watch(() => refVisibility.soloCount.value, (count, before) => {
   }
 })
 watch(heads, () => loader.show(loader.filtered.value))
+watch(() => mainCheckout.value?.action, action => {
+  const hash = missing.value
+  if (hash && action?.action === 'fetch' && action.status === 'succeeded') {
+    missing.value = null
+    askedJump = hash
+    loader.start()
+    jumpTo(hash)
+  }
+})
+
+/**
+ * Fetches the commits of the remotes of the repository, the commit asked for and missing being looked for again once
+ * its references change.
+ */
+function fetchMissing (): void {
+  if (mainCheckout.value) {
+    wsStore.gitRun({ repository: props.repository.id, checkout: mainCheckout.value.path, action: 'fetch' })
+  }
+}
 
 watch([selected, compareBase], ([hash, base]) => {
   file.value = null
@@ -603,6 +714,19 @@ function worktreeNameOf (branch: string): string {
 }
 
 /**
+ * Shows the history of a file from the commit chosen in its window, compared with the checkout the history follows,
+ * or filters the history by the file outside the Git page.
+ * @param path The path of the file in the commit.
+ */
+function historyOf (path: string): void {
+  if (showFileHistory && selected.value) {
+    showFileHistory({ repository: props.repository.id, path, start: { commit: selected.value }, checkout: placeCheckout.value?.path ?? null })
+  } else {
+    searchPath.value = path
+  }
+}
+
+/**
  * Copies a text to the clipboard.
  * @param text The text.
  * @returns Once copied.
@@ -611,7 +735,16 @@ async function copyText (text: string): Promise<void> {
   await navigator.clipboard.writeText(text)
 }
 watch(files, value => {
-  if (value && file.value === null) {
+  if (!value) {
+    return
+  }
+  const wanted = askedFile && askedFile.commit === selected.value ? value.files.find(entry => entry.path === askedFile?.path)?.path : undefined
+  if (askedFile?.commit === selected.value) {
+    askedFile = null
+  }
+  if (wanted) {
+    file.value = wanted
+  } else if (file.value === null) {
     file.value = value.files[0]?.path ?? null
   }
 })
@@ -645,24 +778,29 @@ function jumpTo (hash: string): void {
 }
 
 /**
- * Selects the commit an arrow leads to and scrolls to it once it is loaded, else asks for the next page.
+ * Selects the commit an arrow or a link leads to, named by its hash or the start of it, and scrolls to it once it is
+ * loaded, else asks for the next page.
  */
 function reveal (): void {
   const hash = jumping.value
   if (hash === null) {
     return
   }
-  if (rows.value.some(row => row.kind === 'commit' && row.commit.hash === hash) || loader.commits.value.some(entry => entry.hash === hash)) {
+  const found = loader.commits.value.find(entry => entry.hash.startsWith(hash))?.hash
+  if (found) {
     jumping.value = null
-    selected.value = hash
+    selected.value = found
     compareBase.value = null
     void nextTick(() => {
-      const position = rows.value.findIndex(row => row.kind === 'commit' && row.commit.hash === hash)
+      const position = rows.value.findIndex(row => row.kind === 'commit' && row.commit.hash === found)
       if (position !== -1) {
         scrollTo(position)
       }
     })
   } else if (!loader.next() && !loader.loading.value) {
+    if (hash === askedJump) {
+      missing.value = hash
+    }
     jumping.value = null
   }
 }
@@ -961,6 +1099,27 @@ function refClass (label: GitRef): string {
         Reflog
       </Button>
       <span class="text-xs text-muted-foreground">Right-click a commit to cherry-pick, revert, tag, branch from it or reset to it; {{ COMPARE_KEY }}-click a second one to compare them.</span>
+    </div>
+    <div
+      v-if="missing"
+      class="flex shrink-0 flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+    >
+      <span class="min-w-0 flex-1">
+        The commit <code>{{ missing.slice(0, 8) }}</code> is not in this repository yet: fetch it from the remotes to show it.
+      </span>
+      <Button
+        size="sm"
+        variant="outline"
+        class="h-7 gap-1.5"
+        :disabled="!mainCheckout || mainCheckout.action?.status === 'running'"
+        @click="fetchMissing"
+      >
+        <LoaderCircle
+          v-if="mainCheckout?.action?.action === 'fetch' && mainCheckout.action.status === 'running'"
+          class="size-3.5 animate-spin"
+        />
+        Fetch
+      </Button>
     </div>
     <div
       class="flex shrink-0 flex-wrap items-center gap-2"
@@ -1426,7 +1585,7 @@ function refClass (label: GitRef): string {
         :files-error="files?.error"
         :content="diff?.content ?? null"
         :diff-error="diff?.error"
-        :file-menu="change => [{ label: 'Show the history of the file', icon: History, run: () => { searchPath = change.path } }, { label: 'Copy the path', icon: Copy, run: () => void copyText(change.path) }]"
+        :file-menu="change => [{ label: showFileHistory ? 'Show the history of the file…' : 'Show the history of the file', icon: History, run: () => historyOf(change.path) }, { label: 'Copy the path', icon: Copy, run: () => void copyText(change.path) }]"
         :folder-menu="folder => [{ label: 'Show the history of the folder', icon: History, run: () => { searchPath = folder.replace(/\/$/, '') } }]"
       />
     </template>
@@ -1440,6 +1599,7 @@ function refClass (label: GitRef): string {
         :repository="repository.id"
         :checkout="placeCheckout"
         :busy="busy"
+        fill
       />
     </div>
     <p

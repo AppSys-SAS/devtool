@@ -2,7 +2,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import {
+  hasHeadCommit,
+  readUpstream,
   writeIndexContent,
   baseOf,
   type CheckoutStatus,
@@ -16,6 +19,8 @@ import {
   MAX_CHANGE_BYTES,
   readConflict,
   readOperation,
+  readCommitTemplate,
+  readBlame,
   listBranchDetails,
   listStashes,
   listStashFiles,
@@ -27,6 +32,8 @@ import {
   type GitWorktree,
   isBranchName,
   isIgnored,
+  patternMisses,
+  untrackRefusal,
   isTagName,
   listTags,
   listBranches,
@@ -42,7 +49,10 @@ import {
   readPushRange,
   readReflog,
   readEntryModes,
+  readFileHistory,
+  diffOf,
   readIndexCheckedOut,
+  readRequestChanges,
   readRevisionSides,
   readWorkingSide,
   readTreePage,
@@ -58,6 +68,7 @@ import {
 } from '@appsys-sas/devtool-git'
 import type {
   GitActionRequest,
+  GitOptimizeOption,
   GitActionState,
   GitBranchesPayload,
   GitBranchListPayload,
@@ -67,6 +78,11 @@ import type {
   GitReflogPayload,
   GitStashEntry,
   GitStashFilesPayload,
+  GitBlamePayload,
+  GitFileHistoryCursor,
+  GitFileHistoryPayload,
+  GitHistoryStart,
+  GitOpenTarget,
   GitStashListPayload,
   GitChange,
   GitCheckoutPayload,
@@ -80,6 +96,8 @@ import type {
   GitRepositoryOwner,
   GitRepositoryPayload,
   GitRepositorySetting,
+  GitRequestDownloadPayload,
+  GitRequestDownloadRequest,
   GitResultPayload,
   GitRefNames,
   GitSyncPayload,
@@ -91,12 +109,17 @@ import type {
   IntegrationDefinition,
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
-import { applyLineChanges, AVATARS_PER_REQUEST, gitIntegrationKey, integrationKey, invertLineChange, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
+import { applyLineChanges, AVATARS_PER_REQUEST, GIT_OPEN_TARGETS, GIT_OPTIMIZE_OPTIONS, gitIntegrationKey, integrationKey, invertLineChange, isConflict, isGitRefName, isGitTreeDate, isNewFile, isStaged, isUnstaged, logger, NO_TREE_FILTER, sortKeys, WORKTREES_FOLDER_NAME } from '@appsys-sas/devtool-shared'
 import type { GitMediaShelf } from './git-media.js'
+import { openPlace } from './open-place.js'
 import { isInFolder, realPathOf } from './utils.js'
 
 /** What a worktree may be named: one folder of `.worktrees`, never a path. */
 const WORKTREE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+/** The reference a forge keeps of the last commit of a pull request: GitLab's, then GitHub's. */
+const REQUEST_REF = /^refs\/(?:merge-requests|pull)\/[1-9]\d*\/head$/
+/** The whole hash of a commit, SHA-1 or SHA-256. */
+const WHOLE_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 /** The integrations a repository shows, by kind. */
 const REPOSITORY_KINDS = ['pullRequests', 'issues'] as const
 
@@ -126,7 +149,7 @@ export interface GitPageHost {
    */
   forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, string | null>>
   /** Where the versions of the media of the diffs are served. */
-  media: Pick<GitMediaShelf, 'publish'>
+  media: Pick<GitMediaShelf, 'publish' | 'address'>
 }
 
 /** How long the branches a forge protects are kept before they are read again. */
@@ -137,6 +160,8 @@ const FORGE_AVATARS_TTL_MS = 60 * 60 * 1000
 const FORGE_AVATARS_KEPT = 5000
 /** How many characters of the name of an author are given to the forge to find its picture. */
 const AVATAR_NAME_LENGTH = 200
+/** The most files a stash of some files of a checkout takes, each given to git as one argument. */
+const MAX_STASHED_FILES = 1000
 
 /** The picture of an author asked of a forge: when, and its address once read, undefined when the read failed. */
 interface ForgeAvatar {
@@ -160,8 +185,31 @@ function safeAvatar (url: string | null): string | null {
 }
 
 /** The commands changing the branches, tags and their remotes, run from the main working tree one at a time. */
-type BranchAction = Extract<GitActionRequest, { action: 'branchCreate' | 'branchRename' | 'branchDelete' | 'branchDeleteRemote' | 'tagCreate' | 'tagDelete' | 'tagPush' | 'tagDeleteRemote' | 'upstreamSet' }>
-const BRANCH_ACTIONS: ReadonlySet<GitActionRequest['action']> = new Set<BranchAction['action']>(['branchCreate', 'branchRename', 'branchDelete', 'branchDeleteRemote', 'tagCreate', 'tagDelete', 'tagPush', 'tagDeleteRemote', 'upstreamSet'])
+type BranchAction = Extract<GitActionRequest, { action: 'branchCreate' | 'branchRename' | 'branchDelete' | 'branchDeleteRemote' | 'branchUpdate' | 'tagCreate' | 'tagDelete' | 'tagPush' | 'tagDeleteRemote' | 'upstreamSet' | 'optimize' }>
+const BRANCH_ACTIONS: ReadonlySet<GitActionRequest['action']> = new Set<BranchAction['action']>(['branchCreate', 'branchRename', 'branchDelete', 'branchDeleteRemote', 'branchUpdate', 'tagCreate', 'tagDelete', 'tagPush', 'tagDeleteRemote', 'upstreamSet', 'optimize'])
+
+/** The git commands of each step of the optimization of a repository, run in its main working tree. */
+const OPTIMIZE_COMMANDS: Record<GitOptimizeOption, string[][]> = {
+  untrackedCache: [['config', '--local', 'core.untrackedCache', 'true']],
+  indexVersion: [['config', '--local', 'index.version', '4'], ['update-index', '--index-version', '4']],
+  indexThreads: [['config', '--local', 'index.threads', 'true']],
+  changedPaths: [['config', '--local', 'commitGraph.changedPaths', 'true']],
+  fsmonitor: [['config', '--local', 'core.fsmonitor', 'true']],
+  maintenance: [['maintenance', 'run', '--task=commit-graph', '--task=loose-objects', '--task=incremental-repack', '--task=pack-refs']]
+}
+
+/**
+ * Gives the git commands of the steps of the optimization of a repository asked for, in the order they run.
+ * @param options The steps asked for.
+ * @returns The arguments of each git command.
+ * @throws {Error} When no step, or a step the optimization does not know, is asked for.
+ */
+function optimizeCommands (options: unknown): string[][] {
+  if (!Array.isArray(options) || !options.length || !options.every((option: unknown) => GIT_OPTIMIZE_OPTIONS.includes(option as GitOptimizeOption))) {
+    throw new Error('not steps of the optimization of a repository')
+  }
+  return GIT_OPTIMIZE_OPTIONS.filter(option => options.includes(option)).flatMap(option => OPTIMIZE_COMMANDS[option])
+}
 
 /**
  * Tells whether a request changes the branches, tags or their remotes.
@@ -323,6 +371,30 @@ function literalPattern (text: string): string {
 }
 
 /**
+ * Gives the git command taking a file, or every file of a folder, out of the index of a checkout, the files kept on disk;
+ * git refuses a path it does not track, or one whose staged content would be lost.
+ * @param target The path, from the root of the checkout.
+ * @returns The arguments of git.
+ */
+function untrackCommand (target: string): string[] {
+  return ['--literal-pathspecs', 'rm', '--cached', '-r', '-q', '--', untrackedPath(target)]
+}
+
+/**
+ * Checks a path to take out of the index names a file or a folder of a checkout, never the checkout as a whole.
+ * @param target The path, from the root of the checkout.
+ * @returns The path, normalized.
+ * @throws {Error} When it is empty or names the root of the checkout.
+ */
+function untrackedPath (target: string): string {
+  const normal = target ? path.posix.normalize(target) : ''
+  if (!normal || normal === '.' || normal === './') {
+    throw new Error('the whole checkout cannot stop being tracked: choose a file or a folder')
+  }
+  return normal
+}
+
+/**
  * Tells whether a value is a filter of the history as the pages send it.
  * @param value The value.
  * @returns True for a filter.
@@ -394,10 +466,14 @@ export class DevtoolGitPage {
   private _read: GitRepositoryPayload[] | null = null
   /** The read of the repositories started after giving those read last, null when none runs. */
   private _readingBehind: Promise<void> | null = null
+  /** Whether a read asked by {@link refreshShown} waits for its turn, a later ask then served by it. */
+  private _refreshQueued = false
   /** The last command changing each checkout started from the page, by folder of the checkout. */
   private readonly _actions = new Map<string, CheckoutAction>()
   /** The status of each checkout the page read last, by folder, as its page shows it. */
   private readonly _statuses = new Map<string, CheckoutStatus>()
+  /** The last change asked in each checkout, by its folder as the page shows it, the next one waiting for it. */
+  private readonly _changes = new Map<string, Promise<GitResultPayload>>()
   /** The checkouts whose files the page is staging or throwing away, by folder. */
   private readonly _changing = new Set<string>()
   /** The search of the repositories running, shared by the calls made meanwhile. */
@@ -562,6 +638,29 @@ export class DevtoolGitPage {
   }
 
   /**
+   * Reads the repositories again behind and publishes them when they changed, once a page read them: the checkouts a
+   * change of the configuration added or took away then show without waiting for the page to ask. The read waits for
+   * those running, so it starts after the change; asks made while it waits are served by it.
+   */
+  refreshShown (): void {
+    if (this._read === null || this._refreshQueued) {
+      return
+    }
+    this._refreshQueued = true
+    this.inTurn(async () => {
+      this._refreshQueued = false
+      const before = JSON.stringify(this._read)
+      const read = await this.readAll()
+      if (JSON.stringify(read.repositories) !== before) {
+        await this._host.publish(read)
+      }
+    }).catch((error: unknown) => {
+      this._refreshQueued = false
+      logger.warn('Git', 'repositories', messageOf(error))
+    })
+  }
+
+  /**
    * Gives the repositories as read last at once, as a client keeping their state does, read again right after and
    * published when they changed; read now when none were read yet.
    * @returns The repositories.
@@ -585,12 +684,26 @@ export class DevtoolGitPage {
   }
 
   /**
+   * Puts the repositories in the order of the list: those of no group first, then each group of `adt.git.groups` in
+   * its order, the repositories of each ordered as `adt.git.sort` and `adt.git.order` ask.
+   * @param repositories The repositories, in the order they were found.
+   * @returns The repositories in the order of the list.
+   */
+  private arrange (repositories: GitRepositoryPayload[]): GitRepositoryPayload[] {
+    const { sort, order, groups } = this._host.config().adt.git
+    const keys = sortKeys(repositories.map(repository => ({ key: repository.id, name: repository.name })), sort, order)
+    const byId = new Map(repositories.map(repository => [repository.id, repository]))
+    const sorted = keys.flatMap(key => byId.get(key) ?? [])
+    return [null, ...groups.map(group => group.name)].flatMap(group => sorted.filter(repository => repository.group === group))
+  }
+
+  /**
    * Reads every repository of the page and each of its checkouts, forgetting the commands of the checkouts gone.
    * @returns The repositories.
    */
   private async readAll (): Promise<GitRepositoriesPayload> {
     const found = await this.find()
-    this._read = await Promise.all(found.map(async repository => this.read(repository)))
+    this._read = this.arrange(await Promise.all(found.map(async repository => this.read(repository))))
     const shown = new Set(this._read.flatMap(repository => [branchesSlot(repository.id), stashSlot(repository.id), ...repository.checkouts.map(checkout => checkout.path)]))
     for (const [slot, action] of this._actions) {
       if (!shown.has(slot) && action.state.status !== 'running') {
@@ -649,7 +762,8 @@ export class DevtoolGitPage {
     const found = await this.find()
     const repository = found.find(candidate => candidate.id === id)
     const kept = this._read
-    if (!repository || kept?.length !== found.length || found.some((candidate, index) => kept[index]?.id !== candidate.id)) {
+    const keptIds = new Set(kept?.map(candidate => candidate.id))
+    if (!repository || kept?.length !== found.length || found.some(candidate => !keptIds.has(candidate.id))) {
       return this.readAll()
     }
     const read = await this.read(repository)
@@ -691,6 +805,7 @@ export class DevtoolGitPage {
       integrations: repository.integrations,
       checkouts: [],
       declared: repository.declared?.path ?? null,
+      group: this._host.config().adt.git.groups.find(group => group.repositories.includes(repository.id))?.name ?? null,
       missing,
       restore: repository.declared?.restore ?? null,
       branchAction: this._actions.get(branchesSlot(repository.id))?.state ?? null,
@@ -723,7 +838,7 @@ export class DevtoolGitPage {
     const real = realPathOf(worktree.path)
     const sections = Object.values(this._host.config().projects).filter(project => project.worktree && realPathOf(project.worktree.path) === real).map(project => project.slug)
     const action = this._actions.get(worktree.path)?.state ?? null
-    const checkout: GitCheckoutPayload = { path: worktree.path, main, head: '', branch: worktree.branch, upstream: null, ahead: null, behind: null, lastCommit: null, changes: [], sections, action, gone: false, operation: null, error: null }
+    const checkout: GitCheckoutPayload = { path: worktree.path, main, head: '', branch: worktree.branch, upstream: null, ahead: null, behind: null, lastCommit: null, changes: [], sections, action, gone: false, operation: null, commitTemplate: null, error: null }
     this._statuses.delete(worktree.path)
     if (!main && isGone(worktree)) {
       return { ...checkout, gone: true, error: 'Its folder is gone: git still lists this worktree.' }
@@ -735,8 +850,8 @@ export class DevtoolGitPage {
       const status = await readCheckoutStatus(worktree.path)
       this._statuses.set(worktree.path, status)
       const { changes, ...state } = status
-      const [lastCommit, operation] = await Promise.all([readLastCommit(worktree.path), readOperation(worktree.path)])
-      return { ...checkout, ...state, changes, lastCommit, operation }
+      const [lastCommit, operation, commitTemplate] = await Promise.all([readLastCommit(worktree.path), readOperation(worktree.path), readCommitTemplate(worktree.path)])
+      return { ...checkout, ...state, changes, lastCommit, operation, commitTemplate }
     } catch (error) {
       return { ...checkout, error: messageOf(error) }
     }
@@ -837,13 +952,28 @@ export class DevtoolGitPage {
    * Reads the diff of a file: a change of a checkout, found in the group asked for of the status the page shows, or of
    * its status read now when that one does not list it, the working tree of a file the index holds without a change
    * there being read against the index, a file
-   * a range of commits changes, found among the files it changes, or a file of a stash of the repository; a file of a
-   * checkout is read only inside it, whatever links lead elsewhere.
+   * a range of commits changes, found among the files it changes, a file of a stash of the repository, or a file of a
+   * checkout as on disk against its version in a commit; a file of a checkout is read only inside it, whatever links
+   * lead elsewhere.
    * @param target The file.
    * @returns The diff, or why it cannot be read.
    */
   async diff (target: GitDiffTarget): Promise<GitDiffPayload> {
     try {
+      if ('worktree' in target) {
+        if (typeof target.commit !== 'string' || typeof target.from !== 'string' || !target.from) {
+          throw new Error('not a version of a file to compare with the disk')
+        }
+        const { worktree } = await this.checkout(target.repository, target.worktree)
+        this.checkInside(worktree.path, target.path)
+        const commit = await resolveCommit(worktree.path, target.commit)
+        if (!commit) {
+          throw new Error(`${target.commit} is not a commit of the repository`)
+        }
+        const [before] = await readRevisionSides(worktree.path, [`${commit}:${target.from}`])
+        const after = await readWorkingSide(path.join(worktree.path, target.path))
+        return { target, content: diffOf(before, after), seen: null, error: null }
+      }
       if ('checkout' in target) {
         const { worktree } = await this.checkout(target.repository, target.checkout)
         const keep = target.staged ? isStaged : isUnstaged
@@ -871,6 +1001,49 @@ export class DevtoolGitPage {
     } catch (error) {
       return { target, content: null, seen: null, error: messageOf(error) }
     }
+  }
+
+  /**
+   * Checks files of a checkout can be stashed apart from its other changes: not too many, inside the checkout, among its
+   * changes, none whose rename, copy, deletion or addition then deletion is in the index nor with a conflict, which git
+   * stashes then fails to take away, no file of the checkout added with intent to add, which keeps git from stashing, and
+   * no untracked file when the index is kept, which git stashes then fails to put back.
+   * @param folder The folder of the checkout.
+   * @param files The paths of the files, from the root of the checkout.
+   * @param keepIndex Whether the changes of the index stay in the checkout once stashed.
+   * @returns The paths, each once.
+   * @throws When the files are not paths, or one lies outside the checkout, is not among its changes or cannot be stashed apart.
+   */
+  private async stashedPaths (folder: string, files: unknown, keepIndex: boolean): Promise<string[]> {
+    if (!Array.isArray(files) || !files.length || !files.every(file => typeof file === 'string' && file.length > 0)) {
+      throw new Error('not files to stash')
+    }
+    const paths = [...new Set(files as string[])]
+    if (paths.length > MAX_STASHED_FILES) {
+      throw new Error(`${paths.length} files are more than a stash of some files takes (${MAX_STASHED_FILES}): stash the whole checkout`)
+    }
+    paths.forEach(file => this.checkInside(folder, file))
+    const status = await readCheckoutStatus(folder)
+    const intended = status.changes.find(change => change.status === ' A')
+    if (intended) {
+      throw new Error(`${intended.path} is added with intent to add, which keeps git from stashing: stage it or unstage it first`)
+    }
+    for (const change of this.changesOf(status, paths, () => true)) {
+      const reason = change.status.includes('U') || change.status === 'AA' || change.status === 'DD'
+        ? 'has a conflict'
+        : /^[RC]/.test(change.status)
+          ? 'is renamed or copied in the index'
+          : change.status.startsWith('D')
+            ? 'is deleted in the index'
+            : change.status === 'AD' ? 'is added in the index then deleted' : null
+      if (keepIndex && change.status === '??') {
+        throw new Error(`${change.path} is not tracked: git cannot stash it while keeping the index, leave it out or do not keep the index`)
+      }
+      if (reason) {
+        throw new Error(`${change.path} ${reason}: git cannot stash it apart from the other changes, stash the whole checkout or unstage it first`)
+      }
+    }
+    return paths
   }
 
   /**
@@ -1021,6 +1194,39 @@ export class DevtoolGitPage {
   }
 
   /**
+   * Gives the address the patch or the diff of a pull request is served at, git making it from the repository once
+   * first, so that a refusal is told here, then again each time the address is opened, nothing kept in between.
+   * @param request The pull request and the format.
+   * @returns The address, or why it was refused.
+   */
+  async requestDownload (request: GitRequestDownloadRequest): Promise<GitRequestDownloadPayload> {
+    const { repository: id, format, ref, base, head } = request
+    const answer = { repository: id, format, head }
+    try {
+      if (format !== 'patch' && format !== 'diff') {
+        throw new Error(`${String(format)} is neither a patch nor a diff`)
+      }
+      if (!REQUEST_REF.test(ref)) {
+        throw new Error(`${ref} is not the reference a forge keeps of a pull request`)
+      }
+      if (!WHOLE_HASH.test(base) || !WHOLE_HASH.test(head)) {
+        throw new Error('the commits of the pull request are not whole hashes')
+      }
+      const repository = await this.repository(id)
+      await readRequestChanges(repository.path, format, ref, base, head)
+      const address = this._host.media.address({
+        kind: 'stream',
+        identity: `request-${format}:${repository.id}:${base}:${head}`,
+        size: null,
+        open: async () => Readable.from([await readRequestChanges(repository.path, format, ref, base, head)])
+      }, format === 'patch' ? 'text/x-patch' : 'text/x-diff')
+      return { ...answer, address, error: null }
+    } catch (error) {
+      return { ...answer, address: null, error: messageOf(error) }
+    }
+  }
+
+  /**
    * Gives the pictures the forge of a repository shows for authors of its commits, each read once an hour at most:
    * none for a repository without a forge or a picture the page could not load, those a failing forge could not read
    * left out to be asked again.
@@ -1115,8 +1321,8 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Puts changes of a checkout in its index, or takes them out of it, each found in its status read now in the group
-   * it leaves; nothing changes when one is not.
+   * Puts files of a checkout in its index, or takes them out of it, as VS Code does, with git alone: a file already where
+   * it is asked to go is left as it is, a renamed file taken out of the index with its old path.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout.
    * @param paths The paths of the changes, as the page shows them.
@@ -1125,13 +1331,22 @@ export class DevtoolGitPage {
    */
   async stage (id: string, folder: string, paths: readonly string[], staged: boolean): Promise<GitResultPayload> {
     return this.result(id, folder, async worktree => {
-      const status = await readCheckoutStatus(worktree.path)
-      const changes = this.changesOf(status, paths, staged ? isUnstaged : isStaged)
-      if (staged) {
-        await stageChanges(worktree.path, changes.map(change => change.path))
-      } else {
-        await unstageChanges(worktree.path, changes.flatMap(change => (change.from ? [change.path, change.from] : [change.path])), status.head === '')
+      const given: unknown = paths
+      if (!Array.isArray(given) || !given.every((file: unknown) => typeof file === 'string' && file.length > 0)) {
+        throw new Error('not files to stage')
       }
+      const files = [...new Set(given as string[])]
+      files.forEach(file => this.checkInside(worktree.path, file))
+      if (!files.length) {
+        return
+      }
+      if (staged) {
+        await stageChanges(worktree.path, files)
+        return
+      }
+      const status = this._statuses.get(worktree.path) ?? await readCheckoutStatus(worktree.path)
+      const renamed = status.changes.flatMap(change => (change.from && files.includes(change.path) ? [change.from] : []))
+      await unstageChanges(worktree.path, [...files, ...renamed], !(await hasHeadCommit(worktree.path)))
     })
   }
 
@@ -1388,7 +1603,11 @@ export class DevtoolGitPage {
       if (!main || main.bare || !existsSync(main.path)) {
         throw new Error(`${repository.path} has no main working tree to change branches from`)
       }
-      return { folder: main.path, slot: branchesSlot(request.repository), commands: async () => [await this.branchCommand(request, main.path, await this.forgeProtected(repository))] }
+      return {
+        folder: main.path,
+        slot: branchesSlot(request.repository),
+        commands: async () => (request.action === 'optimize' ? optimizeCommands(request.options) : [await this.branchCommand(request, main.path, await this.forgeProtected(repository))])
+      }
     }
     if (request.action === 'stashPush' || request.action === 'stashApply' || request.action === 'stashDrop' || request.action === 'stashRestoreFiles') {
       const { worktree } = await this.checkout(request.repository, request.checkout)
@@ -1400,7 +1619,7 @@ export class DevtoolGitPage {
     }
     if (request.action === 'ignore') {
       const { worktree } = await this.checkout(request.repository, request.checkout)
-      return { folder: worktree.path, slot: worktree.path, commands: async () => [await this.ignoreCommand(request, worktree.path)] }
+      return { folder: worktree.path, slot: worktree.path, commands: async () => this.ignoreCommands(request, worktree.path) }
     }
     if (request.action !== 'worktreeForget') {
       const { repository, worktree, main } = await this.checkout(request.repository, request.checkout)
@@ -1408,8 +1627,16 @@ export class DevtoolGitPage {
         folder: worktree.path,
         slot: worktree.path,
         commands: async () => {
+          if (request.action === 'requestCheckout') {
+            return this.requestCheckoutCommands(request, main, repository)
+          }
           const command = await this.command(request, worktree, main, repository)
-          return request.action === 'commit' ? [...await this.includedIn(worktree.path, request.include), command] : [command]
+          if (request.action !== 'commit') {
+            return [command]
+          }
+          const push = request.push === true ? [await this.command({ repository: request.repository, checkout: request.checkout, action: 'push' }, worktree, main, repository)] : []
+          const everything = request.all === 'everything' ? [['add', '--all']] : []
+          return [...await this.includedIn(worktree.path, request.include), ...everything, command, ...push]
         }
       }
     }
@@ -1649,10 +1876,43 @@ export class DevtoolGitPage {
         if (!request.message.trim()) {
           throw new Error('the message of the commit is empty')
         }
+        if (request.all !== undefined && (request.amend === true || (request.all !== 'everything' && request.all !== 'tracked'))) {
+          throw new Error('every change is committed only in a new commit, of every file or of the tracked ones')
+        }
+        if (request.all !== undefined) {
+          const [status, operation] = await Promise.all([readCheckoutStatus(worktree.path), readOperation(worktree.path)])
+          const conflict = status.changes.find(isConflict)
+          if (conflict) {
+            throw new Error(`${conflict.path} has a conflict: resolve it before committing every change`)
+          }
+          if (operation || status.changes.some(isStaged)) {
+            throw new Error('every change is committed only when nothing is staged and no merge, rebase or pick goes on')
+          }
+        }
         if (request.amend) {
           await this.checkHead(worktree.path, request.head ?? null)
         }
-        return ['commit', ...(request.amend ? ['--amend'] : []), '-m', request.message]
+        return ['commit', ...(request.amend ? ['--amend'] : []), ...(request.all === 'tracked' ? ['--all'] : []), ...(request.signOff === true ? ['--signoff'] : []), ...(request.noVerify === true ? ['--no-verify'] : []), '-m', request.message]
+      case 'untrack': {
+        const target = untrackedPath(typeof request.path === 'string' ? request.path.replace(/\/+$/, '') : '')
+        this.checkInside(worktree.path, target)
+        return untrackCommand(target)
+      }
+      case 'restoreFile': {
+        const target = typeof request.path === 'string' ? request.path.replace(/\/+$/, '') : ''
+        if (!target) {
+          throw new Error('no file to bring back')
+        }
+        this.checkInside(worktree.path, target)
+        const commit = await resolveCommit(worktree.path, request.commit)
+        if (!commit) {
+          throw new Error(`${request.commit} is not a commit of the repository`)
+        }
+        if (request.overwrite !== true && (await readCheckoutStatus(worktree.path)).changes.some(change => change.path === target)) {
+          throw new Error(`${target} has changes in this checkout: confirm losing them`)
+        }
+        return ['--literal-pathspecs', 'restore', `--source=${commit}`, '--worktree', '--', target]
+      }
       case 'cherryPick':
       case 'revert':
       case 'checkoutCommit':
@@ -1696,8 +1956,9 @@ export class DevtoolGitPage {
    * from HEAD;
    * rename a local branch but a protected one; delete local branches in one command once, for each, the commits only it holds once all of
    * them are gone are no more than those someone accepted to lose, nothing deleted otherwise, git deleting the others
-   * and failing on a branch checked out; delete a branch of a remote on that remote; make a local branch follow a
-   * branch of a remote, or none; create a tag with a name git accepts on a commit of the repository, annotated when
+   * and failing on a branch checked out; delete a branch of a remote on that remote; bring a local branch to the branch
+   * of a remote it follows, git refusing anything but a fast-forward and a branch checked out; make a local branch
+   * follow a branch of a remote, or none; create a tag with a name git accepts on a commit of the repository, annotated when
    * given a message; delete a tag; push a tag to the remote tags go to, or delete it there.
    * @param request The change.
    * @param folder The main working tree.
@@ -1705,7 +1966,7 @@ export class DevtoolGitPage {
    * @returns The arguments of git.
    * @throws {Error} When a name is refused, or the branch holds more commits only it holds than accepted.
    */
-  private async branchCommand (request: BranchAction, folder: string, forge: readonly string[]): Promise<string[]> {
+  private async branchCommand (request: Exclude<BranchAction, { action: 'optimize' }>, folder: string, forge: readonly string[]): Promise<string[]> {
     const { local, remote, remotes } = await listBranches(folder)
     const tagRemote = (): string => {
       const chosen = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : null
@@ -1778,6 +2039,14 @@ export class DevtoolGitPage {
         }
         deletable(request.branch.slice(owner.length + 1), request.branch)
         return ['push', owner, '--delete', `refs/heads/${request.branch.slice(owner.length + 1)}`]
+      }
+      case 'branchUpdate': {
+        const branch = localBranch(request.branch)
+        const upstream = await readUpstream(folder, branch)
+        if (!upstream) {
+          throw new Error(`${branch} follows no branch of a remote`)
+        }
+        return ['fetch', upstream.remote, `${upstream.ref}:refs/heads/${branch}`]
       }
       case 'upstreamSet':
         if (request.upstream === null) {
@@ -1883,33 +2152,54 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Adds to the `.gitignore` at the root of a checkout a line leaving out an untracked file of its status read now:
-   * the file itself or its folder, from the root, or every file of its extension, anywhere; the line is added once,
-   * the file replaced as a whole. Gives the git command telling whether git now ignores it.
-   * @param request The file and what is left out.
+   * Adds to an ignore file of a checkout, its `.gitignore` at the root or `.git/info/exclude`, a line leaving out a file
+   * or a folder of it: the file itself or its folder, from the root, every file of its extension, anywhere, or a pattern
+   * given, checked to leave it out before it is written. The path is an untracked one of the status read now, or a
+   * tracked one taken out of the index first when asked. The line is added once, the file replaced as a whole. Gives the
+   * git commands taking the path out of the index when asked, then telling whether git now ignores it.
+   * @param request The path, what is left out, where, and whether the path stops being tracked.
    * @param folder The folder of the checkout.
-   * @returns The arguments of the git command checking it.
-   * @throws {Error} When the file is not untracked, has no extension or a name a pattern cannot hold, or `.gitignore`
-   * is not a file.
+   * @returns The arguments of each git command.
+   * @throws {Error} When the path is not untracked, or not tracked when it is to stop being tracked or git would refuse
+   * to take it out of the index, nothing then written; when it has no extension or a name a pattern cannot hold, the
+   * pattern given does not leave it out, or the ignore file is not a file.
    */
-  private async ignoreCommand (request: Extract<GitActionRequest, { action: 'ignore' }>, folder: string): Promise<string[]> {
-    const untracked = (await readCheckoutStatus(folder)).changes.filter(change => change.status === '??').map(change => change.path)
-    const wanted = request.kind === 'folder' ? request.path.replace(/\/+$/, '') : request.path
-    const file = request.kind === 'folder' ? untracked.find(candidate => candidate.startsWith(`${wanted}/`)) : untracked.find(candidate => candidate === wanted)
-    if (!wanted || file === undefined) {
-      throw new Error(`${request.path} is not ${request.kind === 'folder' ? 'a folder holding untracked files' : 'an untracked file'} of the checkout`)
+  private async ignoreCommands (request: Extract<GitActionRequest, { action: 'ignore' }>, folder: string): Promise<string[][]> {
+    const isFolder = request.kind === 'folder' || request.path.endsWith('/')
+    const trimmed = request.path.replace(/\/+$/, '')
+    const wanted = trimmed ? path.posix.normalize(trimmed) : ''
+    const untrack = request.untrack === true
+    if (untrack) {
+      untrackedPath(wanted)
+      this.checkInside(folder, wanted)
     }
-    this.checkInside(folder, file)
+    const under = (candidate: string): boolean => (isFolder ? candidate.startsWith(`${wanted}/`) : candidate === wanted)
+    const files = !wanted
+      ? []
+      : untrack
+        ? [...await listTracked(folder, [wanted])].filter(under)
+        : (await readCheckoutStatus(folder)).changes.filter(change => change.status === '??').map(change => change.path).filter(under)
+    const [file] = files
+    if (file === undefined) {
+      throw new Error(`${request.path} is not ${untrack ? 'tracked' : isFolder ? 'a folder holding untracked files' : 'an untracked file'} of the checkout`)
+    }
+    files.forEach(candidate => this.checkInside(folder, candidate))
+    const refusal = untrack ? await untrackRefusal(folder, wanted) : null
+    if (refusal) {
+      throw new Error(refusal)
+    }
     if (/[\r\n]/.test(wanted)) {
-      throw new Error(`${wanted} has a line break a .gitignore cannot hold`)
+      throw new Error(`${wanted} has a line break an ignore file cannot hold`)
     }
     const name = path.posix.basename(wanted)
     const extension = name.lastIndexOf('.') > 0 ? name.slice(name.lastIndexOf('.') + 1) : ''
     if (request.kind === 'extension' && !extension) {
       throw new Error(`${wanted} has no extension`)
     }
-    const line = request.kind === 'extension' ? `*.${literalPattern(extension)}` : `/${literalPattern(wanted)}${request.kind === 'folder' ? '/' : ''}`
-    const ignore = path.join(folder, '.gitignore')
+    const line = await this.ignoreLine(request, wanted, isFolder, extension, files)
+    const into = request.into === 'exclude' ? 'exclude' : 'gitignore'
+    const ignore = into === 'exclude' ? await gitPath(folder, 'info/exclude') : path.join(folder, '.gitignore')
+    const label = into === 'exclude' ? '.git/info/exclude' : '.gitignore'
     const stats = await fs.lstat(ignore).catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return null
@@ -1917,14 +2207,44 @@ export class DevtoolGitPage {
       throw error
     })
     if (stats && !stats.isFile()) {
-      throw new Error('.gitignore is not a file')
+      throw new Error(`${label} is not a file`)
     }
     const bytes = stats ? await fs.readFile(ignore) : null
     const text = bytes?.toString('utf8') ?? ''
     if (!text.split(/\r?\n/).includes(line)) {
-      await replaceFile(ignore, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`, { mode: stats ? stats.mode & 0o7777 : 0o644, expected: bytes, name: '.gitignore' })
+      await fs.mkdir(path.dirname(ignore), { recursive: true })
+      await replaceFile(ignore, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`, { mode: stats ? stats.mode & 0o7777 : 0o644, expected: bytes, name: label })
     }
-    return ['check-ignore', '-q', '--', file]
+    return [...(untrack ? [untrackCommand(wanted)] : []), ['check-ignore', '-q', '--', file]]
+  }
+
+  /**
+   * Gives the line of an ignore file leaving out a path: the path itself or its folder, from the root, every file of its
+   * extension, or the pattern given once git tells it leaves out every file of the path.
+   * @param request The path and what is left out.
+   * @param wanted The path, from the root of the checkout, without a trailing `/`.
+   * @param isFolder Whether the path is a folder.
+   * @param extension The extension of its name, empty for none.
+   * @param files The files of the path, or its untracked folders, that the line must leave out.
+   * @returns The line.
+   * @throws {Error} When the pattern is empty, holds a line break, or does not leave out every file of the path.
+   */
+  private async ignoreLine (request: Extract<GitActionRequest, { action: 'ignore' }>, wanted: string, isFolder: boolean, extension: string, files: string[]): Promise<string> {
+    if (request.kind === 'extension') {
+      return `*.${literalPattern(extension)}`
+    }
+    if (request.kind !== 'pattern') {
+      return `/${literalPattern(wanted)}${isFolder ? '/' : ''}`
+    }
+    const pattern = typeof request.pattern === 'string' ? request.pattern : ''
+    if (!pattern.trim() || /[\r\n]/.test(pattern)) {
+      throw new Error('the pattern is empty or holds a line break')
+    }
+    const missed = await patternMisses(pattern, files)
+    if (missed.length) {
+      throw new Error(`the pattern ${pattern} does not leave out ${request.path}${missed.length < files.length || isFolder ? `: ${missed.slice(0, 3).join(', ')}${missed.length > 3 ? ` and ${missed.length - 3} more` : ''} stay` : ''}`)
+    }
+    return pattern
   }
 
   /**
@@ -1977,7 +2297,8 @@ export class DevtoolGitPage {
 
   /**
    * Gives the git commands of a change of the stashes, run in a checkout: stash its changes, its untracked files too
-   * when asked; apply or pop a stash in it; drop a stash; bring back files of a stash in it, one command for its
+   * when asked; apply or pop a stash in it; drop stashes, the last first so that each keeps its place until it is
+   * dropped; bring back files of a stash in it, one command for its
    * tracked files and one for its untracked files, refused when one of them has changes there, or is there without
    * the index holding it, ignored or not, unless someone accepted to lose them. A stash must still be at the place it
    * was seen.
@@ -1987,11 +2308,34 @@ export class DevtoolGitPage {
    * @throws {Error} When the stash moved or is gone, the stash holds no such file, or changes would be lost unasked.
    */
   private async stashCommands (request: Extract<GitActionRequest, { action: 'stashPush' | 'stashApply' | 'stashDrop' | 'stashRestoreFiles' }>, folder: string): Promise<string[][]> {
+    if (request.action === 'stashPush' && request.paths !== undefined) {
+      if (request.staged === true || request.include !== undefined) {
+        throw new Error('files are stashed with their whole changes, nothing else asked')
+      }
+      const keepIndex = request.keepIndex === true
+      return [['--literal-pathspecs', 'stash', 'push', '--include-untracked', ...(keepIndex ? ['--keep-index'] : []), ...(request.message.trim() ? ['-m', request.message.trim()] : []), '--', ...await this.stashedPaths(folder, request.paths, keepIndex)]]
+    }
     if (request.action === 'stashPush') {
       if (request.include !== undefined && request.staged !== true) {
         throw new Error('files are put in the index again only for a stash of the index')
       }
       return [...await this.includedIn(folder, request.include), ['stash', 'push', ...(request.untracked ? ['--include-untracked'] : []), ...(request.staged === true ? ['--staged'] : []), ...(request.keepIndex === true ? ['--keep-index'] : []), ...(request.message.trim() ? ['-m', request.message.trim()] : [])]]
+    }
+    if (request.action === 'stashDrop') {
+      const given: unknown = request.stashes
+      if (!Array.isArray(given) || !given.length || !given.every((entry: { stash?: unknown, index?: unknown } | null) => typeof entry?.stash === 'string' && Number.isInteger(entry.index) && (entry.index as number) >= 0)) {
+        throw new Error('no stash to drop')
+      }
+      const stashes = given as { stash: string, index: number }[]
+      if (new Set(stashes.map(entry => entry.index)).size !== stashes.length) {
+        throw new Error('a stash is asked to be dropped twice')
+      }
+      for (const entry of stashes) {
+        if (!(await isStash(folder, entry.index, entry.stash))) {
+          throw new Error('the stashes changed since they were read, read them again')
+        }
+      }
+      return [...stashes].sort((first, second) => second.index - first.index).map(entry => ['stash', 'drop', `stash@{${entry.index}}`])
     }
     if (!(await isStash(folder, request.index, request.stash))) {
       throw new Error('the stashes changed since they were read, read them again')
@@ -2000,8 +2344,6 @@ export class DevtoolGitPage {
     switch (request.action) {
       case 'stashApply':
         return [['stash', request.pop ? 'pop' : 'apply', ref]]
-      case 'stashDrop':
-        return [['stash', 'drop', ref]]
       case 'stashRestoreFiles': {
         const paths = [...new Set(request.paths)]
         if (!paths.length) {
@@ -2081,6 +2423,131 @@ export class DevtoolGitPage {
   }
 
   /**
+   * Opens a file of a checkout in the file manager or VS Code, as the system offers it.
+   * @param id The identifier of the repository.
+   * @param folder The folder of the checkout.
+   * @param file The path of the file, from the root of the checkout.
+   * @param target Where it is opened.
+   * @returns Why it could not be opened, null when it was.
+   */
+  async open (id: string, folder: string, file: string, target: GitOpenTarget): Promise<GitResultPayload> {
+    try {
+      const { worktree } = await this.checkout(id, folder)
+      if (!GIT_OPEN_TARGETS.includes(target)) {
+        throw new Error('not a place to open a file in')
+      }
+      if (typeof file !== 'string' || !file) {
+        throw new Error('no file to open')
+      }
+      this.checkInside(worktree.path, file)
+      const full = path.join(worktree.path, file)
+      if (!isInFolder(realPathOf(worktree.path), realPathOf(full))) {
+        throw new Error(`${file} leads outside ${worktree.path}`)
+      }
+      await openPlace(target, full, worktree.path)
+      return { repository: id, checkout: folder, error: null }
+    } catch (error) {
+      return { repository: id, checkout: folder, error: messageOf(error) }
+    }
+  }
+
+  /**
+   * Reads which commit last changed each line of a file: of a checkout, as it is on disk, or as a commit of the
+   * repository holds it.
+   * @param id The identifier of the repository.
+   * @param folder The folder of the checkout, null for a file read in a commit.
+   * @param file The path of the file, from the root of the checkout or of the commit.
+   * @param commit The commit the file is read in, null for the file of the checkout.
+   * @returns The lines and their commits, or why they cannot be read.
+   */
+  async blame (id: string, folder: string | null, file: string, commit: string | null = null): Promise<GitBlamePayload> {
+    const told = { repository: id, checkout: folder, commit, path: file }
+    try {
+      if (typeof file !== 'string' || !file) {
+        throw new Error('no file to blame')
+      }
+      if (commit !== null) {
+        const repository = await this.repository(id)
+        const hash = typeof commit === 'string' ? await resolveCommit(repository.path, commit) : null
+        if (!hash) {
+          throw new Error(`${String(commit)} is not a commit of the repository`)
+        }
+        return { ...told, ...await readBlame(repository.path, file, hash), error: null }
+      }
+      if (typeof folder !== 'string') {
+        throw new Error('no checkout to blame the file in')
+      }
+      const { worktree } = await this.checkout(id, folder)
+      this.checkInside(worktree.path, file)
+      return { ...told, ...await readBlame(worktree.path, file), error: null }
+    } catch (error) {
+      return { ...told, lines: [], commits: {}, error: messageOf(error) }
+    }
+  }
+
+  /**
+   * Reads a page of the history of a file, renames followed, the newest commit first: the first page from the commit a
+   * checkout has checked out, or from a commit of the repository, the commit the main working tree has checked out
+   * standing for one the repository does not hold; the next pages from where the page before ended.
+   * @param id The identifier of the repository.
+   * @param request The number of the request, given back with the page.
+   * @param start Where the first page is read from.
+   * @param file The path of the file, from the root of the repository.
+   * @param after Where the page starts, as the page before told it, null for the first page.
+   * @returns The page, or why it cannot be read.
+   */
+  async fileHistory (id: string, request: number, start: GitHistoryStart, file: string, after: GitFileHistoryCursor | null): Promise<GitFileHistoryPayload> {
+    const empty: GitFileHistoryPayload = { repository: id, request, path: typeof file === 'string' ? file : '', after, next: null, fallback: false, commits: [], error: null }
+    try {
+      if (typeof file !== 'string' || !file) {
+        throw new Error('not a history of a file to read')
+      }
+      const repository = await this.repository(id)
+      const checkout = typeof start === 'object' && start !== null && 'checkout' in start && typeof start.checkout === 'string' ? start.checkout : null
+      const commit = typeof start === 'object' && start !== null && 'commit' in start && typeof start.commit === 'string' ? start.commit : null
+      if (checkout === null && commit === null) {
+        throw new Error('not a place to read the history of a file from')
+      }
+      const folder = checkout === null ? repository.path : (await this.checkout(id, checkout)).worktree.path
+      if (after !== null) {
+        return { ...empty, ...await readFileHistory(folder, await this.historyCursor(folder, after)) }
+      }
+      let head = commit === null ? (await readLastCommit(folder))?.hash ?? null : await resolveCommit(folder, commit)
+      const fallback = commit !== null && head === null
+      if (fallback) {
+        head = (await readLastCommit(folder))?.hash ?? null
+      }
+      return head ? { ...empty, fallback, ...await readFileHistory(folder, { revisions: [head], path: file, skip: 0 }) } : { ...empty, fallback }
+    } catch (error) {
+      return { ...empty, error: messageOf(error) }
+    }
+  }
+
+  /**
+   * Checks where a page of the history of a file starts, as the client gives it back: commits of the repository by
+   * their hash, a path and a count.
+   * @param folder A folder of the repository.
+   * @param cursor Where the page starts.
+   * @returns The same place, its commits by whole hash.
+   * @throws {Error} When it is not such a place or names a commit the repository does not hold.
+   */
+  private async historyCursor (folder: string, cursor: unknown): Promise<GitFileHistoryCursor> {
+    const { revisions, path: file, skip } = (typeof cursor === 'object' && cursor !== null ? cursor : {}) as Partial<Record<keyof GitFileHistoryCursor, unknown>>
+    if (!Array.isArray(revisions) || !revisions.length || typeof file !== 'string' || !file || typeof skip !== 'number' || !Number.isInteger(skip) || skip < 0) {
+      throw new Error('not a place of the history of a file')
+    }
+    const hashes: string[] = []
+    for (const revision of revisions) {
+      const hash = typeof revision === 'string' ? await resolveCommit(folder, revision) : null
+      if (!hash) {
+        throw new Error(`${String(revision)} is not a commit of the repository`)
+      }
+      hashes.push(hash)
+    }
+    return { revisions: hashes, path: file, skip }
+  }
+
+  /**
    * Lists the files a stash of a repository holds.
    * @param id The identifier of the repository.
    * @param hash The whole hash of the stash.
@@ -2124,12 +2591,7 @@ export class DevtoolGitPage {
     if (!main) {
       throw new Error('worktrees are added from the main working tree')
     }
-    if (!WORKTREE_NAME.test(request.name) || request.name.includes('..')) {
-      throw new Error(`${request.name} is not a name of a worktree: letters, digits, dots, dashes and underscores`)
-    }
-    if (existsSync(path.join(repository.path, WORKTREES_FOLDER_NAME, request.name))) {
-      throw new Error(`${WORKTREES_FOLDER_NAME}/${request.name} already exists`)
-    }
+    const folder = this.newWorktreeFolder(repository, request.name)
     const { local, remote } = await listBranches(repository.path)
     if (!(await isBranchName(repository.path, request.branch)) || local.includes(request.branch)) {
       throw new Error(`${request.branch} is not a new branch name git accepts`)
@@ -2142,7 +2604,68 @@ export class DevtoolGitPage {
       }
     }
     await this.excludeWorktrees(repository.path)
-    return ['worktree', 'add', '--no-track', '-b', request.branch, `${WORKTREES_FOLDER_NAME}/${request.name}`, ...(start === null ? [] : [start])]
+    return ['worktree', 'add', '--no-track', '-b', request.branch, folder, ...(start === null ? [] : [start])]
+  }
+
+  /**
+   * Checks the name of a new worktree of a repository.
+   * @param repository The repository.
+   * @param name The name.
+   * @returns The folder of the worktree, relative to the main working tree.
+   * @throws {Error} When git would refuse the name, or the folder exists.
+   */
+  private newWorktreeFolder (repository: FoundRepository, name: string): string {
+    if (!WORKTREE_NAME.test(name) || name.includes('..')) {
+      throw new Error(`${name} is not a name of a worktree: letters, digits, dots, dashes and underscores`)
+    }
+    if (existsSync(path.join(repository.path, WORKTREES_FOLDER_NAME, name))) {
+      throw new Error(`${WORKTREES_FOLDER_NAME}/${name} already exists`)
+    }
+    return `${WORKTREES_FOLDER_NAME}/${name}`
+  }
+
+  /**
+   * Gives the arguments of each git command checking out the last commit of a pull request from the main working tree:
+   * fetch it from the reference the forge keeps of it, then create its branch on it, there or in a new worktree, the
+   * branch following its branch of `origin` unless it comes from a fork, or, when the branch exists and is not one a
+   * fork would take over, check it out and move it forward to that commit, git refusing when the branch holds commits
+   * the pull request does not.
+   * @param request The checkout asked for.
+   * @param main Whether the command starts from the main working tree.
+   * @param repository The repository.
+   * @returns The arguments of each git command, in order.
+   * @throws {Error} When a value is refused.
+   */
+  private async requestCheckoutCommands (request: Extract<GitActionRequest, { action: 'requestCheckout' }>, main: boolean, repository: FoundRepository): Promise<string[][]> {
+    if (!main) {
+      throw new Error('a pull request is checked out from the main working tree')
+    }
+    if (!REQUEST_REF.test(request.ref)) {
+      throw new Error(`${request.ref} is not the reference a forge keeps of a pull request`)
+    }
+    if (!WHOLE_HASH.test(request.head)) {
+      throw new Error(`${request.head} is not the whole hash of a commit`)
+    }
+    if (!(await isBranchName(repository.path, request.branch))) {
+      throw new Error(`${request.branch} is not a branch name git accepts`)
+    }
+    const folder = request.worktree === null ? null : this.newWorktreeFolder(repository, request.worktree)
+    const { local } = await listBranches(repository.path)
+    const fetch = ['fetch', 'origin', request.ref]
+    if (local.includes(request.branch) && request.fork) {
+      throw new Error(`${request.branch} already exists: check the branch of the fork out under a name of its own`)
+    }
+    if (local.includes(request.branch)) {
+      return folder === null
+        ? [fetch, ['switch', request.branch], ['merge', '--ff-only', request.head]]
+        : [fetch, ['worktree', 'add', folder, request.branch], ['-C', folder, 'merge', '--ff-only', request.head]]
+    }
+    const upstream = request.fork ? [] : [['config', `branch.${request.branch}.remote`, 'origin'], ['config', `branch.${request.branch}.merge`, `refs/heads/${request.branch}`]]
+    if (folder === null) {
+      return [fetch, ['switch', '-c', request.branch, request.head], ...upstream]
+    }
+    await this.excludeWorktrees(repository.path)
+    return [fetch, ['worktree', 'add', '-b', request.branch, folder, request.head], ...upstream]
   }
 
   /**
@@ -2160,13 +2683,33 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Runs a change of a checkout found again among those git lists now, telling why it was refused.
+   * Runs a change of a checkout once the changes asked before in the same checkout ended, as VS Code runs its changes
+   * one after the other, each bounded by the time git is given; a command running there still refuses it.
    * @param id The identifier of the repository.
    * @param folder The folder of the checkout, as the page shows it.
    * @param change The change.
    * @returns Why it was refused, null once done.
    */
   private async result (id: string, folder: string, change: (worktree: GitWorktree, main: boolean, repository: FoundRepository) => Promise<void>): Promise<GitResultPayload> {
+    const turn = (this._changes.get(folder) ?? Promise.resolve()).then(async () => this.changeNow(id, folder, change))
+    this._changes.set(folder, turn)
+    try {
+      return await turn
+    } finally {
+      if (this._changes.get(folder) === turn) {
+        this._changes.delete(folder)
+      }
+    }
+  }
+
+  /**
+   * Runs a change of a checkout found again among those git lists now, telling why it was refused.
+   * @param id The identifier of the repository.
+   * @param folder The folder of the checkout, as the page shows it.
+   * @param change The change.
+   * @returns Why it was refused, null once done.
+   */
+  private async changeNow (id: string, folder: string, change: (worktree: GitWorktree, main: boolean, repository: FoundRepository) => Promise<void>): Promise<GitResultPayload> {
     let held: string | null = null
     try {
       const { repository, worktree, main } = await this.checkout(id, folder)
@@ -2180,6 +2723,7 @@ export class DevtoolGitPage {
     } finally {
       if (held !== null) {
         this._changing.delete(held)
+        this._statuses.delete(held)
       }
     }
   }

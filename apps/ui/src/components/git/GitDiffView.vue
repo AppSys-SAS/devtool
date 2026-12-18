@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
-import { Code, Columns2, Eye, FoldVertical, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, UnfoldVertical } from '@lucide/vue'
+import { Code, Columns2, Eye, FoldVertical, Highlighter, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, Space, UnfoldVertical, WholeWord } from '@lucide/vue'
 import { type GitDiffContent, type GitLineChange, type GitLinesAction, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
+import type { DiffAnchor, DiffCommentTarget } from '@/components/DiffEditor.vue'
 import { GIT_EXPANDABLE } from '@/components/git/GitExpandable.vue'
 import GitDiffSides from '@/components/git/GitDiffSides.vue'
 import GitMediaDiff from '@/components/git/GitMediaDiff.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import { Button } from '@/components/ui/button'
-import { useDiffPreferences } from '@/composables/useDiffPreferences'
+import { type DiffWordHighlight, useDiffPreferences } from '@/composables/useDiffPreferences'
 import { formatBytes } from '@/lib/format'
 import { type DiffChoice, NO_CHOICE } from '@/lib/staging'
 
@@ -33,6 +34,10 @@ const props = defineProps<{
   draftKey?: string
   /** Whether the edits are being written. */
   saving?: boolean
+  /** The places of the diff of the file the page shows its own content under; none by default. */
+  anchors?: DiffAnchor[]
+  /** Whether a button next to each line asks to comment on it. */
+  commentable?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -42,7 +47,14 @@ const emit = defineEmits<{
   edit: [key: string, text: string | null, written: string | null]
   /** Asks to write the edits of the file. */
   save: []
+  /** Gives the element of each place the page shows its content under, by the key of the place. */
+  zones: [elements: Record<string, HTMLElement>]
+  /** Asks to comment on lines of the file. */
+  comment: [target: DiffCommentTarget]
 }>()
+
+/** The key of the place of the diff to bring into view once it is placed, set back to null when it is shown. */
+const revealed = defineModel<string | null>('revealed', { default: null })
 
 const diffEditor = useTemplateRef<{
   save: () => void
@@ -206,7 +218,14 @@ function base64Of (text: string): string {
   }
   return btoa(binary)
 }
-const { collapsed, sticky } = useDiffPreferences()
+const { collapsed, sticky, ignoreWhitespace, wordHighlight } = useDiffPreferences()
+
+/** What the button of each highlight of the changed words tells, and the highlight a click on it moves to. */
+const WORD_HIGHLIGHTS: Record<DiffWordHighlight, { title: string, next: DiffWordHighlight }> = {
+  aligned: { title: 'Words highlighted in the lines matching a line of the other side; click to highlight them in every changed line', next: 'all' },
+  all: { title: 'Words highlighted in every changed line; click to highlight none', next: 'none' },
+  none: { title: 'No word highlighted; click to highlight them in the lines matching a line of the other side', next: 'aligned' }
+}
 /** The area this diff fills, which can be enlarged to the window, null outside one. */
 const area = inject(GIT_EXPANDABLE, null)
 
@@ -234,7 +253,7 @@ const note = computed(() => {
 
 <template>
   <div class="flex size-full min-h-0 flex-col">
-    <div class="flex h-8 shrink-0 items-center gap-2 border-b px-2">
+    <div class="flex h-8 shrink-0 items-center gap-2 overflow-x-auto border-b px-2 [scrollbar-width:none]">
       <Button
         v-if="area?.expanded.value && area.sideHidden"
         size="icon"
@@ -257,6 +276,7 @@ const note = computed(() => {
         class="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
         :title="path ?? undefined"
       >{{ path ?? 'Choose a file' }}</span>
+      <slot name="actions" />
       <span
         v-if="editable && odd && !rendered"
         class="shrink-0 text-xs text-muted-foreground"
@@ -343,6 +363,68 @@ const note = computed(() => {
         size="icon"
         variant="ghost"
         class="size-6"
+        :title="ignoreWhitespace ? 'Show the changes of spaces at the start and the end of lines' : 'Hide the changes of spaces at the start and the end of lines'"
+        :aria-pressed="ignoreWhitespace"
+        @click="ignoreWhitespace = !ignoreWhitespace"
+      >
+        <span class="relative inline-flex">
+          <Space class="size-3.5" />
+          <svg
+            v-if="!ignoreWhitespace"
+            class="absolute inset-0 size-3.5"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            aria-hidden="true"
+          ><line
+            x1="2"
+            y1="2"
+            x2="22"
+            y2="22"
+          /></svg>
+        </span>
+      </Button>
+      <Button
+        v-if="!noCode"
+        size="icon"
+        variant="ghost"
+        class="size-6"
+        :title="WORD_HIGHLIGHTS[wordHighlight].title"
+        @click="wordHighlight = WORD_HIGHLIGHTS[wordHighlight].next"
+      >
+        <span class="relative inline-flex">
+          <WholeWord
+            v-if="wordHighlight === 'aligned'"
+            class="size-3.5"
+          />
+          <Highlighter
+            v-else
+            class="size-3.5"
+          />
+          <svg
+            v-if="wordHighlight === 'none'"
+            class="absolute inset-0 size-3.5"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            aria-hidden="true"
+          ><line
+            x1="2"
+            y1="2"
+            x2="22"
+            y2="22"
+          /></svg>
+        </span>
+      </Button>
+      <Button
+        v-if="!noCode"
+        size="icon"
+        variant="ghost"
+        class="size-6"
         :title="sticky ? 'Stop keeping the enclosing lines at the top' : 'Keep the enclosing lines at the top while scrolling'"
         :aria-pressed="sticky"
         @click="sticky = !sticky"
@@ -392,6 +474,7 @@ const note = computed(() => {
         />
       </Button>
     </div>
+    <slot name="top" />
     <div class="relative min-h-0 flex-1">
       <p
         v-if="error"
@@ -439,17 +522,24 @@ const note = computed(() => {
       <DiffEditor
         v-else-if="shownContent.kind === 'text' && shown"
         ref="diffEditor"
+        v-model:revealed="revealed"
         :path="shown.path"
         :before="shownContent.before"
         :after="shownContent.after"
         :side-by-side="sideBySide"
         :collapsed="collapsed"
+        :ignore-whitespace="ignoreWhitespace"
+        :word-highlight="wordHighlight"
         :sticky="sticky"
         :block-actions="blockActions"
         :editable="canEdit && !saving"
         :written="shown.written"
         :draft="shown.draft"
         :draft-key="shown.draftKey"
+        :anchors="shown.path === path ? anchors : undefined"
+        :commentable="commentable"
+        @zones="elements => emit('zones', elements)"
+        @comment="target => emit('comment', target)"
         @choose="choice => selection = choice"
         @block="changeBlock"
         @edit="(key, text, from) => emit('edit', key, text, from)"

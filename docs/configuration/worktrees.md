@@ -211,8 +211,11 @@ is refused, and the copy undone, when a copied file would become a file the conf
 
 The header of a section offering worktrees shows a menu, `base` until you choose a worktree. Choosing one
 shows the projects of the section in that worktree; the sections of the same repository switch with it, and
-the choice is remembered. A green dot on the menu tells another worktree, or the folder of the section,
-runs a command.
+the choice is remembered. Each worktree, and the folder of the section, keeps the last page of a section, a project
+or a terminal opened in it: choosing it again opens that page, or its project, else its section, once the page is
+gone. A terminal of a project running in the folder of a worktree belongs to that worktree, shown only while it is
+chosen; the button with stacked sheets, at the bottom of the sidebar, shows the terminals of every worktree at once.
+A green dot on the menu tells another worktree, or the folder of the section, runs a command.
 
 <demo-screenshot name="worktrees" alt="The worktree menu of a section header, the folder of the section and its worktree feature-login" />
 

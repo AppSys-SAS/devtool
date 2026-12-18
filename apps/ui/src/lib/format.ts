@@ -86,6 +86,21 @@ export function formatProgress (done: number, total: number | null, bytesPerSeco
 }
 
 /**
+ * Formats how long something took.
+ * @param seconds The seconds it took.
+ * @returns The hours, minutes and seconds it took, the largest first, such as `1h 2m`, `3m 4s` or `5s`.
+ */
+export function formatDuration (seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds))
+  const hours = Math.floor(whole / 3600)
+  const minutes = Math.floor((whole % 3600) / 60)
+  if (hours) {
+    return `${hours}h ${minutes}m`
+  }
+  return minutes ? `${minutes}m ${whole % 60}s` : `${whole}s`
+}
+
+/**
  * Formats a date relatively to now.
  * @param date The date, in ISO format.
  * @param now The current time, in milliseconds since the epoch.

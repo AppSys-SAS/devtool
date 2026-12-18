@@ -2,18 +2,20 @@
 import { computed } from 'vue'
 import { GitBranch } from '@lucide/vue'
 import { cn } from '@/lib/utils'
-import { worktreeOf } from '@/stores/worktrees'
+import { worktreeAt, worktreeOf } from '@/stores/worktrees'
 
 const props = withDefaults(defineProps<{
   /** The section, or its copy in a worktree, a command runs in; null outside any section. */
   projectSlug: string | null
+  /** The folder the command runs in, telling the worktree of a command of a section itself run there. */
+  cwd?: string | null
   /** Shows the icon alone, the worktree named on hover and for assistive technologies. */
   compact?: boolean
   class?: string
-}>(), { compact: false, class: undefined })
+}>(), { cwd: null, compact: false, class: undefined })
 
-/** The worktree the section is a copy in, null for a section itself or an unknown one. */
-const worktree = computed(() => worktreeOf(props.projectSlug))
+/** The worktree the section is a copy in, or the one holding the folder of the command, null for none. */
+const worktree = computed(() => worktreeOf(props.projectSlug) ?? (props.cwd ? worktreeAt(props.cwd) : null))
 </script>
 
 <template>
