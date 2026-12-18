@@ -2,7 +2,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useDebounceFn, useEventListener, useLocalStorage } from '@vueuse/core'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
-import { AtSign, Bold, Check, ChevronDown, Code, FileDiff, GitMerge, Hash, Heading, Italic, Link, List, ListCollapse, ListOrdered, ListTodo, LoaderCircle, Maximize2, Minimize2, Minus, Paperclip, Plus, Shapes, SquareCode, Strikethrough, Table, TableOfContents, TextQuote, TriangleAlert, Workflow } from '@lucide/vue'
+import { AtSign, Bold, Check, ChevronDown, Code, FileDiff, GitMerge, Hash, Heading, Italic, Link, List, ListCollapse, ListOrdered, ListTodo, LoaderCircle, Maximize2, Minimize2, Minus, Paperclip, Plus, Shapes, SquareCode, SquareSlash, Strikethrough, Table, TableOfContents, TextQuote, TriangleAlert, Workflow } from '@lucide/vue'
 import type { ForgeKind, ForgeOptionField } from '@appsys-sas/devtool-shared'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
 import Hint from '@/components/Hint.vue'
@@ -103,6 +103,8 @@ interface Tool {
   rich?: ForgeRichCommand | 'link'
   /** The forges rendering what it writes, all when none is given. */
   providers?: string[]
+  /** Whether {@link insert} is written on a line of its own at the caret, the caret after it. */
+  lineStart?: boolean
 }
 
 /** The blocks of the menu of more options, as the forges render them. */
@@ -139,12 +141,14 @@ const TOOLS: Tool[][] = [
 const REFERENCE_TOOLS: Record<string, Tool[]> = {
   github: [
     { label: 'Mention someone', icon: AtSign, insert: '@{}' },
-    { label: 'Refer to an issue or a pull request', icon: Hash, insert: '#{}' }
+    { label: 'Refer to an issue or a pull request', icon: Hash, insert: '#{}' },
+    { label: 'Add a slash command', icon: SquareSlash, insert: '/', lineStart: true }
   ],
   gitlab: [
     { label: 'Mention someone', icon: AtSign, insert: '@{}' },
     { label: 'Refer to an issue', icon: Hash, insert: '#{}' },
-    { label: 'Refer to a merge request', icon: GitMerge, insert: '!{}' }
+    { label: 'Refer to a merge request', icon: GitMerge, insert: '!{}' },
+    { label: 'Add a quick action', icon: SquareSlash, insert: '/', lineStart: true }
   ]
 }
 
@@ -475,6 +479,10 @@ function choose (event: KeyboardEvent): boolean {
  * @param tool The button.
  */
 async function apply (tool: Tool): Promise<void> {
+  if (mode.value === 'rich' && tool.lineStart && tool.insert) {
+    richEditor.value?.startLine(tool.insert)
+    return
+  }
   if (mode.value === 'rich') {
     if (tool.rich === 'link') {
       linkHref.value = 'https://'
@@ -490,6 +498,13 @@ async function apply (tool: Tool): Promise<void> {
   const element = field.value
   const start = element?.selectionStart ?? body.value.length
   const end = element?.selectionEnd ?? body.value.length
+  if (tool.insert && tool.lineStart) {
+    const lead = start > 0 && body.value[start - 1] !== '\n' ? '\n' : ''
+    const trail = start < body.value.length && body.value[start] !== '\n' ? '\n' : ''
+    const place = start + lead.length + tool.insert.length
+    await write(`${body.value.slice(0, start)}${lead}${tool.insert}${trail}${body.value.slice(start)}`, place, place)
+    return
+  }
   if (tool.insert) {
     const inserted = insertTemplate(body.value, start, end, tool.insert, { lines: tool.lines, placeholder: tool.placeholder })
     await write(inserted.text, inserted.selectionStart, inserted.selectionEnd)

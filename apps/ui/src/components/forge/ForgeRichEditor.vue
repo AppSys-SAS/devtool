@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from 'vue'
 import type { ChainedCommands, Editor } from '@tiptap/core'
-import { EditorContent, useEditor } from '@tiptap/vue-3'
+import { EditorContent, useEditor, VueNodeViewRenderer } from '@tiptap/vue-3'
+import ForgeAlertKind from '@/components/forge/ForgeAlertKind.vue'
 import { forgeRichExtensions, type HEADING_LEVELS, isForgeReference, markdownSegments, writeMarkdown } from '@/lib/forge-rich'
 import { forgeAddress, forgeHtml } from '@/lib/sanitize'
 
@@ -81,7 +82,8 @@ const OBJECT = String.fromCodePoint(0xfffc)
 const editor = useEditor({
   extensions: forgeRichExtensions(props.placeholder, {
     imageAddress: src => forgeAddress(src, props.baseUrl, props.media),
-    html: raw => forgeHtml(raw, props.baseUrl, props.media)
+    html: raw => forgeHtml(raw, props.baseUrl, props.media),
+    alertKind: VueNodeViewRenderer(ForgeAlertKind)
   }),
   content: props.modelValue,
   contentType: 'markdown',
@@ -160,6 +162,27 @@ watch(() => props.media, () => {
 onBeforeUnmount(() => {
   editor.value?.destroy()
 })
+
+/**
+ * Writes a text in a paragraph of its own at the start of the text chosen, which is kept, the caret after it: the text
+ * before and after it in its paragraph each left in a paragraph of their own.
+ * @param text The text.
+ */
+function startLine (text: string): void {
+  const current = editor.value
+  if (!current) {
+    return
+  }
+  const { from, $from } = current.state.selection
+  const following = $from.parentOffset < $from.parent.content.size
+  const chain = current.chain().focus().setTextSelection(from)
+  const started = $from.parentOffset === 0 ? chain : chain.splitBlock()
+  started.insertContent(text).run()
+  if (following) {
+    const end = current.state.selection.from
+    current.chain().splitBlock().setTextSelection(end).run()
+  }
+}
 
 /**
  * Runs a button of the toolbar on the text chosen.
@@ -258,7 +281,7 @@ function focus (end = false): void {
   editor.value?.commands.focus(end ? 'end' : null)
 }
 
-defineExpose({ run, setLevel, link, insertMarkdown, replaceTyped, coordsAt, focus })
+defineExpose({ run, setLevel, link, insertMarkdown, replaceTyped, startLine, coordsAt, focus })
 </script>
 
 <template>
@@ -334,6 +357,28 @@ defineExpose({ run, setLevel, link, insertMarkdown, replaceTyped, coordsAt, focu
   border-left: 3px solid var(--border);
   padding-left: 1em;
   color: var(--muted-foreground);
+}
+.forge-rich :deep(blockquote:has(> p:first-child .forge-rich-alert-kind)) {
+  border-left-color: var(--alert);
+  color: inherit;
+}
+.forge-rich :deep(.forge-rich-alert-kind) {
+  color: var(--alert);
+}
+.forge-rich :deep(blockquote:has(> p:first-child [data-alert-kind="NOTE"])) {
+  --alert: var(--alert-note);
+}
+.forge-rich :deep(blockquote:has(> p:first-child [data-alert-kind="TIP"])) {
+  --alert: var(--alert-tip);
+}
+.forge-rich :deep(blockquote:has(> p:first-child [data-alert-kind="IMPORTANT"])) {
+  --alert: var(--alert-important);
+}
+.forge-rich :deep(blockquote:has(> p:first-child [data-alert-kind="WARNING"])) {
+  --alert: var(--alert-warning);
+}
+.forge-rich :deep(blockquote:has(> p:first-child [data-alert-kind="CAUTION"])) {
+  --alert: var(--alert-caution);
 }
 .forge-rich :deep(table) {
   border-collapse: collapse;

@@ -5,6 +5,8 @@ import MarkdownIt, { type StateCore } from 'markdown-it'
 import { type ForgeSuggestion, splitFrontMatter } from '@appsys-sas/devtool-shared'
 import { replaceEmojiShortcodes } from '@/lib/emoji'
 import type { EditorTheme } from '@/lib/palettes'
+import { markdownAlerts } from '@/lib/markdown-alerts'
+import { drawMermaid } from '@/lib/mermaid'
 import { adoptForgeHtml, purify, showSuggestions } from '@/lib/sanitize'
 import appearanceStore from '@/stores/appearance'
 
@@ -22,34 +24,6 @@ const props = defineProps<{
   /** The changes of the code suggestions of the HTML of a forge, drawn in place of their new lines alone. */
   suggestions?: readonly Pick<ForgeSuggestion, 'from' | 'to'>[]
 }>()
-
-/** The titles of the alerts, by their marker. */
-const ALERTS: Record<string, string> = { NOTE: 'Note', TIP: 'Tip', IMPORTANT: 'Important', WARNING: 'Warning', CAUTION: 'Caution' }
-
-/**
- * Turns the quotes starting with an alert marker such as `[!NOTE]` into callouts with their title.
- * @param state The parsed document.
- */
-function alerts (state: StateCore): void {
-  for (let index = 0; index < state.tokens.length; index += 1) {
-    const token = state.tokens[index]
-    const inline = state.tokens[index + 2]
-    const first = token.type === 'blockquote_open' && inline?.type === 'inline' ? inline.children?.[0] : undefined
-    const alert = first?.type === 'text' ? /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i.exec(first.content) : null
-    if (!inline || !first || !alert) {
-      continue
-    }
-    const type = alert[1].toUpperCase()
-    first.content = first.content.slice(alert[0].length)
-    if (!first.content && inline.children?.[1]?.type === 'softbreak') {
-      inline.children.splice(0, 2)
-    }
-    token.attrJoin('class', `markdown-alert markdown-alert-${type.toLowerCase()}`)
-    const title = new state.Token('html_block', '', 0)
-    title.content = `<p class="markdown-alert-title">${ALERTS[type]}</p>\n`
-    state.tokens.splice(index + 1, 0, title)
-  }
-}
 
 /**
  * Turns the items of a list starting with `[ ]` or `[x]` into read-only checkboxes.
@@ -73,7 +47,7 @@ function taskLists (state: StateCore): void {
 
 const markdown = new MarkdownIt({ html: true, linkify: true })
 markdown.core.ruler.after('inline', 'task-lists', taskLists)
-markdown.core.ruler.after('inline', 'alerts', alerts)
+markdown.core.ruler.after('inline', 'alerts', markdownAlerts)
 
 /** The languages whose tokens come from a language service started by an editor, colored with a close grammar. */
 const COLORIZED_AS: Record<string, string> = { json: 'javascript' }
@@ -126,14 +100,15 @@ async function highlight (root: DocumentFragment, theme: EditorTheme): Promise<v
 }
 
 /**
- * Renders a Markdown text, or takes the HTML a forge rendered, to HTML with its emoji shortcodes replaced and its code
- * blocks colored, before sanitizing.
+ * Renders a Markdown text, or takes the HTML a forge rendered, to HTML with its emoji shortcodes replaced, its Mermaid
+ * diagrams drawn and its code blocks colored, before sanitizing.
  * @param source The Markdown text.
  * @param html The HTML a forge rendered, in place of the text, undefined for none.
  * @param theme The editor theme the code colors come from.
+ * @param dark Whether the page is dark, the diagrams drawn for it.
  * @returns The rendered HTML, not sanitized yet.
  */
-async function render (source: string, html: string | undefined, theme: EditorTheme): Promise<string> {
+async function render (source: string, html: string | undefined, theme: EditorTheme, dark: boolean): Promise<string> {
   const template = document.createElement('template')
   if (html === undefined) {
     template.innerHTML = markdown.render(splitFrontMatter(source).body)
@@ -143,6 +118,7 @@ async function render (source: string, html: string | undefined, theme: EditorTh
     adoptForgeHtml(template.content, props.baseUrl, props.media)
     showSuggestions(template.content, props.suggestions ?? [])
   }
+  await drawMermaid(template.content, dark)
   await highlight(template.content, theme)
   return template.innerHTML
 }
@@ -153,7 +129,7 @@ const codeColors = computed(() => {
 })
 
 const rendered = computedAsync(
-  async () => purify.sanitize(await render(props.source, props.html, appearanceStore.editorTheme.value)),
+  async () => purify.sanitize(await render(props.source, props.html, appearanceStore.editorTheme.value, appearanceStore.mode.value === 'dark')),
   ''
 )
 </script>
@@ -235,25 +211,42 @@ const rendered = computedAsync(
   padding-left: 1em;
   color: var(--muted-foreground);
 }
-.markdown-preview :deep(blockquote.markdown-alert) {
-  border-left-color: var(--alert, #4493f8);
-  color: inherit;
+.markdown-preview :deep(.markdown-mermaid) {
+  margin: 0 0 0.75em;
+  overflow-x: auto;
+}
+.markdown-preview :deep(.markdown-mermaid svg) {
+  max-width: 100%;
+  height: auto;
+}
+.markdown-preview :deep(.markdown-alert) {
+  --alert: var(--alert-note);
+  margin: 0 0 0.75em;
+  border-left: 3px solid var(--alert);
+  padding: 0.25em 0 0.25em 1em;
+}
+.markdown-preview :deep(.markdown-alert > :last-child) {
+  margin-bottom: 0;
 }
 .markdown-preview :deep(.markdown-alert-title) {
-  color: var(--alert, #4493f8);
+  margin-bottom: 0.25em;
+  color: var(--alert);
   font-weight: 600;
 }
+.markdown-preview :deep(.markdown-alert-title svg) {
+  display: none;
+}
 .markdown-preview :deep(.markdown-alert-tip) {
-  --alert: #3fb950;
+  --alert: var(--alert-tip);
 }
 .markdown-preview :deep(.markdown-alert-important) {
-  --alert: #ab7df8;
+  --alert: var(--alert-important);
 }
 .markdown-preview :deep(.markdown-alert-warning) {
-  --alert: #d29922;
+  --alert: var(--alert-warning);
 }
 .markdown-preview :deep(.markdown-alert-caution) {
-  --alert: #f85149;
+  --alert: var(--alert-caution);
 }
 .markdown-preview :deep(:is(th, td)) {
   border: 1px solid var(--border);

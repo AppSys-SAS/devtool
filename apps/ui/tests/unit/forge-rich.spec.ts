@@ -37,6 +37,12 @@ describe('the Markdown of the rich editor', () => {
     expect(roundTrip(text)).toBe(text)
   })
 
+  it('reads the kind of an alert as one piece to choose, written back as it was typed', () => {
+    const quote = markdown.parse('> [!warning]\n> Careful').content?.[0]
+    expect(quote?.content?.[0]?.content?.[0]).toEqual({ type: 'forgeAlertKind', attrs: { kind: 'warning' } })
+    expect(roundTrip('> [!warning]\n> Careful')).toBe('> [!warning]\n> Careful')
+  })
+
   it('keeps details with attributes as written', () => {
     expect(roundTrip('<details open>\n<summary>S</summary>\n\nbody\n\n</details>')).toBe('<details open>\n<summary>S</summary>\n\nbody\n\n</details>')
   })

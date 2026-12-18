@@ -29,11 +29,14 @@ const HTML_WRAPPERS = new Set(['blockquote', 'p', 'div'])
 /** Where a block kept as it was written may start: at the start of a line. */
 const RAW_BLOCK_START = /(^|\n)(?:<(?:!--|\/?[a-zA-Z])|>>>|\[\[_TOC_\]\]|\[TOC\]|\$\$)/
 
-/**
- * A piece of a line kept as it was written: an HTML comment or tag, math (`` $`x`$ `` of GitLab, `$x$` of GitHub), or the
- * kind of an alert (`[!NOTE]`).
- */
-const RAW_INLINE = /^(?:<!--[\s\S]*?-->|<\/?[a-zA-Z][^>\n]*>|\$`[^`\n]+`\$|\$(?![\s$])[^$\n]*[^\s$\\]\$|\$[^\s$]\$|\[![a-zA-Z]+\](?![([]))/
+/** A piece of a line kept as it was written: an HTML comment or tag, or math (`` $`x`$ `` of GitLab, `$x$` of GitHub). */
+const RAW_INLINE = /^(?:<!--[\s\S]*?-->|<\/?[a-zA-Z][^>\n]*>|\$`[^`\n]+`\$|\$(?![\s$])[^$\n]*[^\s$\\]\$|\$[^\s$]\$)/
+
+/** The kinds of alert both forges render, by the word of their marker. */
+export const ALERT_KINDS = ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION'] as const
+
+/** The marker of the kind of an alert (`[!NOTE]`), not the text of a link. */
+const ALERT_MARK = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?![([])/i
 
 /** A block of details: its summary, then its content in Markdown. */
 const DETAILS = /^<details>\s*\n?<summary>([\s\S]*?)<\/summary>\s*\n([\s\S]*?)\n?<\/details>[^\n]*(?:\n|$)/
@@ -182,6 +185,50 @@ export const ForgeRawBlock = Node.create({
   renderMarkdown: (node: JSONContent) => String(node.attrs?.raw ?? '')
 })
 
+/** The kind of an alert at the start of a quote (`[!NOTE]`), written back as it was typed. */
+export const ForgeAlertKind = Node.create({
+  name: 'forgeAlertKind',
+  group: 'inline',
+  inline: true,
+  atom: true,
+
+  addAttributes () {
+    return { kind: { default: 'NOTE' } }
+  },
+
+  parseHTML () {
+    return [{
+      tag: 'span[data-alert-kind]',
+      getAttrs: element => {
+        const kind = element.getAttribute('data-alert-kind') ?? ''
+        return ALERT_MARK.test(`[!${kind}]`) ? { kind } : false
+      }
+    }]
+  },
+
+  renderHTML ({ node }) {
+    return ['span', { 'data-alert-kind': String(node.attrs.kind).toUpperCase(), 'class': 'forge-rich-alert-kind' }, `[!${String(node.attrs.kind)}]`]
+  },
+
+  renderText ({ node }) {
+    return `[!${String(node.attrs.kind)}]`
+  },
+
+  markdownTokenizer: {
+    name: 'forgeAlertKind',
+    level: 'inline',
+    start: (source: string) => source.indexOf('[!'),
+    tokenize: (source: string) => {
+      const found = ALERT_MARK.exec(source)
+      return found ? { type: 'forgeAlertKind', raw: found[0], text: found[1] } : undefined
+    }
+  },
+
+  parseMarkdown: (token: MarkdownToken) => ({ type: 'forgeAlertKind', attrs: { kind: token.text ?? 'NOTE' } }),
+
+  renderMarkdown: (node: JSONContent) => `[!${String(node.attrs?.kind ?? 'NOTE')}]`
+})
+
 /** A piece of a line kept as it was written, such as an HTML tag or math, shown as its text. */
 export const ForgeRawInline = Node.create({
   name: 'forgeRawInline',
@@ -208,7 +255,7 @@ export const ForgeRawInline = Node.create({
   markdownTokenizer: {
     name: 'forgeRawInline',
     level: 'inline',
-    start: (source: string) => source.search(/<(?:!--|\/?[a-zA-Z])|\$|\[!/),
+    start: (source: string) => source.search(/<(?:!--|\/?[a-zA-Z])|\$/),
     tokenize: (source: string) => {
       const found = RAW_INLINE.exec(source)
       return found ? { type: 'forgeRawInline', raw: found[0], text: found[0] } : undefined
@@ -234,6 +281,8 @@ export interface ForgeRichDisplay {
    * @returns The HTML shown.
    */
   html: (html: string) => string
+  /** Shows the kind of an alert, to choose it among the others; none shows its marker as written. */
+  alertKind?: NodeViewRenderer
 }
 
 /** The HTML elements the rich editor edits as its own content, nothing of them lost once written back in Markdown. */
@@ -317,6 +366,7 @@ export function forgeRichExtensions (placeholder: string, display: ForgeRichDisp
       }
     }),
     ForgeRawInline.extend({ addNodeView: () => rawView(true, display) }),
+    ForgeAlertKind.extend({ addNodeView: () => display?.alertKind ?? null }),
     Placeholder.configure({ placeholder }),
     Markdown.configure({ markedOptions: { gfm: true } })
   ]
