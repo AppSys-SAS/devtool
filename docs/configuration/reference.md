@@ -51,6 +51,7 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `adt.cacheDir` | path | `~/.cache/appsys/devtool` | [The devtool](/configuration/devtool) |
 | `adt.host` | string | none | [The devtool](/configuration/devtool) |
 | `adt.access` | `local`, `network` | `local` | [Network and DNS](/configuration/network) |
+| `adt.httpVersion` | `1`, `2` | `2` | [The devtool](/configuration/devtool) |
 | `adt.ports.server` | integer | `6730` | [The devtool](/configuration/devtool) |
 | `adt.ports.loadBalancer` | integer | `6731` | [The devtool](/configuration/devtool) |
 | `adt.ports.public` | integer | `adt.ports.loadBalancer` | [The devtool](/configuration/devtool) |

@@ -31,6 +31,8 @@ export interface DeclaredServiceHeaders {
 
 /** The headers and cookies a service adds to the requests it forwards, their value blocks read. */
 export interface ServiceHeaders {
+  /** Whether a failed value should be refreshed in the background. */
+  retry?: boolean
   /** Headers set on every request, by lower-case name. */
   headers: Record<string, string>
   /** Cookies merged into the `Cookie` header of every request, by name. */
@@ -39,6 +41,8 @@ export interface ServiceHeaders {
 
 /** Reads the headers and cookies a service adds to the requests it forwards. */
 export interface ServiceHeadersReader {
+  /** Fully literal values that can be installed with the routing table. */
+  readonly literal?: ServiceHeaders
   /**
    * Gives what the service adds to a request.
    * @returns The headers and cookies, without the values that cannot be read.
@@ -172,6 +176,7 @@ function entriesWhere (entries: ServiceHeaderEntries, keep: (entry: ServiceHeade
  * by the first request {@link SERVICE_HEADERS_RETRY_MS} later.
  */
 export class ServiceHeadersSource implements ServiceHeadersReader {
+  readonly literal?: ServiceHeaders
   /** The values read once, shared by the requests. */
   private readonly _stable: ServiceHeaderEntries
 
@@ -206,6 +211,12 @@ export class ServiceHeadersSource implements ServiceHeadersReader {
     })
     this._stable = entriesWhere(kept, entry => !readsSignedInDeveloper(entry.text))
     this._live = entriesWhere(kept, entry => readsSignedInDeveloper(entry.text))
+    if (![...kept.headers, ...kept.cookies].some(entry => holdsValueBlocks(entry.text))) {
+      this.literal = {
+        headers: Object.fromEntries(kept.headers.map(entry => [entry.name, entry.text])),
+        cookies: Object.fromEntries(kept.cookies.map(entry => [entry.name, entry.text]))
+      }
+    }
   }
 
   /**
@@ -214,7 +225,11 @@ export class ServiceHeadersSource implements ServiceHeadersReader {
    */
   async read (): Promise<ServiceHeaders> {
     const [stable, live] = await Promise.all([this.stableValues(), this.liveValues()])
-    return { headers: { ...stable.headers, ...live.headers }, cookies: { ...stable.cookies, ...live.cookies } }
+    const values: ServiceHeaders = { headers: { ...stable.headers, ...live.headers }, cookies: { ...stable.cookies, ...live.cookies } }
+    if (this._stored?.failedAt != null || this._liveFailures.size) {
+      values.retry = true
+    }
+    return values
   }
 
   /**
@@ -269,6 +284,11 @@ export class ServiceHeadersSource implements ServiceHeadersReader {
     const generation = this._liveGeneration
     const result = await this.readEntries(entriesWhere(this._live, entry => now - (this._liveFailures.get(entry.setting) ?? -Infinity) >= SERVICE_HEADERS_RETRY_MS))
     if (generation === this._liveGeneration) {
+      for (const [setting, at] of this._liveFailures) {
+        if (now - at >= SERVICE_HEADERS_RETRY_MS) {
+          this._liveFailures.delete(setting)
+        }
+      }
       for (const setting of result.failed) {
         this._liveFailures.set(setting, Date.now())
       }

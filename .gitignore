@@ -1,4 +1,6 @@
 node_modules
+/apps/server/native/target/
+/apps/server/native/bin/
 .pnpm-store
 dist
 lib

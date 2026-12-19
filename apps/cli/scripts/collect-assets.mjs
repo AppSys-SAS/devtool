@@ -22,3 +22,4 @@ async function collect (target, source) {
 }
 
 await Promise.all(Object.entries(ASSETS).map(([target, source]) => collect(target, source)))
+await collect('native/bin', '../server/native/bin')

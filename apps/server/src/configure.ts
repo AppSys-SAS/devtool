@@ -597,6 +597,11 @@ export class DevtoolConfigure {
     if (typeof adt.uiPath === 'string') {
       this.adt.uiPath = adt.uiPath
     }
+    if (adt.httpVersion === 1 || adt.httpVersion === 2) {
+      this.adt.httpVersion = adt.httpVersion
+    } else if (adt.httpVersion !== undefined) {
+      this.addWarning('adt.httpVersion', 'must be 1 or 2')
+    }
     this.adt.cacheDir = resolveCacheFolder(this.initialConfig)
 
     const { identity, problems } = resolveAppIdentity(this.initialConfig)

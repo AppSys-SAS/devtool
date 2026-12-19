@@ -72,7 +72,7 @@ workspace using every feature, which runs on your machine with `npm install && n
 
 ## Install
 
-You need Node.js 24 or later, on macOS or Linux.
+You need Node.js 24 or later, on macOS or Linux (glibc), arm64 or x64.
 
 ```bash
 npm install -g @appsys-sas/devtool

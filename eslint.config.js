@@ -22,6 +22,7 @@ export default [
       '**/dist',
       'docs/.vitepress/cache',
       'apps/*/lib',
+      'apps/server/native/target',
       'packages/*/lib',
       'coverage',
       'test-results',

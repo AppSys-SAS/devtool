@@ -227,6 +227,7 @@
         "cacheDir": { "type": "string", "default": "~/.cache/appsys/devtool", "description": "Folder of what the devtool rebuilds or keeps between runs. Given to commands as APPSYS_DEVTOOL_CACHE_DIR." },
         "host": { "type": "string", "description": "Host name serving the interface through the load balancer.", "examples": ["devtool.example.dev"] },
         "access": { "$ref": "#/$defs/access", "description": "Who may open the interface through adt.host." },
+        "httpVersion": { "type": "integer", "enum": [1, 2], "default": 2, "description": "Highest HTTP version negotiated on incoming TLS connections." },
         "ports": {
           "type": "object",
           "additionalProperties": false,

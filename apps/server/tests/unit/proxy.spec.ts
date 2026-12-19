@@ -1,3 +1,4 @@
+import dns from 'node:dns/promises'
 import fs from 'node:fs/promises'
 import http from 'node:http'
 import net, { type AddressInfo, type Socket } from 'node:net'
@@ -10,6 +11,20 @@ import { DevtoolProxy } from '../../src/proxy.js'
 import { freePorts } from './network.js'
 
 const servers: http.Server[] = []
+const proxies = new Set<DevtoolProxy>()
+
+/**
+ * Start a configured native proxy on an ephemeral port.
+ * @param proxy The router under test.
+ * @returns The selected port.
+ */
+function listenProxy (proxy: DevtoolProxy): number {
+  proxies.add(proxy)
+  if (!proxy.listening) {
+    proxy.listen(0)
+  }
+  return proxy.address()!.port
+}
 let folder: string
 
 /** A load balancer in front of a target, and how to apply its configuration again. */
@@ -64,14 +79,8 @@ async function startProxy (service: Record<string, unknown>): Promise<RunningPro
   }
   await reload()
   expect(configure.warnings).toEqual([])
-  const front = http.createServer((request, response) => {
-    proxy.proxyRequest(request, response)
-  })
-  front.on('upgrade', (request: http.IncomingMessage, socket: Socket, head: Buffer) => {
-    proxy.proxyUpgrade(request, socket, head)
-  })
   return {
-    port: await listen(front),
+    port: listenProxy(proxy),
     get configure () {
       return configure
     },
@@ -128,7 +137,10 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
+  await Promise.all(Array.from(proxies, proxy => proxy.close()))
+  proxies.clear()
   await Promise.all(servers.splice(0).map(async server => new Promise(resolve => {
     server.close(resolve)
   })))
@@ -171,29 +183,21 @@ describe('headers and cookies of a service', () => {
     const config = configure.runtimeConfig
     config.projects.main.directories.app.loadBalancer.api.targets = [`http://192.0.2.10:${target}/`]
     const proxy = new DevtoolProxy()
+    const routes = proxy as unknown as { nativeRoutes: (...args: unknown[]) => Record<string, { targets: { name: string, exposed: boolean }[] }[]> }
+    const build = routes.nativeRoutes.bind(proxy)
+    const redirect = vi.spyOn(routes, 'nativeRoutes').mockImplementation((...args) => {
+      const table = build(...args)
+      const upstream = table['api.example.dev'][0].targets[0]
+      expect(upstream).toMatchObject({ name: '192.0.2.10', exposed: true })
+      upstream.name = '127.0.0.1'
+      return table
+    })
     proxy.reload(config, configure.serviceHeaderSources(async () => '', () => undefined))
-    const connect = net.connect
-    const reached: string[] = []
-    const redirect = ((options: net.NetConnectOpts, ...rest: unknown[]) => {
-      if ('host' in options && options.host === '192.0.2.10') {
-        reached.push(options.host)
-        return connect({ ...options, host: '127.0.0.1' }, ...(rest as [() => void]))
-      }
-      return connect(options, ...(rest as [() => void]))
-    }) as typeof net.connect
-    vi.spyOn(net, 'connect').mockImplementation(redirect)
-    vi.spyOn(net, 'createConnection').mockImplementation(redirect)
-    const front = http.createServer((incoming, response) => {
-      proxy.proxyRequest(incoming, response)
-    })
-    front.on('upgrade', (incoming: http.IncomingMessage, socket: Socket, head: Buffer) => {
-      proxy.proxyUpgrade(incoming, socket, head)
-    })
-    const port = await listen(front)
+    const port = listenProxy(proxy)
 
     expect(await received(port, { cookie: 'lang=fr' })).toMatchObject({ cookie: 'lang=fr' })
     expect(await receivedOnUpgrade(port, { cookie: 'lang=fr' })).toMatchObject({ cookie: 'lang=fr', upgrade: 'websocket' })
-    expect(reached).toEqual(['192.0.2.10', '192.0.2.10'])
+    expect(redirect).toHaveBeenCalledOnce()
     const sent = JSON.stringify(await Promise.all([received(port), receivedOnUpgrade(port, {})]))
     expect(sent).not.toMatch(/secret|x-api-key/)
   })
@@ -240,11 +244,10 @@ describe('headers and cookies of a service', () => {
     expect(await cacheControlOf((await startProxy({ host: 'api.example.dev', target })).port)).toBe('private, max-age=600')
   })
 
-  it('reads nothing when the configuration is applied, the first request waiting for the values it reads', async () => {
+  it('starts resolving values on reload before any request arrives', async () => {
     const target = await startTarget()
     const { port } = await startProxy({ host: 'api.example.dev', target, headers: { 'X-Slow': '{{ $(echo run >> runs.txt; sleep 1; printf slow) }}' } })
-    expect(await runs()).toBe(0)
-
+    await vi.waitFor(async () => expect(await runs()).toBe(1))
     expect((await received(port))['x-slow']).toBe('slow')
     expect(await runs()).toBe(1)
   })
@@ -259,13 +262,14 @@ describe('headers and cookies of a service', () => {
     expect(await runs()).toBe(1)
 
     await proxy.reload()
-    expect(await runs()).toBe(1)
+    await vi.waitFor(async () => expect(await runs()).toBe(2))
     expect((await received(proxy.port))['x-key']).toBe('key')
     expect(await runs()).toBe(2)
   })
 
   it('sends a request without a value it cannot read, warning once, and reads it again 30 s later', async () => {
     const target = await startTarget()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const proxy = await startProxy({ host: 'api.example.dev', target, headers: { 'X-Token': '{{ $(echo run >> runs.txt; cat token.txt) }}', 'X-Team': 'web' } })
     const now = Date.now()
     vi.spyOn(Date, 'now').mockReturnValue(now)
@@ -277,7 +281,10 @@ describe('headers and cookies of a service', () => {
     expect(await runs()).toBe(1)
 
     vi.spyOn(Date, 'now').mockReturnValue(now + 30_000)
-    expect(await received(proxy.port)).toMatchObject({ 'x-token': 'token-value', 'x-team': 'web' })
+    await vi.advanceTimersByTimeAsync(30_000)
+    vi.useRealTimers()
+    await vi.waitFor(async () => expect(await runs()).toBe(2))
+    await vi.waitFor(async () => expect(await received(proxy.port)).toMatchObject({ 'x-token': 'token-value', 'x-team': 'web' }))
     expect(await received(proxy.port)).toMatchObject({ 'x-token': 'token-value' })
     expect(await runs()).toBe(2)
   })
@@ -288,10 +295,7 @@ describe('headers and cookies of a service', () => {
     const configure = new DevtoolConfigure({ projects: { main: { name: 'Main', path: folder, directories: { app: { name: 'App', path: '.', loadBalancer: { api: { host: 'api.example.dev', target } } } } } } })
     await configure.reconfigure()
     proxy.reload(configure.runtimeConfig, { 'main:app:api': { read: async () => Promise.reject(new Error('unreadable')), forget: () => undefined } })
-    const front = http.createServer((request, response) => {
-      proxy.proxyRequest(request, response)
-    })
-    const port = await listen(front)
+    const port = listenProxy(proxy)
 
     const status = await new Promise<number | undefined>((resolve, reject) => {
       http.get({ host: '127.0.0.1', port, path: '/', headers: { host: 'api.example.dev' } }, response => {
@@ -444,9 +448,7 @@ describe('interface of the devtool', () => {
     const served = configure.runtimeConfig
     const proxy = new DevtoolProxy()
     proxy.reload({ ...served, adt: { ...served.adt, host: 'devtool.example.test', uiPath: `http://127.0.0.1:${interfacePort}`, ports: { ...served.adt.ports, server: devtoolPort } } })
-    const port = await listen(http.createServer((request, response) => {
-      proxy.proxyRequest(request, response)
-    }))
+    const port = listenProxy(proxy)
     const read = async (requestPath: string): Promise<string> => new Promise((resolve, reject) => {
       http.get({ host: '127.0.0.1', port, path: requestPath, headers: { host: 'devtool.example.test' } }, response => {
         let body = ''
@@ -470,9 +472,7 @@ describe('interface of the devtool', () => {
     const served = configure.runtimeConfig
     const proxy = new DevtoolProxy()
     proxy.reload({ ...served, adt: { ...served.adt, host: 'devtool.example.test', ports: { ...served.adt.ports, server: devtoolPort } } })
-    const port = await listen(http.createServer((request, response) => {
-      proxy.proxyRequest(request, response)
-    }))
+    const port = listenProxy(proxy)
 
     const body = await new Promise<string>((resolve, reject) => {
       http.get({ host: '127.0.0.1', port, path: '/devtool.json', headers: { host: 'devtool.example.test' } }, response => {
@@ -540,6 +540,22 @@ describe('forwarding a request', () => {
     expect(sent.headers.expect).toBeUndefined()
   })
 
+  it('reaches a target named by a host of several addresses on whichever of them it listens', async () => {
+    for (const { address } of await dns.lookup('localhost', { all: true })) {
+      const target = http.createServer((request, response) => {
+        response.end(JSON.stringify(request.headers))
+      })
+      servers.push(target)
+      await new Promise<void>(resolve => {
+        target.listen(0, address, resolve)
+      })
+      const targetPort = (target.address() as AddressInfo).port
+      const { port } = await startProxy({ host: 'api.example.dev', target: `localhost:${targetPort}` })
+
+      expect(await received(port)).toMatchObject({ host: `localhost:${targetPort}` })
+    }
+  })
+
   it('answers 503 to a request whose target is down, its connection taking the next request', async () => {
     const [down] = await freePorts(1)
     const { port } = await startProxy({ host: 'api.example.dev', target: down })
@@ -604,9 +620,7 @@ describe('DevtoolProxy hosts shared with a worktree', () => {
    * @returns The body answered.
    */
   async function ask (proxy: DevtoolProxy, host: string): Promise<string> {
-    const port = await listen(http.createServer((request, response) => {
-      proxy.proxyRequest(request, response)
-    }))
+    const port = listenProxy(proxy)
     return new Promise<string>((resolve, reject) => {
       http.get({ host: '127.0.0.1', port, path: '/', headers: { host } }, response => {
         let text = ''
