@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.5.0](https://github.com/AppSys-SAS/devtool/compare/v1.4.0...v1.5.0) (2026-12-19)
+
+
+### Features
+
+* **forge:** redesign the pull request pages and grow the Git page ([#62](https://github.com/AppSys-SAS/devtool/issues/62)) ([fdc588c](https://github.com/AppSys-SAS/devtool/commit/fdc588c50c5c6c4f61f1bfb7112780235729976f))
+* **git:** checkout history, editable and media diffs, faster diffs ([#61](https://github.com/AppSys-SAS/devtool/issues/61)) ([4d8d2d4](https://github.com/AppSys-SAS/devtool/commit/4d8d2d4e2e6cb3f7f03bcc75b146dedda9aeb20c))
+
+
+### Bug Fixes
+
+* **forge/git:** follow running jobs, page pipelines, keep screen state ([8319b73](https://github.com/AppSys-SAS/devtool/commit/8319b73d44f10c5181c3ed313f4d00bf2731e19d))
+* **git:** keep the Tree steady and fast, watch the repositories ([dded02f](https://github.com/AppSys-SAS/devtool/commit/dded02f46931faf3c4c36d008496cef11d6e1b39))
+* **server:** watch again a repository folder removed and put back ([b0ad762](https://github.com/AppSys-SAS/devtool/commit/b0ad762b8dfc9d45d611bef0265e18d9bb9e6412))
+* **ui/git:** load older commits reached while the top is read again ([dfc655e](https://github.com/AppSys-SAS/devtool/commit/dfc655ee64c493ff159d84e5c1d0b257792e28d1))
+
+
+### Performance Improvements
+
+* **server:** run the load balancer in its own thread, faster ([49d9030](https://github.com/AppSys-SAS/devtool/commit/49d903014b03e99de73b15953c92628798db5478))
+
+
+### Miscellaneous Chores
+
+* release 1.5.0 ([9882c31](https://github.com/AppSys-SAS/devtool/commit/9882c312bf5b86832e2eadb229eee1101783dec5))
+* release 1.5.0 ([4e44708](https://github.com/AppSys-SAS/devtool/commit/4e447082ecaf49a8d96c8eb7e82cd87404dfb469))
+
 ## [1.4.0](https://github.com/AppSys-SAS/devtool/compare/v1.3.3...v1.4.0) (2026-12-16)
 
 
