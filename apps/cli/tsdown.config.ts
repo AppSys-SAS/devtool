@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsdown'
 
 export default defineConfig({
-  entry: ['src/index.ts', 'src/pty-host-process.ts'],
+  entry: ['src/index.ts', 'src/pty-host-process.ts', 'src/lb-thread-worker.ts'],
   format: ['esm'],
   platform: 'node',
   target: 'node24',

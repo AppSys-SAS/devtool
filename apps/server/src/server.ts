@@ -20,7 +20,7 @@ import { applyAgentChange, changeUnlessConfigChanges, keepNothing, removeCreated
 import { DevtoolFileSpaces, type FileSpace } from './file-spaces.js'
 import { DevtoolHttp } from './http.js'
 import { type DevtoolIdentity, INSTANCE_FORMAT, InstanceRegistry, localUiUrlOf, uiUrlOf } from './instance-registry.js'
-import { DevtoolLB } from './lb.js'
+import { LoadBalancerThread } from './lb-thread-client.js'
 import { DevtoolMcp, type McpFileChange, type McpFileSpace, type McpLevelChange, type McpServerHost, type McpUiMessage } from '@appsys-sas/devtool-mcp'
 import { listPortOwners } from './ports.js'
 import { DevtoolForgeItems } from './forge-items.js'
@@ -84,7 +84,7 @@ export class DevtoolServer implements McpServerHost {
 
   public http: DevtoolHttp
 
-  private lb: DevtoolLB | null
+  private lb: LoadBalancerThread | null
 
   private commandStreams: DevtoolCommandStream[]
 
@@ -1903,7 +1903,7 @@ export class DevtoolServer implements McpServerHost {
   }
 
   private async createLB (): Promise<void> {
-    this.lb = await DevtoolLB.create(this)
+    this.lb = await LoadBalancerThread.create(this)
   }
 
   /**

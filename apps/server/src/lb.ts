@@ -1,25 +1,36 @@
 import { readFileSync, statSync } from 'node:fs'
 import http from 'node:http'
-import http2 from 'node:http2'
+import http2, { type IncomingHttpHeaders, type ServerHttp2Stream } from 'node:http2'
 import net from 'node:net'
 import tls from 'node:tls'
 import { certificateDomainOf, logger } from '@appsys-sas/devtool-shared'
-import type { IncomingMessage } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
 import type { RuntimeConfig } from '@appsys-sas/devtool-shared'
-import { allows, forgetRelayedClient, matchesHost, rememberRelayedClient } from './access.js'
+import { allows, matchesHost } from './access.js'
 import type { ServiceHeadersReader } from './service-headers.js'
 import { DevtoolDns } from './dns.js'
-import { DevtoolProxy, type ProxyRequest, type ProxyResponse, requestHost } from './proxy.js'
+import { DevtoolProxy, requestHost } from './proxy.js'
 import { readServerName } from './sni.js'
 import type { LoadBalancerContext } from './types.js'
 import { closeAtOnce, startListening, trackConnections } from './utils.js'
 
 /** The load balancer listens on every interface, who reaches each host being decided per host. */
 const LB_LISTEN_ADDRESS = '0.0.0.0'
-const LOOPBACK_ADDRESS = '127.0.0.1'
 const MAX_CLIENT_HELLO_BYTES = 64 * 1024
 const CLIENT_HELLO_TIMEOUT_MS = 10_000
+const HTTP2_MAX_CONCURRENT_STREAMS = 128
+const HTTP2_RECEIVE_WINDOW = 1024 * 1024
+
+/**
+ * Chooses the protocol of a TLS connection among those its client offers: HTTP/2, else HTTP/1.1.
+ * @param info What the client offers.
+ * @param info.protocols The protocols it offers.
+ * @returns The protocol chosen, undefined when it offers neither.
+ */
+function chooseProtocol ({ protocols }: { protocols: string[] }): string | undefined {
+  return ['h2', 'http/1.1'].find(protocol => protocols.includes(protocol))
+}
 
 export class DevtoolLB {
   /** The configuration applied last, whose routes, certificates, ports and DNS the load balancer serves. */
@@ -35,7 +46,10 @@ export class DevtoolLB {
   /** The listening server: the TLS front reading the server names, or the plain HTTP server. */
   private server: net.Server | null
 
-  /** The HTTP/2 and HTTP/1.1 server behind the TLS front, listening on this machine only. */
+  /**
+   * The TLS server the front hands its connections to, listening on no port of its own: it serves HTTP/2 itself and
+   * hands the connections choosing HTTP/1.1 to an HTTP server listening on no port either.
+   */
   private secureServer: http2.Http2SecureServer | null
 
   private isSecure: boolean
@@ -70,7 +84,7 @@ export class DevtoolLB {
   static async create (serverContext: LoadBalancerContext): Promise<DevtoolLB> {
     const instance = new DevtoolLB(serverContext.config)
     await instance.reload(serverContext.config, serverContext.serviceHeaders)
-    await instance.createServer()
+    instance.createServer()
     return instance
   }
 
@@ -132,7 +146,7 @@ export class DevtoolLB {
       }
       this.secureServer?.close()
       this.secureServer = null
-      await this.createServer()
+      this.createServer()
       if (this._listens) {
         await this.listenNow(port)
       }
@@ -189,60 +203,64 @@ export class DevtoolLB {
   }
 
   /**
-   * Creates the servers of the load balancer: with certificates, the TLS front reading the server
-   * name of each connection and the HTTP/2 and HTTP/1.1 server it relays them to, listening on this
-   * machine with the certificate current once it listens; without, a plain HTTP server.
+   * Creates the servers of the load balancer: with certificates, the TLS front reading the server name of each
+   * connection and the TLS server it hands them to, with the certificate current; without, a plain HTTP server.
    */
-  private async createServer (): Promise<void> {
+  private createServer (): void {
     this.isSecure = this.defaultCertificate !== null
+    const httpServer = http.createServer((req, res) => this.onRequest(req, res))
+    httpServer.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => this.onUpgrade(req, socket, head))
     if (!this.defaultCertificate) {
       if (this._config.passthrough.length) {
         logger.warn('LoadBalancer', 'Passthrough', 'Ignored without certificates: it needs TLS')
       }
-      const server = trackConnections(http.createServer((req, res) => this.onRequest(req, res)))
-      server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => this.onUpgrade(req, socket, head))
-      this.server = server
+      this.server = trackConnections(httpServer)
       return
     }
 
-    const secureServer = http2.createSecureServer({ ...this.defaultCertificate, allowHTTP1: true, SNICallback: this.sniCallback.bind(this) }, (req, res) => this.onRequest(req, res))
-    secureServer.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => this.onUpgrade(req, socket, head))
-    await startListening(secureServer, 0, LOOPBACK_ADDRESS)
-    if (this.defaultCertificate) {
-      secureServer.setSecureContext(this.defaultCertificate)
-    }
+    const secureServer = http2.createSecureServer({
+      ...this.defaultCertificate,
+      ALPNCallback: chooseProtocol,
+      SNICallback: this.sniCallback.bind(this),
+      settings: { maxConcurrentStreams: HTTP2_MAX_CONCURRENT_STREAMS, initialWindowSize: HTTP2_RECEIVE_WINDOW }
+    })
+    secureServer.on('session', session => session.setLocalWindowSize(HTTP2_RECEIVE_WINDOW))
+    secureServer.on('stream', (stream: ServerHttp2Stream, headers: IncomingHttpHeaders, flags: number) => this.onStream(stream, headers, flags))
+    secureServer.on('unknownProtocol', (socket: tls.TLSSocket) => httpServer.emit('connection', socket))
     this.secureServer = secureServer
     this.server = trackConnections(net.createServer(this.onConnection.bind(this)))
   }
 
   /**
-   * Waits for the ClientHello of a TLS connection, then dispatches the connection by its server name.
+   * Reads the ClientHello of a TLS connection, then dispatches the connection by its server name.
    * @param socket The connection of the client.
    */
   private onConnection (socket: Socket): void {
-    let received = Buffer.alloc(0)
-    const onData = (chunk: Buffer): void => {
-      received = Buffer.concat([received, chunk])
+    let received: Buffer = Buffer.alloc(0)
+    const onReadable = (): void => {
+      let chunk: Buffer | null
+      while ((chunk = socket.read() as Buffer | null) !== null) {
+        received = received.length ? Buffer.concat([received, chunk]) : chunk
+      }
       const serverName = received.length > MAX_CLIENT_HELLO_BYTES ? null : readServerName(received)
       if (serverName === undefined) {
         return
       }
 
-      socket.off('data', onData)
-      socket.pause()
+      socket.off('readable', onReadable)
       socket.setTimeout(0)
       this.dispatch(socket, received, serverName)
     }
 
-    socket.on('data', onData)
+    socket.on('readable', onReadable)
     socket.on('error', () => socket.destroy())
     socket.setTimeout(CLIENT_HELLO_TIMEOUT_MS, () => socket.destroy())
   }
 
   /**
    * Forwards a TLS connection untouched to the target of its passthrough host, closes it when the client
-   * may not reach its host, or relays it to the HTTP server behind the front, the client address kept.
-   * @param socket The connection of the client, paused.
+   * may not reach its host, or hands it, the bytes read given back, to the TLS server behind the front.
+   * @param socket The connection of the client, no longer read.
    * @param received The bytes already read from it.
    * @param serverName The server name of its ClientHello, null when it named none.
    */
@@ -266,34 +284,27 @@ export class DevtoolLB {
       return
     }
 
-    const address = this.secureServer?.address()
-    if (!address || typeof address === 'string') {
+    if (!this.secureServer) {
       socket.destroy()
       return
     }
-    this.relay(socket, received, address.port, LOOPBACK_ADDRESS, socket.remoteAddress)
+    socket.unshift(received)
+    this.secureServer.emit('connection', socket)
   }
 
   /**
    * Relays a connection to another server, the bytes already read first.
-   * @param socket The connection of the client, paused.
+   * @param socket The connection of the client, no longer read.
    * @param received The bytes already read from it.
    * @param port The port of the server.
    * @param host The address of the server.
-   * @param client The client address the server is told of, none for a server outside the devtool.
    */
-  private relay (socket: Socket, received: Buffer, port: number, host: string, client?: string): void {
-    let localPort: number | undefined
+  private relay (socket: Socket, received: Buffer, port: number, host: string): void {
     const upstream = net.connect(port, host, () => {
-      localPort = upstream.localPort
-      if (client) {
-        rememberRelayedClient(localPort, client)
-      }
       upstream.write(received)
       socket.pipe(upstream).pipe(socket)
       socket.resume()
     })
-    upstream.on('close', () => forgetRelayedClient(localPort))
     upstream.on('error', () => socket.destroy())
     socket.on('close', () => upstream.destroy())
   }
@@ -313,18 +324,36 @@ export class DevtoolLB {
   }
 
   /**
-   * Proxies a request to the server of its host, or answers 404 when no server serves it.
-   * @param req The request, HTTP/1.1 or HTTP/2.
+   * Proxies an HTTP/1.1 request to the server of its host, or answers 404 when no server serves it.
+   * @param req The request.
    * @param res Its response.
    */
-  private onRequest (req: ProxyRequest, res: ProxyResponse): void {
+  private onRequest (req: IncomingMessage, res: ServerResponse): void {
     if (this.proxy.proxyRequest(req, res)) {
       return
     }
 
-    logger.warn('LoadBalancer', requestHost(req), 'No proxy found')
+    logger.warn('LoadBalancer', requestHost(req.headers), 'No proxy found')
     res.writeHead(404)
     res.end('404 Not Found')
+  }
+
+  /**
+   * Proxies an HTTP/2 request to the server of its host, or answers 404 when no server serves it; an error of its
+   * stream, such as its client resetting it, ends it alone.
+   * @param stream The stream of the request.
+   * @param headers Its headers.
+   * @param flags The flags of its headers.
+   */
+  private onStream (stream: ServerHttp2Stream, headers: IncomingHttpHeaders, flags: number): void {
+    stream.on('error', () => undefined)
+    if (this.proxy.proxyStream(stream, headers, flags)) {
+      return
+    }
+
+    logger.warn('LoadBalancer', requestHost(headers), 'No proxy found')
+    stream.respond({ ':status': 404 })
+    stream.end('404 Not Found')
   }
 
   /**
@@ -339,7 +368,7 @@ export class DevtoolLB {
       return
     }
 
-    logger.warn('LoadBalancer', requestHost(req), 'No proxy found')
+    logger.warn('LoadBalancer', requestHost(req.headers), 'No proxy found')
     socket.destroy()
   }
 
