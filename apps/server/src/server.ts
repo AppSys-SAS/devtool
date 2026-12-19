@@ -174,7 +174,8 @@ export class DevtoolServer implements McpServerHost {
       },
       run: (data, hooks) => this.newCommandStream(data, hooks),
       reload: () => this.reconfigure(),
-      synchronizedPaths: files => this.environment.synchronizedPaths(files)
+      synchronizedPaths: files => this.environment.synchronizedPaths(files),
+      refreshEnvironment: async () => this.environment.refresh()
     })
     this.forgeItems = new DevtoolForgeItems({
       publish: async payload => {

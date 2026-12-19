@@ -78,22 +78,61 @@ function renewable (certificate: CertificatePayload): boolean {
 }
 
 /**
- * Renews a certificate now, its output shown in the command dialog.
+ * Renews a certificate now, its output shown in the command dialog, the push asked for after its last renewal
+ * forgotten.
  * @param certificate The certificate.
  */
 function renew (certificate: CertificatePayload): void {
+  if (pushed.value?.name === certificate.name) {
+    pushed.value = null
+  }
   const tag = commandRunsStore.show(`Renew ${certificate.name}`)
   pending.value = { name: certificate.name, tag, started: false }
   wsStore.certificateRenew(certificate.name, tag)
 }
 
 /**
- * Sends the renewed certificate and key to their environment backends.
+ * The push of renewed files this interface asked for: the certificate, its files, the run shown before it started,
+ * and why it could not start, null when it started.
+ */
+const pushed = shallowRef<{ name: string, paths: string[], before: string | null, refused: string | null } | null>(null)
+
+/** Where the push asked for stands, as the certificate shows it, null when none was asked for. */
+const pushStatus = computed((): { text: string, failed: boolean, running: boolean } | null => {
+  const asked = pushed.value
+  if (!asked) {
+    return null
+  }
+  if (asked.refused) {
+    return { text: asked.refused, failed: true, running: false }
+  }
+  const run = environmentStore.state.value?.run
+  if (!run || run.id === asked.before || run.action !== 'push' || !asked.paths.every(path => run.steps.some(step => step.target === path))) {
+    return { text: 'Push asked…', failed: false, running: true }
+  }
+  if (!run.finished) {
+    return { text: 'Pushing to the environment…', failed: false, running: true }
+  }
+  const failure = run.steps.find(step => step.status === 'failed')
+  return failure ? { text: `Push failed: ${failure.detail ?? failure.target}`, failed: true, running: false } : { text: 'Pushed to the environment', failed: false, running: false }
+})
+
+/**
+ * Sends the renewed certificate and key to their environment backends, unless another run of the environment is in
+ * progress, the certificate then telling it.
  */
 function push (): void {
-  if (pushOffer.value) {
-    wsStore.envRun('push', pushOffer.value.paths.map(path => ({ path, tables: null, keys: null })), pushOffer.value.revision)
+  const offer = pushOffer.value
+  if (!offer) {
+    return
   }
+  const run = environmentStore.state.value?.run ?? null
+  if (run && !run.finished) {
+    pushed.value = { name: offer.name, paths: offer.paths, before: run.id, refused: 'Not pushed: another run of the environment is in progress, push from the Environment page once it ends' }
+    return
+  }
+  pushed.value = { name: offer.name, paths: offer.paths, before: run?.id ?? null, refused: null }
+  wsStore.envRun('push', offer.paths.map(path => ({ path, tables: null, keys: null })), offer.revision)
 }
 </script>
 
@@ -137,6 +176,17 @@ function push (): void {
           >
             <TriangleAlert class="size-3 shrink-0" />
             {{ warning(certificate) }}
+          </p>
+          <p
+            v-if="pushStatus && pushed?.name === certificate.name"
+            :class="['flex items-center gap-1 text-xs', pushStatus.failed ? 'text-destructive' : 'text-muted-foreground']"
+            role="status"
+          >
+            <Loader2
+              v-if="pushStatus.running"
+              class="size-3 shrink-0 animate-spin"
+            />
+            <span class="truncate">{{ pushStatus.text }}</span>
           </p>
         </div>
         <Badge
