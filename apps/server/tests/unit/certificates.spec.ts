@@ -30,7 +30,8 @@ describe('renewal of a certificate', () => {
         hooks = given
       }),
       reload: vi.fn(async () => undefined),
-      synchronizedPaths: (files: string[]) => files
+      synchronizedPaths: (files: string[]) => files,
+      refreshEnvironment: vi.fn(async () => undefined)
     }
     const certificates = new DevtoolCertificates(host)
     const config = {
@@ -56,12 +57,20 @@ describe('renewal of a certificate', () => {
     hooks.onSkip?.()
     await vi.waitFor(() => expect(last()).toMatchObject({ renewal: null, skipped: true }))
     expect(host.reload).not.toHaveBeenCalled()
+    expect(host.refreshEnvironment).not.toHaveBeenCalled()
 
     await certificates.renew('example.dev', 'tag-2')
     expect(host.run).toHaveBeenCalledTimes(2)
     expect(last()).toMatchObject({ renewal: 'running', skipped: false })
     hooks.onExit?.(0)
-    await vi.waitFor(() => expect(host.reload).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(host.refreshEnvironment).toHaveBeenCalledTimes(1))
+    expect(host.reload).toHaveBeenCalledTimes(1)
+    expect(host.reload.mock.invocationCallOrder[0]).toBeLessThan(host.refreshEnvironment.mock.invocationCallOrder[0])
+
+    await certificates.renew('example.dev', 'tag-3')
+    hooks.onExit?.(1)
+    await vi.waitFor(() => expect(last()).toMatchObject({ renewal: null, error: 'renewal exited with code 1' }))
+    expect(host.refreshEnvironment).toHaveBeenCalledTimes(1)
   })
 
   it('lets the terminal of an earlier renewal, started again, never end the renewal running since', async () => {
@@ -75,7 +84,8 @@ describe('renewal of a certificate', () => {
         given.push(hooks)
       }),
       reload: vi.fn(async () => undefined),
-      synchronizedPaths: (files: string[]) => files
+      synchronizedPaths: (files: string[]) => files,
+      refreshEnvironment: vi.fn(async () => undefined)
     }
     const certificates = new DevtoolCertificates(host)
     const config = {

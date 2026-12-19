@@ -67,6 +67,8 @@ export interface CertificatesHost {
   reload: () => Promise<void>
   /** Gives the paths of the synchronized environment files among local files. */
   synchronizedPaths: (files: string[]) => string[]
+  /** Describes the items of the environment again, so that the files of a renewed certificate show as changed. */
+  refreshEnvironment: () => Promise<void>
 }
 
 /**
@@ -225,8 +227,8 @@ export class DevtoolCertificates {
   }
 
   /**
-   * Completes a renewal whose command ended: puts the new files in place and reloads the configuration
-   * when it succeeded, keeps why it failed otherwise.
+   * Completes a renewal whose command ended: puts the new files in place, reloads the configuration and describes the
+   * environment again when it succeeded, keeps why it failed otherwise.
    * @param name The name of the certificate in the configuration.
    * @param exitCode The exit code of the command, -1 when it was stopped.
    * @param renewal The renewal.
@@ -246,7 +248,11 @@ export class DevtoolCertificates {
     } catch (error) {
       this._errors.set(name, error instanceof Error ? error.message : String(error))
       await this.publish()
+      return
     }
+    await this._host.refreshEnvironment().catch((error: unknown) => {
+      logger.warn('Certificates', name, `Environment not described again: ${error instanceof Error ? error.message : String(error)}`)
+    })
   }
 
   /**
