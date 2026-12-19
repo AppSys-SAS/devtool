@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.5.1](https://github.com/AppSys-SAS/devtool/compare/v1.5.0...v1.5.1) (2026-12-19)
+
+
+### Features
+
+* **server:** serve the load balancer from a native Pingora addon ([bfdfc7f](https://github.com/AppSys-SAS/devtool/commit/bfdfc7ff41a97729bd67b1e8159747b42ab2775d))
+
+
+### Performance Improvements
+
+* **server:** keep the addresses of a target between its requests ([41bfa68](https://github.com/AppSys-SAS/devtool/commit/41bfa6808bba912a4d7e5d933d805377b1081ed5))
+
+
+### Miscellaneous Chores
+
+* release 1.5.1 ([1ed2c9c](https://github.com/AppSys-SAS/devtool/commit/1ed2c9c848a6bb8421c159b8f680be545fb67f92))
+
 ## [1.5.0](https://github.com/AppSys-SAS/devtool/compare/v1.4.0...v1.5.0) (2026-12-19)
 
 
