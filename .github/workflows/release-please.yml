@@ -9,6 +9,10 @@ on:
         description: Version of the release, such as 1.2.0 (empty to let release-please choose)
         required: false
         type: string
+      publish:
+        description: Tag of an existing release to build and publish to npm, such as v1.2.0 (empty to release)
+        required: false
+        type: string
 
 permissions: {}
 
@@ -18,6 +22,7 @@ concurrency:
 
 jobs:
   release-please:
+    if: inputs.publish == ''
     runs-on: ubuntu-latest
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
@@ -47,7 +52,7 @@ jobs:
 
   native:
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    if: ${{ !cancelled() && (needs.release-please.outputs.release_created == 'true' || inputs.publish != '') }}
     permissions:
       contents: read
     strategy:
@@ -62,6 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.publish }}
           persist-credentials: false
       - run: rustup target add ${{ matrix.target }}
       - run: node apps/server/native/build.mjs ${{ matrix.platform }}
@@ -74,7 +80,7 @@ jobs:
   publish:
     name: Publish to npm
     needs: [release-please, native]
-    if: needs.release-please.outputs.release_created == 'true'
+    if: ${{ !cancelled() && needs.native.result == 'success' && (needs.release-please.outputs.release_created == 'true' || inputs.publish != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -83,6 +89,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.publish }}
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
