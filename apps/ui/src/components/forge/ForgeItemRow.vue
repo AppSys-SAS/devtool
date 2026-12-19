@@ -60,6 +60,11 @@ const approvals = computed(() => {
           >
             Draft
           </Badge>
+        </div>
+        <div
+          v-if="item.labels.length"
+          class="flex flex-wrap items-center gap-1"
+        >
           <ForgeLabelBadge
             v-for="label in item.labels"
             :key="label.name"
