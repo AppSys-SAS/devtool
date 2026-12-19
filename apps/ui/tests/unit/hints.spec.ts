@@ -10,10 +10,12 @@ import { hintSource } from '@/lib/hints'
  * @param options.wide Whether its text is wider than it.
  * @param options.tall Whether its text is taller than it.
  * @param options.parent Its parent element.
+ * @param options.tag Its tag name, `div` by default.
  * @returns The element.
  */
-function fakeElement (options: { title?: string, classes?: string[], text?: string, wide?: boolean, tall?: boolean, parent?: Element } = {}): Element {
+function fakeElement (options: { title?: string, classes?: string[], text?: string, wide?: boolean, tall?: boolean, parent?: Element, tag?: string } = {}): Element {
   return {
+    localName: options.tag ?? 'div',
     parentElement: options.parent ?? null,
     classList: options.classes ?? [],
     textContent: options.text ?? '',
@@ -48,6 +50,13 @@ describe('hintSource', () => {
     const ancestor = fakeElement({ title: 'Ancestor tooltip' })
     const clipped = fakeElement({ classes: ['truncate'], text: 'Clipped', wide: true, parent: fakeElement({ parent: ancestor }) })
     expect(hintSource(clipped, null)).toEqual({ element: ancestor, text: 'Ancestor tooltip' })
+  })
+
+  it('gives no hint for an embedded document, whatever its title or the titles around it', () => {
+    const header = fakeElement({ title: 'Integration' })
+    for (const tag of ['iframe', 'frame', 'object', 'embed']) {
+      expect(hintSource(fakeElement({ tag, title: 'Embedded tool', parent: header }), null)).toBeNull()
+    }
   })
 
   it('keeps the hint showing while the place stays inside its element, a title inside it taking over', () => {

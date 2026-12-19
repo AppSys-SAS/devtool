@@ -22,16 +22,22 @@ function clipped (element: Element): boolean {
   return element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1
 }
 
+/** The elements holding a document of their own, whose `title` names that document rather than giving a tooltip. */
+const EMBEDDED = new Set(['iframe', 'frame', 'object', 'embed'])
+
 /**
  * Gives the hint of the place under the pointer or the focus: the `title` of the closest element carrying one, its
  * own tooltip winning over any text cut inside it; else the whole text, on one line, of the closest element cutting
  * its text while it does not fit. An element whose hint shows already keeps it while the place stays inside it, unless
- * an element inside it carries a `title` of its own.
+ * an element inside it carries a `title` of its own. An embedded document has no hint, as browsers show none for it.
  * @param node The element under the pointer or focused.
  * @param held The hint showing, its `title` taken off its element while it shows, null for none.
  * @returns Where the hint comes from, null when the place has none.
  */
 export function hintSource (node: Element, held: HintSource | null): HintSource | null {
+  if (EMBEDDED.has(node.localName)) {
+    return null
+  }
   for (let element: Element | null = node; element; element = element.parentElement) {
     if (element === held?.element) {
       return held
