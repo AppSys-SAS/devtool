@@ -305,6 +305,80 @@ describe('a comment on a whole file of a pull request', () => {
   })
 })
 
+describe('the comments on lines of GitHub', () => {
+  const HEAD = '0123456789abcdef0123456789abcdef01234567'
+  const target = { path: 'config.yml', oldPath: null, side: 'new' as const, end: { line: 130, other: 125, unchanged: true }, start: null, commit: HEAD }
+  /**
+   * Answers the query of the pending reviews of the person on GitHub.
+   * @param ids The identifiers of the pending reviews of the person.
+   * @returns The answer.
+   */
+  const pendingReviews = (ids: string[]): Response => Response.json({ data: { viewer: { login: 'ada' }, repository: { pullRequest: { reviews: { nodes: ids.map(id => ({ id, author: { login: 'ada' } })) } } } } })
+  /**
+   * Names the GraphQL mutation of a call.
+   * @param call The call.
+   * @returns The name, null for a query.
+   */
+  const mutationOf = (call: Call): string | null => /result: (\w+)/.exec(String(call.body?.query))?.[1] ?? null
+
+  it('sends a comment at once on the commit whose files it was written on', async () => {
+    const calls = answer({ 'POST addPullRequestReview': githubDone })
+
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'codeComment', target, body: 'Why?', pending: false })
+
+    expect(calls[0].body?.variables).toEqual({ input: { pullRequestId: 'gid://gitlab/MergeRequest/1', commitOID: HEAD, event: 'COMMENT', threads: [{ path: 'config.yml', line: 130, side: 'RIGHT', body: 'Why?' }] } })
+  })
+
+  it('adds a comment to the review waiting, without starting another', async () => {
+    const calls = answer({ 'POST addPullRequestReviewThread': githubDone, 'POST graphql': () => pendingReviews(['PRR_1']) })
+
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'codeComment', target, body: 'Later', pending: true })
+
+    expect(calls.map(mutationOf)).toEqual([null, 'addPullRequestReviewThread'])
+    expect(calls[1].body?.variables).toEqual({ input: { pullRequestReviewId: 'PRR_1', path: 'config.yml', line: 130, side: 'RIGHT', body: 'Later' } })
+  })
+
+  it('adds a comment to the review read with the pull request without asking GitHub, asking only when GitHub refuses it', async () => {
+    const calls = answer({ 'POST addPullRequestReviewThread': githubDone, 'POST graphql': () => pendingReviews(['PRR_1']) })
+
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ pendingReviewId: 'PRR_1' }), { type: 'codeComment', target, body: 'Later', pending: true })
+    expect(calls.map(mutationOf)).toEqual(['addPullRequestReviewThread'])
+
+    const stale = answer({
+      'POST addPullRequestReviewThread': call => ((call.body?.variables as { input: { pullRequestReviewId: string } }).input.pullRequestReviewId === 'PRR_OLD' ? Response.json({ errors: [{ message: 'Could not resolve to a node' }] }) : githubDone()),
+      'POST graphql': () => pendingReviews(['PRR_1'])
+    })
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail({ pendingReviewId: 'PRR_OLD' }), { type: 'codeComment', target, body: 'Later', pending: true })
+    expect(stale.map(mutationOf)).toEqual(['addPullRequestReviewThread', null, 'addPullRequestReviewThread'])
+  })
+
+  it('deletes the review it started when GitHub refuses the comment, so that no empty review is left', async () => {
+    const calls = answer({
+      'POST addPullRequestReviewThread': () => Response.json({ errors: [{ message: 'Line could not be resolved' }] }),
+      'POST deletePullRequestReview': githubDone,
+      'POST addPullRequestReview': () => Response.json({ data: { result: { pullRequestReview: { id: 'PRR_2' } } } }),
+      'POST graphql': () => pendingReviews([])
+    })
+
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'codeComment', target, body: 'Later', pending: true })).rejects.toThrow('Line could not be resolved')
+
+    expect(calls.map(mutationOf)).toEqual([null, 'addPullRequestReview', 'addPullRequestReviewThread', 'deletePullRequestReview'])
+    expect(calls[1].body?.variables).toEqual({ input: { pullRequestId: 'gid://gitlab/MergeRequest/1', commitOID: HEAD } })
+    expect(calls[3].body?.variables).toEqual({ input: { pullRequestReviewId: 'PRR_2' } })
+  })
+
+  it('tells when the review started for a refused comment could not be deleted either', async () => {
+    answer({
+      'POST addPullRequestReviewThreadReply': () => Response.json({ errors: [{ message: 'Thread is outdated' }] }),
+      'POST deletePullRequestReview': () => Response.json({ errors: [{ message: 'Forbidden' }] }),
+      'POST addPullRequestReview': () => Response.json({ data: { result: { pullRequestReview: { id: 'PRR_3' } } } }),
+      'POST graphql': () => pendingReviews([])
+    })
+
+    await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), comment({ discussionId: 'PRRT_1', pending: true }))).rejects.toThrow(/Thread is outdated.*could not be deleted: .*Forbidden/)
+  })
+})
+
 describe('the files viewed of a pull request', () => {
   it('marks a file viewed or not on GitHub, and leaves GitLab, which keeps no such mark, to the devtool', async () => {
     const calls = answer({ 'POST graphql': githubDone })

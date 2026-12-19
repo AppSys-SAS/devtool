@@ -1,5 +1,5 @@
 import type { ForgeCommit, ForgeFileChange, ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeSavedReply, ForgeTimelinePage, ForgeUser, GitFileChange } from '@appsys-sas/devtool-shared'
-import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, ForgeError, forgeFile, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, readBodySide, readPages, REQUEST_STATE_RANK, requestFile, requestJson, SAVED_REPLIES, savedRepliesMatching } from '../forge.js'
+import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, ForgeError, forgeFile, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, patchLines, readBodySide, readPages, REQUEST_STATE_RANK, requestFile, requestJson, SAVED_REPLIES, savedRepliesMatching } from '../forge.js'
 import { type ChangeSide, MAX_CHANGE_BYTES } from '../../status.js'
 import {
   GITHUB_ISSUE_FIELDS,
@@ -531,7 +531,7 @@ export const github: GitForge = {
       const route = `compare/${encodeURIComponent(target.from)}...${encodeURIComponent(target.to)}`
       const compared = await requestJson<{ merge_base_commit: { sha: string } }>('GitHub', `${restApi(repository)}/${route}?per_page=1`, restInit(token))
       const files = await readRestList(repository, token, route, CHANGE_PAGES.files, (answer: { files?: GithubDiffEntry[] }) => answer.files ?? [])
-      return { commits, base: compared.merge_base_commit.sha, head: target.to, files: files.entries.map(entry => forgeFile(githubFileChange(entry), entry.patch, null)), truncated: files.full }
+      return { commits, base: compared.merge_base_commit.sha, head: target.to, files: files.entries.map(entry => forgeFile(githubFileChange(entry), entry.patch, null, patchLines(entry.patch))), truncated: files.full }
     }
     const [files, states] = await Promise.all([
       readRestList(repository, token, `pulls/${number}/files`, CHANGE_PAGES.files, (answer: GithubDiffEntry[]) => answer),
@@ -540,7 +540,7 @@ export const github: GitForge = {
     const viewed = new Map(states?.map(node => [node.path, VIEWED_STATES[node.viewerViewedState] ?? null]))
     const pull = await requestJson<{ base: { sha: string }, head: { sha: string } }>('GitHub', `${restApi(repository)}/pulls/${number}`, restInit(token))
     const compared = await requestJson<{ merge_base_commit: { sha: string } }>('GitHub', `${restApi(repository)}/compare/${pull.base.sha}...${pull.head.sha}?per_page=1`, restInit(token))
-    return { commits, base: compared.merge_base_commit.sha, head: pull.head.sha, files: files.entries.map(entry => forgeFile(githubFileChange(entry), entry.patch, viewed.get(entry.filename) ?? null)), truncated: files.full }
+    return { commits, base: compared.merge_base_commit.sha, head: pull.head.sha, files: files.entries.map(entry => forgeFile(githubFileChange(entry), entry.patch, viewed.get(entry.filename) ?? null, patchLines(entry.patch))), truncated: files.full }
   },
 
   async fileSide (repository, token, commit, file) {

@@ -51,6 +51,8 @@ const diff = computed(() => (file.value === null ? null : gitStore.forgeDiffs.va
 const detail = computed(() => forgeListsStore.itemOf(props.forgeKey, props.number)?.detail ?? null)
 /** Whether the lines of the diff may be commented on: the whole pull request is shown and the person may comment. */
 const commentable = computed(() => context !== null && target.value === null && detail.value?.permissions.comment === true)
+/** Whether a comment on the code can only go into the review of the person, as GitHub refuses another one meanwhile. */
+const reviewOnly = computed(() => context?.provider === 'github' && detail.value?.pullRequest?.reviewing === true)
 
 /**
  * The commits of the pull request the changes shown are made of, from the oldest to the newest, null when they are
@@ -171,10 +173,10 @@ const writingFileComment = ref(false)
  * @param options Whether it waits in the review.
  * @returns Why the forge refused it, null once sent.
  */
-function commentFile (body: string, options: ForgeComposerOptions): Promise<string | null> {
+async function commentFile (body: string, options: ForgeComposerOptions): Promise<string | null> {
   const change = changes.value?.files.find(entry => entry.path === file.value)
   if (!context || !change) {
-    return Promise.resolve('Nothing can be sent here')
+    return 'Nothing can be sent here'
   }
   return context.act({ type: 'fileComment', path: change.path, oldPath: change.from, body, pending: options.pending })
 }
@@ -185,10 +187,15 @@ watch([file, () => context?.draftOf(fileCommentSlot.value) ?? null], ([, kept]) 
 
 /** The lines the person is writing a comment on, in the file it was started on. */
 const draft = ref<{ path: string, target: DiffCommentTarget } | null>(null)
+/** Where the comment on lines is written, in the file shown, null for none. */
+const writtenPlace = computed(() => {
+  const place = draft.value
+  return place && place.path === file.value ? { side: place.target.side, line: place.target.end.line } : null
+})
 
 const anchors = computed((): DiffAnchor[] => [
   ...threads.value.map(discussion => ({ key: discussion.id, side: discussion.position.side, line: discussion.position.line })),
-  ...(draft.value && draft.value.path === file.value ? [{ key: 'draft', side: draft.value.target.side, line: draft.value.target.end.line }] : [])
+  ...(writtenPlace.value ? [{ key: 'draft', side: writtenPlace.value.side, line: writtenPlace.value.line }] : [])
 ])
 
 /**
@@ -226,15 +233,15 @@ const zones = shallowRef<Record<string, HTMLElement>>({})
  * @param options Whether it waits in the review.
  * @returns Why the forge refused it, null once sent.
  */
-function comment (body: string, options: ForgeComposerOptions): Promise<string | null> {
+async function comment (body: string, options: ForgeComposerOptions): Promise<string | null> {
   const written = draft.value
   const change = changes.value?.files.find(entry => entry.path === written?.path)
   if (!context || !written) {
-    return Promise.resolve('Nothing can be sent here')
+    return 'Nothing can be sent here'
   }
   return context.act({
     type: 'codeComment',
-    target: { path: written.path, oldPath: change?.from ?? null, side: written.target.side, end: written.target.end, start: written.target.start },
+    target: { path: written.path, oldPath: change?.from ?? null, side: written.target.side, end: written.target.end, start: written.target.start, commit: changes.value?.head ?? null },
     body,
     pending: options.pending
   })
@@ -451,9 +458,16 @@ function folderMenu (folder: string): ContextMenuEntry[] {
 watch([whole, local], () => {
   marking.value = {}
 })
-watch([() => context?.draftOf('code-target') ?? null, whole], ([raw, read]) => {
+/** The item whose comment on lines being written when it was left was given back, null for none yet. */
+let placeGivenFor: string | null = null
+watch([() => context?.draftOf('code-target') ?? null, whole, local], ([raw, read, kept]) => {
+  const item = `${props.forgeKey}#${props.number}`
+  if (placeGivenFor === item || !read || !kept) {
+    return
+  }
+  placeGivenFor = item
   const place = raw === null ? null : keptPlaceOf(raw)
-  if (place && !draft.value && target.value === null && read?.files.some(entry => entry.path === place.path)) {
+  if (place && !draft.value && target.value === null && read.files.some(entry => entry.path === place.path)) {
     draft.value = place
     file.value = place.path
   }
@@ -534,6 +548,7 @@ defineExpose({ moveFile, focusFilter, toggleViewed })
     <ForgeReviewBar
       v-if="commentable && detail?.pullRequest"
       :state-key="`${forgeKey}#${number}`"
+      :reviewing="detail.pullRequest.reviewing"
       :pending="detail.pullRequest.pendingComments"
       :comments="detail.pullRequest.pending"
       :approvable="detail.permissions.approve"
@@ -581,6 +596,7 @@ defineExpose({ moveFile, focusFilter, toggleViewed })
       :diff-error="diff?.error"
       :anchors="anchors"
       :commentable="commentable"
+      :comment-lines="changes?.files.find(entry => entry.path === file)?.commentLines ?? null"
       @update:commit="commit => choose(commit, null)"
       @update:through="through => choose(chosen?.last ?? null, through)"
       @zones="elements => zones = elements"
@@ -702,8 +718,8 @@ defineExpose({ moveFile, focusFilter, toggleViewed })
               Comment on the whole file
             </p>
             <ForgeComposer
-              submit-label="Add comment now"
-              :review-label="detail?.pullRequest?.pendingComments ? 'Add to review' : 'Start a review'"
+              :submit-label="reviewOnly ? undefined : 'Add comment now'"
+              :review-label="detail?.pullRequest?.reviewing ? 'Add to review' : 'Start a review'"
               placeholder="Comment on the file, in Markdown"
               :draft-slot="fileCommentSlot"
               :state-key="`${forgeKey}#${number}:${fileCommentSlot}`"
@@ -742,8 +758,8 @@ defineExpose({ moveFile, focusFilter, toggleViewed })
           {{ draft.target.side === "old" ? "of the code removed" : "" }}
         </p>
         <ForgeComposer
-          submit-label="Add comment now"
-          :review-label="detail?.pullRequest?.pendingComments ? 'Add to review' : 'Start a review'"
+          :submit-label="reviewOnly ? undefined : 'Add comment now'"
+          :review-label="detail?.pullRequest?.reviewing ? 'Add to review' : 'Start a review'"
           :suggestion="draft.target.side === 'new' ? suggestionOf(draft.target) : undefined"
           placeholder="Comment on the code, in Markdown"
           draft-slot="code"

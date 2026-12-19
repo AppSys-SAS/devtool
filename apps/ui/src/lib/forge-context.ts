@@ -25,8 +25,8 @@ export interface ForgeItemContext {
   baseUrl: string
   /** What the person may do with the item, null before it is read. */
   permissions: ForgePermissions | null
-  /** How many comments wait in the review the person has not submitted yet. */
-  pendingComments: number
+  /** Whether a review of the person waits to be submitted, holding comments or not yet. */
+  reviewing: boolean
   /** The comments waiting in the review of the person that the discussions read from the forge do not hold. */
   pending: ForgePendingComment[]
   /** The username of the author of the item, null when unknown. */

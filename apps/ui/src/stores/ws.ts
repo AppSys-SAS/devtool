@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
-import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, ForgeItemPayload, ForgePipelinesPayload, ForgeTimelinePayload, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
 import type { WsConfigPayload } from '@/types'
 import configStore from './config'
@@ -136,15 +136,23 @@ class WsStore {
           case 'forgeItems':
             forgeItemsStore.load(payload.data as never)
             break
-          case 'forgeTimeline':
-            forgeItemsStore.loadTimeline(payload.data as never)
+          case 'forgeTimeline': {
+            const timeline = payload.data as ForgeTimelinePayload
+            if (!forgeListsStore.holdWhileActing(timeline.key, timeline.number, () => forgeItemsStore.loadTimeline(timeline))) {
+              forgeItemsStore.loadTimeline(timeline)
+            }
             break
+          }
           case 'forgeList':
             forgeListsStore.load(payload.data as never)
             break
-          case 'forgeItem':
-            forgeListsStore.loadItem(payload.data as never)
+          case 'forgeItem': {
+            const item = payload.data as ForgeItemPayload
+            if (!forgeListsStore.holdWhileActing(item.key, item.number, () => forgeListsStore.loadItem(item))) {
+              forgeListsStore.loadItem(item)
+            }
             break
+          }
           case 'forgeUser':
             forgeListsStore.loadUser(payload.data as never)
             break
@@ -178,9 +186,13 @@ class WsStore {
           case 'forgeAction':
             forgeListsStore.loadAction(payload.data as never)
             break
-          case 'forgePipelines':
-            forgeListsStore.loadPipelines(payload.data as never)
+          case 'forgePipelines': {
+            const pipelines = payload.data as ForgePipelinesPayload
+            if (!forgeListsStore.holdWhileActing(pipelines.key, pipelines.number, () => forgeListsStore.loadPipelines(pipelines))) {
+              forgeListsStore.loadPipelines(pipelines)
+            }
             break
+          }
           case 'forgeReports':
             forgeListsStore.loadReports(payload.data as never)
             break

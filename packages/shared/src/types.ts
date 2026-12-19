@@ -838,6 +838,8 @@ export interface ForgeCodeTarget {
   end: ForgeCodeLine
   /** The first line of several lines, null for one line. */
   start: ForgeCodeLine | null
+  /** The commit whose files the lines were read in, null when unknown. */
+  commit: string | null
 }
 
 /** How a review ends: with comments only, an approval, or a request for changes. */
@@ -1200,6 +1202,10 @@ export interface ForgeItemDetail {
     approved: boolean
     /** Whether the forge lets the person take back an approval. */
     approvalRevocable: boolean
+    /** Whether a review of the person waits to be submitted, holding comments or not yet. */
+    reviewing: boolean
+    /** The identifier of that review on the forge, null when none waits or the forge keeps no such review. */
+    pendingReviewId: string | null
     /** How many comments of the review of the person wait to be submitted. */
     pendingComments: number
     /** The comments of the review of the person waiting to be submitted, as many as the forge gives. */

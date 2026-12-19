@@ -393,7 +393,11 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
       await rest(repository, token, 'PUT', `merge_requests/${number}/draft_notes/${encodeURIComponent(action.id)}`, { note: action.body })
       return
     case 'deletePending':
-      await rest(repository, token, 'DELETE', `merge_requests/${number}/draft_notes/${encodeURIComponent(action.id)}`)
+      await rest(repository, token, 'DELETE', `merge_requests/${number}/draft_notes/${encodeURIComponent(action.id)}`).catch((error: unknown) => {
+        if (!(error instanceof ForgeError && error.status === 404)) {
+          throw error
+        }
+      })
       return
     case 'state':
       return mergeRequests

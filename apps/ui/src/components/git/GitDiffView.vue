@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, inject, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { Code, Columns2, Eye, FoldVertical, Highlighter, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Rows2, Space, UnfoldVertical, WholeWord } from '@lucide/vue'
-import { type GitDiffContent, type GitLineChange, type GitLinesAction, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
+import { type ForgeCommentLines, type GitDiffContent, type GitLineChange, type GitLinesAction, MAX_CHANGE_BYTES } from '@appsys-sas/devtool-shared'
 import type { DiffAnchor, DiffCommentTarget } from '@/components/DiffEditor.vue'
 import { GIT_EXPANDABLE } from '@/components/git/GitExpandable.vue'
 import GitDiffSides from '@/components/git/GitDiffSides.vue'
@@ -38,6 +38,8 @@ const props = defineProps<{
   anchors?: DiffAnchor[]
   /** Whether a button next to each line asks to comment on it. */
   commentable?: boolean
+  /** The lines of each version that may be commented on; any line when null. */
+  commentLines?: ForgeCommentLines | null
 }>()
 
 const emit = defineEmits<{
@@ -538,6 +540,7 @@ const note = computed(() => {
         :draft-key="shown.draftKey"
         :anchors="shown.path === path ? anchors : undefined"
         :commentable="commentable"
+        :comment-lines="shown.path === path ? commentLines : { old: [], new: [] }"
         @zones="elements => emit('zones', elements)"
         @comment="target => emit('comment', target)"
         @choose="choice => selection = choice"

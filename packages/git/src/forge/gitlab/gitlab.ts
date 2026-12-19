@@ -338,13 +338,13 @@ export const gitlab: GitForge = {
         kept(error)
         return null
       })
-      return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, pending, closed: { ...ended, by: request?.closed_by ? restUserOf(request.closed_by) : null } } }
+      return { ...detail, pullRequest: { ...detail.pullRequest, reviewing: pending.length > 0, pendingComments: pending.length, pending, closed: { ...ended, by: request?.closed_by ? restUserOf(request.closed_by) : null } } }
     }
     if (!merged) {
       const merge = detail.pullRequest.merge
       // GitLab lets a merge skip its merge train only with merge commits.
       const immediate = merge.immediate && (merge.queue === null || found?.merge_method === 'merge')
-      return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, pending, merge: { ...merge, fastForward: found?.merge_method === 'ff', immediate } } }
+      return { ...detail, pullRequest: { ...detail.pullRequest, reviewing: pending.length > 0, pendingComments: pending.length, pending, merge: { ...merge, fastForward: found?.merge_method === 'ff', immediate } } }
     }
     const [request, closed] = await Promise.all([
       requestJson<{ merge_commit_sha: string | null, squash_commit_sha: string | null }>('GitLab', `${project}/merge_requests/${number}`, init),
@@ -352,7 +352,7 @@ export const gitlab: GitForge = {
     ])
     const closedIssues = closed.map(issue => ({ number: issue.iid, title: issue.title, url: issue.web_url }))
     const commit = merged.commit ?? request.merge_commit_sha ?? request.squash_commit_sha
-    return { ...detail, pullRequest: { ...detail.pullRequest, pendingComments: pending.length, pending, merged: { ...merged, commit, closedIssues } } }
+    return { ...detail, pullRequest: { ...detail.pullRequest, reviewing: pending.length > 0, pendingComments: pending.length, pending, merged: { ...merged, commit, closedIssues } } }
   },
 
   act (repository, token, kind, number, detail, action) {
@@ -429,7 +429,7 @@ export const gitlab: GitForge = {
     if (target === null) {
       const files = await readPages(async read => requestJson<GitlabDiff[]>('GitLab', `${project}/merge_requests/${number}/diffs?per_page=${CHANGE_PAGE_SIZE}&page=${read}`, init), CHANGE_PAGES.files)
       const range = (await requestJson<{ diff_refs: { base_sha: string | null, head_sha: string | null } | null }>('GitLab', `${project}/merge_requests/${number}`, init)).diff_refs
-      return { commits, base: range?.base_sha ?? null, head: range?.head_sha ?? null, files: files.entries.map(entry => forgeFile(gitlabFileChange(entry), entry.diff, null)), truncated: files.full }
+      return { commits, base: range?.base_sha ?? null, head: range?.head_sha ?? null, files: files.entries.map(entry => forgeFile(gitlabFileChange(entry), entry.diff, null, null)), truncated: files.full }
     }
     const version = target.type === 'version'
       ? await requestJson<{ head_commit_sha: string, base_commit_sha: string }>('GitLab', `${project}/merge_requests/${number}/versions/${encodeURIComponent(target.version)}`, init)
@@ -437,7 +437,7 @@ export const gitlab: GitForge = {
     const from = target.from ?? version?.base_commit_sha ?? ''
     const to = target.type === 'range' ? target.to : version?.head_commit_sha ?? ''
     const compared = await requestJson<{ diffs: GitlabDiff[] }>('GitLab', `${project}/repository/compare?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&straight=true`, init)
-    return { commits, base: from, head: to, files: compared.diffs.map(entry => forgeFile(gitlabFileChange(entry), entry.diff, null)), truncated: false }
+    return { commits, base: from, head: to, files: compared.diffs.map(entry => forgeFile(gitlabFileChange(entry), entry.diff, null, null)), truncated: false }
   },
 
   async fileSide (repository, token, commit, file) {

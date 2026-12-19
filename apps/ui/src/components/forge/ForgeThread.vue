@@ -86,7 +86,7 @@ const reviewLabel = computed(() => {
   if (!reviewable) {
     return undefined
   }
-  return context.pendingComments ? 'Add to review' : 'Start a review'
+  return context.reviewing ? 'Add to review' : 'Start a review'
 })
 
 /** Whether its notes may be quoted: in a reply to it, or in a comment on the item when it takes no reply. */

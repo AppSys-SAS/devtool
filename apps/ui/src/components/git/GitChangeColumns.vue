@@ -6,7 +6,7 @@ import Hint from '@/components/Hint.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import { Button } from '@/components/ui/button'
 import { CheckMark, Checkbox } from '@/components/ui/checkbox'
-import type { GitCommit, GitDiffContent, GitFileChange } from '@appsys-sas/devtool-shared'
+import type { ForgeCommentLines, GitCommit, GitDiffContent, GitFileChange } from '@appsys-sas/devtool-shared'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
 import type { DiffAnchor, DiffCommentTarget } from '@/components/DiffEditor.vue'
 import GitDiffView from '@/components/git/GitDiffView.vue'
@@ -56,6 +56,8 @@ const props = defineProps<{
   anchors?: DiffAnchor[]
   /** Whether a button next to each line of the diff asks to comment on it. */
   commentable?: boolean
+  /** The lines of each version of the file chosen that may be commented on; any line when null. */
+  commentLines?: ForgeCommentLines | null
   /** Whether files can be picked together, Shift picking a range and Cmd or Ctrl one more or one less. */
   multiple?: boolean
   /** Names what the columns show, their state of screen kept under it for the session; by default their place. */
@@ -536,6 +538,7 @@ function toggleFolder (key: string): void {
           :error="diffError"
           :anchors="anchors"
           :commentable="commentable"
+          :comment-lines="commentLines"
           @zones="elements => emit('zones', elements)"
           @comment="target => emit('comment', target)"
         >

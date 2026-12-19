@@ -7,6 +7,7 @@ import type {
   ForgeTestCase,
   ForgeChangesTarget,
   ForgeCommit,
+  ForgeCommentLines,
   ForgeFileChange,
   ForgeItemBase,
   ForgeItemDetail,
@@ -478,15 +479,37 @@ export interface GitForge {
 export const REQUEST_STATE_RANK: Record<string, number> = { open: 0, opened: 0, merged: 1, closed: 2 }
 
 /**
- * Gives a file a pull request changes its fingerprint and whether the person viewed it.
+ * Gives a file a pull request changes its fingerprint, whether the person viewed it and the lines it takes comments on.
  * @param change The file.
  * @param patch Its patch as the forge gives it, null or empty when the forge leaves it out.
  * @param viewed Whether the person viewed it, as the forge tells it, null when it does not.
+ * @param commentLines The lines of each version the forge takes comments on, null for any line.
  * @returns The file, its fingerprint changing with its patch, or with its counts of lines when the patch is left out.
  */
-export function forgeFile (change: GitFileChange, patch: string | null | undefined, viewed: ForgeFileChange['viewed']): ForgeFileChange {
+export function forgeFile (change: GitFileChange, patch: string | null | undefined, viewed: ForgeFileChange['viewed'], commentLines: ForgeCommentLines | null): ForgeFileChange {
   const changes = patch || `${change.status}\0${change.additions ?? ''}\0${change.deletions ?? ''}`
-  return { ...change, fingerprint: createHash('sha1').update(`${change.from ?? ''}\0${change.path}\0${changes}`).digest('hex'), viewed }
+  return { ...change, fingerprint: createHash('sha1').update(`${change.from ?? ''}\0${change.path}\0${changes}`).digest('hex'), viewed, commentLines }
+}
+
+/**
+ * Gives the lines of each version a unified patch shows, from the header of each of its blocks: the lines of a diff a
+ * forge resolves a comment on.
+ * @param patch The patch, null or empty when the forge leaves it out.
+ * @returns The ranges of lines of each version, none when there is no patch.
+ */
+export function patchLines (patch: string | null | undefined): ForgeCommentLines {
+  const lines: ForgeCommentLines = { old: [], new: [] }
+  for (const header of (patch ?? '').matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const ranges: [keyof ForgeCommentLines, string, string | undefined][] = [['old', header[1], header[2]], ['new', header[3], header[4]]]
+    for (const [side, start, count] of ranges) {
+      const first = Number(start)
+      const length = count === undefined ? 1 : Number(count)
+      if (length > 0) {
+        lines[side].push([first, first + length - 1])
+      }
+    }
+  }
+  return lines
 }
 
 /**

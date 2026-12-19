@@ -719,6 +719,7 @@ describe('the detail of a GitLab merge request', () => {
     const detail = await gitlab.detail({ ...REPOSITORY, webUrl: 'https://drafts.example.dev/team/api' }, 'token', 'pullRequests', 7)
 
     const ada = { username: 'ada', name: 'Ada', avatarUrl: 'https://drafts.example.dev/ada.png', url: 'https://drafts.example.dev/ada' }
+    expect(detail?.pullRequest?.reviewing).toBe(true)
     expect(detail?.pullRequest?.pendingComments).toBe(3)
     expect(detail?.pullRequest?.pending).toEqual([
       { id: '5', author: ada, body: 'On a removed line', path: 'src/a.ts', file: false, line: 4, side: 'old', reply: false, discussionId: null },

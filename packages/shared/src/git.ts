@@ -864,6 +864,14 @@ export interface ForgeFileChange extends GitFileChange {
    * such mark or tells it only for the whole pull request.
    */
   viewed: 'viewed' | 'changed' | 'unviewed' | null
+  /** The lines of each version the forge takes comments on, as ranges of a first and a last line; null for any line. */
+  commentLines: ForgeCommentLines | null
+}
+
+/** The lines of each version of a file that may be commented on, as ranges of a first and a last line. */
+export interface ForgeCommentLines {
+  old: [number, number][]
+  new: [number, number][]
 }
 
 /** The diff of a file of a pull request, or of part of it, read through its forge. */
