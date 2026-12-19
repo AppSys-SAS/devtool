@@ -55,7 +55,7 @@ afterEach(() => {
 })
 
 describe('GitWatchers', () => {
-  it('tells a repository changed once its changes stop for a second, a burst told once', async () => {
+  it('tells a repository changed a second after the first change of a burst, the burst told once', async () => {
     const changed = vi.fn()
     const watchers = new GitWatchers(changed)
     watchers.watch([{ id: 'shop', gitFolder, folders: [gitFolder, root] }])
@@ -64,11 +64,26 @@ describe('GitWatchers', () => {
     change(root, path.join(root, 'a.txt'))
     await vi.advanceTimersByTimeAsync(500)
     change(root, path.join(root, 'b.txt'), path.join(gitFolder, 'index'))
-    await vi.advanceTimersByTimeAsync(999)
+    await vi.advanceTimersByTimeAsync(499)
     expect(changed).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(changed).toHaveBeenCalledTimes(1)
     expect(changed).toHaveBeenCalledWith('shop')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells a repository whose changes never stop once a second, never waiting for them to stop', async () => {
+    const changed = vi.fn()
+    const watchers = new GitWatchers(changed)
+    watchers.watch([{ id: 'shop', gitFolder, folders: [root] }])
+    await vi.waitFor(() => expect(watched.has(root)).toBe(true))
+
+    for (let tick = 0; tick < 6; tick++) {
+      change(root, path.join(gitFolder, 'index'), path.join(gitFolder, 'logs', 'HEAD'))
+      await vi.advanceTimersByTimeAsync(500)
+    }
+    expect(changed).toHaveBeenCalledTimes(3)
   })
 
   it('leaves out the files git writes aside in its folder, but not the lock files of the checkout', async () => {
