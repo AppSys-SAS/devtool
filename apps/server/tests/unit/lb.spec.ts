@@ -14,22 +14,9 @@ import type { RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { DevtoolConfigure } from '../../src/configure.js'
 import { DevtoolLB } from '../../src/lb.js'
 import type { LoadBalancerContext } from '../../src/types.js'
-import type * as Utils from '../../src/utils.js'
+import type { DevtoolProxy } from '../../src/proxy.js'
+import { DevtoolDns } from '../../src/dns.js'
 import { connects, freePorts } from './network.js'
-
-/** Holds the servers back once they listen, while the test keeps the gate closed. */
-const listening = vi.hoisted(() => ({ gate: null as Promise<void> | null }))
-
-vi.mock('../../src/utils.js', async importOriginal => {
-  const actual = await importOriginal<typeof Utils>()
-  return {
-    ...actual,
-    startListening: async (...args: Parameters<typeof actual.startListening>) => {
-      await actual.startListening(...args)
-      await listening.gate
-    }
-  }
-})
 
 const execFileAsync = promisify(execFile)
 const UPGRADE_REQUEST = 'GET /socket HTTP/1.1\r\nHost: api.example.dev\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
@@ -42,16 +29,7 @@ const servers: Server[] = []
 
 /** What the tests read of a load balancer. */
 interface LoadBalancerInternals {
-  /** The routes, by host. */
-  proxy: { accessOf: (host: string) => unknown }
-  /** The certificates served, by domain. */
-  certificates: Record<string, unknown>
-  /** The certificate of the secure server. */
-  defaultCertificate: unknown
-  /** The listening server, closed after each test. */
-  server: Server | null
-  /** The secure server, closed after each test. */
-  secureServer: { close: () => void, listening: boolean } | null
+  server: DevtoolProxy
   /** Whether the servers being created serve TLS. */
   isSecure: boolean
 }
@@ -200,7 +178,7 @@ function setLoadBalancerPort (port: number): void {
  * @returns The port.
  */
 function listeningPort (): number {
-  return ((lb as unknown as LoadBalancerInternals).server!.address() as AddressInfo).port
+  return (lb as unknown as LoadBalancerInternals).server.address()!.port
 }
 
 /**
@@ -287,10 +265,9 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  listening.gate = null
+  vi.restoreAllMocks()
   const internals = lb as unknown as LoadBalancerInternals | null
-  internals?.secureServer?.close()
-  internals?.server?.close()
+  await internals?.server.close()
   lb = null
   for (const server of servers.splice(0)) {
     server.close()
@@ -300,6 +277,39 @@ afterEach(async () => {
 })
 
 describe('DevtoolLB', () => {
+  it('negotiates the configured HTTP version on new connections', async () => {
+    const port = await startLoadBalancer(await startTarget((_request, response) => response.end()), true)
+    for (const version of [1, 2] as const) {
+      await lb!.reload({ ...context.config, adt: { ...context.config.adt, httpVersion: version } }, {})
+      const client = tls.connect({ host: '127.0.0.1', port, servername: 'api.example.dev', rejectUnauthorized: false, ALPNProtocols: ['h2', 'http/1.1'] })
+      try {
+        await once(client, 'secureConnect')
+        expect(client.alpnProtocol).toBe(version === 1 ? 'http/1.1' : 'h2')
+      } finally {
+        client.destroy()
+      }
+    }
+  })
+
+  it('forwards opaque TLS to the matching passthrough destination', async () => {
+    const target = await startTarget((_request, response) => response.end())
+    const port = await startLoadBalancer(target, true)
+    const { crt, key } = await createCertificate('opaque.example.dev')
+    const upstream = tls.createServer({ cert: await fs.readFile(crt), key: await fs.readFile(key) }, socket => socket.end('upstream'))
+    servers.push(upstream)
+    upstream.listen(0, '127.0.0.1')
+    await once(upstream, 'listening')
+    await lb!.reload({ ...context.config, passthrough: [{ hosts: ['*.example.dev'], host: '127.0.0.1', port: (upstream.address() as AddressInfo).port, access: 'local' }] }, {})
+    const client = tls.connect({ host: '127.0.0.1', port, servername: 'opaque.example.dev', rejectUnauthorized: false })
+    try {
+      await once(client, 'secureConnect')
+      expect(client.getPeerCertificate().subject.CN).toBe('opaque.example.dev')
+      expect(String((await once(client, 'data'))[0])).toBe('upstream')
+    } finally {
+      client.destroy()
+    }
+  })
+
   it('advertises bounded HTTP/2 concurrency and expanded receive windows', async () => {
     const target = await startTarget((_request, response) => response.end())
     const port = await startLoadBalancer(target, true)
@@ -323,7 +333,7 @@ describe('DevtoolLB', () => {
 
     expect(await overHttp2(port, 'api.example.dev', '/two')).toEqual({ status: 200, body: 'GET /two for 127.0.0.1', cookies: [] })
     expect(await overHttp1(port, 'api.example.dev', '/one')).toEqual({ status: 200, body: 'GET /one for 127.0.0.1', cookies: [] })
-    expect((lb as unknown as LoadBalancerInternals).secureServer?.listening).toBe(false)
+    expect(listeningPort()).toBe(port)
   })
 
   it('answers over HTTP/2 a response without body, a HEAD request, several cookies and a host it does not serve', async () => {
@@ -392,19 +402,18 @@ describe('DevtoolLB', () => {
     const configure = new DevtoolConfigure({ adt: { host: 'old.example.dev' }, loadBalancers: { 'example.dev': { crt, key } } })
     await configure.reconfigure()
     const served = configure.runtimeConfig
+    served.adt.ports.loadBalancer = 0
+    served.adt.ports.server = await startTarget((_request, response) => response.end('original'))
     lb = await DevtoolLB.create({ config: served, serviceHeaders: {} })
-    const internals = lb as unknown as LoadBalancerInternals
-    const certificates = internals.certificates
-    const defaultCertificate = internals.defaultCertificate
-    expect(Object.keys(certificates)).toEqual(['.example.dev'])
-
+    await lb.listen()
+    const port = listeningPort()
+    expect(await defaultCertificateName(port)).toBe('old.example.dev')
     const next = { ...served, adt: { ...served.adt, host: 'new.example.dev' }, loadBalancers: { '.example.dev': { crt: 'not a certificate', key: 'not a key' } } } as unknown as RuntimeConfig
     await expect(lb.reload(next, {})).rejects.toThrow()
 
-    expect(internals.proxy.accessOf('old.example.dev')).toBe('local')
-    expect(internals.proxy.accessOf('new.example.dev')).toBeNull()
-    expect(internals.certificates).toBe(certificates)
-    expect(internals.defaultCertificate).toBe(defaultCertificate)
+    expect(await defaultCertificateName(port)).toBe('old.example.dev')
+    expect((await overHttp2(port, 'old.example.dev', '/devtool.json')).body).toBe('original')
+    expect((await overHttp2(port, 'new.example.dev', '/')).status).toBe(404)
   })
 
   it.each([
@@ -475,15 +484,15 @@ describe('DevtoolLB', () => {
     const internals = lb as unknown as LoadBalancerInternals
     const withCertificate = (certificate: { crt: string, key: string }): RuntimeConfig => ({ ...context.config, loadBalancers: { '.example.dev': certificate } }) as unknown as RuntimeConfig
     let open = (): void => undefined
-    listening.gate = new Promise<void>(resolve => {
+    const gate = new Promise<void>(resolve => {
       open = resolve
     })
 
     expect(await lb!.reload(withCertificate(first), {})).toBe(true)
+    vi.spyOn(DevtoolDns.prototype, 'apply').mockImplementationOnce(async () => gate)
     const recreation = lb!.recreate()
     await until(() => internals.isSecure)
     await lb!.reload(withCertificate(second), {})
-    listening.gate = null
     open()
     await recreation
 

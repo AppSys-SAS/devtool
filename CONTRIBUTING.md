@@ -11,7 +11,14 @@ For a security problem, follow the [security policy](https://github.com/AppSys-S
 
 ## Set up the repository
 
-You need Node.js 24 (see `.node-version`) and pnpm, through Corepack:
+Building from source requires Node.js 24 (see `.node-version`), pnpm through Corepack, stable Rust (from
+[rustup](https://rustup.rs)), CMake (`brew install cmake` on macOS, the `cmake` package on Linux) and a C/C++
+toolchain (the Xcode command line tools on macOS, `build-essential` on Debian and Ubuntu).
+The load balancer is a Rust addon in `apps/server/native`: `pnpm build` compiles it for this machine, the first time
+in a few minutes, then only what changed.
+Run `pnpm --filter @appsys-sas/devtool-server native` after changing Rust code and restart the load balancer.
+The published CLI ships the addon prebuilt for macOS and Linux (glibc), on arm64 and x64, so installing it needs none
+of these tools; the release workflow builds the four of them before publishing.
 
 ```bash
 corepack enable
@@ -24,7 +31,7 @@ The repository is a pnpm workspace:
 | Folder | Content |
 |---|---|
 | `apps/cli` | the `devtool` command, the only package published (`@appsys-sas/devtool`): it bundles the other packages and ships the interface, the agent skills and the schema |
-| `apps/server` | the API and WebSocket server, command streams and load balancer |
+| `apps/server` | the API and WebSocket server, command streams and load balancer, its Rust addon in `native` |
 | `apps/proxy` | the TCP proxy forwarding port 443 to the load balancer |
 | `apps/ui` | the web interface (Vue, Vite, Tailwind, shadcn-vue) |
 | `packages/config` | loading and merging of the YAML configuration, and its JSON schema |

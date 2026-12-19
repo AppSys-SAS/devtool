@@ -56,7 +56,7 @@ async function run (request: Exclude<LbThreadRequest, { type: 'headers' }>): Pro
   switch (request.type) {
     case 'reload': {
       logger.setLevel(request.logLevel)
-      const serviceHeaders = Object.fromEntries(request.headerServices.map(service => [service, readerOf(service, request.generation)]))
+      const serviceHeaders = Object.fromEntries(request.headerServices.map(([service, literal]) => [service, { ...readerOf(service, request.generation), literal }]))
       if (!lb) {
         lb = await DevtoolLB.create({ config: request.config, serviceHeaders })
         return false
@@ -65,6 +65,9 @@ async function run (request: Exclude<LbThreadRequest, { type: 'headers' }>): Pro
     }
     case 'recreate':
       await lb?.recreate()
+      return null
+    case 'refresh':
+      lb?.refresh()
       return null
     case 'listen':
       await lb?.listen()

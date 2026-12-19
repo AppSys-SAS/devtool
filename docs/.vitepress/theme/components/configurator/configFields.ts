@@ -530,6 +530,7 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
       { path: ['include'], label: 'Include files', type: 'list', placeholder: 'projects/*.yml', advanced: true },
       { path: ['adt', 'access'], label: 'Interface access', type: 'select', options: ACCESS, defaultValue: 'local', advanced: true },
       { path: ['adt', 'ports', 'public'], label: 'Public port', type: 'number', placeholder: 'the load balancer port', advanced: true },
+      { path: ['adt', 'httpVersion'], label: 'HTTP version', type: 'number', defaultValue: 2, hint: '1 for HTTP/1.1 only, 2 for HTTP/2 with HTTP/1.1 for older clients.', advanced: true },
       { path: ['adt', 'cacheDir'], label: 'Cache folder', defaultValue: '~/.cache/appsys/devtool', advanced: true },
       { path: ['adt', 'shell'], label: 'Shell', placeholder: '$SHELL', advanced: true },
       { path: ['adt', 'worktrees', 'ports'], label: 'Worktree ports', defaultValue: '20000-29999', advanced: true },

@@ -33,11 +33,12 @@
     }
   },
   "scripts": {
-    "build": "tsc -b tsconfig.json --force",
+    "build": "pnpm run native && tsc -b tsconfig.json --force",
+    "native": "node native/build.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "pnpm run \"/^dev:/\"",
     "dev:server": "tsx watch --conditions=development src/dev.ts",
-    "dev:lb": "tsx --conditions=development src/dev-lb.ts"
+    "dev:lb": "pnpm run native && tsx --conditions=development src/dev-lb.ts"
   },
   "dependencies": {
     "@appsys-sas/devtool-auth": "workspace:*",
@@ -71,7 +72,6 @@
     "dns-packet": "^5.6.1",
     "mime-types": "^3.0.2",
     "tree-kill": "^1.2.2",
-    "undici": "^8.14.1",
     "ws": "^8.22.0",
     "yaml": "^2.9.1"
   },

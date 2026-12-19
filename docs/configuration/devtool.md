@@ -45,6 +45,9 @@ prompt says "Acme Devtool" for everything the devtool runs, including your own c
 
 ## Ports and access
 
+Set `adt.httpVersion` to `1` to serve HTTP/1.1 only or `2` (default) to prefer HTTP/2 with HTTP/1.1 fallback.
+This applies to new TLS connections. Plain HTTP uses HTTP/1.1. Passthrough destinations negotiate their own protocol.
+
 The devtool listens on two ports:
 
 | Port | Default | Listens on | Serves |
@@ -364,6 +367,7 @@ drag the items, then save.
 | `ports.server` | port | `6730` | Port of the interface and the MCP server, on `127.0.0.1`. |
 | `ports.loadBalancer` | port | `6731` | Port of the load balancer, on every interface. |
 | `ports.public` | port | `ports.loadBalancer` | Port browsers reach the load balancer on; the interface opens services on it. |
+| `httpVersion` | `1` or `2` | `2` | Highest HTTP version the load balancer offers on TLS connections: `1` for HTTP/1.1 only, `2` for HTTP/2 with HTTP/1.1 for older clients. |
 | `shell` | path | `$SHELL` | Default shell of the commands. |
 | `notifications` | boolean | `true` | Notify when a command ends. |
 | `exposeToDesktop` | boolean | `true` | List the running devtool for the desktop applications of the machine. |

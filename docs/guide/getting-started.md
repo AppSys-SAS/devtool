@@ -37,9 +37,9 @@ bun add -g @appsys-sas/devtool
 
 :::
 
-The package brings the command, its server and its built interface. Terminals use prebuilt binaries for
-macOS and Linux (x64 and arm64), so the install compiles nothing and needs no build tools. Run the same
-command again to update.
+The package brings the command, its server and its built interface. Terminals and the load balancer use
+prebuilt binaries for macOS and Linux (glibc, x64 and arm64), so the install compiles nothing and needs no
+build tools. Run the same command again to update.
 
 npm may warn that `ssh2` and `cpu-features` have install scripts it did not run: they only build optional
 speedups of the SFTP backend, the devtool works without them.

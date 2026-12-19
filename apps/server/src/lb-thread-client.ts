@@ -8,7 +8,7 @@ import type { ServiceHeadersReader } from './service-headers.js'
 import type { LoadBalancerContext } from './types.js'
 
 /** A request to the thread, without the id it is sent with. */
-type ThreadRequest = Omit<Extract<LbThreadRequest, { type: 'reload' }>, 'id'> | { type: 'recreate' } | { type: 'listen' }
+type ThreadRequest = Omit<Extract<LbThreadRequest, { type: 'reload' }>, 'id'> | { type: 'recreate' | 'listen' | 'refresh' }
 
 /**
  * Locates the program of the load balancer thread next to this module: built, else its source run as this process is.
@@ -78,7 +78,8 @@ export class LoadBalancerThread {
   async reload (config: RuntimeConfig, serviceHeaders: Record<string, ServiceHeadersReader>): Promise<boolean> {
     const generation = ++this._generation
     this._headers.set(generation, serviceHeaders)
-    const result = await this.ask({ type: 'reload', config, generation, headerServices: Object.keys(serviceHeaders), logLevel: logger.getLevel() })
+    const headerServices = Object.entries(serviceHeaders).map(([key, reader]) => [key, reader.literal] as [string, typeof reader.literal])
+    const result = await this.ask({ type: 'reload', config, generation, headerServices, logLevel: logger.getLevel() })
     for (const older of this._headers.keys()) {
       if (older < generation) {
         this._headers.delete(older)
@@ -93,6 +94,11 @@ export class LoadBalancerThread {
    */
   async recreate (): Promise<void> {
     await this.ask({ type: 'recreate' })
+  }
+
+  /** Invalidate snapshots before resolving the current session's service values. */
+  async refresh (): Promise<void> {
+    await this.ask({ type: 'refresh' })
   }
 
   /**

@@ -5,6 +5,8 @@ import type { AppearanceSettings, EditorSettings, PaletteColors } from './palett
 export type HostAccess = 'local' | 'network'
 
 export interface AdtDefinition {
+  /** Highest HTTP version negotiated by the TLS listener. */
+  httpVersion?: 1 | 2
   /** The identifier of the devtool, such as the name of its MCP server. */
   name: string
   /** The name shown to people, such as the name of its app and of its interface. */

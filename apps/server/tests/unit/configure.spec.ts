@@ -2112,9 +2112,9 @@ describe('headers and cookies of services', () => {
     const warned = vi.fn()
     const source = configure.serviceHeaderSources(readAuth, warned)['main:api:web']
     expect(configure.warnings).toEqual([])
-    expect(await source.read()).toEqual({ headers: { 'x-ok': 'ok' }, cookies: {} })
+    expect(await source.read()).toEqual({ headers: { 'x-ok': 'ok' }, cookies: {}, retry: true })
     expect(warned).toHaveBeenCalledTimes(3)
-    expect(await source.read()).toEqual({ headers: { 'x-ok': 'ok' }, cookies: {} })
+    expect(await source.read()).toEqual({ headers: { 'x-ok': 'ok' }, cookies: {}, retry: true })
     expect(configure.warnings).toEqual([
       `${SERVICE}.headers.X-Line: is left out, once read it holds a character a header cannot carry, such as a line break.`,
       `${SERVICE}.headers.X-Fail: cannot be read, the header is left out.`,
@@ -2146,7 +2146,7 @@ describe('headers and cookies of services', () => {
     })
     const source = configure.serviceHeaderSources(async () => Promise.reject(new Error('token SECRET-4 expired')), () => undefined)['main:api:web']
 
-    expect(await source.read()).toEqual({ headers: {}, cookies: {} })
+    expect(await source.read()).toEqual({ headers: {}, cookies: {}, retry: true })
     const causes = vi.mocked(logger.warn).mock.calls.filter(([, , message]) => !String(message).startsWith('cannot be read')).map(([, setting, message]) => [String(setting).slice(SERVICE.length + 9), message])
     expect(causes).toHaveLength(7)
     expect(Object.fromEntries(causes)).toEqual({
@@ -2168,10 +2168,10 @@ describe('headers and cookies of services', () => {
     const now = Date.now()
     vi.spyOn(Date, 'now').mockReturnValue(now)
 
-    expect(await source.read()).toEqual({ headers: { 'x-team': 'web' }, cookies: {} })
+    expect(await source.read()).toEqual({ headers: { 'x-team': 'web' }, cookies: {}, retry: true })
     await writeFile('api/token.txt', 'token')
     vi.spyOn(Date, 'now').mockReturnValue(now + 29_000)
-    expect(await source.read()).toEqual({ headers: { 'x-team': 'web' }, cookies: {} })
+    expect(await source.read()).toEqual({ headers: { 'x-team': 'web' }, cookies: {}, retry: true })
     expect(await runs()).toBe(1)
 
     vi.spyOn(Date, 'now').mockReturnValue(now + 30_000)
@@ -2188,7 +2188,7 @@ describe('headers and cookies of services', () => {
     const now = Date.now()
     vi.spyOn(Date, 'now').mockReturnValue(now)
 
-    expect(await source.read()).toEqual({ headers: { 'x-key': 'key' }, cookies: {} })
+    expect(await source.read()).toEqual({ headers: { 'x-key': 'key' }, cookies: {}, retry: true })
     await writeFile('api/key.txt', 'changed-key')
     await writeFile('api/optional.txt', 'optional')
     vi.spyOn(Date, 'now').mockReturnValue(now + 30_000)
@@ -3167,19 +3167,12 @@ describe('worktrees', () => {
         })
         return (server.address() as AddressInfo).port
       }
+      const proxy = new DevtoolProxy()
       try {
         const sectionPort = await answering('section')
         const worktreePort = await answering('worktree')
-        const proxy = new DevtoolProxy()
-        const front = http.createServer((request, response) => {
-          proxy.proxyRequest(request, response)
-        })
-        servers.push(front)
-        const frontPort = await new Promise<number>(resolve => {
-          front.listen(0, '127.0.0.1', () => resolve((front.address() as AddressInfo).port))
-        })
         const ask = async (host: string): Promise<string> => new Promise((resolve, reject) => {
-          http.get({ host: '127.0.0.1', port: frontPort, path: '/', headers: { host } }, response => {
+          http.get({ host: '127.0.0.1', port: proxy.address()!.port, path: '/', headers: { host } }, response => {
             let text = ''
             response.on('data', (chunk: Buffer) => (text += chunk.toString()))
             response.on('end', () => resolve(text))
@@ -3189,6 +3182,9 @@ describe('worktrees', () => {
         const raw = sharedConfig(['api%{ADT:WORKTREE_SHARED:-}.example.dev', 'docs%{ADT:WORKTREE_SHARED:-}.example.dev'], {}, sectionPort, { adt: { worktrees: { ports: `${worktreePort}-${worktreePort}` } } })
         const route = async (): Promise<string[]> => {
           proxy.reload((await loadWithWorktrees(raw, state)).runtimeConfig)
+          if (!proxy.listening) {
+            proxy.listen(0)
+          }
           return [await ask('api.example.dev'), await ask('docs.example.dev'), await ask('api-feature-login.example.dev')]
         }
 
@@ -3198,6 +3194,7 @@ describe('worktrees', () => {
         await state.serve(['main:api:web:api.example.dev'], null)
         expect(await route()).toEqual(['section', 'section', 'worktree'])
       } finally {
+        await proxy.close()
         await Promise.all(servers.map(async server => new Promise(resolve => {
           server.close(resolve)
         })))

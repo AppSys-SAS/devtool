@@ -161,11 +161,12 @@ export class DevtoolServer implements McpServerHost {
       async place => this.serializeFileChange(place)
     )
     this.authSession = new DevtoolAuthSession(async payload => {
-      await this.http.sendToWsConnections('authSession', payload)
       if (!payload.pendingLoginUrl) {
         Object.values(this.serviceHeaders).forEach(source => source.forget())
+        await this.lb?.refresh()
         this.refreshEnvironment()
       }
+      await this.http.sendToWsConnections('authSession', payload)
     })
     this.certificates = new DevtoolCertificates({
       publish: async payload => {
