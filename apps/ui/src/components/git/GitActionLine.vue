@@ -109,7 +109,7 @@ const when = computed(() => (props.action.endedAt === null ? '' : formatRelative
       Output
     </Button>
     <Button
-      v-if="running"
+      v-if="running && action.action !== 'worktreeRemove'"
       size="sm"
       variant="outline"
       class="h-6 shrink-0 gap-1 px-2 text-xs"
@@ -120,7 +120,7 @@ const when = computed(() => (props.action.endedAt === null ? '' : formatRelative
       Stop
     </Button>
     <Button
-      v-else
+      v-else-if="!running"
       size="icon"
       variant="ghost"
       class="size-6 shrink-0"

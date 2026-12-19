@@ -634,7 +634,15 @@ export class DevtoolServer implements McpServerHost {
 
     if (message.type === 'worktreeRemove') {
       const { section, removal } = message.data
-      await this.http.sendToWsConnections('worktreeRemoval', removal ? await this.removeWorktree(section, removal) : await this.worktreeRemoval(section), ws)
+      if (removal) {
+        void this.removeWorktreeTracked(section, removal)
+          .then(async outcome => this.http.sendToWsConnections('worktreeRemoval', outcome, ws))
+          .catch((error: unknown) => logger.warn('Server', 'Worktrees', `Removal of ${removal.path} not told: ${error instanceof Error ? error.message : String(error)}`))
+        return
+      }
+      const path = this.config.projects[section]?.worktree?.path
+      const removing = path !== undefined && this.removingWorktree(path) !== null
+      await this.http.sendToWsConnections('worktreeRemoval', removing ? { section, path, branch: '', changes: [], ignored: 0, fingerprint: '', running: [], removable: false, removed: false, error: 'The worktree is being removed' } : await this.worktreeRemoval(section), ws)
       return
     }
 
@@ -1336,6 +1344,27 @@ export class DevtoolServer implements McpServerHost {
         removing.delete(mark)
       }
     }
+  }
+
+  /**
+   * Removes a worktree as {@link removeWorktree} does, its checkout on the Git page showing the removal while it runs
+   * and its error once it fails; an error no checkout shows, its worktree removed or never shown, is told to every
+   * interface.
+   * @param section The copy of a section in the worktree.
+   * @param shown The folder, the fingerprint and the commands running the worktree had when its removal was asked.
+   * @returns What was removed, or what it now holds and why it was not removed.
+   */
+  private async removeWorktreeTracked (section: string, shown: Pick<WorktreeRemovalPayload, 'path' | 'fingerprint' | 'running'>): Promise<WorktreeRemovalPayload> {
+    const done: { outcome: WorktreeRemovalPayload | null } = { outcome: null }
+    const tracked = await this.gitPage.track(shown.path, 'Remove the worktree', async () => {
+      done.outcome = await this.removeWorktree(section, shown)
+      return done.outcome.error
+    })
+    const result: WorktreeRemovalPayload = done.outcome ?? { section, path: shown.path, branch: '', changes: [], ignored: 0, fingerprint: '', running: [], removable: false, removed: false, error: tracked.error }
+    if (tracked.error !== null && (!tracked.shown || result.removed)) {
+      await this.notifyUser({ id: randomUUID(), client: 'devtool', message: `Worktree ${shown.path} ${result.removed ? 'removed, with an error' : 'not removed'}: ${tracked.error}`, level: 'error', date: Date.now() })
+    }
+    return result
   }
 
   /**

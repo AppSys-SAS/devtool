@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import type { WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import LoadingRows from '@/components/LoadingRows.vue'
@@ -23,14 +23,10 @@ const SHOWN_CHANGES = 50
 /** What the status letters of git tell about a change. */
 const STATUSES: Record<string, string> = { 'M': 'modified', 'A': 'added', 'D': 'deleted', 'R': 'renamed', 'C': 'copied', 'U': 'conflicted', 'T': 'type changed', '?': 'not tracked' }
 
-/** Whether the removal was asked, the answer then telling what was done. */
-const removing = ref(false)
-
 const removal = computed(() => worktreesStore.removals.value[props.section] as WorktreeRemovalPayload | undefined ?? null)
 
 watch([open, () => props.section], ([value]) => {
   if (value) {
-    removing.value = false
     worktreesStore.forget(props.section)
     wsStore.worktreeRemove(props.section)
   }
@@ -53,16 +49,17 @@ function describe (status: string): string {
 }
 
 /**
- * Removes the worktree as the dialog shows it, the server refusing once it holds something else.
+ * Removes the worktree as the dialog shows it, the server refusing once it holds something else, then closes: the
+ * removal goes on behind, its checkout on the Git page showing it and its error.
  */
 function remove (): void {
   if (!removal.value?.removable) {
     return
   }
-  removing.value = true
   const { path, fingerprint, running } = removal.value
   worktreesStore.forget(props.section)
   wsStore.worktreeRemove(props.section, { path, fingerprint, running })
+  open.value = false
 }
 </script>
 
@@ -80,11 +77,8 @@ function remove (): void {
           as="div"
           class="min-h-0 space-y-3 overflow-y-auto text-sm text-muted-foreground"
         >
-          <p v-if="!removal && removing">
-            Removing…
-          </p>
           <LoadingRows
-            v-else-if="!removal"
+            v-if="!removal"
             label="Reading the worktree"
             :rows="3"
             icon

@@ -226,7 +226,7 @@ function isBranchAction (request: GitActionRequest): request is BranchAction {
 }
 
 /** The commands that may stop on conflicts left in their checkout. */
-const CONFLICTING_ACTIONS: ReadonlySet<GitActionRequest['action']> = new Set(['pull', 'stashApply', 'conflictContinue', 'conflictSkip', 'cherryPick', 'revert', 'merge', 'rebase'])
+const CONFLICTING_ACTIONS: ReadonlySet<GitActionState['action']> = new Set(['pull', 'stashApply', 'conflictContinue', 'conflictSkip', 'cherryPick', 'revert', 'merge', 'rebase'])
 
 /** A command changing a checkout started from the page, with what stops it while it runs. */
 interface CheckoutAction {
@@ -1685,6 +1685,45 @@ export class DevtoolGitPage {
     } catch (error) {
       return { repository: request.repository, checkout: request.checkout, error: messageOf(error) }
     }
+  }
+
+  /**
+   * Shows on a checkout a step that changes it apart from the git commands of the page, such as the removal of its
+   * worktree: running while it goes on, then failed with its error, or forgotten once done; refused while a command
+   * started from the page runs there.
+   * @param folder The folder of the checkout.
+   * @param label What the step does, as the checkout shows it.
+   * @param step The step, giving why it failed, null once done.
+   * @returns Why the step failed or was refused, null once done, and whether a checkout of the page showed it.
+   */
+  async track (folder: string, label: string, step: () => Promise<string | null>): Promise<{ error: string | null, shown: boolean }> {
+    const real = realPathOf(folder)
+    const repository = this._read?.find(candidate => candidate.checkouts.some(checkout => checkout.path === folder || realPathOf(checkout.path) === real))
+    const slot = repository?.checkouts.find(checkout => checkout.path === folder || realPathOf(checkout.path) === real)?.path ?? folder
+    const running = this._actions.get(slot)?.state
+    if (running?.status === 'running') {
+      return { error: running.action === 'worktreeRemove' ? 'Its worktree is already being removed' : 'A git command started from the Git page is running in it', shown: repository !== undefined }
+    }
+    const action: CheckoutAction = {
+      state: { action: 'worktreeRemove', label, folder: slot, status: 'running', output: '', startedAt: Date.now(), endedAt: null },
+      controller: new AbortController()
+    }
+    this._actions.set(slot, action)
+    if (repository) {
+      await this.publishActions(repository.id)
+    }
+    const error = await step().catch((failure: unknown) => messageOf(failure))
+    if (this._actions.get(slot) === action) {
+      if (error === null) {
+        this._actions.delete(slot)
+      } else {
+        action.state = { ...action.state, status: 'failed', output: error, endedAt: Date.now() }
+      }
+    }
+    if (repository) {
+      await this.publishChange(repository.id)
+    }
+    return { error, shown: repository !== undefined }
   }
 
   /**

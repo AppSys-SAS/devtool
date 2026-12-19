@@ -667,6 +667,53 @@ describe('commands changing a checkout', () => {
     expect(await fs.readFile(path.join(ignoring, '.git', 'info', 'exclude'), 'utf8')).toBe(untouched)
   })
 
+  it('shows a step changing a checkout apart from git while it runs, its error once it fails, and forgets it once done', async () => {
+    const shop = await createRepository('shop')
+    const { page } = createPage([{ path: shop }])
+    await page.repositories()
+    let finish: (error: string | null) => void = () => undefined
+    const step = new Promise<string | null>(resolve => {
+      finish = resolve
+    })
+
+    const failing = page.track(shop, 'Remove the worktree', async () => step)
+    await vi.waitFor(async () => expect(await actionOf(page, 'shop')).toMatchObject({ action: 'worktreeRemove', label: 'Remove the worktree', status: 'running' }))
+    expect(await page.track(shop, 'Remove the worktree', async () => null)).toEqual({ error: 'Its worktree is already being removed', shown: true })
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'fetch' })).error).toContain('already running')
+    finish('The worktree changed since what it holds was shown')
+    expect(await failing).toEqual({ error: 'The worktree changed since what it holds was shown', shown: true })
+    expect(await actionOf(page, 'shop')).toMatchObject({ status: 'failed', output: 'The worktree changed since what it holds was shown' })
+
+    const failure = async (): Promise<string | null> => {
+      throw new Error('git failed')
+    }
+    expect(await page.track(shop, 'Remove the worktree', failure)).toEqual({ error: 'git failed', shown: true })
+    expect(await page.track(shop, 'Remove the worktree', async () => null)).toEqual({ error: null, shown: true })
+    expect(await actionOf(page, 'shop')).toBeNull()
+    expect(await page.track(path.join(folder, 'elsewhere'), 'Remove the worktree', async () => 'refused')).toEqual({ error: 'refused', shown: false })
+  })
+
+  it('refuses a step changing a checkout while a git command started from the page runs there, without running it', async () => {
+    const shop = await createRepository('shop')
+    const hook = path.join(shop, '.git', 'hooks', 'pre-commit')
+    await fs.writeFile(hook, '#!/bin/sh\nsleep 30 &\nwait\n')
+    await fs.chmod(hook, 0o755)
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    git(shop, 'add', 'a.txt')
+    const { page } = createPage([{ path: shop }])
+    await page.repositories()
+    await page.run({ repository: 'shop', checkout: shop, action: 'commit', message: 'slow' })
+    await vi.waitFor(async () => expect((await actionOf(page, 'shop'))?.status).toBe('running'))
+
+    const step = vi.fn(async () => null)
+    expect(await page.track(shop, 'Remove the worktree', step)).toEqual({ error: 'A git command started from the Git page is running in it', shown: true })
+    expect(step).not.toHaveBeenCalled()
+    expect(await actionOf(page, 'shop')).toMatchObject({ action: 'commit', status: 'running' })
+
+    await page.action('shop', shop, true)
+    expect(await ended(page, 'shop')).toMatchObject({ status: 'stopped' })
+  })
+
   it('refuses a name, a branch or a starting point git or the repository does not accept, writing nothing', async () => {
     const shop = await createRepository('shop')
     const { page, published } = createPage([{ path: shop }])
