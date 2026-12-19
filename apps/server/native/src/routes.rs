@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::{Arc, RwLock, atomic::{AtomicUsize, Ordering}}, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, sync::{Arc, RwLock, atomic::{AtomicUsize, Ordering}}, time::Duration};
 use async_trait::async_trait;
 use crate::upgrade::{self,Stage};
 
@@ -37,6 +37,36 @@ struct Target {
     tls: bool,
     base: String,
     exposed: bool,
+    /// The addresses its name resolves to, the one that failed last at the end, resolved again once all failed.
+    #[serde(skip)]
+    addresses: RwLock<Option<Arc<Vec<SocketAddr>>>>,
+}
+
+impl Target {
+    /// Give the addresses of the target, resolving its name when none is kept.
+    async fn addresses(&self) -> Result<Arc<Vec<SocketAddr>>> {
+        if let Some(addresses) = self.addresses.read().ok().and_then(|kept| kept.clone()) {
+            return Ok(addresses)
+        }
+        let resolved: Vec<SocketAddr> = tokio::time::timeout(Duration::from_secs(10), tokio::net::lookup_host((self.name.as_str(), self.port))).await
+            .ok().and_then(|r| r.ok()).ok_or_else(|| Error::new_str("unresolved upstream"))?.collect();
+        if resolved.is_empty() {
+            return Err(Error::new_str("unresolved upstream"))
+        }
+        let resolved = Arc::new(resolved);
+        if let Ok(mut kept) = self.addresses.write() {
+            *kept = Some(resolved.clone());
+        }
+        Ok(resolved)
+    }
+
+    /// Move an address that failed to connect after the others, or forget them all once none is left to try; an address
+    /// the addresses kept no longer hold, resolved again meanwhile, leaves them as they are.
+    fn failed(&self, address: SocketAddr, untried: bool) {
+        let Ok(mut kept) = self.addresses.write() else {return};
+        let Some(addresses) = kept.as_ref().filter(|addresses| addresses.contains(&address)) else {return};
+        *kept = untried.then(|| Arc::new(addresses.iter().copied().filter(|a| *a != address).chain([address]).collect()));
+    }
 }
 
 #[derive(Default)]
@@ -44,10 +74,12 @@ pub struct Context {
     route: Option<(Arc<Route>, usize)>,
     private: bool,
     connect_failed: bool,
-    /// The address of the target tried, among those its name resolves to.
-    address: usize,
-    /// Whether its name resolves to another address after the one tried.
-    more_addresses: bool,
+    /// The address tried last for this request.
+    address: Option<SocketAddr>,
+    /// How many addresses of the target failed to connect for this request.
+    failures: usize,
+    /// Whether the target has an address this request did not try yet.
+    untried: bool,
 }
 
 pub struct Router(pub Table);
@@ -163,10 +195,10 @@ impl ProxyHttp for Router {
     async fn upstream_peer(&self, _: &mut Session, ctx: &mut Context) -> Result<Box<HttpPeer>> {
         let (route, index) = ctx.route.as_ref().ok_or_else(|| Error::new_str("missing route"))?;
         let target = &route.targets[*index];
-        let mut addresses = tokio::time::timeout(Duration::from_secs(10), tokio::net::lookup_host((target.name.as_str(), target.port))).await
-            .ok().and_then(|r| r.ok()).ok_or_else(|| Error::new_str("unresolved upstream"))?;
-        let addr = addresses.nth(ctx.address).ok_or_else(|| Error::new_str("unresolved upstream"))?;
-        ctx.more_addresses = addresses.next().is_some();
+        let addresses = target.addresses().await?;
+        let addr = addresses[0];
+        ctx.address = Some(addr);
+        ctx.untried = ctx.failures + 1 < addresses.len();
         ctx.connect_failed = false;
         let mut peer = HttpPeer::new(addr, target.secure, target.name.clone());
         peer.options.connection_timeout = Some(Duration::from_secs(10));
@@ -199,8 +231,11 @@ impl ProxyHttp for Router {
     /// Mark a failure before any upstream exchange, retried on the next address the name of the target resolves to.
     fn fail_to_connect(&self, _: &mut Session, _: &HttpPeer, ctx: &mut Context, mut error: Box<Error>) -> Box<Error> {
         ctx.connect_failed = true;
-        if ctx.more_addresses {
-            ctx.address += 1;
+        ctx.failures += 1;
+        if let (Some((route, index)), Some(address)) = (&ctx.route, ctx.address) {
+            route.targets[*index].failed(address, ctx.untried);
+        }
+        if ctx.untried {
             error.set_retry(true);
         }
         error
