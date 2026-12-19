@@ -1,6 +1,7 @@
 import { shallowRef } from 'vue'
 import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeReportsPayload, ForgeTestCasesPayload, ForgeFindingsPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeArtifactAddressPayload, ForgeArtifactsPayload, ForgeIssueBranchPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
 import { LIST_PAGE_SIZE, MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
+import { refreshedEntries } from '@/lib/forge-refresh'
 import wsStore from './ws'
 
 /** How many lists read are kept, to show again at once while they are read again. */
@@ -27,6 +28,8 @@ interface PendingRead {
   id: number
   view: string
   after: string | null
+  /** Whether the first page is read again over the entries shown, the pages read beyond it kept. */
+  again: boolean
 }
 
 /**
@@ -538,6 +541,22 @@ class ForgeListsStore {
   }
 
   /**
+   * Reads the first page of a list shown again, its entries staying shown and the pages read beyond it kept, unless a
+   * page of it is being read or it was never read.
+   * @param key The integration.
+   * @param query What the items match, and their order.
+   */
+  refresh (key: string, query: ForgeListQuery): void {
+    const view = forgeListViewKey(key, query)
+    const known = this.views.value[view]
+    if (!known?.read || known.loading || known.loadingMore) {
+      return
+    }
+    this.setView(view, { ...known, loading: true, error: null })
+    this.send(key, view, query, null, true)
+  }
+
+  /**
    * Reads the next page of a list, unless a page of it is being read or it has no other page.
    * @param key The integration.
    * @param query What the items match, and their order.
@@ -563,7 +582,9 @@ class ForgeListsStore {
       return
     }
     if (payload.cached) {
-      this.setView(pending.view, { entries: entriesOf(payload), next: payload.next, loading: true, loadingMore: false, error: null, read: true })
+      if (!pending.again) {
+        this.setView(pending.view, { entries: entriesOf(payload), next: payload.next, loading: true, loadingMore: false, error: null, read: true })
+      }
       return
     }
     this._pending.delete(payload.key)
@@ -573,6 +594,11 @@ class ForgeListsStore {
       return
     }
     const entries = entriesOf(payload)
+    if (pending.again && known) {
+      const kept = refreshedEntries(entries, payload.next !== null, known.entries, entry => entry.item.number)
+      this.setView(pending.view, { entries: kept, next: kept.length > entries.length ? known.next : payload.next, loading: false, loadingMore: false, error: null, read: true })
+      return
+    }
     if (pending.after === null) {
       this.setView(pending.view, { entries, next: payload.next, loading: false, loadingMore: false, error: null, read: true })
       return
@@ -1020,10 +1046,11 @@ class ForgeListsStore {
    * @param view The list.
    * @param query What its items match.
    * @param after Where the page starts, null for the first page.
+   * @param again Whether the first page is read again over the entries shown, the pages read beyond it kept.
    */
-  private send (key: string, view: string, query: ForgeListQuery, after: string | null): void {
+  private send (key: string, view: string, query: ForgeListQuery, after: string | null, again = false): void {
     this._lastId += 1
-    this._pending.set(key, { id: this._lastId, view, after })
+    this._pending.set(key, { id: this._lastId, view, after, again })
     wsStore.send('forgeListRead', { key, id: this._lastId, query, after })
   }
 

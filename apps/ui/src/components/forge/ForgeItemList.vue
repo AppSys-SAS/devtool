@@ -14,6 +14,7 @@ import LoadingRows from '@/components/LoadingRows.vue'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
 import type { AgentPlace } from '@/lib/agents'
+import { useForgeAutoRefresh } from '@/composables/useForgeRefresh'
 import { FORGE_LIST_ROUTE_KEYS, forgeListQueryOfRoute, forgeListRouteQuery, forgeTabQuery, startForgeAction, withListQuery } from '@/lib/forge'
 import configStore from '@/stores/config'
 import forgeListsStore, { type ForgeListView } from '@/stores/forge-lists'
@@ -194,11 +195,7 @@ watch([nearEnd, () => view.value?.loading, () => view.value?.loadingMore, () => 
   }
 })
 
-watch(() => props.state.updatedAt, () => {
-  if ((container.value?.scrollTop ?? 0) < 80) {
-    read()
-  }
-})
+useForgeAutoRefresh(key, kind, () => forgeListsStore.refresh(key.value, query.value))
 
 </script>
 

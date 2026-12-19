@@ -88,8 +88,10 @@ projects:
 
 ### What you see
 
-The list is read again every `refresh` minutes (5 by default) once an interface is open, and from its
-Reload button. Set `refresh: 0` to read only from the button. Its tabs are the [filters](#tabs-and-the-sidebar-count):
+The tab counts are read again every `refresh` minutes (5 by default) once an interface is open, and from its
+Reload button. Set `refresh: 0` to read them only from the button. The list shown is read when it opens, then as
+often as its refresh menu says: off, or from every 10 seconds to every hour, every minute by default, one choice for
+the pull requests and one for the issues of every repository, kept by the browser. Its tabs are the [filters](#tabs-and-the-sidebar-count):
 by default Open, Merged, Closed, All, Mine and Review requested for pull requests, Open, Closed, All, Assigned and Mine for issues.
 
 A click on a title opens the item in the devtool: labels, branches and checks or assignees, the
