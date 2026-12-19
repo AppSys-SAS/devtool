@@ -713,7 +713,11 @@ describe('the pages of a list, the items read alone and the suggestions of the f
     const items = issuesOf({ issue, detail: async () => ({ id: 'I_4', html: '', permissions: {}, pullRequest: null }), act: async () => undefined, timeline: async () => ({ events: [], before: null, remaining: 0 }) })
     const order = async (pending: boolean): Promise<string[]> => {
       const sent: string[] = []
-      const keep = (type: string) => async (payload: { cached?: boolean }) => void (payload.cached ? undefined : sent.push(type))
+      const keep = (type: string) => async (payload: object): Promise<void> => {
+        if (!('cached' in payload && payload.cached)) {
+          sent.push(type)
+        }
+      }
       const done = items.act('main/issues', 4, 9, { type: 'comment', body: 'Hi', internal: false, discussionId: null, thread: false, pending, resolve: null }, { action: keep('action'), item: keep('item'), timeline: keep('timeline'), pipelines: keep('pipelines') })
       await vi.waitFor(() => expect(sent).toContain('timeline'))
       await vi.waitFor(() => expect(waiting).not.toHaveLength(0))
