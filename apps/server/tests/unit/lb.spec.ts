@@ -1,6 +1,9 @@
 import { execFile } from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs/promises'
 import http from 'node:http'
+import http2 from 'node:http2'
+import https from 'node:https'
 import net, { type AddressInfo, type Server, type Socket } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -48,7 +51,7 @@ interface LoadBalancerInternals {
   /** The listening server, closed after each test. */
   server: Server | null
   /** The secure server, closed after each test. */
-  secureServer: { close: () => void } | null
+  secureServer: { close: () => void, listening: boolean } | null
   /** Whether the servers being created serve TLS. */
   isSecure: boolean
 }
@@ -93,6 +96,74 @@ async function startWebSocketTarget (answers: boolean): Promise<WebSocketTarget>
     target.listen(0, '127.0.0.1', resolve)
   })
   return { port: (target.address() as AddressInfo).port, upgraded }
+}
+
+/**
+ * Starts a target answering every request.
+ * @param answer Answers a request.
+ * @returns Its port.
+ */
+async function startTarget (answer: http.RequestListener): Promise<number> {
+  const target = http.createServer(answer)
+  servers.push(target)
+  await new Promise<void>(resolve => {
+    target.listen(0, '127.0.0.1', resolve)
+  })
+  return (target.address() as AddressInfo).port
+}
+
+/** What a client received from the load balancer. */
+interface Received {
+  status: number
+  body: string
+  /** The cookies set, empty when none. */
+  cookies: string[]
+}
+
+/**
+ * Sends a request to the load balancer over HTTP/2 and TLS.
+ * @param port The port of the load balancer.
+ * @param host The host asked for.
+ * @param path The path asked for.
+ * @param method The method.
+ * @returns What the client received.
+ */
+async function overHttp2 (port: number, host: string, path: string, method = 'GET'): Promise<Received> {
+  const session = http2.connect(`https://127.0.0.1:${port}`, { servername: host, rejectUnauthorized: false })
+  session.on('error', () => undefined)
+  try {
+    return await new Promise<Received>((resolve, reject) => {
+      const stream = session.request({ ':method': method, ':path': path, ':authority': host })
+      let body = ''
+      stream.setEncoding('utf8')
+      stream.on('response', headers => {
+        stream.on('data', (chunk: string) => (body += chunk))
+        stream.on('end', () => resolve({ status: Number(headers[':status']), body, cookies: [headers['set-cookie'] ?? []].flat() }))
+      })
+      stream.on('error', reject)
+    })
+  } finally {
+    session.close()
+  }
+}
+
+/**
+ * Sends a request to the load balancer over HTTP/1.1 and TLS, the client asking for HTTP/1.1 alone.
+ * @param port The port of the load balancer.
+ * @param host The host asked for.
+ * @param path The path asked for.
+ * @returns What the client received.
+ */
+async function overHttp1 (port: number, host: string, path: string): Promise<Received> {
+  return new Promise<Received>((resolve, reject) => {
+    const options: https.RequestOptions & tls.ConnectionOptions = { host: '127.0.0.1', port, path, servername: host, headers: { host }, rejectUnauthorized: false, ALPNProtocols: ['http/1.1'], agent: false }
+    https.get(options, response => {
+      let body = ''
+      response.setEncoding('utf8')
+      response.on('data', (chunk: string) => (body += chunk))
+      response.on('end', () => resolve({ status: response.statusCode ?? 0, body, cookies: response.headers['set-cookie'] ?? [] }))
+    }).on('error', reject)
+  })
 }
 
 /**
@@ -229,6 +300,93 @@ afterEach(async () => {
 })
 
 describe('DevtoolLB', () => {
+  it('advertises bounded HTTP/2 concurrency and expanded receive windows', async () => {
+    const target = await startTarget((_request, response) => response.end())
+    const port = await startLoadBalancer(target, true)
+    const session = http2.connect(`https://127.0.0.1:${port}`, { servername: 'api.example.dev', rejectUnauthorized: false })
+    try {
+      await once(session, 'remoteSettings')
+      expect(session.remoteSettings.maxConcurrentStreams).toBe(128)
+      expect(session.remoteSettings.initialWindowSize).toBe(1024 * 1024)
+      await new Promise<void>((resolve, reject) => {
+        session.ping(error => error ? reject(error) : resolve())
+      })
+      expect(session.state.remoteWindowSize).toBe(1024 * 1024)
+    } finally {
+      session.destroy()
+    }
+  })
+
+  it('serves HTTP/2 and HTTP/1.1 over TLS on its own port alone, the client address kept', async () => {
+    const target = await startTarget((request, response) => response.end(`${request.method} ${request.url} for ${String(request.headers['x-forwarded-for'])}`))
+    const port = await startLoadBalancer(target, true)
+
+    expect(await overHttp2(port, 'api.example.dev', '/two')).toEqual({ status: 200, body: 'GET /two for 127.0.0.1', cookies: [] })
+    expect(await overHttp1(port, 'api.example.dev', '/one')).toEqual({ status: 200, body: 'GET /one for 127.0.0.1', cookies: [] })
+    expect((lb as unknown as LoadBalancerInternals).secureServer?.listening).toBe(false)
+  })
+
+  it('answers over HTTP/2 a response without body, a HEAD request, several cookies and a host it does not serve', async () => {
+    const target = await startTarget((request, response) => {
+      if (request.url === '/empty') {
+        response.writeHead(204).end()
+        return
+      }
+      response.setHeader('set-cookie', ['a=1', 'b=2'])
+      response.end('content')
+    })
+    const port = await startLoadBalancer(target, true)
+
+    expect(await overHttp2(port, 'api.example.dev', '/empty')).toEqual({ status: 204, body: '', cookies: [] })
+    expect(await overHttp2(port, 'api.example.dev', '/head', 'HEAD')).toEqual({ status: 200, body: '', cookies: ['a=1', 'b=2'] })
+    expect(await overHttp2(port, 'api.example.dev', '/cookies')).toEqual({ status: 200, body: 'content', cookies: ['a=1', 'b=2'] })
+    expect(await overHttp2(port, 'other.example.dev', '/')).toEqual({ status: 404, body: '404 Not Found', cookies: [] })
+  })
+
+  it('sends the body of a request received over HTTP/2 to the target', async () => {
+    const target = await startTarget((request, response) => {
+      let body = ''
+      request.on('data', (chunk: Buffer) => (body += chunk.toString()))
+      request.on('end', () => response.end(`${request.method} ${body}`))
+    })
+    const port = await startLoadBalancer(target, true)
+    const session = http2.connect(`https://127.0.0.1:${port}`, { servername: 'api.example.dev', rejectUnauthorized: false })
+    session.on('error', () => undefined)
+
+    const answer = await new Promise<string>((resolve, reject) => {
+      const stream = session.request({ ':method': 'POST', ':path': '/', ':authority': 'api.example.dev' })
+      let body = ''
+      stream.setEncoding('utf8')
+      stream.on('data', (chunk: string) => (body += chunk))
+      stream.on('end', () => resolve(body))
+      stream.on('error', reject)
+      stream.write('first part, ')
+      stream.end('last part')
+    })
+    session.close()
+
+    expect(answer).toBe('POST first part, last part')
+  })
+
+  it('drops the request to the target of an HTTP/2 request its client cancels before the answer', async () => {
+    const asked: http.IncomingMessage[] = []
+    const target = await startTarget(request => {
+      asked.push(request)
+    })
+    const port = await startLoadBalancer(target, true)
+    const session = http2.connect(`https://127.0.0.1:${port}`, { servername: 'api.example.dev', rejectUnauthorized: false })
+    session.on('error', () => undefined)
+    const stream = session.request({ ':path': '/', ':authority': 'api.example.dev' })
+    stream.on('error', () => undefined)
+    await until(() => asked.length === 1)
+    const dropped = closed(asked[0].socket)
+
+    stream.close(http2.constants.NGHTTP2_CANCEL)
+
+    expect(await settlesWithin(dropped, 2000)).toBe(true)
+    session.close()
+  })
+
   it('keeps the routes and certificates it serves when a certificate of a new configuration cannot be read', async () => {
     const { crt, key } = await createCertificate('old.example.dev')
     const configure = new DevtoolConfigure({ adt: { host: 'old.example.dev' }, loadBalancers: { 'example.dev': { crt, key } } })

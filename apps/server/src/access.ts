@@ -1,38 +1,4 @@
-import type { Socket } from 'node:net'
 import { type HostAccess, isLoopback } from '@appsys-sas/devtool-shared'
-
-const relayedClients = new Map<number, string>()
-
-/**
- * Remembers the client of a connection relayed from this machine, by the local port of the relay.
- * @param localPort The local port of the relaying connection.
- * @param address The remote address of the client.
- */
-export function rememberRelayedClient (localPort: number | undefined, address: string | undefined): void {
-  if (localPort !== undefined && address) {
-    relayedClients.set(localPort, address)
-  }
-}
-
-/**
- * Forgets the client of a relayed connection once the relay is closed.
- * @param localPort The local port of the relaying connection.
- */
-export function forgetRelayedClient (localPort: number | undefined): void {
-  if (localPort !== undefined) {
-    relayedClients.delete(localPort)
-  }
-}
-
-/**
- * Gives the address of the client of a connection, the relayed client for a relay of this machine.
- * @param socket The connection.
- * @returns The remote address, undefined when unknown.
- */
-export function clientAddressOf (socket: Pick<Socket, 'remoteAddress' | 'remotePort'>): string | undefined {
-  const relayed = socket.remotePort !== undefined && isLoopback(socket.remoteAddress) ? relayedClients.get(socket.remotePort) : undefined
-  return relayed ?? socket.remoteAddress
-}
 
 /**
  * Tells whether a client may reach a host.

@@ -4,7 +4,7 @@ import { DEV_UI_PATH } from './dev-options.js'
 
 void (async () => {
   try {
-    logger.setLevel('debug')
+    logger.setLevel(process.env.DEVTOOL_LB_DEBUG === '1' ? 'debug' : 'info')
     await runLoadBalancer({
       uiPath: DEV_UI_PATH
     })

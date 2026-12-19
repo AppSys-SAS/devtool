@@ -7,6 +7,7 @@ import { logger, type RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DevtoolConfigure } from '../../src/configure.js'
 import { DevtoolProxy } from '../../src/proxy.js'
+import { freePorts } from './network.js'
 
 const servers: http.Server[] = []
 let folder: string
@@ -171,15 +172,17 @@ describe('headers and cookies of a service', () => {
     config.projects.main.directories.app.loadBalancer.api.targets = [`http://192.0.2.10:${target}/`]
     const proxy = new DevtoolProxy()
     proxy.reload(config, configure.serviceHeaderSources(async () => '', () => undefined))
-    const request = http.request
+    const connect = net.connect
     const reached: string[] = []
-    vi.spyOn(http, 'request').mockImplementation(((options: http.RequestOptions) => {
-      if (options.hostname !== '192.0.2.10') {
-        return request(options)
+    const redirect = ((options: net.NetConnectOpts, ...rest: unknown[]) => {
+      if ('host' in options && options.host === '192.0.2.10') {
+        reached.push(options.host)
+        return connect({ ...options, host: '127.0.0.1' }, ...(rest as [() => void]))
       }
-      reached.push(options.hostname)
-      return request({ ...options, hostname: '127.0.0.1' })
-    }) as typeof http.request)
+      return connect(options, ...(rest as [() => void]))
+    }) as typeof net.connect
+    vi.spyOn(net, 'connect').mockImplementation(redirect)
+    vi.spyOn(net, 'createConnection').mockImplementation(redirect)
     const front = http.createServer((incoming, response) => {
       proxy.proxyRequest(incoming, response)
     })
@@ -480,6 +483,92 @@ describe('interface of the devtool', () => {
     })
 
     expect(body).toBe('identity')
+  })
+})
+
+describe('forwarding a request', () => {
+  /** What a client received. */
+  interface Answer {
+    status: number
+    body: string
+    /** Whether the request went over a connection an earlier request used. */
+    reused: boolean
+  }
+
+  /**
+   * Sends a request through the load balancer.
+   * @param port - The port of the load balancer.
+   * @param agent - The agent holding the connections of the client.
+   * @param method - The method.
+   * @param body - The body, none when absent.
+   * @param headers - Headers added to the request.
+   * @returns What the client received.
+   */
+  async function send (port: number, agent: http.Agent, method: string, body?: string, headers: http.OutgoingHttpHeaders = {}): Promise<Answer> {
+    return new Promise((resolve, reject) => {
+      const request = http.request({ host: '127.0.0.1', port, path: '/', method, agent, headers: { host: 'api.example.dev', ...headers } }, response => {
+        let text = ''
+        response.on('data', (chunk: Buffer) => (text += chunk.toString()))
+        response.on('end', () => resolve({ status: response.statusCode ?? 0, body: text, reused: request.reusedSocket }))
+      })
+      request.on('error', reject)
+      if (body !== undefined && headers.expect) {
+        request.on('continue', () => request.end(body))
+        request.flushHeaders()
+        return
+      }
+      request.end(body)
+    })
+  }
+
+  it('sends a request without body as one, and the body of a request expecting to continue without that expectation', async () => {
+    const target = await listen(http.createServer((request, response) => {
+      let body = ''
+      request.on('data', (chunk: Buffer) => (body += chunk.toString()))
+      request.on('end', () => response.end(JSON.stringify({ headers: request.headers, body })))
+    }))
+    const { port } = await startProxy({ host: 'api.example.dev', target })
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+
+    const read = JSON.parse((await send(port, agent, 'GET')).body) as { headers: http.IncomingHttpHeaders, body: string }
+    const sent = JSON.parse((await send(port, agent, 'POST', 'payload', { 'expect': '100-continue', 'content-length': 7 })).body) as { headers: http.IncomingHttpHeaders, body: string }
+    agent.destroy()
+
+    expect(read.headers['transfer-encoding']).toBeUndefined()
+    expect(read.headers['content-length']).toBeUndefined()
+    expect(sent.body).toBe('payload')
+    expect(sent.headers.expect).toBeUndefined()
+  })
+
+  it('answers 503 to a request whose target is down, its connection taking the next request', async () => {
+    const [down] = await freePorts(1)
+    const { port } = await startProxy({ host: 'api.example.dev', target: down })
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+
+    const first = await send(port, agent, 'POST', 'lost body', { 'content-length': 9 })
+    const second = await send(port, agent, 'GET')
+    agent.destroy()
+
+    expect(first).toEqual({ status: 503, body: '503 Service Unavailable', reused: false })
+    expect(second).toEqual({ status: 503, body: '503 Service Unavailable', reused: true })
+  })
+
+  it('drops the request to the target once its client leaves', async () => {
+    const asked: http.IncomingMessage[] = []
+    const target = await listen(http.createServer(request => {
+      asked.push(request)
+    }))
+    const { port } = await startProxy({ host: 'api.example.dev', target })
+    const client = http.get({ host: '127.0.0.1', port, path: '/', headers: { host: 'api.example.dev' } })
+    client.on('error', () => undefined)
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    const dropped = new Promise<void>(resolve => {
+      asked[0].socket.once('close', () => resolve())
+    })
+
+    client.destroy()
+
+    await dropped
   })
 })
 

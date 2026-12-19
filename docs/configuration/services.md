@@ -171,6 +171,9 @@ through `devtool proxy`. The port is left out when it is the default of the sche
   interface. Who may reach each host is decided per host, by `access`.
 - Once at least one [certificate](/configuration/certificates) is declared, it serves HTTPS with HTTP/2,
   HTTP/1.1 for older clients, and WebSockets. Without certificate, it serves plain HTTP.
+- It runs in a thread of its own: the work of the devtool, such as reading repositories or terminals,
+  never holds back the requests it forwards, but for those of a service adding
+  [headers or cookies](#add-headers-and-cookies-headers-cookies), whose values the devtool reads.
 - Host names are matched exactly, in lower case.
 - `devtool proxy` listens on port 443 of `127.0.0.1` and forwards to the load balancer, so
   `https://web.example.dev` works without a port on this machine. See the [CLI](/reference/cli).
