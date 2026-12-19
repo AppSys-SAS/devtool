@@ -2,7 +2,10 @@ import path from 'node:path'
 import { type AsyncSubscription, type Event, subscribe } from '@parcel/watcher'
 import { logger } from '@appsys-sas/devtool-shared'
 
-/** How long the changes of a repository are gathered before it is read again, as VS Code waits before its status. */
+/**
+ * How long the changes of a repository are gathered from the first of them before it is read again, as VS Code waits
+ * before its status; changes going on longer are read once per such delay.
+ */
 const GATHER_MS = 1000
 /**
  * The paths whose changes never change what a repository shows, left out as VS Code leaves them out of its watching
@@ -33,8 +36,9 @@ function isInside (folder: string, other: string): boolean {
  * Watches repositories as VS Code and IntelliJ do, through the file events of the system (`@parcel/watcher`, the
  * watcher of VS Code): every change of the files of a checkout or of what git keeps, but the files git writes aside in
  * its folder before putting them in place (`*.lock`, as the watcher of VS Code leaves `index.lock` out), the paths of
- * {@link IGNORED} and the folders of the other repositories lying inside, tells that the repository changed once its
- * changes stop for {@link GATHER_MS}; a failure of a watching, whose changes may be lost, tells it too. A folder that
+ * {@link IGNORED} and the folders of the other repositories lying inside, tells that the repository changed
+ * {@link GATHER_MS} after the first change gathered, so that changes that never stop are still told; a failure of a
+ * watching, whose changes may be lost, tells it too. A folder that
  * cannot be watched is told in the log and watched again by the next {@link GitWatchers.watch}, and so is a folder
  * removed, whose watching follows the folder gone on some systems rather than a folder put at its place.
  */
@@ -135,8 +139,8 @@ export class GitWatchers {
   }
 
   /**
-   * Gathers the changes of a folder watched into the changes of its repository; a failure of the watching is told in
-   * the log, its changes left out.
+   * Gathers the changes of a folder watched into the changes of its repository, the first one starting the delay
+   * before it is told; a failure of the watching is told in the log, its changes left out.
    * @param folder The folder.
    * @param error Why the watching failed, null when it did not.
    * @param events The changes.
@@ -153,10 +157,9 @@ export class GitWatchers {
       this._subscriptions.delete(folder)
       void this.unsubscribe(subscription)
     }
-    if (this._closed || id === undefined || (error === null && !events.some(event => !isGitLock(event.path)))) {
+    if (this._closed || id === undefined || (error === null && !events.some(event => !isGitLock(event.path))) || this._gathering.has(id)) {
       return
     }
-    clearTimeout(this._gathering.get(id))
     this._gathering.set(id, setTimeout(() => {
       this._gathering.delete(id)
       this._changed(id)
