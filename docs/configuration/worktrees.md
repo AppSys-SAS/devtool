@@ -229,8 +229,9 @@ shared hosts. `adt.sidebar.worktrees: false` hides the menu.
 
 **Remove the worktree…**, in the worktree menu of the sidebar, first tells what would be lost: the changes it holds
 that no commit has (files changed, added, removed or not tracked), or that nothing is uncommitted, the files git
-ignores in it, such as a `.env`, and the commands running in it. Once you confirm, the commands of the worktree
-are stopped and their terminals closed, then git removes its folder, what it holds included. Its branch and the
+ignores in it, such as a `.env`, and the commands running in it. Once you confirm, the window closes and the removal
+goes on behind: the card of the worktree on the Git page shows it running, then why it failed if it did. The commands
+of the worktree are stopped and their terminals closed, then git removes its folder, what it holds included. Its branch and the
 commits of the branch are kept. A command run `detached` is handed to the system like a process started by hand:
 the devtool never stops it, and stop it yourself if it still runs in the worktree.
 

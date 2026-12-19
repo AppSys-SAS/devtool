@@ -102,8 +102,8 @@ export interface GitCheckoutPayload {
 
 /** A command changing a checkout started from the page, running or ended. */
 export interface GitActionState {
-  /** The kind of command. */
-  action: GitActionRequest['action']
+  /** The kind of command: one started from the page, or the removal of the worktree of the checkout. */
+  action: GitActionRequest['action'] | 'worktreeRemove'
   /** The command, such as `git push`. */
   label: string
   /** The folder of the checkout it runs in. */

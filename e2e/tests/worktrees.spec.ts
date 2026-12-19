@@ -297,7 +297,7 @@ test.describe('worktrees', () => {
     await expect(sidebar.getByRole('button', { name: 'Fold every section', exact: true })).toBeVisible()
   })
 
-  test('removes a worktree from its menu, telling what is lost and stopping what runs in it, its branch kept', async ({ page }) => {
+  test('removes a worktree from its menu, telling what is lost and stopping what runs in it, the window closing while it goes on, its branch kept', async ({ page }) => {
     await page.goto('/p/repo@feature-login/d/shop')
     const sidebar = page.getByRole('complementary').first()
     await sidebar.locator('a[href="/p/repo@feature-login/d/shop"]').getByRole('button', { name: 'Shop', exact: true }).click()
@@ -315,7 +315,7 @@ test.describe('worktrees', () => {
     await dialog.getByRole('button', { name: 'Remove the worktree' }).click()
 
     await expect(dialog).toBeHidden()
-    await expect(stat(worktree)).rejects.toThrow()
+    await expect.poll(async () => stat(worktree).then(() => true, () => false), { timeout: 30_000 }).toBe(false)
     await expect.poll(async () => portListening(16750)).toBe(false)
     await expect(sidebar.getByRole('button', { name: WORKTREE_PICKER })).toHaveCount(0)
     expect(execFileSync('git', ['branch', '--list', 'feat/login'], { cwd: repository, encoding: 'utf8', env: gitEnv }).trim()).toBe('feat/login')
