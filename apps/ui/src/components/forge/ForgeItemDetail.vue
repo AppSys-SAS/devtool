@@ -27,6 +27,7 @@ import ForgeTimeline from '@/components/forge/ForgeTimeline.vue'
 import Hint from '@/components/Hint.vue'
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/composables/useConfirm'
+import { useForgeAutoRefresh } from '@/composables/useForgeRefresh'
 import { useKeptScroll } from '@/composables/useKeptScroll'
 import { usePageShortcuts } from '@/composables/usePageShortcuts'
 import ShortcutsDialog from '@/components/ShortcutsDialog.vue'
@@ -99,6 +100,7 @@ watch([() => props.forgeKey, () => props.number, wsStore.ready], ([integration, 
     forgeListsStore.readItem(integration, number)
   }
 }, { immediate: true })
+useForgeAutoRefresh(() => props.forgeKey, () => (props.integration.type === 'issues' ? 'issues' : 'pullRequests'), () => forgeListsStore.readItem(props.forgeKey, props.number))
 const icon = computed(() => (entry.value ? forgeItemIcon(entry.value) : null))
 const timeline = computed(() => forgeItemsStore.timelineOf(props.forgeKey, props.number))
 /** The comments waiting in the review of the person that the discussions of the timeline do not hold, none until it is read. */
