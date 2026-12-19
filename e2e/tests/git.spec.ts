@@ -90,6 +90,33 @@ test.describe('the Git page', () => {
     await expect(dialog).toHaveCount(0)
   })
 
+  test('keeps the window ordering the repositories working while a group has no name or the name of another, each repository in one group', async ({ page }) => {
+    await page.goto('/git/tools/checkouts')
+    await page.getByRole('button', { name: 'Order and group the repositories' }).click()
+    const dialog = page.getByRole('dialog')
+    const names = dialog.getByRole('textbox', { name: 'Name of the group' })
+    const empty = dialog.getByText('No repository yet: choose this group for one of them.')
+    const groupsBefore = await names.count()
+    const emptyBefore = await empty.count()
+    await dialog.getByRole('button', { name: 'Add a group' }).click()
+    await dialog.getByRole('button', { name: 'Add a group' }).click()
+    await expect(empty).toHaveCount(emptyBefore + 2)
+
+    await names.nth(groupsBefore).fill('')
+    await expect(dialog.getByText('Every group needs a name.')).toBeVisible()
+    await dialog.getByRole('combobox').nth(1).click()
+    await page.getByRole('option', { name: 'Unnamed group' }).click()
+    await expect(empty).toHaveCount(emptyBefore + 1)
+
+    await names.nth(groupsBefore).fill(await names.last().inputValue())
+    await expect(dialog.getByText('Two groups have the same name.')).toBeVisible()
+    await expect(empty).toHaveCount(emptyBefore + 1)
+    await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toHaveCount(0)
+  })
+
   test('opens again on the repository and the tab chosen last when the page is opened without naming one, each repository on its own tab', async ({ page }) => {
     await page.goto('/git/tools/tree')
     await expect(page.getByTestId('git-tree').locator('[data-commit]').first()).toBeVisible()

@@ -84,8 +84,18 @@ watch([file, sort, order, groups], () => {
 const items = computed<SidebarOrderItem[]>(() => (gitStore.repositories.value ?? []).map(repository => ({ key: repository.id, name: repository.name, icon: 'lucide:git-branch' })))
 /** The identifiers of the repositories in the order the list would show them, groups aside. */
 const sorted = computed(() => sortKeys(items.value, sort.value, order.value))
+/**
+ * Gives the value of the selector choosing a group, from its place among the groups, which names a group even while
+ * its name is empty or the same as another's.
+ * @param index Its place among the groups.
+ * @returns The value.
+ */
+function groupValue (index: number): string {
+  return `group-${index}`
+}
+
 /** The options of the selector of the group of a repository. */
-const groupOptions = computed(() => [{ label: 'No group', value: NO_GROUP }, ...groups.value.map(group => ({ label: group.name, value: group.name }))])
+const groupOptions = computed(() => [{ label: 'No group', value: NO_GROUP }, ...groups.value.map((group, index) => ({ label: group.name.trim() || 'Unnamed group', value: groupValue(index) }))])
 /** Why the groups cannot be saved, null when they can. */
 const invalid = computed(() => {
   const names = groups.value.map(group => group.name.trim())
@@ -95,19 +105,38 @@ const invalid = computed(() => {
 /**
  * Gives the group a repository is in.
  * @param id The identifier of the repository.
- * @returns The name of its group, null for none.
+ * @returns The place of its group among the groups, null for none.
  */
-function groupOf (id: string): string | null {
-  return groups.value.find(group => group.repositories.includes(id))?.name ?? null
+function groupOf (id: string): number | null {
+  const index = groups.value.findIndex(group => group.repositories.includes(id))
+  return index === -1 ? null : index
+}
+
+/**
+ * Gives the value the selector of the group of a repository shows.
+ * @param id The identifier of the repository.
+ * @returns The value of its group, as {@link groupValue} gives it, {@link NO_GROUP} for none.
+ */
+function selectedGroup (id: string): string {
+  const group = groupOf(id)
+  return group === null ? NO_GROUP : groupValue(group)
 }
 
 /**
  * Gives the repositories of a group, in the order the list shows them.
- * @param group The name of the group, null for the repositories of none.
+ * @param group The place of the group among the groups, null for the repositories of none.
  * @returns The items.
  */
-function listOf (group: string | null): SidebarOrderItem[] {
+function listOf (group: number | null): SidebarOrderItem[] {
   return sorted.value.filter(key => groupOf(key) === group).flatMap(key => items.value.find(item => item.key === key) ?? [])
+}
+
+/**
+ * Gives the groups in the order the window shows them, the repositories of none first.
+ * @returns Their places among the groups, null for the repositories of none.
+ */
+function shownGroups (): (number | null)[] {
+  return [null, ...groups.value.map((_group, index) => index)]
 }
 
 /**
@@ -118,30 +147,30 @@ function chooseSort (value: string | undefined): void {
   if (!value || !SORT_MODES.includes(value as SortMode)) {
     return
   }
-  const shown = [null, ...groups.value.map(group => group.name)].flatMap(group => listOf(group).map(item => item.key))
+  const shown = shownGroups().flatMap(group => listOf(group).map(item => item.key))
   sort.value = value as SortMode
   order.value = value === 'manual' ? shown : []
 }
 
 /**
  * Puts the repositories of a group in the order they were dragged to, the others kept where they are.
- * @param group The name of the group, null for the repositories of none.
+ * @param group The place of the group among the groups, null for the repositories of none.
  * @param keys The identifiers of its repositories, in the new order.
  */
-function move (group: string | null, keys: string[]): void {
-  order.value = [null, ...groups.value.map(entry => entry.name)].flatMap(entry => (entry === group ? keys : listOf(entry).map(item => item.key)))
+function move (group: number | null, keys: string[]): void {
+  order.value = shownGroups().flatMap(entry => (entry === group ? keys : listOf(entry).map(item => item.key)))
   sort.value = 'manual'
 }
 
 /**
  * Moves a repository to a group, or out of every group.
  * @param id The identifier of the repository.
- * @param value The name of the group, {@link NO_GROUP} for none.
+ * @param value The value of the group chosen, as {@link groupValue} gives it, {@link NO_GROUP} for none.
  */
 function chooseGroup (id: string, value: string | undefined): void {
-  groups.value = groups.value.map(group => ({
+  groups.value = groups.value.map((group, index) => ({
     name: group.name,
-    repositories: group.name === value ? [...group.repositories.filter(entry => entry !== id), id] : group.repositories.filter(entry => entry !== id)
+    repositories: value === groupValue(index) ? [...group.repositories.filter(entry => entry !== id), id] : group.repositories.filter(entry => entry !== id)
   }))
 }
 
@@ -250,7 +279,7 @@ function save (): void {
             >
               <template #actions="{ item }">
                 <Select
-                  :model-value="groupOf(item.key) ?? NO_GROUP"
+                  :model-value="selectedGroup(item.key)"
                   :options="groupOptions"
                   class="h-6 w-32 text-xs"
                   @update:model-value="value => chooseGroup(item.key, value)"
@@ -307,13 +336,13 @@ function save (): void {
               </Button>
             </div>
             <SidebarOrderList
-              :items="listOf(group.name)"
+              :items="listOf(index)"
               draggable
-              @move="keys => move(group.name, keys)"
+              @move="keys => move(index, keys)"
             >
               <template #actions="{ item }">
                 <Select
-                  :model-value="groupOf(item.key) ?? NO_GROUP"
+                  :model-value="selectedGroup(item.key)"
                   :options="groupOptions"
                   class="h-6 w-32 text-xs"
                   @update:model-value="value => chooseGroup(item.key, value)"
@@ -321,7 +350,7 @@ function save (): void {
               </template>
             </SidebarOrderList>
             <p
-              v-if="!listOf(group.name).length"
+              v-if="!listOf(index).length"
               class="px-2 text-xs text-muted-foreground"
             >
               No repository yet: choose this group for one of them.
