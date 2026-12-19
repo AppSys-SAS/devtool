@@ -178,6 +178,8 @@ const OPTION_FIELDS: Partial<Record<ForgeCompletionKind, ForgeOptionField>> = {
 const context = inject(FORGE_ITEM_CONTEXT, null)
 /** The repository written for: the one given, else the one of the item of the page, null outside both. */
 const forge = computed((): ForgeComposerRepository | null => props.repository ?? context)
+/** Whether the text can only go into the review of the person, the composer giving no button sending it at once. */
+const reviewOnly = computed(() => !props.submitLabel && props.reviewLabel !== undefined)
 /** The groups of buttons of the toolbar, those referring to items written as the forge writes them. */
 const tools = computed(() => [...TOOLS, REFERENCE_TOOLS[forge.value?.provider ?? ''] ?? REFERENCE_TOOLS.github])
 /** The blocks of the menu of more options the forge renders. */
@@ -673,7 +675,7 @@ function shortcut (event: KeyboardEvent): void {
   const level = combo ? /^mod\+alt\+([0-6])$/.exec(combo) : null
   const tool = [...TOOLS.flat(), ...MORE_TOOLS].find(entry => entry.key === combo)
   if (combo === 'mod+enter') {
-    void submit()
+    void submit(reviewOnly.value)
   } else if (combo === 'mod+shift+p') {
     preview.value = !preview.value
   } else if (level) {
@@ -736,7 +738,7 @@ function richKey (event: KeyboardEvent): boolean {
   }
   const combo = comboName(event)
   if (combo === 'mod+enter') {
-    void submit()
+    void submit(reviewOnly.value)
   } else if (combo === 'mod+shift+p') {
     preview.value = true
   } else if (combo === 'mod+k') {
@@ -1267,7 +1269,10 @@ onBeforeUnmount(() => {
           >
             {{ reviewLabel }}
           </Button>
-          <div class="flex">
+          <div
+            v-if="!reviewOnly"
+            class="flex"
+          >
             <Button
               size="sm"
               class="h-7 gap-1.5"

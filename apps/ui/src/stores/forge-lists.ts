@@ -142,7 +142,41 @@ class ForgeListsStore {
   /** What the last suggestions asked for of each filter were searched with, to read their next page alike. */
   private readonly _optionSearches = new Map<string, { search: string, kinds: ForgeKind[] | null }>()
 
-  private readonly _actions = new Map<number, (error: string | null) => void>()
+  /** The actions waiting for their end, by number: the item they are done to, and what is told once they end. */
+  private readonly _actions = new Map<number, { item: string, resolve: (error: string | null) => void }>()
+
+  /** What was read again of each item while an action on it waited for its end, applied once it ends, by item. */
+  private readonly _held = new Map<string, (() => void)[]>()
+
+  /**
+   * Keeps what was read again of an item while an action on it waits for its end, so that what the action changed
+   * shows at the moment it ends.
+   * @param key The integration.
+   * @param number The number of the item.
+   * @param apply Shows what was read.
+   * @returns Whether it was kept, else it is to be shown now.
+   */
+  holdWhileActing (key: string, number: number, apply: () => void): boolean {
+    const item = `${key}#${number}`
+    if (![...this._actions.values()].some(action => action.item === item)) {
+      return false
+    }
+    this._held.set(item, [...this._held.get(item) ?? [], apply])
+    return true
+  }
+
+  /**
+   * Shows what was kept of an item while actions on it waited, once none waits any more.
+   * @param item The item, `<integration>#<number>`.
+   */
+  private releaseHeld (item: string): void {
+    if ([...this._actions.values()].some(action => action.item === item)) {
+      return
+    }
+    const held = this._held.get(item) ?? []
+    this._held.delete(item)
+    held.forEach(apply => apply())
+  }
 
   /**
    * Does something to an item of a forge, or to one of its comments, discussions or checks, the item and its timeline
@@ -159,18 +193,24 @@ class ForgeListsStore {
     this._lastId += 1
     const id = this._lastId
     return new Promise(resolve => {
-      this._actions.set(id, resolve)
+      this._actions.set(id, { item: `${key}#${number}`, resolve })
       wsStore.send('forgeAction', { key, number, id, action })
     })
   }
 
   /**
-   * Takes the end of an action sent by the server.
+   * Takes the end of an action sent by the server: what was read again of its item meanwhile shows, then the end is
+   * told, both before the page is drawn again.
    * @param payload The end of the action.
    */
   loadAction (payload: ForgeActionPayload): void {
-    this._actions.get(payload.id)?.(payload.error)
+    const action = this._actions.get(payload.id)
+    if (!action) {
+      return
+    }
     this._actions.delete(payload.id)
+    this.releaseHeld(action.item)
+    action.resolve(payload.error)
   }
 
   private readonly _commitReads = new Map<number, (payload: ForgeCommitRequestsPayload) => void>()
@@ -995,8 +1035,12 @@ class ForgeListsStore {
     this._userReads.clear()
     this._optionReads.clear()
     this.optionsReading.value = {}
-    this._actions.forEach(resolve => resolve('The connection to the devtool closed before the forge answered'))
+    const actions = [...this._actions.values()]
     this._actions.clear()
+    const held = [...this._held.values()].flat()
+    this._held.clear()
+    held.forEach(apply => apply())
+    actions.forEach(action => action.resolve('The connection to the devtool closed before the forge answered'))
     this._creations.forEach((resolve, id) => resolve({ key: '', id, issue: null, error: 'The connection to the devtool closed before the forge answered' }))
     this._creations.clear()
     this._pullRequestFormReads.forEach((resolve, id) => resolve(unreadPullRequestForm('', id, 'The connection to the devtool closed before the forge answered')))

@@ -677,7 +677,7 @@ describe('the pages of a list, the items read alone and the suggestions of the f
     expect(await items.options('main/issues', 3, 'references', 'bug', '{}', ['issues'])).toMatchObject({ options: [], next: null, error: 'Not the start of a page of references' })
   })
 
-  it('does an action with the page read last, then reads the item, its timeline and its pipelines read before again', async () => {
+  it('does an action with the page read last, reads the item, its timeline and its pipelines read before again, then tells it done', async () => {
     const detail = { id: 'I_4', html: '', permissions: { update: true, comment: true, close: true, approve: false, merge: false }, pullRequest: null }
     const act = vi.fn(async () => undefined)
     const pipelines = vi.fn(async () => ({ pipelines: [], more: false }))
@@ -691,14 +691,39 @@ describe('the pages of a list, the items read alone and the suggestions of the f
     await items.act('main/issues', 4, 9, { type: 'state', open: false }, { action: keep('action'), item: keep('item'), timeline: keep('timeline'), pipelines: keep('pipelines') })
 
     expect(act).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, 'issues', 4, expect.objectContaining(detail), { type: 'state', open: false })
-    expect(sent.map(entry => [entry.type, entry.payload.cached ?? false, entry.payload.error ?? null])).toEqual([
+    expect(sent.map(entry => [entry.type, entry.payload.cached ?? false, entry.payload.error ?? null]).sort()).toEqual([
       ['action', false, null],
       ['item', false, null],
-      ['timeline', false, null],
-      ['pipelines', false, null]
+      ['pipelines', false, null],
+      ['timeline', false, null]
     ])
+    expect(sent.at(-1)?.type).toBe('action')
     expect(issue).toHaveBeenCalledTimes(2)
     expect(pipelines).toHaveBeenCalledTimes(2)
+  })
+
+  it('tells a comment sent at once done once its timeline is read again, and one kept in the review once its item is too', async () => {
+    const waiting: (() => void)[] = []
+    const issue = vi.fn(async () => {
+      await new Promise<void>(resolve => {
+        waiting.push(resolve)
+      })
+      return { viewer: 'ada', item: { number: 4, body: '' } }
+    })
+    const items = issuesOf({ issue, detail: async () => ({ id: 'I_4', html: '', permissions: {}, pullRequest: null }), act: async () => undefined, timeline: async () => ({ events: [], before: null, remaining: 0 }) })
+    const order = async (pending: boolean): Promise<string[]> => {
+      const sent: string[] = []
+      const keep = (type: string) => async (payload: { cached?: boolean }) => void (payload.cached ? undefined : sent.push(type))
+      const done = items.act('main/issues', 4, 9, { type: 'comment', body: 'Hi', internal: false, discussionId: null, thread: false, pending, resolve: null }, { action: keep('action'), item: keep('item'), timeline: keep('timeline'), pipelines: keep('pipelines') })
+      await vi.waitFor(() => expect(sent).toContain('timeline'))
+      await vi.waitFor(() => expect(waiting).not.toHaveLength(0))
+      waiting.splice(0).forEach(resolve => resolve())
+      await done
+      return sent
+    }
+
+    expect(await order(false)).toEqual(['timeline', 'action', 'item'])
+    expect(await order(true)).toEqual(['timeline', 'item', 'action'])
   })
 
   it('tells why an action was refused, and reads the item again all the same', async () => {
@@ -719,7 +744,8 @@ describe('the pages of a list, the items read alone and the suggestions of the f
       pipelines: async () => void sent.push('pipelines')
     })
 
-    expect(sent).toEqual(['action 9 GitHub: not allowed', 'item', 'timeline'])
+    expect(sent[0]).toBe('action 9 GitHub: not allowed')
+    expect(sent.slice(1).sort()).toEqual(['item', 'timeline'])
   })
 
   it('reads the last page of pipelines of a pull request, answering them kept at once the next time', async () => {

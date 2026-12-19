@@ -493,7 +493,7 @@ describe('the review of the person on a pull request of GitHub', () => {
       author: { login, name: login.toUpperCase(), avatarUrl: `https://avatars.example.dev/${login}`, url: `https://github.com/${login}` },
       comments: { totalCount: comments.length, nodes: comments }
     })
-    const detail = githubDetail({
+    const detailOf = (nodes: ReturnType<typeof review>[]): ReturnType<typeof githubDetail> => githubDetail({
       viewer: { login: 'ada' },
       repository: {
         viewerPermission: 'WRITE',
@@ -514,21 +514,24 @@ describe('the review of the person on a pull request of GitHub', () => {
           viewerCanClose: true,
           viewerCanReopen: false,
           commits: { nodes: [] },
-          pendingReviews: {
-            nodes: [
-              review('ada', [
-                { id: 'PRRC_1', body: 'On a line', path: 'src/a.ts', line: 4, subjectType: 'LINE', replyTo: null },
-                { id: 'PRRC_2', body: 'On the file', path: 'src/b.ts', line: null, subjectType: 'FILE', replyTo: null },
-                { id: 'PRRC_3', body: 'A reply', path: 'src/a.ts', line: 4, subjectType: 'LINE', replyTo: { id: 'PRRC_0' } }
-              ]),
-              review('grace', [{ id: 'PRRC_9', body: 'Not mine', path: 'src/a.ts', line: 1, subjectType: 'LINE', replyTo: null }])
-            ]
-          }
+          pendingReviews: { nodes }
         }
       }
     }, true)
+    const grace = review('grace', [{ id: 'PRRC_9', body: 'Not mine', path: 'src/a.ts', line: 1, subjectType: 'LINE', replyTo: null }])
+    const detail = detailOf([
+      review('ada', [
+        { id: 'PRRC_1', body: 'On a line', path: 'src/a.ts', line: 4, subjectType: 'LINE', replyTo: null },
+        { id: 'PRRC_2', body: 'On the file', path: 'src/b.ts', line: null, subjectType: 'FILE', replyTo: null },
+        { id: 'PRRC_3', body: 'A reply', path: 'src/a.ts', line: 4, subjectType: 'LINE', replyTo: { id: 'PRRC_0' } }
+      ]),
+      grace
+    ])
 
+    expect(detailOf([grace])?.pullRequest).toMatchObject({ reviewing: false, pendingComments: 0 })
+    expect(detailOf([review('ada', []), grace])?.pullRequest).toMatchObject({ reviewing: true, pendingComments: 0 })
     const ada = { username: 'ada', name: 'ADA', avatarUrl: 'https://avatars.example.dev/ada', url: 'https://github.com/ada' }
+    expect(detail?.pullRequest?.reviewing).toBe(true)
     expect(detail?.pullRequest?.pendingComments).toBe(3)
     expect(detail?.pullRequest?.pending).toEqual([
       { id: 'PRRC_1', author: ada, body: 'On a line', path: 'src/a.ts', file: false, line: 4, side: null, reply: false, discussionId: null },

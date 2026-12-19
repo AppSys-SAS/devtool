@@ -759,6 +759,8 @@ export async function readGitlabDetail (repository: ForgeRepository, token: stri
           },
           approved: viewer !== null && approvedBy.some(user => user.username === viewer),
           approvalRevocable: true,
+          reviewing: false,
+          pendingReviewId: null,
           pendingComments: 0,
           pending: [],
           approvals: {

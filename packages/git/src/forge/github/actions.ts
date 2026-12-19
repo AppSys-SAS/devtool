@@ -24,12 +24,13 @@ const HIDE_CLASSIFIERS: Record<ForgeHideReason, string> = {
  * @param name The mutation, its input type named after it.
  * @param input Its input.
  * @param fields What the mutation gives back that is read, its client identifier by default.
+ * @param missing Whether an object GitHub cannot find is taken as done, as for a deletion of something gone already.
  * @returns What the mutation gave back.
  * @throws {ForgeError} When GitHub refuses the mutation or fails.
  */
-async function mutate<T = unknown> (repository: ForgeRepository, token: string | null, name: string, input: Record<string, unknown>, fields = 'clientMutationId'): Promise<T> {
+async function mutate<T = unknown> (repository: ForgeRepository, token: string | null, name: string, input: Record<string, unknown>, fields = 'clientMutationId', missing = false): Promise<T> {
   const type = `${name[0].toUpperCase()}${name.slice(1)}Input`
-  const answer = await queryGithub<{ result: T }>(repository, token, `mutation ($input: ${type}!) { result: ${name}(input: $input) { ${fields} } }`, { input })
+  const answer = await queryGithub<{ result: T }>(repository, token, `mutation ($input: ${type}!) { result: ${name}(input: $input) { ${fields} } }`, { input }, missing)
   return answer.result
 }
 
@@ -51,17 +52,65 @@ async function pendingReview (repository: ForgeRepository, token: string | null,
 }
 
 /**
- * Finds the pending review of the person on a pull request of GitHub, or starts one.
+ * Adds a comment to the pending review of the person on a pull request of GitHub, the one read with the pull request
+ * first, GitHub asked which one waits when it refuses it, starting the review when none waits; a review started for a
+ * comment GitHub then refuses is deleted, so that no empty review is left.
  * @param repository The repository.
  * @param token The access token.
  * @param number The number of the pull request.
  * @param detail The pull request: its node identifier and its head commit.
- * @returns The node identifier of the review.
+ * @param commit The commit a review started is on, null for the head of the pull request.
+ * @param add Adds the comment to the review whose node identifier it is given.
  * @throws {ForgeError} When GitHub refuses or fails.
  */
-async function startedReview (repository: ForgeRepository, token: string | null, number: number, detail: Pick<ForgeItemDetail, 'id' | 'pullRequest'>): Promise<string> {
-  return await pendingReview(repository, token, number)
-    ?? (await mutate<{ pullRequestReview: { id: string } }>(repository, token, 'addPullRequestReview', { pullRequestId: detail.id, commitOID: detail.pullRequest?.head ?? undefined }, 'pullRequestReview { id }')).pullRequestReview.id
+async function addToReview (repository: ForgeRepository, token: string | null, number: number, detail: Pick<ForgeItemDetail, 'id' | 'pullRequest'>, commit: string | null, add: (review: string) => Promise<void>): Promise<void> {
+  return onWaitingReview(repository, token, number, detail, async waiting => (waiting ? add(waiting) : startReviewWith(repository, token, detail, commit, add)))
+}
+
+/**
+ * Does something with the pending review of the person on a pull request of GitHub: the one read with the pull request
+ * first, then, when GitHub refuses it, as it may have been submitted or deleted since, the one GitHub tells waits.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param number The number of the pull request.
+ * @param detail The pull request, as read last.
+ * @param act What is done, given the node identifier of the review, null when none waits.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+async function onWaitingReview (repository: ForgeRepository, token: string | null, number: number, detail: Pick<ForgeItemDetail, 'pullRequest'>, act: (review: string | null) => Promise<void>): Promise<void> {
+  const kept = detail.pullRequest?.pendingReviewId ?? null
+  if (kept) {
+    try {
+      return await act(kept)
+    } catch {
+      // The review read with the pull request is no longer the one waiting: GitHub is asked below.
+    }
+  }
+  return act(await pendingReview(repository, token, number))
+}
+
+/**
+ * Starts a pending review of the person on a pull request of GitHub with a comment, the review deleted when GitHub
+ * refuses the comment, so that no empty review is left.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param detail The pull request: its node identifier and its head commit.
+ * @param commit The commit the review is on, null for the head of the pull request.
+ * @param add Adds the comment to the review whose node identifier it is given.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+async function startReviewWith (repository: ForgeRepository, token: string | null, detail: Pick<ForgeItemDetail, 'id' | 'pullRequest'>, commit: string | null, add: (review: string) => Promise<void>): Promise<void> {
+  const commitOID = commit ?? detail.pullRequest?.head ?? undefined
+  const started = (await mutate<{ pullRequestReview: { id: string } }>(repository, token, 'addPullRequestReview', { pullRequestId: detail.id, commitOID }, 'pullRequestReview { id }')).pullRequestReview.id
+  try {
+    await add(started)
+  } catch (error) {
+    const refused = error instanceof ForgeError ? error : new ForgeError(0, String(error))
+    await mutate(repository, token, 'deletePullRequestReview', { pullRequestReviewId: started }).catch((cleanup: unknown) => {
+      throw new ForgeError(refused.status, `${refused.message}; the review started for it could not be deleted: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`)
+    })
+    throw refused
+  }
 }
 
 /**
@@ -154,11 +203,11 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       if (action.pending && action.resolve !== null) {
         throw new ForgeError(400, 'GitHub resolves or reopens a thread only with a reply sent now')
       }
-      await mutate(repository, token, 'addPullRequestReviewThreadReply', {
-        pullRequestReviewThreadId: action.discussionId,
-        body: action.body,
-        ...(action.pending ? { pullRequestReviewId: await startedReview(repository, token, number, detail) } : {})
-      })
+      if (action.pending) {
+        await addToReview(repository, token, number, detail, null, review => mutate(repository, token, 'addPullRequestReviewThreadReply', { pullRequestReviewThreadId: action.discussionId, body: action.body, pullRequestReviewId: review }))
+      } else {
+        await mutate(repository, token, 'addPullRequestReviewThreadReply', { pullRequestReviewThreadId: action.discussionId, body: action.body })
+      }
       if (action.resolve !== null) {
         await mutate(repository, token, action.resolve ? 'resolveReviewThread' : 'unresolveReviewThread', { threadId: action.discussionId })
       }
@@ -175,7 +224,7 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       if (action.noteId.startsWith('PRR_')) {
         throw new ForgeError(400, 'GitHub keeps a review once submitted')
       }
-      return mutate(repository, token, action.noteId.startsWith('PRRC_') ? 'deletePullRequestReviewComment' : 'deleteIssueComment', { id: action.noteId })
+      return mutate(repository, token, action.noteId.startsWith('PRRC_') ? 'deletePullRequestReviewComment' : 'deleteIssueComment', { id: action.noteId }, undefined, true)
     case 'hideNote':
       return mutate(repository, token, 'minimizeComment', { subjectId: action.noteId, classifier: HIDE_CLASSIFIERS[action.reason] })
     case 'unhideNote':
@@ -222,14 +271,15 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
     case 'time':
       throw new ForgeError(400, 'GitHub does not track time')
     case 'codeComment': {
+      const thread = { ...threadOf(action.target), body: action.body }
       if (!action.pending) {
-        return mutate(repository, token, 'addPullRequestReview', { pullRequestId: detail.id, commitOID: detail.pullRequest?.head ?? undefined, event: 'COMMENT', threads: [{ ...threadOf(action.target), body: action.body }] })
+        return mutate(repository, token, 'addPullRequestReview', { pullRequestId: detail.id, commitOID: action.target.commit ?? detail.pullRequest?.head ?? undefined, event: 'COMMENT', threads: [thread] })
       }
-      return mutate(repository, token, 'addPullRequestReviewThread', { pullRequestReviewId: await startedReview(repository, token, number, detail), ...threadOf(action.target), body: action.body })
+      return addToReview(repository, token, number, detail, action.target.commit, review => mutate(repository, token, 'addPullRequestReviewThread', { pullRequestReviewId: review, ...thread }))
     }
     case 'fileComment': {
       if (action.pending) {
-        return mutate(repository, token, 'addPullRequestReviewThread', { pullRequestReviewId: await startedReview(repository, token, number, detail), path: action.path, subjectType: 'FILE', body: action.body })
+        return addToReview(repository, token, number, detail, null, review => mutate(repository, token, 'addPullRequestReviewThread', { pullRequestReviewId: review, path: action.path, subjectType: 'FILE', body: action.body }))
       }
       const head = detail.pullRequest?.head
       if (!head) {
@@ -245,19 +295,13 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       return
     }
     case 'submitReview': {
-      const review = await pendingReview(repository, token, number)
       const body = action.body.trim() ? { body: action.body } : {}
-      return review
+      return onWaitingReview(repository, token, number, detail, async review => (review
         ? mutate(repository, token, 'submitPullRequestReview', { pullRequestReviewId: review, event: REVIEW_EVENTS[action.event], ...body })
-        : mutate(repository, token, 'addPullRequestReview', { pullRequestId: detail.id, event: REVIEW_EVENTS[action.event], ...body })
+        : mutate(repository, token, 'addPullRequestReview', { pullRequestId: detail.id, event: REVIEW_EVENTS[action.event], ...body })))
     }
-    case 'discardReview': {
-      const review = await pendingReview(repository, token, number)
-      if (!review) {
-        return
-      }
-      return mutate(repository, token, 'deletePullRequestReview', { pullRequestReviewId: review })
-    }
+    case 'discardReview':
+      return onWaitingReview(repository, token, number, detail, async review => (review ? mutate(repository, token, 'deletePullRequestReview', { pullRequestReviewId: review }, undefined, true) : undefined))
     case 'updateBranch':
       return mutate(repository, token, 'updatePullRequestBranch', { pullRequestId: detail.id, expectedHeadOid: detail.pullRequest?.head ?? undefined, updateMethod: action.rebase ? 'REBASE' : 'MERGE' })
     case 'cancelAutoMerge':
@@ -300,7 +344,7 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
     case 'editPending':
       return mutate(repository, token, 'updatePullRequestReviewComment', { pullRequestReviewCommentId: action.id, body: action.body })
     case 'deletePending':
-      return mutate(repository, token, 'deletePullRequestReviewComment', { id: action.id })
+      return mutate(repository, token, 'deletePullRequestReviewComment', { id: action.id }, undefined, true)
     case 'state':
       return pullRequests
         ? mutate(repository, token, action.open ? 'reopenPullRequest' : 'closePullRequest', { pullRequestId: detail.id })

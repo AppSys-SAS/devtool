@@ -12,6 +12,8 @@ import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 const props = defineProps<{
   /** Names the pull request, the states of the screen of the bar kept for the session under it. */
   stateKey: string
+  /** Whether a review of the person waits to be submitted, holding comments or not yet. */
+  reviewing: boolean
   /** How many comments of the review of the person wait to be submitted. */
   pending: number
   /** The comments of the review of the person waiting to be submitted, as many as the forge gives. */
@@ -45,8 +47,6 @@ const event = ref<ForgeReviewEvent>('comment')
 const error = ref<string | null>(null)
 /** Whether the comments of the review are listed. */
 const listing = useKeptState(() => `forge-review-listing:${props.stateKey}`, () => false, isBoolean)
-/** The comment the person is asked to confirm the deletion of, null when none. */
-const deleting = ref<ForgePendingComment | null>(null)
 
 watch(() => props.comments.length, count => {
   if (!count) {
@@ -67,14 +67,20 @@ function placeOf (comment: ForgePendingComment): string {
   return comment.reply ? `${place} · reply` : place
 }
 
+/** The comments being taken out of the review, their buttons greyed meanwhile. */
+const removing = ref<ReadonlySet<string>>(new Set())
+
 /**
- * Takes a comment out of the review, once the person confirmed it.
+ * Takes a comment out of the review, unless it is being taken out already.
  * @param comment The comment.
  */
 async function removeComment (comment: ForgePendingComment): Promise<void> {
-  if (context) {
-    error.value = await context.act({ type: 'deletePending', id: comment.id })
+  if (!context || removing.value.has(comment.id)) {
+    return
   }
+  removing.value = new Set([...removing.value, comment.id])
+  error.value = await context.act({ type: 'deletePending', id: comment.id })
+  removing.value = new Set([...removing.value].filter(id => id !== comment.id))
 }
 
 /**
@@ -104,16 +110,12 @@ async function discard (): Promise<void> {
       confirm-label="Discard"
       @confirm="discard"
     >
-      The {{ pending }} pending comment{{ pending === 1 ? "" : "s" }} will be deleted.
-    </ConfirmDialog>
-    <ConfirmDialog
-      :open="deleting !== null"
-      title="Delete this pending comment?"
-      confirm-label="Delete"
-      @update:open="open => { if (!open) deleting = null }"
-      @confirm="deleting && removeComment(deleting)"
-    >
-      It is taken out of your review.
+      <template v-if="pending">
+        The {{ pending }} pending comment{{ pending === 1 ? "" : "s" }} will be deleted.
+      </template>
+      <template v-else>
+        Your review, which holds no comment, will be deleted.
+      </template>
     </ConfirmDialog>
     <div class="flex flex-wrap items-center gap-2 px-3 py-1.5 text-sm">
       <MessageSquareDashed class="size-4 text-muted-foreground" />
@@ -131,13 +133,19 @@ async function discard (): Promise<void> {
         />
       </button>
       <span
-        v-else
+        v-else-if="reviewing"
         class="flex-1"
       >
         <strong>{{ pending }}</strong> pending comment{{ pending === 1 ? "" : "s" }} in your review
       </span>
+      <span
+        v-else
+        class="flex-1 text-muted-foreground"
+      >
+        No review started
+      </span>
       <Button
-        v-if="pending"
+        v-if="reviewing"
         size="sm"
         variant="ghost"
         class="h-7"
@@ -180,7 +188,8 @@ async function discard (): Promise<void> {
             variant="ghost"
             class="size-6 shrink-0 hover:text-destructive"
             aria-label="Delete this pending comment"
-            @click="deleting = comment"
+            :disabled="removing.has(comment.id)"
+            @click="removeComment(comment)"
           >
             <Trash2 class="size-3.5" />
           </Button>

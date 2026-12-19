@@ -128,7 +128,7 @@ async function compare (repository: ForgeRepository, token: string | null, sourc
       base: base.id,
       head: head.commit.id,
       commits: compared.commits.map(gitlabCommit),
-      files: compared.diffs.map(entry => forgeFile(gitlabFileChange(entry), entry.diff, null)),
+      files: compared.diffs.map(entry => forgeFile(gitlabFileChange(entry), entry.diff, null, null)),
       truncated: compared.compare_timeout === true
     },
     emails: new Map(compared.commits.flatMap(commit => (commit.author_email ? [[commit.id, commit.author_email] as const] : []))),

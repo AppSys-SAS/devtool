@@ -560,7 +560,7 @@ const context: ForgeItemContext = reactive({
   kind: computed((): ForgeKind => (props.integration.type === 'issues' ? 'issues' : 'pullRequests')),
   baseUrl: computed(() => props.integration.url),
   permissions: computed(() => detail.value?.permissions ?? null),
-  pendingComments: computed(() => detail.value?.pullRequest?.pendingComments ?? 0),
+  reviewing: computed(() => detail.value?.pullRequest?.reviewing ?? false),
   pending,
   author: computed(() => entry.value?.item.author?.username ?? null)
 })
@@ -1482,7 +1482,7 @@ const closeLabel = computed(() => {
               :internal="provider === 'gitlab' && detail.permissions.internal"
               :threadable="provider === 'gitlab'"
               :close-label="closeLabel"
-              :review-label="provider === 'gitlab' && pullRequest ? (context.pendingComments ? 'Add to review' : 'Start a review') : undefined"
+              :review-label="provider === 'gitlab' && pullRequest ? (context.reviewing ? 'Add to review' : 'Start a review') : undefined"
               draft-slot="comment"
               :state-key="`${forgeKey}#${number}:comment`"
               :send="comment"

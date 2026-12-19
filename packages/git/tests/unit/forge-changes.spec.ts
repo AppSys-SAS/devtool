@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { countPatchLines, forgeFile, readPages } from '../../src/forge/forge.js'
+import { countPatchLines, forgeFile, patchLines, readPages } from '../../src/forge/forge.js'
 import { github } from '../../src/forge/github/github.js'
 import { gitlab } from '../../src/forge/gitlab/gitlab.js'
 import type { ForgeRepository } from '../../src/repository.js'
@@ -57,7 +57,7 @@ describe('reading lists page by page', () => {
 
   it('gives a file a fingerprint that changes when its changes do, from its counts when the forge leaves its patch out', () => {
     const change = { status: 'M', path: 'a.ts', from: null, additions: 1, deletions: 1 }
-    const print = (patch: string | null, changes = change): string => forgeFile(changes, patch, null).fingerprint
+    const print = (patch: string | null, changes = change): string => forgeFile(changes, patch, null, null).fingerprint
 
     expect(print('@@ -1 +1 @@\n-x\n+y')).toBe(print('@@ -1 +1 @@\n-x\n+y'))
     expect(print('@@ -1 +1 @@\n-x\n+z')).not.toBe(print('@@ -1 +1 @@\n-x\n+y'))
@@ -68,6 +68,13 @@ describe('reading lists page by page', () => {
 
   it('counts the lines a patch adds and removes', () => {
     expect(countPatchLines('@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d')).toEqual({ additions: 2, deletions: 1 })
+  })
+
+  it('gives the lines of each version the blocks of a patch show, none without a patch', () => {
+    const patch = '@@ -123,18 +123,62 @@ mail:\n context\n@@ -256,6 +300,42 @@ geoip:\n x\n@@ -0,0 +1 @@\n+new\n@@ -7 +0,0 @@\n-gone'
+    expect(patchLines(patch)).toEqual({ old: [[123, 140], [256, 261], [7, 7]], new: [[123, 184], [300, 341], [1, 1]] })
+    expect(patchLines(null)).toEqual({ old: [], new: [] })
+    expect(patchLines('Binary files differ')).toEqual({ old: [], new: [] })
   })
 })
 
@@ -97,7 +104,7 @@ describe('the changes of a GitHub pull request', () => {
       ],
       base: 'ancestor',
       head: 'c2',
-      files: [{ status: 'R', path: 'src/new.ts', from: 'src/old.ts', additions: 3, deletions: 1, fingerprint: FINGERPRINT, viewed: 'changed' }],
+      files: [{ status: 'R', path: 'src/new.ts', from: 'src/old.ts', additions: 3, deletions: 1, fingerprint: FINGERPRINT, viewed: 'changed', commentLines: { old: [[1, 1]], new: [[1, 1]] } }],
       truncated: false
     })
   })
@@ -188,8 +195,8 @@ describe('the changes of a GitLab merge request', () => {
       base: 'ancestor',
       head: 'c2',
       files: [
-        { status: 'R', path: 'b.ts', from: 'a.ts', additions: 2, deletions: 1, fingerprint: FINGERPRINT, viewed: null },
-        { status: 'M', path: 'big.json', from: null, additions: null, deletions: null, fingerprint: FINGERPRINT, viewed: null }
+        { status: 'R', path: 'b.ts', from: 'a.ts', additions: 2, deletions: 1, fingerprint: FINGERPRINT, viewed: null, commentLines: null },
+        { status: 'M', path: 'big.json', from: null, additions: null, deletions: null, fingerprint: FINGERPRINT, viewed: null, commentLines: null }
       ],
       truncated: false
     })
@@ -210,7 +217,7 @@ describe('the changes of a GitLab merge request', () => {
       commits: [],
       base: 'p0',
       head: 'c2',
-      files: [{ status: 'M', path: 'a.ts', from: null, additions: 1, deletions: 1, fingerprint: FINGERPRINT, viewed: null }],
+      files: [{ status: 'M', path: 'a.ts', from: null, additions: 1, deletions: 1, fingerprint: FINGERPRINT, viewed: null, commentLines: null }],
       truncated: false
     })
     expect(await gitlab.pullRequestChanges(GITLAB, 'token', 7, { type: 'version', version: '50', from: null })).toMatchObject({ base: 'base', head: 'v50', files: [{ path: 'a.ts' }] })

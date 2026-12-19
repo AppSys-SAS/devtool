@@ -82,6 +82,19 @@ const USERNAME = /^[\w.-]{1,255}$/
 const UPLOAD_LINK = /\/uploads\/([\da-f]{32})\/([^\s)"'<>\]]+)/g
 
 /**
+ * Tells whether an action is about a comment sent at once: written, edited or deleted; its end then waits only for the
+ * timeline read again, the item read again behind it. The comments kept in a review are read with the item.
+ * @param action The action.
+ * @returns Whether it is.
+ */
+function changesTimelineOnly (action: ForgeAction): boolean {
+  if (action.type === 'comment' || action.type === 'codeComment' || action.type === 'fileComment') {
+    return !action.pending
+  }
+  return action.type === 'editNote' || action.type === 'deleteNote'
+}
+
+/**
  * Gives the texts of an event of a timeline, in Markdown: those of its comments and of the comments of its discussions.
  * @param event The event.
  * @returns The texts.
@@ -811,12 +824,14 @@ export class DevtoolForgeItems {
 
   /**
    * Does something to an item of an integration, or to one of its comments, discussions or checks, then reads the item,
-   * its timeline and its pipelines when they were read, again for the interface that asked.
+   * its timeline and its pipelines when they were read, again for the interface that asked; the end of an action done is
+   * sent once what it changed is read again, the timeline alone for a comment, so that what it changed shows as it ends,
+   * the end of an action refused at once.
    * @param key The integration, `<section>[/<project>]/<slug>`.
    * @param number The number of the item.
    * @param id The number the interface gave the action.
    * @param action What is done.
-   * @param reply Sends the end of the action, then what was read again.
+   * @param reply Sends the end of the action and what was read again.
    */
   async act (key: string, number: number, id: number, action: ForgeAction, reply: ForgeActionReplies): Promise<void> {
     const source = this._sources.get(key)
@@ -838,14 +853,24 @@ export class DevtoolForgeItems {
     } catch (failure) {
       error = this.failure(key, failure, used)
     }
-    await reply.action({ key, number, id, error })
+    if (error !== null) {
+      await reply.action({ key, number, id, error })
+    }
     const name = `${key}#${number}`
     const pipelines = this._pipelines.get(name)?.count
     this._items.delete(name)
     this._timelines.delete(name)
     this._pipelines.delete(name)
-    await this.item(key, number, reply.item)
-    await Promise.all([this.timeline(key, number, null, reply.timeline), pipelines === undefined ? null : this.pipelines(key, number, reply.pipelines, pipelines)])
+    const timeline = this.timeline(key, number, null, reply.timeline)
+    const rest = Promise.all([this.item(key, number, reply.item), pipelines === undefined ? null : this.pipelines(key, number, reply.pipelines, pipelines)])
+    try {
+      await (changesTimelineOnly(action) ? timeline : Promise.all([timeline, rest]))
+    } finally {
+      if (error === null) {
+        await reply.action({ key, number, id, error })
+      }
+    }
+    await rest
   }
 
   /**

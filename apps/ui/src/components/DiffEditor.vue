@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
-import { applyLineChanges, type GitLineChange, invertLineChange } from '@appsys-sas/devtool-shared'
+import { useEventListener } from '@vueuse/core'
+import { applyLineChanges, type ForgeCommentLines, type GitLineChange, invertLineChange } from '@appsys-sas/devtool-shared'
 import type { DiffWordHighlight } from '@/composables/useDiffPreferences'
 import * as monaco from '@/lib/monaco'
 import { chooseChanges, type DiffChoice, type LineRange, NO_CHOICE } from '@/lib/staging'
@@ -103,6 +104,8 @@ const props = defineProps<{
   anchors?: DiffAnchor[]
   /** Whether a button next to each line asks to comment on it, or on the lines selected around it. */
   commentable?: boolean
+  /** The lines of each version that may be commented on, as ranges of a first and a last line; any line when null. */
+  commentLines?: ForgeCommentLines | null
 }>()
 
 /** The key of the place to bring into view once it is placed, set back to null when it is shown. */
@@ -284,6 +287,38 @@ defineExpose({ save, discardEdits, editedText, revertLines, flushEdits: tellEdit
 const container = useTemplateRef<HTMLDivElement>('container')
 const instance = useId()
 let editor: monaco.editor.IStandaloneDiffEditor | null = null
+
+/** Whether the lines too long to draw are drawn whole, on both sides, for the models shown. */
+let longLinesShown = false
+
+/**
+ * Draws the lines too long to draw whole on both sides, the lines removed that the inline view draws apart included:
+ * a view zone added then removed has the diff editor draw them again, with the new limit.
+ */
+function showLongLines (): void {
+  if (!editor || longLinesShown) {
+    return
+  }
+  longLinesShown = true
+  editor.updateOptions({ stopRenderingLineAfter: -1 })
+  editor.getModifiedEditor().changeViewZones(accessor => {
+    accessor.removeZone(accessor.addZone({ afterLineNumber: 0, heightInPx: 0, domNode: document.createElement('div') }))
+  })
+}
+
+/**
+ * Draws the lines too long to draw whole once the mark ending one of them is pressed with the main button.
+ * @param event The press.
+ */
+function pressLongLineMark (event: MouseEvent): void {
+  if (event.button === 0 && event.target instanceof Element && event.target.closest('.mtkoverflow')) {
+    event.preventDefault()
+    event.stopPropagation()
+    showLongLines()
+  }
+}
+
+useEventListener(container, 'mousedown', pressLongLineMark, { capture: true })
 const bar = document.createElement('div')
 bar.className = 'diff-block-bar'
 bar.setAttribute('role', 'toolbar')
@@ -378,7 +413,7 @@ function layoutZone (zone: DiffZone, top: number | null): void {
   zone.layer.style.width = `${Math.max(0, info.width - info.contentLeft - info.verticalScrollbarWidth - ZONE_GAP)}px`
   if (top !== null) {
     zone.layer.style.top = `${top + ZONE_GAP / 2}px`
-    zone.layer.style.display = ''
+    zone.layer.style.visibility = ''
   }
 }
 
@@ -397,16 +432,26 @@ function unplaceZone (zone: DiffZone): void {
 }
 
 /**
- * Keeps under the line of a place the room its content takes.
+ * Tells whether the content of a place is drawn, the editor hiding the places out of view.
+ * @param zone The place.
+ * @returns Whether its content has a box to measure.
+ */
+function shown (zone: DiffZone): boolean {
+  return zone.content.getClientRects().length > 0
+}
+
+/**
+ * Keeps under the line of a place the room its content takes while it is drawn.
  * @param zone The place.
  */
 function resizeZone (zone: DiffZone): void {
   const placed = zone.placed
-  if (!placed) {
+  if (!placed || !shown(zone)) {
     return
   }
   placed.zone.heightInPx = zone.content.offsetHeight + ZONE_GAP
   placed.side.changeViewZones(accessor => accessor.layoutZone(placed.id))
+  placed.side.render(true)
   keepRevealed()
 }
 
@@ -414,8 +459,11 @@ function resizeZone (zone: DiffZone): void {
  * Places a place under its line: in the version it belongs to when both are shown side by side, else under the line of
  * the version after where its line stands.
  * @param zone The place.
+ * @param room The room kept for it until its content is measured, that of its content by default.
  */
-function placeZone (zone: DiffZone): void {
+function placeZone (zone: DiffZone, room?: number): void {
+  const kept = zone.placed?.zone.heightInPx
+  const measured = shown(zone) ? zone.content.offsetHeight + ZONE_GAP : kept ?? ZONE_GAP
   unplaceZone(zone)
   if (!editor) {
     return
@@ -426,16 +474,16 @@ function placeZone (zone: DiffZone): void {
   const space = document.createElement('div')
   new MutationObserver(() => {
     if (space.style.display === 'none') {
-      zone.layer.style.display = 'none'
+      zone.layer.style.visibility = 'hidden'
     }
   }).observe(space, { attributes: true, attributeFilter: ['style'] })
   const view: monaco.editor.IViewZone = {
     afterLineNumber: old && !sideBySide ? shownLineOf(zone.anchor.line) : zone.anchor.line,
-    heightInPx: zone.content.offsetHeight + ZONE_GAP,
+    heightInPx: room ?? measured,
     domNode: space,
     onDomNodeTop: top => layoutZone(zone, top)
   }
-  zone.layer.style.display = 'none'
+  zone.layer.style.visibility = 'hidden'
   side.addOverlayWidget(zone.widget)
   side.changeViewZones(accessor => {
     zone.placed = { side, id: accessor.addZone(view), zone: view }
@@ -465,12 +513,19 @@ function scrollsWithin (event: WheelEvent, layer: HTMLElement): boolean {
 
 /**
  * Places the places the page asked for, makes the element of each new one and drops those no longer asked for, then
- * gives the page the elements.
+ * gives the page the elements; the places already under their line stay there unless all are placed again, as after a
+ * new diff, so that the others do not move.
+ * @param all Whether every place is placed again, else only those new or moved to another line.
  */
-function placeZones (): void {
+function placeZones (all = true): void {
   const wanted = new Map((props.anchors ?? []).map(anchor => [anchor.key, anchor]))
+  /** The room the places taken away kept under each line, which a place new there takes until it is measured. */
+  const freed = new Map<string, number>()
   for (const [key, zone] of zones) {
     if (!wanted.has(key)) {
+      if (zone.placed) {
+        freed.set(`${zone.anchor.side}:${zone.anchor.line}`, zone.placed.zone.heightInPx ?? 0)
+      }
       unplaceZone(zone)
       zone.observer.disconnect()
       zones.delete(key)
@@ -501,8 +556,11 @@ function placeZones (): void {
       zone = made
       zones.set(key, zone)
     }
+    const moved = zone.placed === null || zone.anchor.side !== anchor.side || zone.anchor.line !== anchor.line
     zone.anchor = anchor
-    placeZone(zone)
+    if (all || moved) {
+      placeZone(zone, zone.content.offsetHeight ? undefined : freed.get(`${anchor.side}:${anchor.line}`))
+    }
   }
   emit('zones', Object.fromEntries([...zones].map(([key, zone]) => [key, zone.content])))
   revealZone()
@@ -561,6 +619,19 @@ function stopRevealing (): void {
 const commentButtons = new Map<monaco.editor.ICodeEditor, { node: HTMLButtonElement, widget: monaco.editor.IOverlayWidget, line: number | null }>()
 
 /**
+ * Gives the range of lines of a version a line may be commented in.
+ * @param version The version.
+ * @param line The line.
+ * @returns Its first and last line, null when the line may not be commented on.
+ */
+function commentRangeOf (version: 'old' | 'new', line: number): [number, number] | null {
+  if (!props.commentLines) {
+    return [1, Number.MAX_SAFE_INTEGER]
+  }
+  return props.commentLines[version].find(([first, last]) => line >= first && line <= last) ?? null
+}
+
+/**
  * Makes the button asking to comment on the lines of one version.
  * @param side The editor of the version.
  * @param version The version.
@@ -576,12 +647,13 @@ function addCommentButton (side: monaco.editor.ICodeEditor, version: 'old' | 'ne
   node.addEventListener('mousedown', event => event.preventDefault())
   node.addEventListener('click', () => {
     const line = button.line
-    if (line === null) {
+    const range = line === null ? null : commentRangeOf(version, line)
+    if (line === null || !range) {
       return
     }
     const selection = side.getSelection()
     const last = selection && selection.endColumn === 1 && selection.endLineNumber > selection.startLineNumber ? selection.endLineNumber - 1 : selection?.endLineNumber
-    const spans = selection && last !== undefined && last > selection.startLineNumber && line >= selection.startLineNumber && line <= last
+    const spans = selection && last !== undefined && last > selection.startLineNumber && line >= selection.startLineNumber && line <= last && selection.startLineNumber >= range[0] && last <= range[1]
     const first = spans ? selection.startLineNumber : line
     const end = spans ? last : line
     const model = side.getModel()
@@ -598,6 +670,10 @@ function addCommentButton (side: monaco.editor.ICodeEditor, version: 'old' | 'ne
       return
     }
     if (!onLine || line === undefined) {
+      return
+    }
+    if (!commentRangeOf(version, line)) {
+      node.style.display = 'none'
       return
     }
     button.line = line
@@ -873,7 +949,8 @@ function showModels (): void {
         editor?.getOriginalEditor().render(true)
         editor?.getModifiedEditor().render(true)
       })
-      editor.updateOptions({ lineNumbersMinChars: monaco.lineNumberDigits(models.original, models.modified) })
+      longLinesShown = false
+      editor.updateOptions({ lineNumbersMinChars: monaco.lineNumberDigits(models.original, models.modified), stopRenderingLineAfter: monaco.editor.EditorOptions.stopRenderingLineAfter.defaultValue })
       editor.setModel(models)
       numberEmptySides()
       modelKey = key
@@ -927,26 +1004,66 @@ function plainLinesOf (changes: readonly monaco.editor.ILineChange[], side: 'ori
   })
 }
 
+/**
+ * Lists the lines of one side of the changes whose words changed are the whole of their lines on both sides, such as a
+ * line of encoded data written anew, where a highlight of the words would only cover the highlight of the lines.
+ * @param changes The changes of the diff.
+ * @param side The side the lines are of.
+ * @returns Their numbers.
+ */
+function wholeLinesOf (changes: readonly monaco.editor.ILineChange[], side: 'original' | 'modified'): number[] {
+  const models = editor?.getModel()
+  if (!models) {
+    return []
+  }
+  /**
+   * Tells whether a range of words covers the lines of a side whole.
+   * @param model The text of the side.
+   * @param first The first line.
+   * @param last The last line, 0 when the side has none.
+   * @param start The line and column the words start at.
+   * @param end The line and column the words end at.
+   * @returns Whether they do.
+   */
+  const covers = (model: monaco.editor.ITextModel, first: number, last: number, start: [number, number], end: [number, number]): boolean => last !== 0
+    && start[0] === first && start[1] === 1 && (end[0] > last || (end[0] === last && end[1] >= model.getLineMaxColumn(last)))
+  return changes.flatMap(change => {
+    const words = change.charChanges
+    if (words?.length !== 1) {
+      return []
+    }
+    const [only] = words
+    const whole = covers(models.original, change.originalStartLineNumber, change.originalEndLineNumber, [only.originalStartLineNumber, only.originalStartColumn], [only.originalEndLineNumber, only.originalEndColumn])
+      && covers(models.modified, change.modifiedStartLineNumber, change.modifiedEndLineNumber, [only.modifiedStartLineNumber, only.modifiedStartColumn], [only.modifiedEndLineNumber, only.modifiedEndColumn])
+    const [start, end] = side === 'original' ? [change.originalStartLineNumber, change.originalEndLineNumber] : [change.modifiedStartLineNumber, change.modifiedEndLineNumber]
+    return whole ? Array.from({ length: end - start + 1 }, (_, index) => start + index) : []
+  })
+}
+
 /** The lines removed of the changes shown as lines changed alone, as {@link plainLinesOf} gives them. */
 let plainRemovedLines = new Set<number>()
+/** The lines removed of the changes whose words changed are their lines whole, as {@link wholeLinesOf} gives them. */
+let wholeRemovedLines = new Set<number>()
 
 /**
- * Marks on both sides the lines shown as lines changed alone, their words then left without a highlight of their own.
+ * Marks on both sides the lines shown as lines changed alone, and those whose words changed are the lines whole, their
+ * words then left without a highlight of their own.
  */
 function markPlainLines (): void {
   const changes = editor?.getLineChanges() ?? []
-  const marks = (lines: number[]): monaco.editor.IModelDeltaDecoration[] => lines.map(line => ({ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className: 'diff-plain-line' } }))
+  const marks = (lines: number[], className: string): monaco.editor.IModelDeltaDecoration[] => lines.map(line => ({ range: new monaco.Range(line, 1, line, 1), options: { isWholeLine: true, className } }))
   const removed = plainLinesOf(changes, 'original')
   plainRemovedLines = new Set(removed)
-  plainLines[0]?.set(marks(removed))
-  plainLines[1]?.set(marks(plainLinesOf(changes, 'modified')))
+  wholeRemovedLines = new Set(wholeLinesOf(changes, 'original'))
+  plainLines[0]?.set([...marks(removed, 'diff-plain-line'), ...marks([...wholeRemovedLines], 'diff-whole-change')])
+  plainLines[1]?.set([...marks(plainLinesOf(changes, 'modified'), 'diff-plain-line'), ...marks(wholeLinesOf(changes, 'modified'), 'diff-whole-change')])
   markPlainDeletedLines()
 }
 
 /**
  * Marks the lines removed that the inline view draws apart from the editor, each zone holding the lines of one change
- * removing lines, in order, as {@link markPlainLines} marks those of the editors; nothing is marked when the zones do
- * not match those changes one for one.
+ * removing lines, in order, as {@link markPlainLines} marks those of the editors, lines changed alone and lines changed
+ * whole; nothing is marked when the zones do not match those changes one for one.
  */
 function markPlainDeletedLines (): void {
   const zones = [...container.value?.querySelectorAll('.editor.modified .view-lines.line-delete') ?? []]
@@ -955,6 +1072,7 @@ function markPlainDeletedLines (): void {
   zones.forEach((zone, index) => {
     ;[...zone.querySelectorAll(':scope > .view-line')].forEach((line, rank) => {
       line.classList.toggle('diff-plain-line', matched && plainRemovedLines.has(removed[index].originalStartLineNumber + rank))
+      line.classList.toggle('diff-whole-change', matched && wholeRemovedLines.has(removed[index].originalStartLineNumber + rank))
     })
   })
 }
@@ -985,6 +1103,10 @@ onMounted(() => {
   })
   addCommentButton(editor.getOriginalEditor(), 'old')
   addCommentButton(editor.getModifiedEditor(), 'new')
+  const modifiedSide = editor.getModifiedEditor()
+  const keepContentWidth = (): void => container.value?.style.setProperty('--diff-content-width', `${modifiedSide.getContentWidth()}px`)
+  modifiedSide.onDidContentSizeChange(keepContentWidth)
+  keepContentWidth()
   for (const side of [editor.getOriginalEditor(), editor.getModifiedEditor()]) {
     side.onDidLayoutChange(() => zones.forEach(zone => zone.placed?.side === side && layoutZone(zone, null)))
     const refold = { icons: side.createDecorationsCollection(), lines: '' }
@@ -1047,7 +1169,7 @@ watch(sideBySideShown, sideBySide => {
   refolds.forEach(refold => refold())
   void nextTick(placeZones)
 })
-watch(() => JSON.stringify(props.anchors ?? []), placeZones)
+watch(() => JSON.stringify(props.anchors ?? []), () => placeZones(false))
 watch(revealed, revealZone)
 watch(() => props.commentable, commentable => {
   if (!commentable) {
@@ -1147,6 +1269,24 @@ onBeforeUnmount(() => {
   justify-content: center;
 }
 
+/* The color of removed lines the inline view draws apart runs to the end of the content, as that of the other lines. */
+.diff-editor .monaco-editor .view-lines.line-delete {
+  min-width: var(--diff-content-width, 100%);
+}
+
+/* The mark ending a line too long to draw keeps within the line, the removed lines having no clip, above their color. */
+.diff-editor .monaco-editor .mtkoverflow {
+  position: relative;
+  z-index: 1;
+  margin-inline-start: 1ch;
+  padding: 0 0.5em;
+  border-width: 0;
+  border-radius: 4px;
+  font-size: 0.85em;
+  line-height: 1.4;
+  vertical-align: 0.1em;
+}
+
 /* Monaco draws a whole-line decoration with this exact style, a range of words with its own offsets. */
 .diff-editor .monaco-editor .cdr.char-insert[style="left:0;width:100%;"],
 .diff-editor .monaco-editor .cdr.char-delete[style="left:0;width:100%;"],
@@ -1154,6 +1294,9 @@ onBeforeUnmount(() => {
 .diff-editor.diff-words-aligned .monaco-editor .view-overlays > div:has(> .diff-plain-line) > .char-insert,
 .diff-editor.diff-words-aligned .monaco-editor .view-overlays > div:has(> .diff-plain-line) > .char-delete,
 .diff-editor.diff-words-aligned .monaco-editor .line-delete > .view-line.diff-plain-line .char-delete,
+.diff-editor .monaco-editor .view-overlays > div:has(> .diff-whole-change) > .char-insert,
+.diff-editor .monaco-editor .view-overlays > div:has(> .diff-whole-change) > .char-delete,
+.diff-editor .monaco-editor .line-delete > .view-line.diff-whole-change .char-delete,
 .diff-editor.diff-words-none .monaco-editor .char-insert,
 .diff-editor.diff-words-none .monaco-editor .char-delete {
   background-color: transparent;

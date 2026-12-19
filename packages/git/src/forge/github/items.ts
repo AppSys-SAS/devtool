@@ -235,7 +235,7 @@ const PULL_REQUEST_DETAIL = `id bodyHTML ${REACTION_FIELDS} ${PARTICIPANT_FIELDS
   mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE) mergeBody: viewerMergeBodyText(mergeType: MERGE)
   squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH) squashBody: viewerMergeBodyText(mergeType: SQUASH)
   autoMergeRequest { mergeMethod } viewerLatestReview { state }
-  pendingReviews: reviews(states: PENDING, first: 5) { nodes { author { ${USER_FIELDS} } comments(first: 100) { totalCount nodes { id body path line subjectType replyTo { id } } } } }
+  pendingReviews: reviews(states: PENDING, first: 5) { nodes { id author { ${USER_FIELDS} } comments(first: 100) { totalCount nodes { id body path line subjectType replyTo { id } } } } }
   latestOpinionatedReviews(first: 50) { nodes { state author { ${USER_FIELDS} } } }
   reviewThreads(first: 100) { totalCount nodes { isResolved } }
   mergedAt mergedBy { ${USER_FIELDS} } mergeCommit { oid } headRef { name } closingIssuesReferences(first: 20) { nodes { number title url state } }
@@ -362,7 +362,7 @@ export interface GithubDetailAnswer {
       squashHeadline?: string
       squashBody?: string
       autoMergeRequest?: { mergeMethod: string } | null
-      pendingReviews?: { nodes: { author: GithubActor | null, comments: { totalCount: number, nodes?: GithubPendingNode[] } }[] }
+      pendingReviews?: { nodes: { id?: string, author: GithubActor | null, comments: { totalCount: number, nodes?: GithubPendingNode[] } }[] }
       viewerLatestReview?: { state: string } | null
       latestOpinionatedReviews?: { nodes: { state: string, author: GithubActor | null }[] }
       reviewThreads?: { totalCount: number, nodes: { isResolved: boolean }[] }
@@ -556,6 +556,8 @@ export function githubDetail (answer: GithubDetailAnswer, pullRequests: boolean)
           },
           approved: item.viewerLatestReview?.state === 'APPROVED' || approvedBy.some(user => user.username === viewer),
           approvalRevocable: false,
+          reviewing: (item.pendingReviews?.nodes ?? []).some(review => review.author?.login === viewer),
+          pendingReviewId: (item.pendingReviews?.nodes ?? []).find(review => review.author?.login === viewer)?.id ?? null,
           pendingComments: (item.pendingReviews?.nodes ?? []).filter(review => review.author?.login === viewer).reduce((sum, review) => sum + review.comments.totalCount, 0),
           pending: (item.pendingReviews?.nodes ?? []).filter(review => review.author?.login === viewer).flatMap(review => (review.comments.nodes ?? []).map((comment): ForgePendingComment => ({
             id: comment.id,

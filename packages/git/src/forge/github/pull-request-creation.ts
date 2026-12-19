@@ -1,5 +1,5 @@
 import type { ForgeComparison, ForgePullRequestForm, ForgePullRequestInput, ForgePullRequestTemplate } from '@appsys-sas/devtool-shared'
-import { branchTitle, CHANGE_PAGES, ForgeError, forgeFile, requestJson } from '../forge.js'
+import { branchTitle, CHANGE_PAGES, ForgeError, forgeFile, patchLines, requestJson } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 import { queryGithub, restApi, restInit } from './api.js'
 import { resolveGithubNames } from './creation.js'
@@ -65,7 +65,7 @@ async function compare (repository: ForgeRepository, token: string | null, sourc
       base: compared.merge_base_commit?.sha ?? null,
       head: head.commit.sha,
       commits: commits.entries.map(githubCommit),
-      files: files.entries.map(entry => forgeFile(githubFileChange(entry), entry.patch, null)),
+      files: files.entries.map(entry => forgeFile(githubFileChange(entry), entry.patch, null, patchLines(entry.patch))),
       truncated: files.full
     },
     existing: open[0] ? { number: open[0].number, url: open[0].html_url } : null

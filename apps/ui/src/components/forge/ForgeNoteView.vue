@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, inject, ref, useTemplateRef, watch } from 'vue'
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, PopoverAnchor, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { ChevronRight, EllipsisVertical, EyeOff, LoaderCircle, Pencil, Reply, Trash2 } from '@lucide/vue'
 import { FORGE_HIDE_REASONS, type ForgeHideReason, type ForgeNote } from '@appsys-sas/devtool-shared'
-import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import Hint from '@/components/Hint.vue'
 import MarkdownPreview from '@/components/files/MarkdownPreview.vue'
 import ForgeComposer from '@/components/forge/ForgeComposer.vue'
@@ -53,7 +52,7 @@ const busy = ref(false)
 const error = ref<string | null>(null)
 
 /**
- * Deletes the note, once the person confirmed it.
+ * Deletes the note: at once when it waits in the review of the person, once the person confirmed it otherwise.
  */
 async function remove (): Promise<void> {
   if (!context || busy.value) {
@@ -221,14 +220,6 @@ async function save (body: string): Promise<string | null> {
 
 <template>
   <div class="group/note flex gap-3 px-4 py-3">
-    <ConfirmDialog
-      v-model:open="confirming"
-      title="Delete this comment?"
-      confirm-label="Delete"
-      @confirm="remove"
-    >
-      {{ note.pending ? "It is taken out of your review." : "The forge deletes it for everyone." }}
-    </ConfirmDialog>
     <ForgeNewIssueDialog
       v-if="issuesKey"
       v-model:open="newIssue"
@@ -393,6 +384,7 @@ async function save (body: string): Promise<string | null> {
         <div
           v-if="context"
           class="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/note:opacity-100 focus-within:opacity-100"
+          :class="{ 'opacity-100': confirming }"
         >
           <Button
             v-if="replyable"
@@ -421,18 +413,48 @@ async function save (body: string): Promise<string | null> {
           >
             <Pencil class="size-3.5" />
           </Button>
-          <Button
+          <PopoverRoot
             v-if="note.canDelete"
-            size="icon"
-            variant="ghost"
-            class="size-6 hover:text-destructive"
-            title="Delete"
-            aria-label="Delete"
-            :disabled="busy"
-            @click="confirming = true"
+            v-model:open="confirming"
           >
-            <Trash2 class="size-3.5" />
-          </Button>
+            <PopoverAnchor as-child>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-6 hover:text-destructive"
+                title="Delete"
+                aria-label="Delete"
+                :disabled="busy"
+                @click="note.pending ? remove() : confirming = true"
+              >
+                <Trash2 class="size-3.5" />
+              </Button>
+            </PopoverAnchor>
+            <PopoverPortal>
+              <PopoverContent
+                align="end"
+                :side-offset="4"
+                :collision-padding="8"
+                class="z-50 flex items-center gap-2 rounded-md border bg-popover p-1.5 pl-3 text-sm shadow-md"
+              >
+                Delete for everyone?
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  @click="confirming = false"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  @click="confirming = false; remove()"
+                >
+                  Delete
+                </Button>
+              </PopoverContent>
+            </PopoverPortal>
+          </PopoverRoot>
           <DropdownMenuRoot>
             <DropdownMenuTrigger as-child>
               <Button
