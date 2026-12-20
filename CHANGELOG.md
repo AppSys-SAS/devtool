@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.5.2](https://github.com/AppSys-SAS/devtool/compare/v1.5.1...v1.5.2) (2026-12-19)
+
+
+### Features
+
+* remove a worktree in the background, its error on its checkout ([1d51958](https://github.com/AppSys-SAS/devtool/commit/1d5195823302db113edb67e4ebe2182543b81013))
+* **ui:** read pull requests and issues again at a chosen interval ([74a1f5c](https://github.com/AppSys-SAS/devtool/commit/74a1f5cda1707bfdd5c61da3bef4964b5ff8d173))
+* **ui:** show the labels of an item on their own line ([1f53741](https://github.com/AppSys-SAS/devtool/commit/1f537410ef2381cca5faf806471094064a744206))
+
+
+### Bug Fixes
+
+* **ci:** pin upload-artifact to an existing commit in the release workflow ([b3c773f](https://github.com/AppSys-SAS/devtool/commit/b3c773f993e6acfca99415a4d7e3669e151bca04))
+* comment on GitHub lines and send comments without waiting ([6eea222](https://github.com/AppSys-SAS/devtool/commit/6eea222443ac58aaac3d8d13889d01a89a0f50bc))
+* read the environment again after renewing a certificate ([cf9b0d0](https://github.com/AppSys-SAS/devtool/commit/cf9b0d0dde9eecebf43043d28808bb20c1f866ef))
+* **server:** tell repository changes while files keep changing ([31eb916](https://github.com/AppSys-SAS/devtool/commit/31eb916e37ac1ed0f60e33869f9c738cac596cfe))
+* **ui:** bound the time spent comparing the characters of each block ([932ad96](https://github.com/AppSys-SAS/devtool/commit/932ad96b2a8dbf892397b14e1ac9104b2c9b960e))
+* **ui:** keep the order window working while a group has no name ([76c89eb](https://github.com/AppSys-SAS/devtool/commit/76c89eb6ac9ad25f7cc59eb5cb0150346572e9ac))
+* **ui:** show no hint for embedded frames ([b722e74](https://github.com/AppSys-SAS/devtool/commit/b722e74d6059c37e594b260eb2456465e529adfb))
+
+
+### Miscellaneous Chores
+
+* release 1.5.2 ([5be8da0](https://github.com/AppSys-SAS/devtool/commit/5be8da0c1ae809fc8c65d296b682c22571b9e863))
+
 ## [1.5.1](https://github.com/AppSys-SAS/devtool/compare/v1.5.0...v1.5.1) (2026-12-19)
 
 
