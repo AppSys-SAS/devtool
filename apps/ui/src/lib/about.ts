@@ -21,8 +21,9 @@ addIcon('appsys', {
 
 const repository = pkg.repository.url.replace(/^git\+/, '').replace(/\.git$/, '')
 
-/** The documentation, source code and author of the devtool. */
+/** The desktop application, documentation, source code and author of the devtool. */
 export const ABOUT_LINKS: AboutLink[] = [
+  { label: 'Download the desktop app', url: 'https://github.com/AppSys-SAS/devtool-desktop/releases/latest', icon: 'lucide:monitor-down' },
   { label: 'Documentation', url: pkg.homepage, icon: 'lucide:book-open' },
   { label: 'Source code on GitHub', url: repository, icon: 'simple-icons:github' },
   { label: `Made by ${pkg.author.name}`, url: pkg.author.url, icon: 'appsys' }

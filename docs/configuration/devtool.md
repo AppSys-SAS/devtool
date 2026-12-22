@@ -109,6 +109,9 @@ environment can keep its volumes there.
 
 ## Desktop applications
 
+The [desktop app](https://github.com/AppSys-SAS/devtool-desktop/releases/latest) shows the devtools running on
+your machine; the Server page links to its last version.
+
 Several devtools can run on one machine, each with its own configuration and ports. So that a desktop
 application can find them, a running devtool lists itself in a file of
 `$XDG_STATE_HOME/appsys/devtool/instances` (`~/.local/state/appsys/devtool/instances` by default), named
