@@ -176,8 +176,8 @@ export function forgeEntries (state: ForgeItemsPayload): ForgeEntry[] {
 }
 
 /**
- * Lists the items of an integration the home page picks from, with their kind: those read for every use, then those
- * read for the filters of the page, each item once, as read for every use first.
+ * Lists the items of an integration the home page picks from, with their kind: those read for every use and those read
+ * for the filters of the page, each item once, as it changed last.
  * @param state The items of the integration.
  * @returns Each item with its kind.
  */
@@ -188,7 +188,14 @@ export function homeEntries (state: ForgeItemsPayload): ForgeEntry[] {
       ? Object.values(state.home).flat().map(item => ({ kind: 'pullRequests' as const, item }))
       : Object.values(state.home).flat().map(item => ({ kind: 'issues' as const, item })))
   ]
-  return [...new Map(entries.reverse().map(entry => [entry.item.number, entry])).values()]
+  const latest = new Map<number, ForgeEntry>()
+  for (const entry of entries) {
+    const known = latest.get(entry.item.number)
+    if (!known || Date.parse(entry.item.updatedAt) > Date.parse(known.item.updatedAt)) {
+      latest.set(entry.item.number, entry)
+    }
+  }
+  return [...latest.values()]
 }
 
 /**

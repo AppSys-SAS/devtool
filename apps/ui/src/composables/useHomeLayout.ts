@@ -1,6 +1,6 @@
 import { computed, type ComputedRef, type CSSProperties, type Ref, shallowRef, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
-import { arrangeHome, HOME_MAX_GAP, HOME_SPACING, type HomeBand, homeBandGap, type HomePlacement, placeHome } from '@/lib/home-layout'
+import { arrangeHome, HOME_MAX_GAP, HOME_SPACING, type HomeBand, homeBandGap, type HomePlacement, placeHome, readInOrder } from '@/lib/home-layout'
 
 /** The least width of the blocks for two columns, in pixels. */
 const TWO_COLUMNS_WIDTH = 760
@@ -11,8 +11,8 @@ const RIGHT_COLUMN_START = `calc(50% + ${HOME_SPACING / 2}px)`
 
 /**
  * Lays the blocks of the home page out in two columns by their heights, or one under the other in a narrow page. Their
- * places are kept while the columns end close to each other, and chosen again when they no longer do, when a block
- * comes or goes, when one across the page grows or shrinks much, or when the page becomes wide enough. The elements never move in the document, so that the keyboard
+ * places are kept while the columns end close to each other and are read in order, and chosen again when they no longer
+ * are, when a block comes or goes, when one across the page grows or shrinks much, or when the page becomes wide enough. The elements never move in the document, so that the keyboard
  * reads them in their order and nothing they hold is lost.
  * @param container The element holding one element for each block, in order, its `data-block` naming the block and the
  * element with `data-block-content` in it as tall as its content.
@@ -67,8 +67,11 @@ export function useHomeLayout (container: Ref<HTMLElement | null>, slugs: () => 
     const heights = new Map([...elements].map(([slug, element]) => [slug, measure(element)]))
     const heightOf = (slug: string): number => heights.get(slug) ?? 0
     const placed = new Set(bands.flat(2))
-    const moved = [...wholeHeights].some(([slug, height]) => Math.abs(heightOf(slug) - height) > HOME_MAX_GAP)
-    if (moved || placed.size !== shown.length || shown.some(slug => !placed.has(slug)) || bands.some(band => homeBandGap(band, heightOf) > HOME_MAX_GAP)) {
+    const kept = placed.size === shown.length && shown.every(slug => placed.has(slug))
+      && ![...wholeHeights].some(([slug, height]) => Math.abs(heightOf(slug) - height) > HOME_MAX_GAP)
+      && !bands.some(band => homeBandGap(band, heightOf) > HOME_MAX_GAP)
+      && readInOrder(shown, placeHome(bands, heightOf).places)
+    if (!kept) {
       elements.forEach((element, slug) => heights.set(slug, measure(element, COLUMN_WIDTH)))
       bands = arrangeHome(shown, heightOf)
       wholeHeights = new Map(bands.filter(band => band.length === 1).flat().map(([slug]) => [slug, measure(elements.get(slug)!, '100%')]))
