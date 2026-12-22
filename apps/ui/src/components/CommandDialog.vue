@@ -86,7 +86,7 @@ watch(wsStore.ready, ready => {
   }
 })
 
-watch(text, async () => {
+watch([text, outputElement], async () => {
   await nextTick()
   outputElement.value?.scrollTo({ top: outputElement.value.scrollHeight })
 })

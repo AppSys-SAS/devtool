@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed } from 'vue'
 import { MessageSquare, Play, X } from '@lucide/vue'
 import { commandInputs, defaultCommandInputs, expandCommandArgs, missingCommandInputs, type CommandInput, type CommandInputValue, type DirectoryExtra } from '@appsys-sas/devtool-shared'
 import { Button } from '@/components/ui/button'
@@ -10,9 +10,10 @@ import { cn } from '@/lib/utils'
 
 const props = defineProps<{
   command: DirectoryExtra
-  /** The values the inputs start with, their defaults when absent. */
-  initial?: CommandInputValue[] | null
 }>()
+
+/** The values of the inputs, their defaults until one is set. */
+const values = defineModel<CommandInputValue[] | null>('values')
 
 const emit = defineEmits<{
   run: [inputs: CommandInputValue[]]
@@ -24,8 +25,8 @@ defineSlots<{
 }>()
 
 const fields = computed(() => commandInputs(props.command.args))
-const values = shallowRef<CommandInputValue[]>(props.initial ?? defaultCommandInputs(props.command.args))
-const inputs = computed(() => fields.value.map((_, index) => values.value[index] ?? ''))
+const defaults = defaultCommandInputs(props.command.args)
+const inputs = computed(() => fields.value.map((_, index) => (values.value ?? defaults)[index] ?? ''))
 
 const preview = computed(() => expandCommandArgs(props.command.args, inputs.value).map(arg => (/[\s"']/.test(arg) ? JSON.stringify(arg) : arg)).join(' '))
 const missing = computed(() => missingCommandInputs(props.command.args, inputs.value).length > 0)

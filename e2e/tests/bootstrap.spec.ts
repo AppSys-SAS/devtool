@@ -1,6 +1,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
+import { callAsNewAgent, denyRequests } from '../mcp.js'
 
 const folder = process.env.E2E_FOLDER ?? ''
 const configPath = path.join(folder, 'devtool', 'config.yml')
@@ -27,18 +28,59 @@ async function reread (page: Page): Promise<void> {
   }))
 }
 
+/**
+ * Stops and closes the terminals opened since a date, asking again until none is left.
+ * @param page - A page of the devtool.
+ * @param since - The date.
+ */
+async function closeTerminals (page: Page, since: number): Promise<void> {
+  await page.evaluate(async since => new Promise<void>(resolve => {
+    const socket = new WebSocket(`ws://${window.location.host}/ws/`)
+    const actions = new Map<string, string>()
+    const close = (): void => {
+      if (!actions.size) {
+        socket.close()
+        resolve()
+        return
+      }
+      for (const [streamSlug, action] of actions) {
+        socket.send(JSON.stringify({ type: 'updateCommandStream', data: { streamSlug, action } }))
+      }
+      setTimeout(close, 100)
+    }
+    socket.onmessage = event => {
+      const { type, data } = JSON.parse(event.data as string) as { type: string, data: { slug: string, creationDate: number, stoppedDate: number | null } }
+      if (type === 'streamUpdate' && data.creationDate >= since) {
+        actions.set(data.slug, data.stoppedDate === null ? 'stop' : 'close')
+      } else if (type === 'streamRemove') {
+        actions.delete(data.slug)
+      } else if (type === 'ready') {
+        close()
+      }
+    }
+  }), since)
+}
+
 test.describe('bootstrap', () => {
   let original: string
+  let started: number
 
   test.beforeEach(async ({ page }) => {
+    started = Date.now()
     original = await readFile(configPath, 'utf8')
     await page.goto('/')
   })
 
-  test.afterEach(async ({ page }) => {
+  test.afterEach(async ({ page, context }) => {
     await writeFile(configPath, original)
     await reread(page)
-    await rm(path.join(demo, 'tools.ready'), { force: true })
+    for (const file of ['tools.ready', 'tools.broken']) {
+      await rm(path.join(demo, file), { force: true })
+    }
+    const cleaning = await context.newPage()
+    await cleaning.goto('/')
+    await denyRequests(cleaning)
+    await closeTerminals(cleaning, started)
   })
 
   /**
@@ -56,7 +98,7 @@ test.describe('bootstrap', () => {
     name: Install the tools
     path: demo
     action: [ sh, -c, 'printf "Channel? "; read channel; echo "$channel" > tools.ready; echo "installed-$channel"' ]
-    check: [ sh, -c, 'test -f tools.ready || { echo "The tools are not installed"; exit 1; }' ]
+    check: [ sh, -c, 'test -f tools.broken && { echo "The network is down"; exit 127; }; test -f tools.ready || { echo "The tools are not installed"; exit 1; }' ]
     startup: true
     prompt: true
 `
@@ -123,6 +165,10 @@ test.describe('bootstrap', () => {
     const main = page.getByRole('main')
     await expect(main).toContainText('The tools are not installed · checked')
     await expect(main).toContainText('Nothing to do · checked')
+    await writeFile(path.join(demo, 'tools.broken'), '')
+    await main.getByRole('button', { name: 'Check again' }).click()
+    await expect(main).toContainText('The tools are not installed (could not be checked: The network is down) · checked')
+    await rm(path.join(demo, 'tools.broken'))
     await writeFile(path.join(demo, 'tools.ready'), 'stable\n')
     await main.getByRole('button', { name: 'Check again' }).click()
     await expect(main).not.toContainText('The tools are not installed')
@@ -201,6 +247,64 @@ test.describe('bootstrap', () => {
     await expect(setup.getByRole('listitem')).toHaveCount(2, { timeout: 15_000 })
     await setup.getByRole('button', { name: 'Later' }).click()
     await expect(setup).toBeHidden()
+  })
+
+  test('shows the questions of an action started on its own once the form being filled in is closed', async ({ page }) => {
+    const withForm = original.replace('      ask:', '      pick: { name: Pick, args: [ echo, { name: flavor, choices: [ sweet, salty ] } ] }\n      ask:')
+    await writeFile(configPath, withForm)
+    await reread(page)
+    await page.goto('/p/demo/d/app')
+    await page.getByRole('button', { name: /^Pick/ }).locator('..').getByRole('button', { name: 'Start' }).click()
+    const form = page.getByRole('dialog', { name: 'Pick' })
+    await expect(form).toBeVisible()
+
+    await writeFile(configPath, `${withForm}\nbootstrap:\n${TOOLS.replace('printf', 'seq 60; printf')}    confirm: false\n`)
+    await reread(page)
+    await expect(page.getByText('Install the tools').first()).toBeAttached()
+    const command = page.getByRole('dialog', { name: 'Install the tools' })
+    await expect(command).toBeHidden()
+    await expect(form).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(command).toContainText('Channel?')
+    await expect.poll(async () => command.locator('pre').evaluate(output => output.scrollTop > 0 && output.scrollHeight - output.scrollTop - output.clientHeight < 2)).toBe(true)
+  })
+
+  test('shows the request of an agent over everything, even on the page listing it, then the secret, then the rest', async ({ page }) => {
+    const sockets: WebSocketRoute[] = []
+    await page.routeWebSocket('**/ws/', socket => {
+      socket.connectToServer()
+      sockets.push(socket)
+    })
+    const withInput = original.replace('      ask:', '      pick: { name: Pick, args: [ echo, picked, { name: flavor, display: dropdown, choices: [ sweet, salty, sour ] } ] }\n      ask:')
+    await writeFile(configPath, withInput)
+    await reread(page)
+    await page.goto('/agents?tab=waiting')
+    const main = page.getByRole('main')
+    await expect(main).toContainText('Nothing waiting.')
+    const answer = callAsNewAgent('bootstrap-agent', 'run_command', { command: 'demo/app/pick', inputs: { flavor: 'sweet' }, wait: { exit: true } })
+    await main.getByRole('button', { name: 'This session' }).click()
+    await expect(main).toContainText('Run Pick')
+    await main.getByRole('combobox').click()
+    await page.getByRole('option', { name: 'salty' }).click()
+    const request = page.getByRole('dialog', { name: 'Run Pick' })
+    await expect(request).toBeHidden()
+
+    sockets.at(-1)?.send(JSON.stringify({ type: 'secretRequest', data: { id: 'bootstrap-secret', label: 'bootstrap-files' } }))
+    await expect(request.getByRole('combobox')).toContainText('salty')
+    await writeFile(configPath, `${withInput}\nbootstrap:\n${TOOLS}`)
+    await reread(page)
+    await expect(page).toHaveTitle(/^\(3\)/)
+    await expect(page.getByText('Setup to finish')).toHaveCount(0)
+    await request.getByRole('combobox').click()
+    await page.getByRole('option', { name: 'sour' }).click()
+    await request.getByRole('button', { name: 'Allow once' }).click()
+    expect(await answer).toContain('picked sour')
+
+    const secret = page.getByRole('dialog', { name: 'Secret needed' })
+    await expect(secret).toBeVisible()
+    await expect(page.getByText('Setup to finish')).toHaveCount(0)
+    await secret.getByRole('button', { name: 'Cancel' }).click()
+    await expect(page.getByRole('dialog', { name: 'Setup to finish' })).toBeVisible()
   })
 
   test('closes the dialog of an action whose terminal is gone once connected again', async ({ page }) => {

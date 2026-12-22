@@ -25,6 +25,10 @@ const emit = defineEmits<{
 const now = useNow({ scheduler: tick => useIntervalFn(tick, 1000) })
 const remaining = computed(() => Math.max(0, Math.ceil((props.request.expiresAt - now.value.getTime()) / 1000)))
 const command = computed(() => (props.request.command && props.request.inputs ? findMcpCommand(configStore.projects.value, props.request.command) : null))
+const typed = computed({
+  get: () => mcpStore.typed.value[props.request.id] ?? props.request.inputs,
+  set: inputs => inputs && mcpStore.type(props.request.id, inputs)
+})
 </script>
 
 <template>
@@ -83,8 +87,8 @@ const command = computed(() => (props.request.command && props.request.inputs ? 
 
     <CommandInputsForm
       v-if="command"
+      v-model:values="typed"
       :command="command"
-      :initial="request.inputs"
     >
       <template #actions="{ inputs, missing }">
         <McpAnswerButtons
