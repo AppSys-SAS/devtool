@@ -821,7 +821,7 @@
         "type": { "type": "string", "enum": ["web", "pullRequests", "issues"], "default": "web" },
         "url": { "type": "string", "description": "web: the page shown. pullRequests and issues: the repository, its origin remote by default." },
         "embed": { "type": "boolean", "default": true, "description": "Show the page inside the devtool; false opens a new tab." },
-        "rightSidebar": { "type": "boolean", "default": true, "description": "On a project: keep its right sidebar beside the page; false leaves it out, with the button showing it." },
+        "rightSidebar": { "type": "boolean", "default": true, "description": "On a project: keep its right sidebar beside the page; false leaves out both the sidebar and the button that shows it." },
         "provider": { "type": "string", "enum": ["github", "gitlab"], "description": "The forge, guessed from github.* and gitlab.* hosts." },
         "token": { "type": "string", "description": "Access token of the forge. Value blocks are read." },
         "refresh": { "type": "number", "minimum": 0, "default": 5, "description": "Minutes between two reads, 0 to read from the button only." },

@@ -235,7 +235,7 @@ to change the default actions of every integration with `adt.agentActions`.
 | `type` | `web`, `pullRequests`, `issues` | `web` | What the integration shows. |
 | `url` | string | origin remote (forges) | Web: required, the http(s) page. Forges: the repository. |
 | `embed` | boolean | `true` | Web: show it inside the devtool. Always `false` for forges. |
-| `rightSidebar` | boolean | `true` | On a project: keep its right sidebar beside the page. `false` leaves it out, with the button showing it. |
+| `rightSidebar` | boolean | `true` | On a project: keep its right sidebar beside the page. `false` leaves out both the sidebar and the button that shows it. |
 | `provider` | `github`, `gitlab` | guessed | Forge of the repository. |
 | `token` | string | none | Access token, read with value blocks. |
 | `opAccount` | string | none | 1Password account used to read `op://` blocks of the token. |
