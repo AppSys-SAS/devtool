@@ -17,15 +17,19 @@ class FakeStream {
 
   exitCode: number | null = null
 
+  stopped = false
+
   constructor (readonly projectSlug: string | null = null, readonly directorySlug: string | null = null, readonly command: string | null = null) {}
 
   /**
    * Ends the process.
    * @param exitCode - Its exit code.
+   * @param stopped - Whether it was stopped on demand.
    */
-  end (exitCode = 0): void {
+  end (exitCode = 0, stopped = false): void {
     this.active = false
     this.exitCode = exitCode
+    this.stopped = stopped
     this.events.emit('update')
   }
 
@@ -168,7 +172,7 @@ describe('the checks of the bootstrap', () => {
     await waitShown('tools', 'silent')
     await vi.waitFor(() => expect(statuses()).toEqual({ tools: 'todo', ready: 'done', scheduled: 'unchecked', silent: 'todo' }))
     const [tools, ready, scheduled, silent] = bootstrap.state()
-    expect(tools).toEqual({ slug: 'tools', name: 'TOOLS', command: null, status: 'todo', reason: 'tools is missing', checking: false, checkedAt: tools.checkedAt, postponed: false, attended: false, tag: null })
+    expect(tools).toEqual({ slug: 'tools', name: 'TOOLS', command: null, status: 'todo', reason: 'tools is missing', failure: null, checking: false, checkedAt: tools.checkedAt, postponed: false, attended: false, tag: null })
     expect(tools.checkedAt).toBeGreaterThanOrEqual(before)
     expect(ready.reason).toBe('')
     expect(ready.checkedAt).toBeGreaterThanOrEqual(before)
@@ -204,7 +208,11 @@ describe('the checks of the bootstrap', () => {
     await fs.writeFile(path.join(folder, 'broken'), '')
     bootstrap.checkAll()
     await waitChecks(2)
-    expect(bootstrap.state()).toMatchObject([{ status: 'todo', postponed: true, reason: 'missing' }])
+    expect(bootstrap.state()).toMatchObject([{ status: 'todo', postponed: true, reason: 'missing', failure: 'Exit code 127' }])
+    await fs.rm(path.join(folder, 'broken'))
+    bootstrap.checkAll()
+    await waitChecks(3)
+    expect(bootstrap.state()).toMatchObject([{ status: 'todo', reason: 'missing', failure: null }])
   })
 
   it('reads the reason in the output of the check alone, its colors left out', async () => {
@@ -215,13 +223,13 @@ describe('the checks of the bootstrap', () => {
     expect(bootstrap.state()[0].reason).toBe('Token expired')
   })
 
-  it.each([['is not found', 'no-such-program-here'], ['cannot be run', './checks'], ['is ended by a signal', 'kill -TERM $$']])('proposes nothing when the check %s, and says so', async (_, script) => {
+  it.each([['is not found', 'no-such-program-here'], ['cannot be run', './checks'], ['is ended by a signal', 'kill -TERM $$']])('proposes nothing when the check %s, and tells why', async (_, script) => {
     await fs.writeFile(path.join(folder, 'checks'), '')
     bootstrap.configure([entry('tools', { check: line(script) })], folder)
     bootstrap.start()
     await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledWith('Bootstrap', 'tools', expect.stringContaining('Not checked')))
     expect(shown()).toEqual([])
-    expect(statuses()).toEqual({ tools: 'unknown' })
+    expect(bootstrap.state()).toMatchObject([{ status: 'unknown', reason: '', failure: expect.stringMatching(/\S/) as string }])
   })
 
   it('gives the check its environment, the values it reads never shown', async () => {
@@ -274,24 +282,33 @@ describe('the actions of the bootstrap', () => {
     await waitShown('tools')
   })
 
-  it('keeps an entry to do when its action failed and its check cannot tell', async () => {
+  it.each([['failed', 1, false], ['was stopped', 0, true]])('keeps an entry to do when its action %s and its check cannot tell', async (_, exitCode, stopped) => {
     bootstrap.configure([entry('tools', { check: line('test -f broken && exit 127; echo missing; exit 1') })], folder)
     bootstrap.start()
     await waitShown('tools')
     await fs.writeFile(path.join(folder, 'broken'), '')
     await bootstrap.run('tools', [])
-    streams[0].end(1)
+    streams[0].end(exitCode, stopped)
     await waitShown('tools')
     expect(bootstrap.state()[0].reason).toBe('missing')
   })
 
-  it('proposes the entry again with the reason when its action cannot start', async () => {
-    refusal = new Error('The worktree is being removed')
-    bootstrap.configure([entry('tools')], folder)
+  it('proposes an entry whose check never told anything when its action fails or cannot start, for that reason alone', async () => {
+    bootstrap.configure([entry('tools', { check: line('exit 127') })], folder)
     bootstrap.start()
-    await waitShown('tools')
+    await vi.waitFor(() => expect(statuses()).toEqual({ tools: 'unknown' }))
     await bootstrap.run('tools', [])
-    expect(bootstrap.state()).toMatchObject([{ slug: 'tools', status: 'todo', postponed: false, tag: null, reason: 'The worktree is being removed' }])
+    streams[0].end(1)
+    await waitShown('tools')
+    expect(bootstrap.state()).toMatchObject([{ reason: 'Its action did not succeed', failure: 'Exit code 127' }])
+    refusal = new Error('The worktree is being removed')
+    await bootstrap.run('tools', [])
+    expect(bootstrap.state()).toMatchObject([{ slug: 'tools', status: 'todo', postponed: false, tag: null, reason: 'The worktree is being removed', failure: null }])
+    refusal = null
+    await bootstrap.run('tools', [])
+    streams[1].end(1)
+    await waitShown('tools')
+    expect(bootstrap.state()).toMatchObject([{ reason: 'Its action did not succeed', failure: 'Exit code 127' }])
   })
 
   it('runs a command of the configuration with the values typed, in a dialog when asked to', async () => {
@@ -342,6 +359,25 @@ describe('the actions of the bootstrap', () => {
     streams[0].restart()
     expect(statuses()).toEqual({ tools: 'running' })
     expect(shown()).toEqual([])
+  })
+
+  it.each([['a command of the configuration', { target: TARGET }, { target: { ...TARGET, slug: 'install' } }], ['a command line', { args: ['./setup'] }, { args: ['./install'] }]])('follows a replaced action to its end only, its terminal started again later left alone, for %s', async (_, first: Partial<BootstrapCommand>, second: Partial<BootstrapCommand>) => {
+    bootstrap.configure([entry('tools', { action: line('', first) })], folder)
+    bootstrap.start()
+    await waitShown('tools')
+    await bootstrap.run('tools', [])
+    streams[0].end(1)
+    await waitShown('tools')
+    bootstrap.configure([entry('tools', { action: line('', { ...first, notifications: true }) })], folder)
+    streams[0].restart()
+    expect(statuses()).toEqual({ tools: 'running' })
+    bootstrap.configure([entry('tools', { action: line('', second) })], folder)
+    expect(statuses()).toEqual({ tools: 'running' })
+    streams[0].end(1)
+    await waitShown('tools')
+    streams[0].restart()
+    expect(statuses()).toEqual({ tools: 'todo' })
+    expect(streams[0].events.listenerCount('update')).toBe(0)
   })
 
   it.each([true, false])('follows a command started by hand during the check rather than proposing or starting it, confirm: %s', async confirm => {
@@ -420,6 +456,18 @@ describe('a change of the configuration', () => {
     await waitShown()
   })
 
+  it('forgets what the check of an entry to do answered once it changed, the new one telling nothing', async () => {
+    bootstrap.configure([entry('tools')], folder)
+    bootstrap.start()
+    await waitShown('tools')
+    bootstrap.configure([entry('tools', { check: line('exit 127') })], folder)
+    await vi.waitFor(() => expect(bootstrap.state()).toMatchObject([{ status: 'todo', reason: 'Its check changed', failure: 'Exit code 127' }]))
+    await bootstrap.run('tools', [])
+    streams[0].end(1)
+    await waitShown('tools')
+    expect(bootstrap.state()[0].reason).toBe('Its action did not succeed')
+  })
+
   it('stops the schedule and the check of an entry that is gone', async () => {
     bootstrap.configure([entry('slow', { check: line('echo $$ > pid; sleep 60') }), entry('tools', { startup: false, cron: '* * * * * *' })], folder)
     bootstrap.start()
@@ -448,14 +496,14 @@ describe('a change of the configuration', () => {
     readAuth.mockImplementation(async () => new Promise<string>(resolve => {
       answer = resolve
     }))
-    const check = line('true', { env: { USER_NAME: '{{ auth://username }}', LEAKED: '{{ $(touch leaked) }}' } })
+    const check = line('true', { env: { USER_NAME: '{{ auth://username }} {{ auth://email }}', TOKEN: '{{ auth://token }}' } })
     bootstrap.configure([entry('tools', { check })], folder)
     bootstrap.start()
     await vi.waitFor(() => expect(readAuth).toHaveBeenCalled())
     bootstrap.configure([], folder)
     answer('ada')
-    await delay(300)
-    expect(await fs.readdir(folder)).toEqual([])
+    await delay(50)
+    expect(readAuth.mock.calls).toEqual([['username']])
   })
 
   it('leaves alone the terminal of an entry that is gone', async () => {

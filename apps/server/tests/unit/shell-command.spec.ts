@@ -74,10 +74,11 @@ describe('a shell command without terminal', () => {
     await vi.waitFor(() => expect(pids.filter(alive)).toEqual([]))
   })
 
-  it('ends with its shell when a process it left keeps its output open', async () => {
-    const result = await execInShell('sleep 60 & echo $! > child; echo done; exit 4', place(), new AbortController().signal)
-    process.kill(await pidIn('child'))
+  it.each([['open', ''], ['closed', '>/dev/null 2>&1']])('ends with its shell, stopping a process it left with its output %s', async (_, redirection) => {
+    const result = await execInShell(`sleep 60 ${redirection} & echo $! > child; echo done; exit 4`, place(), new AbortController().signal)
     expect(result).toMatchObject({ code: 4, stdout: 'done\n' })
+    const pid = await pidIn('child')
+    await vi.waitFor(() => expect(alive(pid)).toBe(false))
   }, 10_000)
 
   it('does not start once its signal is aborted', async () => {

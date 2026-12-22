@@ -66,8 +66,13 @@ interface CheckVerdict {
 interface BootstrapTask {
   entry: BootstrapEntry
   status: BootstrapStatus
+  /** Why its action is needed or could not start, empty when neither is known. */
   reason: string
-  /** When its check last answered, null before it does. */
+  /** What the last check that could tell found missing, empty when nothing. */
+  missing: string
+  /** Why its last check could not tell, null when it could. */
+  failure: string | null
+  /** When its check last ended, null before it does. */
   checkedAt: number | null
   /** Whether the developer put it off until its next check. */
   postponed: boolean
@@ -88,6 +93,24 @@ interface BootstrapTask {
  */
 function entryValues (entry: BootstrapEntry): string {
   return JSON.stringify([entry, automationValues(entry.action.automation), automationValues(entry.check.automation)])
+}
+
+/**
+ * Describes the check of an entry, to tell whether the configuration changed it.
+ * @param entry The entry.
+ * @returns Its settings, as one text.
+ */
+function checkValues ({ check }: BootstrapEntry): string {
+  return JSON.stringify([check, automationValues(check.automation)])
+}
+
+/**
+ * Describes what an action runs, to tell whether a terminal started for it still does.
+ * @param action The action.
+ * @returns The command of the configuration it names, else its command line, folder and environment, as one text.
+ */
+function actionValues ({ target, args, cwd, env }: BootstrapCommand): string {
+  return JSON.stringify(target ?? { args, cwd, env })
 }
 
 /**
@@ -140,7 +163,10 @@ export class DevtoolBootstrap {
       const kept = previous.get(entry.slug)
       previous.delete(entry.slug)
       const changed = kept !== undefined && entryValues(kept.entry) !== entryValues(entry)
-      const task: BootstrapTask = kept ?? { entry, status: 'unchecked', reason: '', checkedAt: null, postponed: false, asked: false, tag: null, check: null, unfollow: null }
+      const task: BootstrapTask = kept ?? { entry, status: 'unchecked', reason: '', missing: '', failure: null, checkedAt: null, postponed: false, asked: false, tag: null, check: null, unfollow: null }
+      if (checkValues(task.entry) !== checkValues(entry)) {
+        this.forgetAnswer(task)
+      }
       task.entry = entry
       this._tasks.set(entry.slug, task)
       if (entry.cron) {
@@ -163,6 +189,18 @@ export class DevtoolBootstrap {
   }
 
   /**
+   * Forgets what the check of an entry answered, once the configuration gives it another check.
+   * @param task The entry.
+   */
+  private forgetAnswer (task: BootstrapTask): void {
+    task.missing = ''
+    if (task.status === 'todo') {
+      task.reason = 'Its check changed'
+      task.failure = null
+    }
+  }
+
+  /**
    * Checks the entries checked when the server starts.
    */
   start (): void {
@@ -179,12 +217,13 @@ export class DevtoolBootstrap {
    * @returns The entries, in the order of the configuration.
    */
   state (): BootstrapTaskPayload[] {
-    return [...this._tasks.values()].map(({ entry, status, reason, check, checkedAt, postponed, asked, tag }) => ({
+    return [...this._tasks.values()].map(({ entry, status, reason, failure, check, checkedAt, postponed, asked, tag }) => ({
       slug: entry.slug,
       name: entry.name,
       command: entry.action.target,
       status,
       reason,
+      failure,
       checking: check !== null,
       checkedAt,
       postponed,
@@ -255,7 +294,7 @@ export class DevtoolBootstrap {
     const running = this.runningStream(task.entry.action)
     if (running) {
       task.asked = false
-      this.follow(task, running)
+      this.follow(task, running, task.entry.action)
       return
     }
     await this.check(task, { launch: task.status !== 'todo', quiet })
@@ -274,11 +313,12 @@ export class DevtoolBootstrap {
 
   /**
    * Runs the check of an entry, replacing the one in progress, then follows, runs or proposes its action when needed.
-   * A check that cannot tell proposes nothing, but an entry to do stays as it is and one whose action failed is to do.
+   * A check that cannot tell proposes nothing, but an entry to do stays to do, why it could not tell kept beside its
+   * reason, and one whose action failed is to do.
    * @param task The entry.
    * @param options What follows.
    * @param options.launch Whether an action needing no confirmation may run at once.
-   * @param options.failed Whether the action just failed.
+   * @param options.failed Whether the action just failed or was stopped.
    * @param options.quiet Whether an entry not proposed yet is only marked to do.
    */
   private async check (task: BootstrapTask, { launch, failed = false, quiet = false }: { launch: boolean, failed?: boolean, quiet?: boolean }): Promise<void> {
@@ -293,17 +333,20 @@ export class DevtoolBootstrap {
     }
     task.check = null
     task.checkedAt = Date.now()
+    task.failure = verdict.needed === null ? verdict.reason : null
+    if (verdict.needed !== null) {
+      task.missing = verdict.needed ? verdict.reason : ''
+    }
     if (verdict.needed) {
       const running = this.runningStream(entry.action)
       if (running) {
         task.asked = false
-        this.follow(task, running)
+        this.follow(task, running, entry.action)
         return
       }
       const inputs = defaultCommandInputs(entry.action.args)
       if (launch && !entry.confirm && !missingCommandInputs(entry.action.args, inputs).length) {
         task.asked = false
-        task.reason = verdict.reason
         await this.launch(task, inputs)
         return
       }
@@ -313,13 +356,13 @@ export class DevtoolBootstrap {
     if (verdict.needed === null) {
       logger.warn('Bootstrap', entry.slug, `Not checked: ${verdict.reason}`)
       if (failed) {
-        this.propose(task, task.reason || verdict.reason)
+        this.propose(task, task.missing || 'Its action did not succeed')
         return
       }
     }
     if (verdict.needed === false || task.status !== 'todo') {
       task.status = verdict.needed === false ? 'done' : 'unknown'
-      task.reason = verdict.needed === false ? '' : verdict.reason
+      task.reason = ''
       task.tag = null
     }
     this.publish()
@@ -363,23 +406,19 @@ export class DevtoolBootstrap {
       runShell: async command => readFromShell(command, place, signal),
       readAuth: this._host.readAuth
     })
-    const resolve = async (value: string): Promise<string> => {
-      signal.throwIfAborted()
-      return secrets.resolve(value)
-    }
     const run = async (): Promise<CheckVerdict> => {
       const args: CommandArg[] = []
       for (const arg of check.args) {
-        args.push(typeof arg === 'string' ? await resolve(arg) : arg)
+        args.push(typeof arg === 'string' ? await secrets.resolve(arg, signal) : arg)
       }
       const env = { ...place.env }
       for (const [key, value] of Object.entries(check.env)) {
-        env[key] = await resolve(value)
+        env[key] = await secrets.resolve(value, signal)
       }
       const line = expandCommandArgs(args, defaultCommandInputs(check.args)).map(arg => shellEscapePosix(replaceVariables(arg, { CWD: check.cwd }))).join(' ')
       const { code, stdout, stderr } = await execInShell(`${line} 2>&1`, { ...place, env }, signal)
       if (code === null) {
-        return { needed: null, reason: stderr }
+        return { needed: null, reason: stderr.trim() || 'Ended by a signal' }
       }
       const reason = stripAnsi(secrets.scrub(stdout)).split(/[\r\n]+/).map(text => text.trim()).filter(Boolean).at(-1) ?? `Exit code ${code}`
       return { needed: couldNotRun(code) ? null : code !== 0, reason }
@@ -408,11 +447,12 @@ export class DevtoolBootstrap {
     const { target, args, env, cwd, shell, killSignal, notifications, automation } = entry.action
     const running = this.runningStream(entry.action)
     if (running) {
-      this.follow(task, running)
+      this.follow(task, running, entry.action)
       return
     }
     this.stopCheck(task)
     task.status = 'running'
+    task.failure = null
     task.tag = entry.prompt ? randomUUID() : null
     this.publish()
     try {
@@ -431,7 +471,7 @@ export class DevtoolBootstrap {
         { automation: target ? null : automation }
       )
       if (this._tasks.get(entry.slug) === task) {
-        this.follow(task, stream)
+        this.follow(task, stream, entry.action)
       }
     } catch (error) {
       this.propose(task, error instanceof Error ? error.message : String(error))
@@ -439,16 +479,21 @@ export class DevtoolBootstrap {
   }
 
   /**
-   * Follows the terminal running the action of an entry until it is closed, in place of the one followed before: the
-   * entry is checked again each time the action ends.
+   * Follows the terminal running the action of an entry until it is closed, or starts again after its end once the entry
+   * has another action, in place of the one followed before: the entry is checked again each time the action ends.
    * @param task The entry.
    * @param stream The terminal.
+   * @param action The action it runs.
    */
-  private follow (task: BootstrapTask, stream: DevtoolCommandStream): void {
+  private follow (task: BootstrapTask, stream: DevtoolCommandStream, action: BootstrapCommand): void {
     task.unfollow?.()
     let active: boolean | null = null
     const updated = (): void => {
       if (stream.active === active) {
+        return
+      }
+      if (active === false && actionValues(action) !== actionValues(task.entry.action)) {
+        unfollow()
         return
       }
       active = stream.active
@@ -458,7 +503,7 @@ export class DevtoolBootstrap {
         this.publish()
       } else {
         task.asked = false
-        void this.check(task, { launch: false, failed: stream.exitCode !== 0 })
+        void this.check(task, { launch: false, failed: stream.exitCode !== 0 || stream.stopped })
       }
     }
     const unfollow = (): void => {
