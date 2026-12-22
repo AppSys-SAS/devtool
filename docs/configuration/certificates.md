@@ -27,10 +27,10 @@ loadBalancers:
 - The first certificate declared is the default one, served when no domain matches.
 - Declaring a certificate turns the load balancer to HTTPS, with HTTP/2.
 
-The Server page lists the certificates with their expiry date. From `warn` days before the expiry (30 by
-default) it shows a warning.
+The **Server settings** of the home page list the certificates with their expiry date. From `warn` days before the
+expiry (30 by default), a certificate moves to what needs attention.
 
-<demo-screenshot name="certificates" alt="The Certificates card of the Server page, one certificate renewed on its own, the other by its button" />
+<demo-screenshot name="certificates" alt="The Certificates card of the home page, one certificate renewed on its own, the other by its button" />
 
 ## Renew with ACME
 
@@ -69,7 +69,7 @@ own version and removes the older ones.
 
 | `trigger` | Renews |
 | --- | --- |
-| `button` (default) | From the Server page, forced even when not due. |
+| `button` (default) | From the home page, forced even when not due. |
 | `auto` | When the server starts, then twice a day once the certificate expires within `before` days, at most once a day. |
 | `both` | Both. |
 
@@ -80,7 +80,7 @@ The load balancer serves the new certificate right away, without a restart.
 
 ::: tip Share the renewed certificate with the team
 When `crt` and `key` are [synchronized files of the environment](/configuration/environment/), the
-Server page offers to push them to their backend after a renewal. Your teammates then get the new certificate
+home page offers to push them to their backend after a renewal. Your teammates then get the new certificate
 with their next pull.
 :::
 
@@ -107,7 +107,7 @@ Renewal writes files: `crt` and `key` must be files, not PEM texts. Otherwise th
 `needs crt and key to be files, not PEM texts` and ignores `acme`.
 :::
 
-## When the Server page warns
+## When the home page warns
 
 - A certificate renewed by its button, or not renewed at all, warns from `warn` days before its expiry.
 - A certificate renewed on its own (`auto` or `both`) warns from `before` days, once its automatic
@@ -121,7 +121,7 @@ Renewal writes files: `crt` and `key` must be files, not PEM texts. Otherwise th
 | --- | --- | --- | --- |
 | `crt` | path or PEM | required | The certificate. |
 | `key` | path or PEM | required | Its private key. |
-| `warn` | days | `30` | When the Server page starts to warn. |
+| `warn` | days | `30` | When the home page starts to warn. |
 | `acme` | map | | Renewal, below. |
 | `mcp` | level or levels | inherited | What agents may do, see [Agent permissions](/configuration/mcp). |
 

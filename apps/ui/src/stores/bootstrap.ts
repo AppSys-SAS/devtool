@@ -18,6 +18,9 @@ class BootstrapStore {
   /** The entries whose action the developer waits for. */
   attended = computed(() => this.tasks.value.filter(task => task.attended))
 
+  /** Whether an entry is being checked. */
+  checking = computed(() => this.tasks.value.some(task => task.checking))
+
   /** Whether the developer asked for the entries to do, even while an action runs. */
   asked = useKeptState(() => 'bootstrap-asked', () => false, isBoolean)
 

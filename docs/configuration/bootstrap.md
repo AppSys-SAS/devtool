@@ -33,9 +33,11 @@ Without `bootstrap`, nothing is checked.
 
 - While something is left to do, a wrench at the bottom of the sidebar tells how many entries are, and opens the
   window again.
-- The **Setup** card of the Server page lists every entry, those in order included, with what its check said and
-  when. **Run** starts an action whatever its check said, and **Check again** checks them all, the answers shown
-  in the card. An entry with `confirm: false` is run when its check fails, as at any other check.
+- What is left to do shows on the [home page](/configuration/devtool#the-home-page), among what needs attention, with
+  what its check said and when.
+- The **Setup** card, in the **Server settings** of the home page, lists the other entries, those in order included.
+  **Run** starts an action whatever its check said, and **Check again** checks them all. An entry with
+  `confirm: false` is run when its check fails, as at any other check.
 
 ## The action and its check
 

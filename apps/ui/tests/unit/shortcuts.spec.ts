@@ -100,6 +100,8 @@ describe('the count of an integration listing pull requests', () => {
       key: 'web/pulls',
       kind: 'pullRequests',
       counts: {},
+      home: {},
+      homeError: null,
       viewer: 'grace',
       updatedAt: '2026-12-01T10:00:00Z',
       loading: false,
@@ -120,7 +122,7 @@ describe('the count of an integration listing pull requests', () => {
   })
 
   it('adds the counts of the forge of the filters with badge once it counted each of them', () => {
-    const state = { key: 'web/pulls', kind: 'pullRequests' as const, viewer: 'grace', updatedAt: '2026-12-01T10:00:00Z', loading: false, error: null, items: [pullRequest(1, { reviewRequested: true })] }
+    const state = { key: 'web/pulls', kind: 'pullRequests' as const, viewer: 'grace', updatedAt: '2026-12-01T10:00:00Z', loading: false, error: null, homeError: null, home: {}, items: [pullRequest(1, { reviewRequested: true })] }
 
     forgeItemsStore.load([{ ...state, counts: { open: 45, review: 6, bugs: 3 } }])
     expect(countOf(pulls)).toBe(9)

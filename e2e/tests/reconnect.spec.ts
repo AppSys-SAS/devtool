@@ -37,7 +37,7 @@ test.describe('connection to the server', () => {
     const connections = await routeConnections(page)
     await page.clock.install()
     await page.goto('/')
-    const dashboard = page.getByText('Configuration status and validation warnings.')
+    const dashboard = page.getByRole('button', { name: 'Rescan Config Paths' })
     await expect(dashboard).toBeVisible()
     await pauseTimers(page)
 
@@ -84,7 +84,7 @@ test.describe('connection to the server', () => {
       })
     })
     await page.goto('/')
-    const dashboard = page.getByText('Configuration status and validation warnings.')
+    const dashboard = page.getByRole('button', { name: 'Rescan Config Paths' })
     await expect(dashboard).toBeVisible()
     await page.evaluate(() => Object.assign(window, { beforeReload: true }))
 

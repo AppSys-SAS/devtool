@@ -116,7 +116,7 @@ sections:
     order: [ web, integration:pulls, api ]
 ```
 
-The Sidebar card of the Server page edits these orders by drag and drop.
+The Sidebar card, in the **Server settings** of the home page, edits these orders by drag and drop.
 
 ## Folding a section
 

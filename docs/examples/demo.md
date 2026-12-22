@@ -45,9 +45,10 @@ devtool.
 
 | Feature | Where to see it | Documentation |
 |---|---|---|
-| Files, includes, personal file, paths, variables | `devtool/config.yml` includes `projects/*.yml`; `config.local.yml` holds the workspace and the personal settings; the Server page shows no warning | [Files and merging](/configuration/overview) |
+| Files, includes, personal file, paths, variables | `devtool/config.yml` includes `projects/*.yml`; `config.local.yml` holds the workspace and the personal settings; the home page shows no warning | [Files and merging](/configuration/overview) |
 | Name, icon, ports, cache, shell, notifications | the tab title and icon; the cache in `data/cache` | [The devtool](/configuration/devtool) |
-| Sidebar | Environment, Configs and sign-in links, the root integrations as an icon and a row, sections in manual order, icons and lines of sections and projects, the Sidebar card of the Server page | [The devtool](/configuration/devtool), [Sections](/configuration/sections) |
+| Sidebar | Environment, Configs and sign-in links, the root integrations as an icon and a row, sections in manual order, icons and lines of sections and projects, the Sidebar card in the Server settings of the home page | [The devtool](/configuration/devtool), [Sections](/configuration/sections) |
+| Home page | what needs attention, what runs but the stack, the tools with a command of the stack, the pull requests of `vuejs/core` ready to merge or in draft, five at most, and the issues of the person | [The home page](/configuration/devtool#the-home-page) |
 | Sections | Apps (started and stopped from its header), Shop (never folded), Tools, Playground (missing, with a button creating it), Uncategorized; each folds, remembered by the browser | [Sections](/configuration/sections) |
 | Worktrees | the Shop section: `data/shop` is a git repository with the worktree `feature-login`; its menu switches to it, the storefront runs there on a port of its own at `storefront-feature-login.localhost`, `cart.localhost` stays with the section until the worktree serves it, and the local file `storefront/.env` is copied on demand | [Worktrees](/configuration/worktrees) |
 | Ports and variables | the storefront names its port `http` once, its hosts with `%{ADT:WORKTREE:-}`, its branch and folders with `%{ADT:BRANCH}`, `%{ADT:DIR}` and `%{ADT:ROOT}` | [Variables](/configuration/overview#variables) |
@@ -61,7 +62,7 @@ devtool.
 | Sign-in | the sign-in state of the sidebar, `npm run devtool -- login`, the groups used by the environment | [Sign-in](/configuration/auth) |
 | Folders of files | the Config folder of the API, the public files of the front (hidden ones shown), the handbook with its Markdown preview | [Files](/configuration/files) |
 | Agent skills | the skill editor of the Tools section; skills served over MCP by name and by pattern, every skill by another folder | [Agent skills](/agents/skills) |
-| Integrations | web pages at the root (all on the Server page), on the Apps section and on projects; pull requests of `vuejs/core`, issues of the devtool repository | [Integrations](/configuration/integrations) |
+| Integrations | web pages at the root (all on the home page), on the Apps section and on projects; pull requests of `vuejs/core`, issues of the devtool repository | [Integrations](/configuration/integrations) |
 | Coding agents | Review, analyze and fix buttons, the agent chooser, prompts of their own | [Coding agents](/agents/coding-agents) |
 | Agent permissions | the Agents page: levels by category, section, project, command and item, clients and shell rules, requests, history, grants, edit mode | [Agent permissions](/configuration/mcp), [MCP server](/agents/mcp-server) |
 | Environment | the Environment page grouped by type: files, databases (PostgreSQL, MariaDB, MongoDB, devtool and native formats), buckets and Redis, pulls on a schedule | [Environment](/configuration/environment/) |
@@ -81,10 +82,10 @@ Every screenshot of this documentation is taken from the demo, in the light and 
 `/tmp/devtool-demo` and starts the containers of the demo from scratch: they are shared by every copy
 of the demo, so any other copy loses the data of its containers.
 
-### Server and projects
+### Home page and projects
 
-<demo-screenshot name="server" alt="The Server page: configuration warnings and the order of the sidebar" />
-<demo-screenshot name="certificates" alt="The Certificates card of the Server page, one certificate renewed on its own, the other by its button" />
+<demo-screenshot name="server" alt="The home page: what needs attention, what runs, the tools and the pull requests, above the settings of the server" />
+<demo-screenshot name="certificates" alt="The Certificates card of the home page, one certificate renewed on its own, the other by its button" />
 <demo-screenshot name="project" alt="A project: its main command in a terminal, its services and commands next to it" />
 <demo-screenshot name="command-dialog" alt="The dialog of a command asking for its inputs: buttons, a dropdown, a checkbox and a text" />
 <demo-screenshot name="command-page" alt="A command with form: page, its input asked on its own page" />

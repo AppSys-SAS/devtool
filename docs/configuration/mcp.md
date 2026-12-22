@@ -132,7 +132,7 @@ adt:
 - Agents never change the files the devtool configuration is read from, whatever folder of files they go
   through: a write, creation, rename or removal that would change them, such as a file an `include` would
   then read, is undone and refused. What someone else changed meanwhile is never overwritten: a change
-  that cannot be fully undone shows as a warning on the Server page, naming the paths to check. Agents
+  that cannot be fully undone shows as a warning on the home page, naming the paths to check. Agents
   never see the included files in Configs.
 - While a file of the devtool configuration cannot be read or does not parse (a missing `config.local.yml`
   aside), every change of files by agents is refused with `the configuration of the devtool cannot be

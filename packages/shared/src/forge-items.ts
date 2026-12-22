@@ -176,6 +176,22 @@ export function forgeEntries (state: ForgeItemsPayload): ForgeEntry[] {
 }
 
 /**
+ * Lists the items of an integration the home page picks from, with their kind: those read for every use, then those
+ * read for the filters of the page, each item once, as read for every use first.
+ * @param state The items of the integration.
+ * @returns Each item with its kind.
+ */
+export function homeEntries (state: ForgeItemsPayload): ForgeEntry[] {
+  const entries: ForgeEntry[] = [
+    ...forgeEntries(state),
+    ...(state.kind === 'pullRequests'
+      ? Object.values(state.home).flat().map(item => ({ kind: 'pullRequests' as const, item }))
+      : Object.values(state.home).flat().map(item => ({ kind: 'issues' as const, item })))
+  ]
+  return [...new Map(entries.reverse().map(entry => [entry.item.number, entry])).values()]
+}
+
+/**
  * Names an integration of a section or of one of its projects among those of the configuration.
  * @param section The slug of the section.
  * @param project The slug of the project declaring it, null for the section itself.

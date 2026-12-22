@@ -160,7 +160,7 @@ The keys of each type are listed on its page: [cdn](/configuration/environment/c
 
 ### Warnings
 
-The Server page lists these problems. Except for the last three, each one also stops the environment
+The home page lists these problems. Except for the last three, each one also stops the environment
 (see [Errors](#errors)).
 
 - `environment.backends: must be a map of backends by name`

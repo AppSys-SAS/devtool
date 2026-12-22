@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import router from '@/router'
-import { type AgentDefinition, type AppearanceSettings, type ClientConfigPayload, defaultAppearance, type EditorSettings, type IntegrationDefinition, type LoadBalancerAddress, type ProjectDefinition, type SidebarSettings, type StreamUpdatePayload, type TerminalSettings, type WsPayloadMap } from '@appsys-sas/devtool-shared'
+import { type AgentDefinition, type AppearanceSettings, type ClientConfigPayload, defaultAppearance, type EditorSettings, type HomeBlock, type IntegrationDefinition, type LoadBalancerAddress, type ProjectDefinition, type SidebarSettings, type StreamUpdatePayload, type TerminalSettings, type WsPayloadMap } from '@appsys-sas/devtool-shared'
 import { CommandStreamStore } from './command-stream'
 import { CommandStreamOutputStore } from './command-stream-output'
 import type { WsConfigPayload } from '@/types'
@@ -31,6 +31,9 @@ class ConfigStore {
   projects = ref<Record<string, ProjectDefinition> | null>(null)
 
   sidebar = ref<SidebarSettings>({ ...HIDDEN_SIDEBAR })
+
+  /** The blocks of the home page, in the order shown, none before the configuration is received. */
+  home = ref<HomeBlock[]>([])
 
   /** How the repositories of the Git page are ordered and grouped, and where `adt.git` is declared. */
   git = ref<ClientConfigPayload['git']>({ sort: 'config', order: [], groups: [], target: { path: ['adt', 'git', 'sort'], declaredIn: null } })
@@ -66,6 +69,7 @@ class ConfigStore {
       this.integrations.value = []
       this.projects.value = null
       this.sidebar.value = { ...HIDDEN_SIDEBAR }
+      this.home.value = []
       this.mcp.value = null
       this.agents.value = []
       this.terminals.value = { ...DEFAULT_TERMINALS, colors: this.terminals.value.colors }
@@ -81,6 +85,7 @@ class ConfigStore {
     this.integrations.value = config.integrations
     this.projects.value = config.projects
     this.sidebar.value = config.sidebar
+    this.home.value = config.home
     this.git.value = config.git ?? this.git.value
     this.mcp.value = config.mcp
     this.agents.value = config.agents

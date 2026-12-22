@@ -6,14 +6,22 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { expiresWithin, expiryClass, expiryLabel } from '@/lib/expiry'
+import { certificateRenewable, certificateWarning, expiryClass, expiryLabel } from '@/lib/expiry'
 import certificatesStore from '@/stores/certificates'
 import commandRunsStore from '@/stores/command-runs'
 import configStore from '@/stores/config'
 import environmentStore from '@/stores/environment'
 import wsStore from '@/stores/ws'
 
-const certificates = certificatesStore.items
+const { hidden } = defineProps<{
+  /** The certificates left out, by name, such as those shown elsewhere on the page. */
+  hidden: ReadonlySet<string>
+}>()
+
+const emit = defineEmits<{
+  /** Renewed files are sent to the environment, the row of their certificate telling where it stands. */
+  push: []
+}>()
 
 /** The renewal this interface asked for, followed until it ends. */
 const pending = shallowRef<{ name: string, tag: string, started: boolean } | null>(null)
@@ -27,7 +35,7 @@ const pushOpen = computed({
   }
 })
 
-watch(certificates, items => {
+watch(certificatesStore.items, items => {
   const renewal = pending.value
   const item = renewal ? items.find(certificate => certificate.name === renewal.name) : undefined
   if (!renewal || !item) {
@@ -54,30 +62,6 @@ watch(certificates, items => {
 })
 
 /**
- * Warns about a certificate that expires within its warning days and is not renewing.
- * @param certificate The certificate.
- * @returns The warning, null when there is none.
- */
-function warning (certificate: CertificatePayload): string | null {
-  if (!certificate.expiresAt || certificate.renewal || !expiresWithin(certificate.expiresAt, certificate.warnDays)) {
-    return null
-  }
-  if (certificate.trigger === 'auto' || certificate.trigger === 'both') {
-    return 'The automatic renewal has not succeeded yet.'
-  }
-  return certificate.trigger === 'button' ? 'Renew it soon.' : 'Replace it soon.'
-}
-
-/**
- * Says whether a certificate offers its renewal button.
- * @param certificate The certificate.
- * @returns True when it is renewed from its button.
- */
-function renewable (certificate: CertificatePayload): boolean {
-  return certificate.trigger === 'button' || certificate.trigger === 'both'
-}
-
-/**
  * Renews a certificate now, its output shown in the command dialog, the push asked for after its last renewal
  * forgotten.
  * @param certificate The certificate.
@@ -96,6 +80,9 @@ function renew (certificate: CertificatePayload): void {
  * and why it could not start, null when it started.
  */
 const pushed = shallowRef<{ name: string, paths: string[], before: string | null, refused: string | null } | null>(null)
+
+/** The certificates shown, the one whose push was asked for always among them to tell where it stands. */
+const certificates = computed(() => certificatesStore.items.value.filter(certificate => !hidden.has(certificate.name) || pushed.value?.name === certificate.name))
 
 /** Where the push asked for stands, as the certificate shows it, null when none was asked for. */
 const pushStatus = computed((): { text: string, failed: boolean, running: boolean } | null => {
@@ -126,6 +113,7 @@ function push (): void {
   if (!offer) {
     return
   }
+  emit('push')
   const run = environmentStore.state.value?.run ?? null
   if (run && !run.finished) {
     pushed.value = { name: offer.name, paths: offer.paths, before: run.id, refused: 'Not pushed: another run of the environment is in progress, push from the Environment page once it ends' }
@@ -134,6 +122,8 @@ function push (): void {
   pushed.value = { name: offer.name, paths: offer.paths, before: run?.id ?? null, refused: null }
   wsStore.envRun('push', offer.paths.map(path => ({ path, tables: null, keys: null })), offer.revision)
 }
+
+defineExpose({ renew })
 </script>
 
 <template>
@@ -171,11 +161,11 @@ function push (): void {
             </span>
           </p>
           <p
-            v-if="warning(certificate)"
+            v-if="certificateWarning(certificate)"
             class="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400"
           >
             <TriangleAlert class="size-3 shrink-0" />
-            {{ warning(certificate) }}
+            {{ certificateWarning(certificate) }}
           </p>
           <p
             v-if="pushStatus && pushed?.name === certificate.name"
@@ -196,7 +186,7 @@ function push (): void {
           auto
         </Badge>
         <Button
-          v-if="renewable(certificate)"
+          v-if="certificateRenewable(certificate)"
           size="sm"
           variant="outline"
           class="gap-1.5"

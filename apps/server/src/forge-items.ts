@@ -33,10 +33,12 @@ import type {
   ForgePullRequestCreatedPayload,
   ForgePullRequestFormPayload,
   ForgeUserPayload,
+  ForgeFilter,
   ForgeItemsPayload,
   ForgeItemState,
   ForgeKind,
   ForgeListPayload,
+  ForgeListQuery,
   ForgeOptionField,
   ForgeOptionsPayload,
   ForgeTimelineEvent,
@@ -46,8 +48,8 @@ import type {
   IntegrationDefinition,
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
-import { FORGE_COMPARED_BRANCHES, forgeChangesTargetName, forgeComparisonTarget, forgePipelinesName, MAX_FORGE_UPLOAD_BYTES, forgeCriteriaQuery, forgeListQuery, gitIntegrationKey, integrationKey, logger } from '@appsys-sas/devtool-shared'
-import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, type MediaSource, mediaTypeOf, LIST_PAGE_SIZE, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
+import { FORGE_COMPARED_BRANCHES, forgeChangesTargetName, forgeComparisonTarget, forgePipelinesName, MAX_FORGE_UPLOAD_BYTES, forgeCriteriaQuery, forgeListQuery, gitIntegrationKey, homeBlockShows, integrationKey, logger } from '@appsys-sas/devtool-shared'
+import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, type MediaSource, mediaTypeOf, LIST_PAGE_SIZE, LIST_SIZE, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
 import type { GitMediaShelf } from './git-media.js'
 import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
 import { integrationAutomationKey } from './configure.js'
@@ -133,15 +135,54 @@ function readStates (integration: IntegrationDefinition): ForgeItemState[] {
  * kept when the others cannot be read.
  * @param read Reads the items in some states.
  * @param others The states other than open to read, none to read the open items alone.
- * @returns The username of the token, the items, the last changed first, and why the other states could not be read.
+ * @returns The username of the token, the items, the last changed first, whether the repository may hold more open items,
+ * and why the other states could not be read.
  * @throws {Error} When the open items cannot be read.
  */
-async function readOpenFirst<T extends ForgeItemBase> (read: (states: readonly ForgeItemState[]) => Promise<ForgeItems<T>>, others: ForgeItemState[]): Promise<ForgeItems<T> & { failure: { error: unknown } | null }> {
+async function readOpenFirst<T extends ForgeItemBase> (read: (states: readonly ForgeItemState[]) => Promise<ForgeItems<T>>, others: ForgeItemState[]): Promise<ForgeItems<T> & { partial: boolean, failure: { error: unknown } | null }> {
   const [open, more] = await Promise.all([
     read(['open']),
     others.length ? read(others).then(value => ({ value, failure: null }), (error: unknown) => ({ value: null, failure: { error } })) : { value: null, failure: null }
   ])
-  return { viewer: open.viewer, items: joinStates([open.items, more.value?.items ?? []]), failure: more.failure }
+  return { viewer: open.viewer, items: joinStates([open.items, more.value?.items ?? []]), partial: open.items.length >= LIST_SIZE, failure: more.failure }
+}
+
+/**
+ * Lists what is read besides the items of an integration for the filters of the home page: each state they name other
+ * than open, and the open items too when the repository may hold more of them than those read.
+ * @param source The integration.
+ * @param viewer The username of the person, null when unknown.
+ * @param partial Whether the repository may hold more open items than those read.
+ * @returns The queries by name, each once and about one state, the last changed items first, those about the person left
+ * out while it is unknown.
+ */
+function homeQueries (source: ForgeSource, viewer: string | null, partial: boolean): Map<string, ForgeListQuery> {
+  const queries = new Map<string, ForgeListQuery>()
+  for (const { criteria } of source.homeFilters) {
+    for (const state of criteria.states.filter(candidate => partial || candidate !== 'open')) {
+      const query = forgeCriteriaQuery({ ...criteria, states: [state] }, viewer, source.kind)
+      if (query) {
+        queries.set(JSON.stringify(query), { ...query, sort: 'updatedDesc' })
+      }
+    }
+  }
+  return queries
+}
+
+/**
+ * Reads the first page of the items matching each of some queries, a query that fails keeping its last answer.
+ * @param before The last answer of each query, by name.
+ * @param queries The queries, by name.
+ * @param list Reads the first page of the items matching a query.
+ * @returns The items of each query, by name, and why one failed, null when none did.
+ */
+async function readMatching<T> (before: Record<string, T[]>, queries: Map<string, ForgeListQuery>, list: (query: ForgeListQuery) => Promise<ForgeItems<T>>): Promise<{ home: Record<string, T[]>, failure: { error: unknown } | null }> {
+  let failure: { error: unknown } | null = null
+  const pages = await Promise.all([...queries].map(async ([name, query]): Promise<[string, T[]]> => [name, await list(query).then(page => page.items, (error: unknown) => {
+    failure = { error }
+    return before[name] ?? []
+  })]))
+  return { home: Object.fromEntries(pages), failure }
 }
 
 /**
@@ -197,6 +238,8 @@ interface ForgeSource {
   /** The token, its value blocks not read yet, null for none. */
   token: string | null
   automation: CommandAutomation | null
+  /** The filters of the blocks of the home page showing its items. */
+  homeFilters: ForgeFilter[]
 }
 
 /**
@@ -216,7 +259,7 @@ function readsAlike (before: ForgeSource | undefined, source: ForgeSource): bool
 
 /**
  * The pull requests and issues of the integrations listing them, open and in the states their filters and
- * actions name, read on demand and every `refresh` minutes once an interface asked for them, and the timeline
+ * actions name, with those the home page shows of them, read on demand and every `refresh` minutes once an interface asked for them, and the timeline
  * of an item when asked for, each token read once until the configuration changes or the forge refuses it.
  */
 export class DevtoolForgeItems {
@@ -272,13 +315,15 @@ export class DevtoolForgeItems {
    */
   configure (config: RuntimeConfig, automations: Record<string, CommandAutomation>, tokens: Record<string, string>): void {
     const previous = this._sources
+    const homeFilters = (kind: ForgeKind, section: string | null, project: string | null): ForgeFilter[] =>
+      config.adt.home.flatMap(block => (block.type === kind && homeBlockShows(block, section, project) ? block.filters : []))
     this._sources = new Map()
     for (const section of Object.values(config.projects)) {
       for (const owner of [{ project: null, path: section.path, integrations: section.integrations }, ...Object.values(section.directories).map(directory => ({ project: directory.slug, path: directory.path, integrations: directory.integrations }))]) {
         for (const integration of owner.integrations) {
           if (integration.type !== 'web') {
             const key = integrationKey(section.slug, owner.project, integration.slug)
-            this._sources.set(key, { integration, kind: integration.type, folder: owner.path, token: tokens[key] ?? null, automation: automations[integrationAutomationKey(key)] ?? null })
+            this._sources.set(key, { integration, kind: integration.type, folder: owner.path, token: tokens[key] ?? null, automation: automations[integrationAutomationKey(key)] ?? null, homeFilters: homeFilters(integration.type, section.slug, owner.project) })
           }
         }
       }
@@ -286,7 +331,8 @@ export class DevtoolForgeItems {
     for (const repository of config.adt.git.repositories) {
       for (const integration of repository.integrations.filter(candidate => candidate.type !== 'web')) {
         const key = gitIntegrationKey(repository.path, integration.slug)
-        this._sources.set(key, { integration, kind: integration.type as ForgeKind, folder: repository.path, token: tokens[key] ?? null, automation: automations[integrationAutomationKey(key)] ?? null })
+        const kind = integration.type as ForgeKind
+        this._sources.set(key, { integration, kind, folder: repository.path, token: tokens[key] ?? null, automation: automations[integrationAutomationKey(key)] ?? null, homeFilters: homeFilters(kind, null, null) })
       }
     }
     const alike = new Set([...this._sources].filter(([key, source]) => readsAlike(previous.get(key), source)).map(([key]) => key))
@@ -306,7 +352,7 @@ export class DevtoolForgeItems {
       } else if (kept?.kind === 'issues' && source.kind === 'issues') {
         states.set(key, { ...kept, loading: false, counts, items: kept.items.filter(item => read.includes(item.state)) })
       } else {
-        states.set(key, { key, kind: source.kind, items: [], viewer: null, updatedAt: null, loading: false, error: null, counts: {} })
+        states.set(key, { key, kind: source.kind, items: [], home: {}, viewer: null, updatedAt: null, loading: false, error: null, homeError: null, counts: {} })
       }
     }
     this._states.clear()
@@ -366,21 +412,29 @@ export class DevtoolForgeItems {
       used = this.token(key, source)
       const token = await used
       const others = readStates(source.integration).filter(state => state !== 'open')
-      const { failure, ...read } = source.kind === 'pullRequests'
+      const { failure, partial, ...read } = source.kind === 'pullRequests'
         ? { kind: 'pullRequests' as const, ...(await readOpenFirst(states => forge.pullRequests(repository, token, states), others)) }
         : { kind: 'issues' as const, ...(await readOpenFirst(states => forge.issues(repository, token, states.filter((state): state is IssueState => state !== 'merged')), others)) }
       const counted = source.integration.filters.flatMap(filter => {
         const query = forgeCriteriaQuery(filter.criteria, read.viewer, source.kind)
         return query ? [{ slug: filter.slug, query }] : []
       })
-      const counts = await (counted.length ? forge.count(repository, token, source.kind, counted.map(entry => entry.query)) : Promise.resolve([])).then(
-        found => ({ value: Object.fromEntries(counted.map((entry, index) => [entry.slug, found[index]])), error: null }),
-        (error: unknown) => ({ value: {}, error: `the filters cannot be counted: ${this.failure(key, error, used)}` })
-      )
+      const queries = homeQueries(source, read.viewer, partial)
+      const [counts, { failure: missed, ...matching }] = await Promise.all([
+        (counted.length ? forge.count(repository, token, source.kind, counted.map(entry => entry.query)) : Promise.resolve([])).then(
+          found => ({ value: Object.fromEntries(counted.map((entry, index) => [entry.slug, found[index]])), error: null }),
+          (error: unknown) => ({ value: {}, error: `the filters cannot be counted: ${this.failure(key, error, used)}` })
+        ),
+        read.kind === 'pullRequests'
+          ? readMatching(state.kind === 'pullRequests' ? state.home : {}, queries, query => forge.pullRequestList(repository, token, query, null)).then(found => ({ ...found, kind: read.kind, items: read.items }))
+          : readMatching(state.kind === 'issues' ? state.home : {}, queries, query => forge.issueList(repository, token, query, null)).then(found => ({ ...found, kind: read.kind, items: read.items }))
+      ])
       const error = [failure ? `the ${others.join(' and ')} items cannot be read: ${this.failure(key, failure.error, used)}` : null, counts.error].filter(Boolean).join('; ') || null
-      next = { key, updatedAt: new Date().toISOString(), loading: false, error, counts: counts.value, ...read }
+      const homeError = missed ? this.failure(key, missed.error, used) : null
+      next = { key, viewer: read.viewer, updatedAt: new Date().toISOString(), loading: false, error, homeError, counts: counts.value, ...matching }
     } catch (error) {
-      next = { ...state, loading: false, error: this.failure(key, error, used) }
+      const reason = this.failure(key, error, used)
+      next = { ...state, loading: false, error: reason, homeError: reason }
     }
     if (this._sources.get(key) === source) {
       this._states.set(key, next)

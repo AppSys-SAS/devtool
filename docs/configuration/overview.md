@@ -265,7 +265,7 @@ adt:
 ## Warnings
 
 The devtool never stops on a wrong setting. It skips what it cannot use and lists a warning on the
-Server page, such as `projects[acme].directories[web].extras[dev].args: must be an array of strings,
+[home page](/configuration/devtool#the-home-page), such as `projects[acme].directories[web].extras[dev].args: must be an array of strings,
 numbers or inputs.` The warning names the setting with the internal words of the devtool: a section is
 `projects[<section>]`, a project `directories[<project>]`, a command `extras[<command>]` and a service
 `services[<service>]`.

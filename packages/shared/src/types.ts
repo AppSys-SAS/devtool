@@ -1,4 +1,5 @@
 import type { ForgeChangesPayload, ForgeCommit, ForgeDiffPayload, ForgeFileChange, GitAuthorsPayload, GitAvatarsPayload, GitBlamePayload, GitBranchesPayload, GitBranchListPayload, GitBranchLostPayload, GitCommitFilesPayload, GitConflictPayload, GitFileHistoryPayload, GitConflictPromptPayload, GitReflogPayload, GitStashFilesPayload, GitStashListPayload, GitDiffPayload, GitRepositoriesPayload, GitResultPayload, GitSyncPayload, GitTreeOrderPayload, GitTreePayload } from './git.js'
+import type { HomeBlock } from './home.js'
 import type { AppearanceSettings, EditorSettings, PaletteColors } from './palettes.js'
 
 /** Who reaches a host through the load balancer: clients of this machine only, or any client. */
@@ -31,6 +32,8 @@ export interface AdtDefinition {
   /** Who reaches the interface of the devtool. */
   access: HostAccess
   sidebar: SidebarSettings
+  /** The blocks of the home page, in the order shown. */
+  home: HomeBlock[]
   /** What agents may do through the MCP server of the devtool. */
   mcp: McpSettings
   /** The AI agents the interface starts, in the order of the configuration. */
@@ -1362,7 +1365,13 @@ export type ForgeItemsPayload = {
   error: string | null
   /** How many items each filter keeps, by slug, as the forge counts them; a filter it could not count left out. */
   counts: Record<string, number>
-} & ({ kind: 'pullRequests', items: PullRequestPayload[] } | { kind: 'issues', items: IssuePayload[] })
+  /** Why the items of the home page could not all be read last, null when they were. */
+  homeError: string | null
+} & (
+  /** `home` holds what the filters of the home page keep besides `items`, by query, as each one was last answered. */
+  | { kind: 'pullRequests', items: PullRequestPayload[], home: Record<string, PullRequestPayload[]> }
+  | { kind: 'issues', items: IssuePayload[], home: Record<string, IssuePayload[]> }
+)
 
 /** Where a review of a pull request leaves it. */
 export type ForgeReviewState = 'approved' | 'changesRequested' | 'commented' | 'dismissed'
@@ -2287,6 +2296,8 @@ export interface ClientConfigPayload {
   integrations: IntegrationDefinition[]
   projects: Record<string, ProjectDefinition>
   sidebar: SidebarSettings
+  /** The blocks of the home page, in the order shown. */
+  home: HomeBlock[]
   /** How the repositories of the Git page are ordered and grouped, and where `adt.git` is declared. */
   git: GitOrdering & { target: McpTarget }
   /** The AI agents the interface starts. */

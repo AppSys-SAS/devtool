@@ -105,7 +105,7 @@ project. Click the play button of the section header to start the dev server, th
 see its terminal.
 
 The configuration is read again when you save `config.yml` or `config.local.yml`: the sidebar follows.
-If a setting is wrong, the devtool keeps going and lists a warning on the Server page.
+If a setting is wrong, the devtool keeps going and lists a warning on the home page.
 
 ### Reach the service by its name
 

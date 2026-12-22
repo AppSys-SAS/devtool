@@ -21,7 +21,7 @@ projects:
     lines: [ integration:pulls ]
 ```
 
-This adds a Mailpit page to the Server page and a row under Environment in the sidebar, and a Pull requests
+This adds a Mailpit button to the home page and a row under Environment in the sidebar, and a Pull requests
 row under the `web` project.
 
 ## Where you declare them
@@ -30,14 +30,14 @@ An integration lives in one of three places, and that decides where it shows:
 
 | Declared in | Shown in |
 |---|---|
-| `integrations` (root) | the Server page, and the top of the sidebar with `adt.sidebar.icons` and `lines` |
+| `integrations` (root) | the [home page](/configuration/devtool#the-home-page), and the top of the sidebar with `adt.sidebar.icons` and `lines` |
 | `sections.<slug>.integrations` | the page of the section, and its header with `icons` and `lines` |
 | `projects.<slug>.integrations` | the side panel of the project, and its row with `icons` and `lines` |
 
 A root integration shows in the sidebar only when [`adt.sidebar`](/configuration/devtool#the-sidebar) lists
 it: `icons` puts it as an icon on the rows under the Environment and Configs links, `lines` as a row under
-those icons. The Server page
-lists every root integration, listed or not.
+those icons. The home page
+shows every root integration, listed or not: in its blocks, else under **Server settings**.
 
 Pull requests and issues need a folder to work in, so they are refused at the root: declare them on a
 section or a project.
@@ -274,7 +274,7 @@ to change the default actions of every integration with `adt.agentActions`.
 
 ### Warnings
 
-The Server page shows these warnings, and the integration is left out:
+The home page shows these warnings, and the integration is left out:
 
 - `must be a map of integrations`, `name: is not a string`
 - `type: must be web or pullRequests or issues`
