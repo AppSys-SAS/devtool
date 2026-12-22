@@ -94,6 +94,12 @@ function changesTimelineOnly (action: ForgeAction): boolean {
   return action.type === 'editNote' || action.type === 'deleteNote'
 }
 
+/** The actions changing what the lists of an integration show of an item, or which items they hold. */
+const LISTED_ACTIONS: ReadonlySet<ForgeAction['type']> = new Set<ForgeAction['type']>([
+  'merge', 'state', 'draft', 'title', 'base', 'labels', 'assignees', 'reviewers', 'rerequestReview', 'milestone', 'approve',
+  'requestChanges', 'submitReview', 'revert', 'cherryPick'
+])
+
 /**
  * Gives the texts of an event of a timeline, in Markdown: those of its comments and of the comments of its discussions.
  * @param event The event.
@@ -213,6 +219,8 @@ function readsAlike (before: ForgeSource | undefined, source: ForgeSource): bool
 export class DevtoolForgeItems {
   private _sources = new Map<string, ForgeSource>()
   private readonly _states = new Map<string, ForgeItemsPayload>()
+  /** The integrations whose items changed while they were being read. */
+  private readonly _changedMeanwhile = new Set<string>()
   private readonly _tokens = new Map<string, Promise<string | null>>()
   private _timers: NodeJS.Timeout[] = []
   private _started = false
@@ -375,6 +383,21 @@ export class DevtoolForgeItems {
       this._states.set(key, next)
       await this.publish()
     }
+    if (!this._states.get(key)?.loading && this._changedMeanwhile.delete(key)) {
+      await this.refresh(key)
+    }
+  }
+
+  /**
+   * Reads the items of an integration again after one of them changed, once the read running ends when there is one.
+   * @param key The integration.
+   */
+  private refreshChanged (key: string): void {
+    if (this._states.get(key)?.loading) {
+      this._changedMeanwhile.add(key)
+      return
+    }
+    void this.refresh(key)
   }
 
   /**
@@ -826,7 +849,8 @@ export class DevtoolForgeItems {
    * Does something to an item of an integration, or to one of its comments, discussions or checks, then reads the item,
    * its timeline and its pipelines when they were read, again for the interface that asked; the end of an action done is
    * sent once what it changed is read again, the timeline alone for a comment, so that what it changed shows as it ends,
-   * the end of an action refused at once.
+   * the end of an action refused at once. The items of the integration are read again behind it when the action changes
+   * what its lists show.
    * @param key The integration, `<section>[/<project>]/<slug>`.
    * @param number The number of the item.
    * @param id The number the interface gave the action.
@@ -855,6 +879,9 @@ export class DevtoolForgeItems {
     }
     if (error !== null) {
       await reply.action({ key, number, id, error })
+    }
+    if (LISTED_ACTIONS.has(action.type)) {
+      this.refreshChanged(key)
     }
     const name = `${key}#${number}`
     const pipelines = this._pipelines.get(name)?.count
@@ -1263,7 +1290,7 @@ export class DevtoolForgeItems {
     } catch (error) {
       return { ...answer, error: this.failure(key, error, used) }
     }
-    void this.refresh(key)
+    this.refreshChanged(key)
     return created
   }
 
@@ -1346,7 +1373,7 @@ export class DevtoolForgeItems {
     } catch (error) {
       return { ...answer, error: this.failure(key, error, used) }
     }
-    void this.refresh(key)
+    this.refreshChanged(key)
     return created
   }
 
