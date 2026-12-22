@@ -341,7 +341,7 @@ adt:
   pages. The pages stay reachable by their address either way, the Git page showing pull requests and issues alone
   while `git` is off.
 - `icons` and `lines` show [root integrations](/configuration/integrations#where-you-declare-them):
-  `icons` on a row of their own under the Environment and Configs links, going on to further rows when
+  `icons` on a row of their own under the Env and Configs links, going on to further rows when
   they do not fit, then `lines` as rows under them, in the order given. A
   root integration listed in neither stays out of the sidebar; the [home page](#the-home-page) lists them all.
 - `login` shows whether you are signed in with the [identity provider](/configuration/auth).
@@ -358,7 +358,7 @@ choose the file to write (Personal or Shared), drag the items, then save.
 
 ## The home page
 
-The home page, behind the name of the devtool at the bottom of the sidebar, shows what matters now in blocks:
+The home page, behind the house at the bottom of the sidebar, shows what matters now in blocks:
 what needs your attention, what runs, your tools, your pull requests. **Server settings**, under them, holds the
 rest: the configuration read again, the order of the sidebar, and the root integrations, setup and certificates the
 blocks do not show.
