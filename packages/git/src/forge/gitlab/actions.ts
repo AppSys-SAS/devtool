@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { ForgeAction, ForgeCodeLine, ForgeCodeTarget, ForgeItemDetail, ForgeJobOperation, ForgeKind } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeCodeLine, ForgeCodeTarget, ForgeItemDetail, ForgeJobOperation, ForgeKind, ForgePipelineAction } from '@appsys-sas/devtool-shared'
 import { ForgeError, requestJson } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 import { DRAFT_TITLE, queryGitlab } from './items.js'
+import { forgetGitlabJobs } from './pipelines.js'
 
 /**
  * Gives the strategy GitLab merges a merge request with: through the merge train, once the checks pass, or both.
@@ -95,6 +96,31 @@ async function rest<T> (repository: ForgeRepository, token: string | null, metho
     headers: { ...(token ? { 'PRIVATE-TOKEN': token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {})
   })
+}
+
+/**
+ * Does something to a pipeline of GitLab or to one of its jobs, or runs a new pipeline of a branch, the jobs kept being
+ * forgotten whatever GitLab answers, as it changes a pipeline some time after its jobs.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param action What is done.
+ * @throws {ForgeError} When GitLab refuses or fails, or cannot do it.
+ */
+export async function gitlabPipelineAct (repository: ForgeRepository, token: string | null, action: ForgePipelineAction): Promise<void> {
+  if (action.type === 'pipeline' && action.operation === 'rerun') {
+    throw new ForgeError(400, 'GitLab runs every job again through a new pipeline')
+  }
+  try {
+    if (action.type === 'job') {
+      await mutate(repository, token, JOB_MUTATIONS[action.operation], { id: action.jobId })
+    } else if (action.type === 'startPipeline') {
+      await rest(repository, token, 'POST', 'pipeline', { ref: action.branch })
+    } else {
+      await mutate(repository, token, action.operation === 'retry' ? 'pipelineRetry' : 'pipelineCancel', { id: action.pipelineId })
+    }
+  } finally {
+    forgetGitlabJobs()
+  }
 }
 
 /**
@@ -461,12 +487,8 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
       return mutate(repository, token, mergeRequests ? 'mergeRequestUpdate' : 'updateIssue', { ...item, description: action.body })
     }
     case 'job':
-      return mutate(repository, token, JOB_MUTATIONS[action.operation], { id: action.jobId })
     case 'pipeline':
-      if (action.operation === 'rerun') {
-        throw new ForgeError(400, 'GitLab runs every job again through a new pipeline')
-      }
-      return mutate(repository, token, action.operation === 'retry' ? 'pipelineRetry' : 'pipelineCancel', { id: action.pipelineId })
+      return gitlabPipelineAct(repository, token, action)
     case 'runPipeline':
       if (!mergeRequests) {
         throw new ForgeError(400, 'GitLab: only a merge request runs a pipeline')

@@ -382,6 +382,16 @@ class GitStore {
   }
 
   /**
+   * Gives the repository of an integration when git may read and change it.
+   * @param key The integration.
+   * @returns The repository, null when none shows the integration, when git is off for it or before they are read.
+   */
+  repositoryWithGit (key: string): GitRepositoryPayload | null {
+    const repository = this.repositoryShowing(key)
+    return repository?.limited ? null : repository
+  }
+
+  /**
    * Gives the integration listing the items of a kind in the repository of an integration.
    * @param key The integration.
    * @param kind The kind of the items.

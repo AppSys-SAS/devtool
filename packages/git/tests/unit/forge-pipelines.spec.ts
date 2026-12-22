@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LIST_PAGE_SIZE, MAX_LOG_BYTES, readLogTail } from '../../src/forge/forge.js'
-import { gitlabLogSections, openGitlabArtifact, readGitlabArtifacts, readGitlabJobLog, readGitlabPipelines } from '../../src/forge/gitlab/pipelines.js'
-import { githubLogSections, type GithubStep, jobNeeds, openGithubArtifact, readGithubArtifacts, readGithubJobLog, readGithubPipelines, workflowJobs } from '../../src/forge/github/pipelines.js'
+import { gitlabPipelineAct } from '../../src/forge/gitlab/actions.js'
+import { gitlabLogSections, openGitlabArtifact, readGitlabArtifacts, readGitlabBranchPipelines, readGitlabJobLog, readGitlabPipelines } from '../../src/forge/gitlab/pipelines.js'
+import { dispatchInputs, githubLogSections, type GithubStep, jobNeeds, openGithubArtifact, readGithubArtifacts, readGithubBranchPipelines, readGithubJobLog, readGithubPipelines, readGithubWorkflows, workflowJobs } from '../../src/forge/github/pipelines.js'
 import type { ForgeRepository } from '../../src/repository.js'
 
 const GITLAB: ForgeRepository = { host: 'gitlab.example.dev', path: 'team/api', webUrl: 'https://gitlab.example.dev/team/api' }
@@ -233,49 +234,87 @@ describe('readLogTail', () => {
   })
 })
 
+/** A list of pipelines of GitLab asked for, or the jobs of one of them. */
+interface GitlabRead {
+  /** The list: of a merge request, of the project or of one of its branches; `jobs` for those of a pipeline. */
+  of: 'request' | 'project' | 'jobs' | 'branch'
+  variables: Record<string, unknown>
+}
+
+/**
+ * Answers the queries of GitLab about a project, and keeps them.
+ * @param project Gives what GitLab holds of the project for a query.
+ * @returns The queries, in order.
+ */
+function answerProject (project: (read: GitlabRead) => unknown): GitlabRead[] {
+  const reads: GitlabRead[] = []
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    const { query, variables } = JSON.parse(String(init.body as string)) as { query: string, variables: Record<string, unknown> }
+    const of = query.includes('createPipeline') ? 'branch' : query.includes('stages') ? 'jobs' : query.includes('mergeRequest(') ? 'request' : 'project'
+    const read: GitlabRead = { of, variables }
+    reads.push(read)
+    return Response.json({ data: { project: project(read) } })
+  }))
+  return reads
+}
+
+/**
+ * Writes a pipeline that ended, as GitLab lists it.
+ * @param id Its identifier.
+ * @param fields What differs.
+ * @returns The pipeline.
+ */
+function gitlabPipeline (id: number, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id: `gid://gitlab/Ci::Pipeline/${id}`, iid: String(id), name: null, status: 'SUCCESS', ref: 'main', sha: 'a'.repeat(40), source: 'push', createdAt: new Date(Date.UTC(2026, 0, 1) + id * 60_000).toISOString(), updatedAt: null, duration: 1, path: null, project: { fullPath: 'team/api' }, retryable: false, cancelable: false, user: null, userPermissions: { updatePipeline: false, cancelPipeline: false }, ...fields }
+}
+
+/**
+ * Writes the last page of a list of pipelines of GitLab.
+ * @param nodes The pipelines.
+ * @returns The page.
+ */
+function lastPage (nodes: Record<string, unknown>[]): Record<string, unknown> {
+  return { pageInfo: { hasNextPage: false, endCursor: null }, nodes }
+}
+
 describe('readGitlabPipelines', () => {
   it('reads the pipelines with their jobs by stage and what the person may do to them', async () => {
-    answer({
-      '/api/graphql': () => Response.json({
-        data: {
-          project: {
-            mergeRequest: {
-              pipelines: {
-                pageInfo: { hasNextPage: true, endCursor: 'c1' },
-                nodes: [{
-                  id: 'gid://gitlab/Ci::Pipeline/7',
-                  iid: '42',
-                  name: null,
-                  status: 'FAILED',
-                  ref: 'refs/merge-requests/3/head',
-                  sha: 'a'.repeat(40),
-                  source: 'merge_request_event',
-                  createdAt: '2026-12-15T09:00:00Z',
-                  duration: 90,
-                  path: '/team/api/-/pipelines/7',
-                  retryable: true,
-                  cancelable: false,
-                  user: { username: 'ada', name: 'Ada', avatarUrl: '/uploads/ada.png', webUrl: '/ada' },
-                  userPermissions: { updatePipeline: true, cancelPipeline: true },
-                  stages: {
-                    nodes: [
-                      { name: 'build', jobs: { nodes: [{ id: 'gid://gitlab/Ci::Build/11', name: 'compile', status: 'SUCCESS', duration: 30, startedAt: '2026-12-15T09:00:10Z', allowFailure: false, playable: false, retryable: true, cancelable: false, webPath: '/team/api/-/jobs/11', userPermissions: { updateBuild: true, cancelBuild: true } }] } },
-                      { name: 'deploy', jobs: { nodes: [{ id: 'gid://gitlab/Ci::Build/12', name: 'release', status: 'MANUAL', duration: null, startedAt: null, allowFailure: true, playable: true, retryable: false, cancelable: false, webPath: null, userPermissions: { updateBuild: true, cancelBuild: false }, needs: { nodes: [{ name: 'compile' }, { name: 'not in the pipeline' }] } }] } }
-                    ]
-                  }
-                }]
-              }
+    const reads = answerProject(({ of }) => (of === 'jobs'
+      ? {
+          pipeline: {
+            stages: {
+              nodes: [
+                { name: 'build', jobs: { nodes: [{ id: 'gid://gitlab/Ci::Build/11', name: 'compile', status: 'SUCCESS', duration: 30, startedAt: '2026-12-15T09:00:10Z', allowFailure: false, playable: false, retryable: true, cancelable: false, webPath: '/team/api/-/jobs/11', userPermissions: { updateBuild: true, cancelBuild: true } }] } },
+                { name: 'deploy', jobs: { nodes: [{ id: 'gid://gitlab/Ci::Build/12', name: 'release', status: 'MANUAL', duration: null, startedAt: null, allowFailure: true, playable: true, retryable: false, cancelable: false, webPath: null, userPermissions: { updateBuild: true, cancelBuild: false }, needs: { nodes: [{ name: 'compile' }, { name: 'not in the pipeline' }] } }] } }
+              ]
             }
           }
         }
-      })
-    })
+      : {
+          mergeRequest: {
+            pipelines: {
+              pageInfo: { hasNextPage: true, endCursor: 'c1' },
+              nodes: [gitlabPipeline(7, {
+                iid: '42',
+                status: 'FAILED',
+                ref: 'refs/merge-requests/3/head',
+                source: 'merge_request_event',
+                path: '/team/api/-/pipelines/7',
+                retryable: true,
+                user: { username: 'ada', name: 'Ada', avatarUrl: '/uploads/ada.png', webUrl: '/ada' },
+                userPermissions: { updatePipeline: true, cancelPipeline: true }
+              })]
+            }
+          }
+        }))
 
     const { pipelines: [pipeline], more } = await readGitlabPipelines(GITLAB, 'token', 3, 1)
 
     expect(more).toBe(true)
-    const body = vi.mocked(fetch).mock.calls[0][1]?.body
-    expect(typeof body === 'string' && (JSON.parse(body) as { variables: Record<string, unknown> }).variables).toMatchObject({ first: 1, after: null })
+    expect(reads).toEqual([
+      { of: 'request', variables: { path: 'team/api', iid: '3', first: 1, after: null } },
+      { of: 'jobs', variables: { path: 'team/api', iid: '42' } }
+    ])
     expect(pipeline).toMatchObject({
       id: 'gid://gitlab/Ci::Pipeline/7',
       label: '#42',
@@ -291,22 +330,132 @@ describe('readGitlabPipelines', () => {
   })
 
   it('reads more pipelines than a page holds by pages, following the cursor GitLab gives', async () => {
-    const node = (id: number): Record<string, unknown> => ({ id: `gid://gitlab/Ci::Pipeline/${id}`, iid: String(id), name: null, status: 'SUCCESS', ref: 'main', sha: 'a'.repeat(40), source: 'push', createdAt: '2026-12-15T09:00:00Z', duration: 1, path: null, retryable: false, cancelable: false, user: null, userPermissions: { updatePipeline: false, cancelPipeline: false }, stages: { nodes: [] } })
-    const asked: { first: number, after: string | null }[] = []
-    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
-      const { variables } = JSON.parse(String(init.body as string)) as { variables: { first: number, after: string | null } }
-      asked.push({ first: variables.first, after: variables.after })
-      const start = variables.after === null ? 0 : Number(variables.after)
-      const ids = Array.from({ length: Math.min(variables.first, 70 - start) }, (_entry, index) => 100 - start - index)
-      return Response.json({ data: { project: { mergeRequest: { pipelines: { pageInfo: { hasNextPage: start + ids.length < 70, endCursor: String(start + ids.length) }, nodes: ids.map(node) } } } } })
-    }))
+    const reads = answerProject(({ of, variables }) => {
+      if (of === 'jobs') {
+        return { pipeline: null }
+      }
+      const start = Number(variables.after ?? 0)
+      const ids = Array.from({ length: Math.min(Number(variables.first), 70 - start) }, (_entry, index) => 100 - start - index)
+      return { mergeRequest: { pipelines: { pageInfo: { hasNextPage: start + ids.length < 70, endCursor: String(start + ids.length) }, nodes: ids.map(id => gitlabPipeline(id)) } } }
+    })
 
     const read = await readGitlabPipelines(GITLAB, 'token', 3, 2 * LIST_PAGE_SIZE)
 
     expect(read.pipelines).toHaveLength(2 * LIST_PAGE_SIZE)
     expect(read.more).toBe(true)
-    expect(asked).toEqual([{ first: LIST_PAGE_SIZE, after: null }, { first: LIST_PAGE_SIZE, after: String(LIST_PAGE_SIZE) }])
+    expect(reads.filter(({ of }) => of === 'request').map(({ variables }) => [variables.first, variables.after])).toEqual([[LIST_PAGE_SIZE, null], [LIST_PAGE_SIZE, String(LIST_PAGE_SIZE)]])
     expect((await readGitlabPipelines(GITLAB, 'token', 3, 3 * LIST_PAGE_SIZE)).more).toBe(false)
+  })
+
+  it('reads the jobs of a pipeline in the project it runs in, a fork included, and none of a project it does not see', async () => {
+    const reads = answerProject(({ of }) => (of === 'jobs'
+      ? { pipeline: { stages: { nodes: [] } } }
+      : { mergeRequest: { pipelines: lastPage([gitlabPipeline(301), gitlabPipeline(302, { project: { fullPath: 'ada/api' } }), gitlabPipeline(303, { project: null })]) } }))
+
+    const { pipelines } = await readGitlabPipelines(GITLAB, 'token', 3, LIST_PAGE_SIZE)
+
+    expect(pipelines).toHaveLength(3)
+    expect(reads.filter(({ of }) => of === 'jobs').map(({ variables }) => variables)).toEqual([{ path: 'team/api', iid: '301' }, { path: 'ada/api', iid: '302' }])
+  })
+
+  it('reads the jobs of a pipeline that ended once until it changes, those of a running one each time', async () => {
+    let changed = '2026-12-15T10:00:00Z'
+    const reads = answerProject(({ of }) => (of === 'jobs' ? { pipeline: { stages: { nodes: [] } } } : { mergeRequest: { pipelines: lastPage([gitlabPipeline(201, { updatedAt: changed }), gitlabPipeline(202, { status: 'RUNNING', updatedAt: changed })]) } }))
+    const jobsRead = async (): Promise<unknown[]> => {
+      reads.length = 0
+      await readGitlabPipelines(GITLAB, 'token', 3, LIST_PAGE_SIZE)
+      return reads.filter(({ of }) => of === 'jobs').map(({ variables }) => variables.iid)
+    }
+
+    expect(await jobsRead()).toEqual(['201', '202'])
+    expect(await jobsRead()).toEqual(['202'])
+    changed = '2026-12-15T11:00:00Z'
+    expect(await jobsRead()).toEqual(['201', '202'])
+  })
+
+  it('reads the jobs of an ended pipeline each time while one of them waits or runs', async () => {
+    const stages = (status: string): unknown => ({ nodes: [{ name: 'test', jobs: { nodes: [{ id: 'gid://gitlab/Ci::Build/1', name: 'unit', status, userPermissions: {} }] } }] })
+    const reads = answerProject(({ of, variables }) => (of === 'jobs'
+      ? { pipeline: { stages: stages(variables.iid === '211' ? 'PENDING' : 'MANUAL') } }
+      : { mergeRequest: { pipelines: lastPage([gitlabPipeline(211, { status: 'FAILED', updatedAt: '2026-12-15T10:00:00Z' }), gitlabPipeline(212, { updatedAt: '2026-12-15T10:00:00Z' })]) } }))
+
+    await readGitlabPipelines(GITLAB, 'token', 3, LIST_PAGE_SIZE)
+    await readGitlabPipelines(GITLAB, 'token', 3, LIST_PAGE_SIZE)
+
+    expect(reads.filter(({ of }) => of === 'jobs').map(({ variables }) => variables.iid)).toEqual(['211', '212', '211'])
+  })
+
+  it('reads the jobs of an ended pipeline again after an action GitLab took or refused, those a read started before it found not being kept', async () => {
+    let release: () => void = () => undefined
+    let held: Promise<void> | null = null
+    let refused = false
+    let jobReads = 0
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      const { query } = JSON.parse(String(init.body as string)) as { query: string }
+      if (query.startsWith('mutation')) {
+        return refused ? Response.json({ errors: [{ message: 'refused' }] }) : Response.json({ data: { result: { errors: [] } } })
+      }
+      if (!query.includes('stages')) {
+        return Response.json({ data: { project: { mergeRequest: { pipelines: lastPage([gitlabPipeline(221, { updatedAt: '2026-12-15T10:00:00Z' })]) } } } })
+      }
+      jobReads += 1
+      await held
+      return Response.json({ data: { project: { pipeline: { stages: { nodes: [] } } } } })
+    }))
+    const read = async (): Promise<unknown> => readGitlabPipelines(GITLAB, 'token', 3, LIST_PAGE_SIZE)
+    const retry = async (): Promise<void> => gitlabPipelineAct(GITLAB, 'token', { type: 'job', jobId: 'gid://gitlab/Ci::Build/1', operation: 'retry' })
+
+    held = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const before = read()
+    await vi.waitFor(() => expect(jobReads).toBe(1))
+    await retry()
+    release()
+    held = null
+    await before
+    await read()
+    expect(jobReads).toBe(2)
+    await read()
+    expect(jobReads).toBe(2)
+    refused = true
+    await expect(retry()).rejects.toThrow('refused')
+    await read()
+    expect(jobReads).toBe(3)
+  })
+})
+
+describe('readGitlabBranchPipelines', () => {
+  it('reads the pipelines of a branch among those of its open merge requests, the last first, each once, those of forks left out', async () => {
+    const reads = answerProject(({ of, variables }) => {
+      if (of === 'jobs') {
+        return { pipeline: null }
+      }
+      if (of === 'branch') {
+        return { userPermissions: { createPipeline: true }, mergeRequests: { nodes: [{ iid: '3', sourceProjectId: 1, targetProjectId: 1 }, { iid: '4', sourceProjectId: 2, targetProjectId: 1 }] } }
+      }
+      return of === 'project'
+        ? { pipelines: lastPage([gitlabPipeline(30, { ref: 'feature' }), gitlabPipeline(10, { ref: 'feature' })]) }
+        : { mergeRequest: { pipelines: lastPage([gitlabPipeline(30), gitlabPipeline(20, { ref: `refs/merge-requests/${String(variables.iid)}/head` })]) } }
+    })
+
+    const read = await readGitlabBranchPipelines(GITLAB, 'token', 'feature', LIST_PAGE_SIZE)
+
+    expect(read.pipelines.map(pipeline => pipeline.label)).toEqual(['#30', '#20', '#10'])
+    expect(read).toMatchObject({ more: false, startable: true })
+    expect(reads.find(({ of }) => of === 'project')?.variables).toMatchObject({ ref: 'feature' })
+    expect(reads.filter(({ of }) => of === 'request').map(({ variables }) => variables.iid)).toEqual(['3'])
+    expect((await readGitlabBranchPipelines(GITLAB, 'token', 'feature', 2))).toMatchObject({ pipelines: [{ label: '#30' }, { label: '#20' }], more: true })
+  })
+
+  it('reads those of the whole project without a branch, tells who may start one, and refuses a project it does not see', async () => {
+    const reads = answerProject(({ of }) => (of === 'branch' ? { userPermissions: { createPipeline: false } } : of === 'project' ? { pipelines: lastPage([gitlabPipeline(40)]) } : { pipeline: null }))
+
+    expect(await readGitlabBranchPipelines(GITLAB, null, null, LIST_PAGE_SIZE)).toMatchObject({ pipelines: [{ label: '#40' }], startable: false })
+    expect(reads.map(({ of, variables }) => [of, variables.ref ?? null, variables.ofBranch ?? null])).toEqual([['branch', null, false], ['project', null, null], ['jobs', null, null]])
+
+    answerProject(() => null)
+    await expect(readGitlabBranchPipelines(GITLAB, null, null, LIST_PAGE_SIZE)).rejects.toThrow('no project team/api')
   })
 })
 
@@ -439,6 +588,66 @@ describe('readGithubPipelines', () => {
 
     expect((await readGithubPipelines(GITHUB, null, 5, 30)).pipelines.map(pipeline => pipeline.label)).toEqual(['#22'])
     expect(called).toContain('https://api.github.com/repos/acme/api/actions/runs?branch=main&event=pull_request&per_page=100&page=1')
+  })
+
+  it('reads the runs of a branch without those of a fork, or those of the whole repository, acted on only by who may write to it', async () => {
+    let push = true
+    const called = answer({
+      '/actions/runs?': () => Response.json({ workflow_runs: [run(32, '2026-12-14T09:00:00Z', { conclusion: 'failure' }), run(31, '2026-12-13T09:00:00Z', { head_repository: { full_name: 'ada/api' } })] }),
+      '/jobs': () => Response.json({ jobs: [{ id: 1, name: 'test', status: 'completed', conclusion: 'failure', started_at: null, completed_at: null, html_url: null }] }),
+      '/repos/acme/api': () => Response.json({ permissions: { push } })
+    })
+
+    const branch = await readGithubBranchPipelines(GITHUB, 'token', 'feat/cart', 30)
+    expect(called).toContain('https://api.github.com/repos/acme/api/actions/runs?branch=feat%2Fcart&per_page=100&page=1')
+    expect(branch).toMatchObject({ startable: true, more: false, pipelines: [{ label: '#32', operations: ['rerun', 'retry'], jobs: [{ operations: ['retry'] }] }] })
+    expect(branch.pipelines).toHaveLength(1)
+
+    push = false
+    const whole = await readGithubBranchPipelines(GITHUB, 'token', null, 30)
+    expect(called).toContain('https://api.github.com/repos/acme/api/actions/runs?per_page=100&page=1')
+    expect(whole.startable).toBe(false)
+    expect(whole.pipelines.map(pipeline => [pipeline.label, pipeline.operations, pipeline.jobs[0].operations])).toEqual([['#32', [], []], ['#31', [], []]])
+  })
+})
+
+describe('readGithubWorkflows', () => {
+  it('lists the active workflows whose file on the branch takes a start by a person', async () => {
+    const called = answer({
+      '/actions/workflows?': () => Response.json({
+        workflows: [
+          { id: 1, name: 'Deploy', path: '.github/workflows/deploy.yml', state: 'active' },
+          { id: 2, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' },
+          { id: 3, name: 'Old', path: '.github/workflows/old.yml', state: 'disabled_manually' },
+          { id: 4, name: 'Pages', path: 'dynamic/pages/pages-build-deployment', state: 'active' },
+          { id: 5, name: 'Elsewhere', path: '.github/workflows/elsewhere.yml', state: 'active' }
+        ]
+      }),
+      '/contents/.github/workflows/deploy.yml?ref=feat%2Fcart': () => new Response('on: workflow_dispatch'),
+      '/contents/.github/workflows/ci.yml?ref=feat%2Fcart': () => new Response('on: [push]')
+    })
+
+    expect(await readGithubWorkflows(GITHUB, 'token', 'feat/cart')).toEqual([{ id: '1', name: 'Deploy', inputs: [] }])
+    expect(called.filter(url => url.includes('/contents/'))).toHaveLength(3)
+  })
+})
+
+describe('dispatchInputs', () => {
+  it('reads the inputs a person fills, each with its type, choices and default', () => {
+    const text = 'on:\n  push:\n  workflow_dispatch:\n    inputs:\n      place:\n        description: Where to\n        type: choice\n        required: true\n        options: [staging, 2]\n      dry:\n        type: boolean\n      count:\n        type: number\n        default: 3\n      note: {}\n      room:\n        type: environment\n'
+
+    expect(dispatchInputs(text)).toEqual([
+      { name: 'place', description: 'Where to', type: 'choice', required: true, default: 'staging', options: ['staging', '2'] },
+      { name: 'dry', description: null, type: 'boolean', required: false, default: 'false', options: [] },
+      { name: 'count', description: null, type: 'number', required: false, default: '3', options: [] },
+      { name: 'note', description: null, type: 'string', required: false, default: '', options: [] },
+      { name: 'room', description: null, type: 'string', required: false, default: '', options: [] }
+    ])
+  })
+
+  it('finds no input to fill in every way of writing the event alone, and null without it or in an invalid file', () => {
+    expect(['on: workflow_dispatch', 'on: [push, workflow_dispatch]', 'on:\n  workflow_dispatch:\n'].map(dispatchInputs)).toEqual([[], [], []])
+    expect(['on: push', 'on:\n  push:\n', 'jobs: {}', 'on: [', ''].map(dispatchInputs)).toEqual([null, null, null, null, null])
   })
 })
 

@@ -53,17 +53,56 @@ test.describe('the Git page', () => {
     const original = await readFile(configPath, 'utf8')
     await page.goto('/')
     const sidebar = page.getByRole('complementary').first()
-    await expect(sidebar.getByRole('link', { name: 'Git', exact: true })).toHaveCount(0)
+    const link = sidebar.getByRole('link', { name: 'Git', exact: true })
+    await expect(link).toHaveCount(1)
     try {
-      await writeFile(configPath, original.replace('    configs: true\n', '    configs: true\n    git: true\n'))
+      await writeFile(configPath, original.replace('    configs: true\n    git: true\n', '    configs: true\n'))
       await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
-      await sidebar.getByRole('link', { name: 'Git', exact: true }).click()
-      await expect(page).toHaveURL(/\/git\/[^/]+$/)
+      await expect(link).toHaveCount(0)
     } finally {
       await writeFile(configPath, original)
       await page.goto('/')
       await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
+      await link.click()
+      await expect(page).toHaveURL(/\/git\/[^/]+$/)
+    }
+  })
+
+  test('opens the pull requests of an integration on the tab of its repository, without the tabs and the list git needs once it is off', async ({ page }) => {
+    const original = await readFile(configPath, 'utf8')
+    const integrated = original.replace('    name: Client\n', '    name: Client\n    integrations: { pulls: { name: Merge requests, type: pullRequests, provider: gitlab, url: "http://127.0.0.1:9/acme/repo", refresh: 0 } }\n    lines: [ integration:pulls ]\n')
+    const sidebar = page.getByRole('complementary').first()
+    const tabs = page.locator('main header nav a[href^="/git/"]')
+    const order = page.getByRole('button', { name: 'Order and group the repositories' })
+    const requests = sidebar.getByRole('button', { name: 'Merge requests' })
+    try {
+      await writeFile(configPath, integrated)
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
+      await requests.click()
+      await expect(page).toHaveURL(/\/git\/repo\/pulls$/)
+      await expect(tabs).toHaveText(['Checkouts', 'Stash', 'Tree', 'Branches', 'Pull requests', 'Pipelines'])
+      await expect(order).toBeVisible()
+
+      await writeFile(configPath, integrated.replace('    configs: true\n    git: true\n', '    configs: true\n'))
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
       await expect(sidebar.getByRole('link', { name: 'Git', exact: true })).toHaveCount(0)
+      await requests.click()
+      await expect(page).toHaveURL(/\/git\/repo\/pulls$/)
+      await expect(tabs).toHaveText(['Pull requests', 'Pipelines'])
+      await expect(order).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Optimize' })).toHaveCount(0)
+
+      await page.goto('/p/repo/d/client/i/pulls/12?show=files')
+      await expect(page).toHaveURL(/\/git\/repo\/pulls\/12\?.*show=files/)
+      await page.goto('/git/repo/tree')
+      await expect(page).toHaveURL(/\/git\/repo\/pulls$/)
+    } finally {
+      await writeFile(configPath, original)
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
+      await expect(requests).toHaveCount(0)
     }
   })
 

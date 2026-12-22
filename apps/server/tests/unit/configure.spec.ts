@@ -545,7 +545,19 @@ describe('the Git page', () => {
       'adt.git.ignore: must be a list of folders.'
     ])
     expect((await load({ adt: { git: { repositories: 'shop' } } })).warnings).toEqual(['adt.git.repositories: must be a list of folders or { path, integrations, restore }.'])
-    expect((await load({ adt: { git: true } })).warnings).toEqual(['adt.git: must be a map of repositories, ignore, conflictPrompt, sort, order and groups.'])
+    expect((await load({ adt: { git: true } })).warnings).toEqual(['adt.git: must be a map of repositories, ignore, list, conflictPrompt, sort, order and groups.'])
+  })
+
+  it('reads whether the list of the Git page shows a repository, a project inheriting from its section, nothing being said by default', async () => {
+    const silent = await load(sectionConfig({ api: directory('api') }))
+    expect([silent.adt.git.list, silent.projects.main.gitList, silent.projects.main.directories.api.gitList]).toEqual([null, null, null])
+
+    const said = await load({ ...sectionConfig({ api: directory('api'), web: directory('web', { gitList: false }) }, { gitList: true }), adt: { git: { list: false } } })
+    expect([said.adt.git.list, said.projects.main.gitList, said.projects.main.directories.api.gitList, said.projects.main.directories.web.gitList]).toEqual([false, true, true, false])
+
+    const wrong = await loadApi({ gitList: 'no' })
+    expect(apiOf(wrong).gitList).toBeNull()
+    expect(wrong.warnings).toEqual(['projects[main].directories[api].gitList: must be true or false.'])
   })
 
   it('takes the prompt of the agent resolving conflicts, the default one when it is missing or not a text', async () => {

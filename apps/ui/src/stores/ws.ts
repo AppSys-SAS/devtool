@@ -188,11 +188,14 @@ class WsStore {
             break
           case 'forgePipelines': {
             const pipelines = payload.data as ForgePipelinesPayload
-            if (!forgeListsStore.holdWhileActing(pipelines.key, pipelines.number, () => forgeListsStore.loadPipelines(pipelines))) {
+            if (!forgeListsStore.holdWhileActing(pipelines.key, pipelines.target, () => forgeListsStore.loadPipelines(pipelines))) {
               forgeListsStore.loadPipelines(pipelines)
             }
             break
           }
+          case 'forgeWorkflows':
+            forgeListsStore.loadWorkflows(payload.data as never)
+            break
           case 'forgeReports':
             forgeListsStore.loadReports(payload.data as never)
             break

@@ -48,7 +48,7 @@ const selected = computed(() => props.options.find(option => option.value === mo
           :icon="selected.icon"
           class="size-3.5 shrink-0"
         />
-        <span class="truncate">{{ selected?.label }}</span>
+        <span class="truncate">{{ selected?.label ?? placeholder }}</span>
       </SelectValue>
       <SelectIcon as-child>
         <ChevronDown class="size-3.5 shrink-0 opacity-50" />

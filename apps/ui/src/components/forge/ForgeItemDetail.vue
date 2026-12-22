@@ -35,7 +35,8 @@ import type { PageShortcut } from '@/lib/page-shortcuts'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import type { AgentPlace } from '@/lib/agents'
-import { FORGE_CHECK_STATES, type ForgeActivityFilter, forgeItemIcon, forgeItemReference, forgeLink, startForgeAction, withListQuery } from '@/lib/forge'
+import { FORGE_CHECK_STATES, type ForgeActivityFilter, forgeFileUrl, forgeItemIcon, forgeItemReference, forgeLink, startForgeAction, withListQuery } from '@/lib/forge'
+import { tabRoute } from '@/lib/git-page'
 import { TASK_NOT_FOUND, toggleTask } from '@/lib/markdown-tasks'
 import { pendingDiscussion } from '@/lib/forge-pending'
 import { FORGE_ITEM_CONTEXT, type ForgeItemContext } from '@/lib/forge-context'
@@ -251,7 +252,8 @@ const askedFile = ref<{ path: string, commit: string | null } | null>(null)
 
 /**
  * Shows a file of the repository: in the Files tab when the pull request changes it, otherwise in the Tree of the
- * repository, at the commit given or at the latest commit changing it, once the changes of the pull request are read.
+ * repository, or on the forge when git is off for it, at the commit given or at the latest one, once the changes of the
+ * pull request are read.
  * @param path The path of the file.
  * @param commit The commit the file is read at, such as that of the pipeline of a report.
  */
@@ -270,7 +272,12 @@ watch([askedFile, wholeChanges], ([asked, changes]) => {
     tab.value = 'files'
     return
   }
-  void router.push({ name: 'git', params: { repository: route.params.repository, tab: 'tree' }, query: { path: asked.path, ...(asked.commit ? { commit: asked.commit } : {}) } })
+  const repository = gitStore.repositoryWithGit(props.forgeKey)
+  if (repository) {
+    void router.push({ ...tabRoute(repository.id, 'tree'), query: { path: asked.path, ...(asked.commit ? { commit: asked.commit } : {}) } })
+    return
+  }
+  window.open(forgeFileUrl(props.integration.url, provider.value, asked.commit ?? changes.head ?? 'HEAD', asked.path), '_blank', 'noopener,noreferrer')
 })
 /** The images of the conversation the viewer goes through, and the place of the one it shows, null when closed. */
 const images = ref<{ src: string, alt: string }[]>([])
@@ -618,6 +625,20 @@ async function startRequest (): Promise<void> {
 }
 
 /**
+ * Runs a new pipeline for the pull request, once the person confirms it when its branch comes from a fork, whose code
+ * then runs in the project.
+ * @returns Why the forge refused it, null once done or when the person did not confirm.
+ */
+async function runPipeline (): Promise<string | null> {
+  const confirmed = !detail.value?.pullRequest?.fromFork || await confirm({
+    title: 'Run a pipeline for this fork?',
+    body: 'Its jobs run the code of the fork in the project, with the variables and secrets of the project.',
+    confirmLabel: 'Run pipeline'
+  })
+  return confirmed ? act({ type: 'runPipeline' }) : null
+}
+
+/**
  * Does something to the item from its header, telling why the forge refused it.
  * @param action What is done.
  */
@@ -822,6 +843,19 @@ function openLink (href: string): void {
  */
 function openTimelineCommit (sha: string): void {
   openLink(`${props.integration.url.replace(/\/+$/, '')}${provider.value === 'gitlab' ? '/-' : ''}/commit/${sha}`)
+}
+
+/**
+ * Shows a commit of the repository in its Tree, or as one of the timeline when git is off for the repository.
+ * @param sha The hash of the commit.
+ */
+function openTreeCommit (sha: string): void {
+  const repository = gitStore.repositoryWithGit(props.forgeKey)
+  if (repository) {
+    void router.push({ ...tabRoute(repository.id, 'tree'), query: { commit: sha } })
+  } else {
+    openTimelineCommit(sha)
+  }
 }
 
 watch(
@@ -1241,9 +1275,12 @@ const closeLabel = computed(() => {
         v-model:pipeline-id="shownPipeline"
         v-model:job="shownJob"
         :forge-key="forgeKey"
-        :number="number"
+        :target="number"
         :forge="forgeLabel"
-        :fork="detail?.pullRequest?.fromFork ?? false"
+        :provider="provider"
+        :operable="detail?.permissions.pipelines ?? false"
+        :act="act"
+        :run="provider === 'gitlab' && detail?.permissions.pipelines ? runPipeline : undefined"
       />
     </div>
     <div
@@ -1331,7 +1368,7 @@ const closeLabel = computed(() => {
             @job="showJob"
             @reports="showReport"
             @conflicts="codeMenu?.resolveConflicts(pullRequest.base)"
-            @commit="hash => router.push({ name: 'git', params: { repository: route.params.repository, tab: 'tree' }, query: { commit: hash } })"
+            @commit="openTreeCommit"
             @threads="goToThread('first')"
             @reviewers="sidebar?.edit('Reviewers')"
           />

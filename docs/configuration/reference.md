@@ -72,6 +72,7 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `adt.git.repositories[].integrations.<slug>` | integration | the ones of its projects | [The Git page](/configuration/git#pull-requests-and-issues) |
 | `adt.git.repositories[].restore.name`, `.args` | string, list | `Restore` | [The Git page](/configuration/git#a-repository-missing-on-this-machine) |
 | `adt.git.ignore` | list of folders | none | [The Git page](/configuration/git#hide-a-repository) |
+| `adt.git.list` | boolean | the repositories git is on for | [The Git page](/configuration/git#without-git) |
 | `adt.git.conflictPrompt` | text | asks to resolve and stage the files | [The Git page](/configuration/git#conflicts) |
 | `adt.git.sort`, `adt.git.order` | `config`, `name` or `manual`; list | `config` | [The Git page](/configuration/git#order-and-groups) |
 | `adt.git.groups[].name`, `.repositories` | string, list | none | [The Git page](/configuration/git#order-and-groups) |
@@ -116,7 +117,8 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `sort` | `config`, `name`, `manual` | `adt.sidebar.sort` | [Sections](/configuration/sections) |
 | `order` | list | none | [Sections](/configuration/sections) |
 | `collapsible` | boolean | `false` | [Sections](/configuration/sections#folding-a-section) |
-| `git` | boolean | `true` | [The Git page](/configuration/git#hide-a-repository) |
+| `git` | boolean | `true` | [The Git page](/configuration/git#without-git) |
+| `gitList` | boolean | `adt.git.list` | [The Git page](/configuration/git#without-git) |
 | `worktrees` | `true`, `false` or `{ copy }` | `false` | [Worktrees](/configuration/worktrees) |
 | `worktrees.copy` | list of globs | none | [Worktrees](/configuration/worktrees#local-files) |
 | `meta.icon` | Iconify name | `lucide:folder-tree` | [Sections](/configuration/sections) |
@@ -141,7 +143,8 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `icons`, `lines` | list of shortcuts | none | [Projects](/configuration/projects) |
 | `ports.<name>` | port | none | [Projects](/configuration/projects#ports) |
 | `worktrees` | `false` | `true` in a section offering worktrees | [Worktrees](/configuration/worktrees#leave-a-project-out) |
-| `git` | boolean | section | [The Git page](/configuration/git#hide-a-repository) |
+| `git` | boolean | section | [The Git page](/configuration/git#without-git) |
+| `gitList` | boolean | section | [The Git page](/configuration/git#without-git) |
 | `meta.icon` | Iconify name | `lucide:folder-tree` | [Projects](/configuration/projects) |
 | `commands.<slug>.name` | string | the slug | [Commands and scripts](/configuration/commands) |
 | `commands.<slug>.args` | list of strings, numbers, inputs | required | [Commands and scripts](/configuration/commands) |

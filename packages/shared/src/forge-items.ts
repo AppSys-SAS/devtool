@@ -1,5 +1,5 @@
 import { replaceVariables } from './command-args.js'
-import type { AgentDefinition, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeKind, ForgeListQuery, ForgeListSort, ForgeListState, ForgePersonFilter, IssuePayload, PullRequestPayload } from './types.js'
+import type { AgentDefinition, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemBase, ForgeItemsPayload, ForgeItemState, ForgeKind, ForgeListQuery, ForgeListSort, ForgeListState, ForgePersonFilter, ForgePipelineTarget, IssuePayload, PullRequestPayload } from './types.js'
 
 /** How many entries a page of a list read when asked for holds. */
 export const LIST_PAGE_SIZE = 30
@@ -184,6 +184,16 @@ export function forgeEntries (state: ForgeItemsPayload): ForgeEntry[] {
  */
 export function integrationKey (section: string, project: string | null, slug: string): string {
   return project === null ? `${section}/${slug}` : `${section}/${project}/${slug}`
+}
+
+/**
+ * Names the pipelines of a target of an integration.
+ * @param key The integration.
+ * @param target Whose pipelines they are: a pull request, a branch, or null for the whole repository.
+ * @returns The name, that of the pull request itself for one: `<integration>#<number>`.
+ */
+export function forgePipelinesName (key: string, target: ForgePipelineTarget): string {
+  return typeof target === 'number' ? `${key}#${target}` : `${key}\0${target ?? ''}`
 }
 
 /**

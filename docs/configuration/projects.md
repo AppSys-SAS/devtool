@@ -211,7 +211,8 @@ projects:
 | `lines` | list of shortcuts | `[]` | Shortcuts shown as rows under the project. |
 | `ports` | map of ports | `{}` | Ports of the project, by name. See [Ports](#ports). |
 | `worktrees` | `false` | | Leaves the project out of the worktrees of its section. See [Worktrees](/configuration/worktrees#leave-a-project-out). |
-| `git` | boolean | from the section | Whether the Git page shows the repository of its folder. See [The Git page](/configuration/git#hide-a-repository). |
+| `git` | boolean | from the section | Whether the devtool uses git on the repository of its folder. See [The Git page](/configuration/git#without-git). |
+| `gitList` | boolean | from the section | Whether the list of the Git page shows that repository. See [The Git page](/configuration/git#without-git). |
 | `meta.icon` | Iconify name | `lucide:folder-tree` | Icon of the row. |
 
 ### `projects.<slug>.default`

@@ -51,7 +51,7 @@ const triggerElement = computed(() => trigger.value?.$el)
 /** The format asked of the server and not given yet, null when none is. */
 const waiting = ref<'patch' | 'diff' | null>(null)
 
-const repository = computed(() => gitStore.repositoryShowing(props.forgeKey))
+const repository = computed(() => gitStore.repositoryWithGit(props.forgeKey))
 /** The changes of the whole pull request as its Files tab shows them, which give both ends of the patch and the diff. */
 const changes = computed(() => gitStore.forgeChanges.value[forgeChangesKey(props.forgeKey, props.number, null)] ?? null)
 /** Whether git can make the patch and the diff: a repository shows the pull requests and both ends are known. */

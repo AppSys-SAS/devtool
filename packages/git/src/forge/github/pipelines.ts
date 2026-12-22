@@ -1,11 +1,11 @@
-import type { ForgeArtifact, ForgeCheckState, ForgeJob, ForgeJobLogSection, ForgePipeline } from '@appsys-sas/devtool-shared'
+import type { ForgeArtifact, ForgeCheckState, ForgeJob, ForgeJobLogSection, ForgePipeline, ForgePipelineList, ForgeWorkflow, ForgeWorkflowInput } from '@appsys-sas/devtool-shared'
 import { parse } from 'yaml'
 import { CHANGE_PAGE_SIZE, type ForgeJobLogRead, MAX_LOG_BYTES, readLogTail, readPages, requestFile, requestJson, requestStream } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 import { restApi, restInit } from './api.js'
 
-/** The most pages of artifacts read for a workflow run. */
-const ARTIFACT_PAGES = 5
+/** The most pages read of the artifacts of a workflow run, and of the workflows of a repository. */
+const LISTED_PAGES = 5
 
 /** A person of the REST API of GitHub. */
 interface GithubRestUser {
@@ -130,7 +130,7 @@ function jobOf (job: GithubJob): ForgeJob {
  * @returns The last runs, and whether older ones follow.
  * @throws {ForgeError} When GitHub refuses or fails.
  */
-export async function readGithubPipelines (repository: ForgeRepository, token: string | null, number: number, count: number): Promise<{ pipelines: ForgePipeline[], more: boolean }> {
+export async function readGithubPipelines (repository: ForgeRepository, token: string | null, number: number, count: number): Promise<ForgePipelineList> {
   const api = restApi(repository)
   const init = restInit(token)
   const pull = await requestJson<{ head: { ref: string, sha: string, repo: { full_name: string } | null } }>('GitHub', `${api}/pulls/${number}`, init)
@@ -140,16 +140,58 @@ export async function readGithubPipelines (repository: ForgeRepository, token: s
     : run.pull_requests?.some(entry => entry.number === number) === true)
   const ofBranch = `${api}/actions/runs?branch=${encodeURIComponent(pull.head.ref)}${fork ? '&event=pull_request' : ''}&per_page=${CHANGE_PAGE_SIZE}`
   const ofHead = await requestJson<{ workflow_runs: GithubRun[] }>('GitHub', `${api}/actions/runs?head_sha=${encodeURIComponent(pull.head.sha)}&per_page=${CHANGE_PAGE_SIZE}`, init)
-  const linked: GithubRun[] = []
-  const pages = Math.ceil((count + 1) / CHANGE_PAGE_SIZE) + 1
-  for (let page = 1, full = true; full && page <= pages && linked.length <= count; page += 1) {
-    const { workflow_runs: runs } = await requestJson<{ workflow_runs: GithubRun[] }>('GitHub', `${ofBranch}&page=${page}`, init)
-    linked.push(...runs.filter(linkedTo))
-    full = runs.length === CHANGE_PAGE_SIZE
-  }
-  const runs = [...new Map([...ofHead.workflow_runs, ...linked].map(run => [run.id, run])).values()]
+  const linked = await readRuns(ofBranch, init, count, linkedTo)
+  const runs = [...new Map([...ofHead.workflow_runs, ...linked.runs].map(run => [run.id, run])).values()]
     .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
-  return { pipelines: await Promise.all(runs.slice(0, count).map(run => pipelineOf(repository, token, run))), more: runs.length > count }
+  return { pipelines: await Promise.all(runs.slice(0, count).map(run => pipelineOf(repository, token, run))), more: runs.length > count, startable: false }
+}
+
+/**
+ * Reads the last workflow runs of a list of GitHub, page by page, until more than those asked for are found.
+ * @param list The address of the list, with its filters and the size of its pages.
+ * @param init The options of the requests.
+ * @param count How many runs are asked for.
+ * @param kept Tells whether a run is one of those asked for.
+ * @returns The runs found, more than those asked for when older ones follow, and whether the list goes on unread.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+async function readRuns (list: string, init: RequestInit, count: number, kept: (run: GithubRun) => boolean): Promise<{ runs: GithubRun[], unread: boolean }> {
+  const found: GithubRun[] = []
+  const pages = Math.ceil((count + 1) / CHANGE_PAGE_SIZE) + 1
+  let unread = true
+  for (let page = 1; unread && page <= pages && found.length <= count; page += 1) {
+    const { workflow_runs: runs } = await requestJson<{ workflow_runs: GithubRun[] }>('GitHub', `${list}&page=${page}`, init)
+    found.push(...runs.filter(kept))
+    unread = runs.length === CHANGE_PAGE_SIZE
+  }
+  return { runs: found, unread }
+}
+
+/**
+ * Reads the last workflow runs of a branch of GitHub, or of the whole repository, the last first, with their jobs; what
+ * may be done to them is left out for a person who may not write to the repository.
+ * @param repository The repository.
+ * @param token The access token, null to read as an anonymous person.
+ * @param branch The branch, the runs of the branches of the same name of forks left out, null for the whole repository.
+ * @param count The most runs read.
+ * @returns The runs, whether older ones follow, and whether the person may start a workflow.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+export async function readGithubBranchPipelines (repository: ForgeRepository, token: string | null, branch: string | null, count: number): Promise<ForgePipelineList> {
+  const api = restApi(repository)
+  const init = restInit(token)
+  const own = (run: GithubRun): boolean => branch === null || run.head_repository?.full_name.toLowerCase() === repository.path.toLowerCase()
+  const [{ permissions }, { runs, unread }] = await Promise.all([
+    requestJson<{ permissions?: { push: boolean } }>('GitHub', api, init),
+    readRuns(`${api}/actions/runs?${branch === null ? '' : `branch=${encodeURIComponent(branch)}&`}per_page=${CHANGE_PAGE_SIZE}`, init, count, own)
+  ])
+  const startable = permissions?.push === true
+  const pipelines = await Promise.all(runs.slice(0, count).map(run => pipelineOf(repository, token, run)))
+  return {
+    pipelines: startable ? pipelines : pipelines.map(pipeline => ({ ...pipeline, operations: [], jobs: pipeline.jobs.map(job => ({ ...job, operations: [] })) })),
+    more: runs.length > count || unread,
+    startable
+  }
 }
 
 /**
@@ -247,14 +289,7 @@ function readWorkflowJobs (repository: ForgeRepository, token: string | null, pa
   if (kept) {
     return kept
   }
-  const read = (async () => {
-    const response = await requestFile('GitHub', `${restApi(repository)}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(sha)}`, restInit(token, 'application/vnd.github.raw+json'))
-    if (!response || Number(response.headers.get('content-length') ?? 0) > MAX_WORKFLOW_BYTES) {
-      await response?.body?.cancel()
-      return null
-    }
-    return workflowJobs(await response.text())
-  })().catch(() => {
+  const read = readWorkflowFile(repository, token, path, sha).then(text => (text === null ? null : workflowJobs(text))).catch(() => {
     workflows.delete(name)
     return null
   })
@@ -269,23 +304,117 @@ function readWorkflowJobs (repository: ForgeRepository, token: string | null, pa
 }
 
 /**
+ * Reads a workflow file of GitHub.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param path The path of the workflow file.
+ * @param ref The commit or branch it is read at.
+ * @returns Its text, null when there is none or it is larger than {@link MAX_WORKFLOW_BYTES}.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+async function readWorkflowFile (repository: ForgeRepository, token: string | null, path: string, ref: string): Promise<string | null> {
+  const response = await requestFile('GitHub', `${restApi(repository)}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(ref)}`, restInit(token, 'application/vnd.github.raw+json'))
+  if (!response || Number(response.headers.get('content-length') ?? 0) > MAX_WORKFLOW_BYTES) {
+    await response?.body?.cancel()
+    return null
+  }
+  return response.text()
+}
+
+/**
+ * Gives the fields of a value of a YAML file.
+ * @param value The value.
+ * @returns Its fields, none when it is not a map.
+ */
+function fieldsOf (value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+/**
+ * Reads the fields of a workflow file of GitHub.
+ * @param text The workflow file.
+ * @returns Its fields, none when it is not a valid file.
+ */
+function workflowFields (text: string): Record<string, unknown> {
+  try {
+    return fieldsOf(parse(text))
+  } catch {
+    return {}
+  }
+}
+
+/** A workflow of a repository of GitHub, as the REST API lists it. */
+interface GithubWorkflow {
+  id: number
+  name: string
+  path: string
+  state: string
+}
+
+/** The folder of the workflow files of a repository, the workflows GitHub runs by itself having other paths. */
+const WORKFLOWS_FOLDER = '.github/workflows/'
+
+/**
+ * Lists the workflows a person may start on a branch of GitHub: those whose file on the branch takes the
+ * `workflow_dispatch` event.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param branch The branch.
+ * @returns The workflows, with the inputs each asks.
+ * @throws {ForgeError} When GitHub refuses or fails.
+ */
+export async function readGithubWorkflows (repository: ForgeRepository, token: string | null, branch: string): Promise<ForgeWorkflow[]> {
+  const { entries } = await readPages(async page => (await requestJson<{ workflows: GithubWorkflow[] }>('GitHub', `${restApi(repository)}/actions/workflows?per_page=${CHANGE_PAGE_SIZE}&page=${page}`, restInit(token))).workflows, LISTED_PAGES)
+  const found = await Promise.all(entries.filter(workflow => workflow.state === 'active' && workflow.path.startsWith(WORKFLOWS_FOLDER)).map(async workflow => {
+    const text = await readWorkflowFile(repository, token, workflow.path, branch)
+    const inputs = text === null ? null : dispatchInputs(text)
+    return inputs ? [{ id: String(workflow.id), name: workflow.name, inputs }] : []
+  }))
+  return found.flat()
+}
+
+/**
+ * Reads the inputs a workflow of GitHub asks when a person starts it.
+ * @param text The workflow file.
+ * @returns The inputs, null when a person cannot start it.
+ */
+export function dispatchInputs (text: string): ForgeWorkflowInput[] | null {
+  const { on } = workflowFields(text)
+  if (on === 'workflow_dispatch' || (Array.isArray(on) && on.includes('workflow_dispatch'))) {
+    return []
+  }
+  const events = fieldsOf(on)
+  if (!('workflow_dispatch' in events)) {
+    return null
+  }
+  return Object.entries(fieldsOf(fieldsOf(events.workflow_dispatch).inputs)).map(([name, input]) => {
+    const fields = fieldsOf(input)
+    const type = fields.type === 'boolean' || fields.type === 'number' || fields.type === 'choice' ? fields.type : 'string'
+    const options = type === 'choice' && Array.isArray(fields.options) ? fields.options.map(String).filter(Boolean) : []
+    const none = type === 'boolean' ? 'false' : options[0] ?? ''
+    return {
+      name,
+      description: typeof fields.description === 'string' ? fields.description : null,
+      type,
+      required: fields.required === true,
+      default: ['string', 'number', 'boolean'].includes(typeof fields.default) ? String(fields.default) : none,
+      options
+    }
+  })
+}
+
+/**
  * Reads the jobs of a workflow file of GitHub: the name each shows and the jobs it waits for.
  * @param text The workflow file.
  * @returns The jobs by their identifier in the file, null when it is not a workflow.
  */
 export function workflowJobs (text: string): Map<string, WorkflowJob> | null {
-  let parsed: unknown
-  try {
-    parsed = parse(text)
-  } catch {
-    return null
-  }
-  const jobs = parsed !== null && typeof parsed === 'object' && 'jobs' in parsed ? parsed.jobs : null
+  const { jobs } = workflowFields(text)
   if (jobs === null || typeof jobs !== 'object') {
     return null
   }
   return new Map(Object.entries(jobs).map(([id, job]: [string, unknown]): [string, WorkflowJob] => {
-    const fields = job !== null && typeof job === 'object' ? job as Record<string, unknown> : {}
+    const fields = fieldsOf(job)
     const needs = typeof fields.needs === 'string' ? [fields.needs] : Array.isArray(fields.needs) ? fields.needs.filter((need): need is string => typeof need === 'string') : []
     const written = typeof fields.name === 'string' ? fields.name : id
     const pattern = written.split(EXPRESSION).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)).join('.+?')
@@ -534,7 +663,7 @@ interface GithubArtifact {
  * @throws {ForgeError} When GitHub refuses or fails.
  */
 export async function readGithubArtifacts (repository: ForgeRepository, token: string | null, run: string): Promise<ForgeArtifact[]> {
-  const listed = await readPages(async page => (await requestJson<{ artifacts: GithubArtifact[] }>('GitHub', `${restApi(repository)}/actions/runs/${encodeURIComponent(run)}/artifacts?per_page=${CHANGE_PAGE_SIZE}&page=${page}`, restInit(token))).artifacts, ARTIFACT_PAGES)
+  const listed = await readPages(async page => (await requestJson<{ artifacts: GithubArtifact[] }>('GitHub', `${restApi(repository)}/actions/runs/${encodeURIComponent(run)}/artifacts?per_page=${CHANGE_PAGE_SIZE}&page=${page}`, restInit(token))).artifacts, LISTED_PAGES)
   return listed.entries.map(artifact => ({ id: String(artifact.id), name: artifact.name, size: artifact.size_in_bytes, job: null, expired: artifact.expired }))
 }
 

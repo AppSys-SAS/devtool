@@ -831,15 +831,26 @@ describe('the pages of a list, the items read alone and the suggestions of the f
   })
 
   it('reads the last page of pipelines of a pull request, answering them kept at once the next time', async () => {
-    const pipelines = vi.fn(async () => ({ pipelines: [{ id: 'P_1' }], more: true }))
+    const pipelines = vi.fn(async () => ({ pipelines: [{ id: 'P_1' }], more: true, startable: true }))
     const detail = vi.fn()
     const items = issuesOf({ pipelines, detail })
 
-    expect(await answers(reply => items.pipelines('main/issues', 4, reply))).toEqual([{ key: 'main/issues', number: 4, cached: false, error: null, pipelines: [{ id: 'P_1' }], count: LIST_PAGE_SIZE, more: true }])
+    expect(await answers(reply => items.pipelines('main/issues', 4, reply))).toEqual([{ key: 'main/issues', target: 4, cached: false, error: null, pipelines: [{ id: 'P_1' }], count: LIST_PAGE_SIZE, more: true, startable: true }])
     expect(pipelines).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, 4, LIST_PAGE_SIZE)
     expect(detail).not.toHaveBeenCalled()
     expect((await answers<{ cached: boolean }>(reply => items.pipelines('main/issues', 4, reply))).map(payload => payload.cached)).toEqual([true, false])
-    expect(await answers(reply => items.pipelines('main/other', 4, reply))).toEqual([{ key: 'main/other', number: 4, cached: false, error: 'no integration main/other', pipelines: [], count: LIST_PAGE_SIZE, more: false }])
+    expect(await answers(reply => items.pipelines('main/other', 4, reply))).toEqual([{ key: 'main/other', target: 4, cached: false, error: 'no integration main/other', pipelines: [], count: LIST_PAGE_SIZE, more: false, startable: false }])
+  })
+
+  it('keeps apart the pipelines of a pull request, of a branch named by the same number and of the whole repository', async () => {
+    const pipelines = vi.fn(async (_repository: unknown, _token: unknown, target: unknown) => ({ pipelines: [{ id: `P_${typeof target}_${String(target)}` }], more: false, startable: true }))
+    const items = issuesOf({ pipelines })
+    const first = async (target: number | string | null): Promise<unknown> => (await answers<{ cached: boolean, pipelines: { id: string }[] }>(reply => items.pipelines('main/issues', target, reply))).map(payload => [payload.cached, payload.pipelines[0].id])
+
+    for (const target of [4, '4', null]) {
+      expect(await first(target)).toEqual([[false, `P_${typeof target}_${String(target)}`]])
+    }
+    expect(await first('4')).toEqual([[true, 'P_string_4'], [false, 'P_string_4']])
   })
 
   it('reads as many pipelines as asked, by default as many as read last, after an action too', async () => {
@@ -863,9 +874,72 @@ describe('the pages of a list, the items read alone and the suggestions of the f
       .mockRejectedValueOnce(new ForgeError(404, 'GitHub 404: Not Found'))
     const items = issuesOf({ jobLog })
 
-    expect(await answers(reply => items.jobLog('main/issues', 4, '51', reply))).toEqual([{ key: 'main/issues', number: 4, job: '51', error: null, sections: [{ title: 'Build', log: 'done', duration: 3, state: 'success' }], truncated: true, later: true }])
+    expect(await answers(reply => items.jobLog('main/issues', 4, '51', reply))).toEqual([{ key: 'main/issues', target: 4, job: '51', error: null, sections: [{ title: 'Build', log: 'done', duration: 3, state: 'success' }], truncated: true, later: true }])
     expect(jobLog).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, null, '51')
-    expect(await answers(reply => items.jobLog('main/issues', 4, '52', reply))).toEqual([{ key: 'main/issues', number: 4, job: '52', error: 'GitHub 404: Not Found', sections: null, truncated: false, later: false }])
+    expect(await answers(reply => items.jobLog('main/issues', 4, '52', reply))).toEqual([{ key: 'main/issues', target: 4, job: '52', error: 'GitHub 404: Not Found', sections: null, truncated: false, later: false }])
+  })
+})
+
+describe('the pipelines of a branch', () => {
+  /**
+   * Builds the items of one integration of pull requests whose forge answers with the functions given.
+   * @param forge The functions of the forge.
+   * @returns The items, configured.
+   */
+  function pullsOf (forge: Record<string, unknown>): DevtoolForgeItems {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
+    items.configure({ adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [pulls], directories: {} } } } as unknown as RuntimeConfig, {}, { 'main/pulls': 'token' })
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({ repository: { host: 'github.com', path: 'example/api' }, forge })
+    return items
+  }
+
+  const start = { type: 'startPipeline', branch: 'main', workflow: '1', inputs: {} } as const
+
+  it('are acted on, then read again as many as before, the end told once they are, even when that read fails', async () => {
+    const actOnPipelines = vi.fn(async () => undefined)
+    const pipelines = vi.fn(async (_repository: unknown, _token: unknown, _target: unknown, _count: number) => ({ pipelines: [], more: false, startable: true }))
+    const items = pullsOf({ actOnPipelines, pipelines })
+    const sent: unknown[] = []
+    const reply = { action: async (payload: unknown) => void sent.push(payload), pipelines: async (payload: { cached: boolean, error: string | null }) => void sent.push([payload.cached, payload.error]) }
+    await answers(read => items.pipelines('main/pulls', 'main', read, 60))
+
+    await items.actOnPipelines('main/pulls', 'main', 5, start, reply)
+    expect(actOnPipelines).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, 'token', start)
+    expect(pipelines.mock.calls.map(([, , target, count]) => [target, count])).toEqual([['main', 60], ['main', 60]])
+    expect(sent.splice(0)).toEqual([[false, null], { key: 'main/pulls', number: null, id: 5, error: null }])
+
+    pipelines.mockRejectedValueOnce(new ForgeError(502, 'GitHub 502: Bad Gateway'))
+    await items.actOnPipelines('main/pulls', 'main', 6, start, reply)
+    expect(sent).toEqual([[false, 'GitHub 502: Bad Gateway'], { key: 'main/pulls', number: null, id: 6, error: null }])
+  })
+
+  it('are not read again when the forge refuses what is done to them, or without the integration', async () => {
+    const pipelines = vi.fn()
+    const items = pullsOf({
+      pipelines,
+      actOnPipelines: async () => {
+        throw new ForgeError(403, 'GitHub: not allowed')
+      }
+    })
+    const sent: unknown[] = []
+    const reply = { action: async (payload: unknown) => void sent.push(payload), pipelines: vi.fn() }
+
+    await items.actOnPipelines('main/pulls', null, 7, start, reply)
+    await items.actOnPipelines('main/other', null, 8, start, reply)
+
+    expect(sent).toEqual([{ key: 'main/pulls', number: null, id: 7, error: 'GitHub: not allowed' }, { key: 'main/other', number: null, id: 8, error: expect.stringContaining('main/other') as unknown }])
+    expect(pipelines).not.toHaveBeenCalled()
+  })
+
+  it('may be started from the workflows the forge lists for it, or it is told why they could not be read', async () => {
+    const workflows = vi.fn().mockResolvedValueOnce([{ id: '1', name: 'Deploy', inputs: [] }]).mockResolvedValueOnce(null).mockRejectedValueOnce(new ForgeError(502, 'GitHub 502: Bad Gateway'))
+    const items = pullsOf({ workflows })
+
+    expect(await items.workflows('main/pulls', 1, 'main')).toEqual({ key: 'main/pulls', id: 1, workflows: [{ id: '1', name: 'Deploy', inputs: [] }], error: null })
+    expect(workflows).toHaveBeenCalledWith({ host: 'github.com', path: 'example/api' }, 'token', 'main')
+    expect(await items.workflows('main/pulls', 2, 'main')).toEqual({ key: 'main/pulls', id: 2, workflows: null, error: null })
+    expect(await items.workflows('main/pulls', 3, 'main')).toEqual({ key: 'main/pulls', id: 3, workflows: null, error: 'GitHub 502: Bad Gateway' })
   })
 })
 

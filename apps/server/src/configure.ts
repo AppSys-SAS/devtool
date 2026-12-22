@@ -124,7 +124,7 @@ function defaultAdt (): AdtDefinition {
     editor: { colors: 'palette' },
     appearance: defaultAppearance(),
     worktrees: { ports: { ...DEFAULT_WORKTREE_PORTS } },
-    git: { repositories: [], ignore: [], conflictPrompt: DEFAULT_CONFLICT_PROMPT, sort: 'config', order: [], groups: [] }
+    git: { repositories: [], ignore: [], list: null, conflictPrompt: DEFAULT_CONFLICT_PROMPT, sort: 'config', order: [], groups: [] }
   }
 }
 
@@ -676,22 +676,23 @@ export class DevtoolConfigure {
 
   /**
    * Reads the settings of the Git page, `adt.git`: `repositories`, each a folder or `{ path, integrations, restore }`
-   * whose integrations list pull requests or issues, `ignore`, folders of repositories never shown, `conflictPrompt`,
-   * the prompt of an agent resolving conflicts, `sort` and `order`, how the list orders the repositories, and `groups`,
-   * the groups it shows them in. A folder of `repositories` that is missing is kept, for its restore; one outside git
-   * is left out.
+   * whose integrations list pull requests or issues, `ignore`, folders of repositories never shown, `list`, whether the
+   * list shows a repository its projects do not say it of, `conflictPrompt`, the prompt of an agent resolving conflicts,
+   * `sort` and `order`, how the list orders the repositories, and `groups`, the groups it shows them in. A folder of
+   * `repositories` that is missing is kept, for its restore; one outside git is left out.
    * @param value The raw `adt.git`.
    * @returns The settings.
    */
   private async readGit (value: unknown): Promise<GitSettings> {
-    const settings: GitSettings = { repositories: [], ignore: [], conflictPrompt: DEFAULT_CONFLICT_PROMPT, sort: 'config', order: [], groups: [] }
+    const settings: GitSettings = { repositories: [], ignore: [], list: null, conflictPrompt: DEFAULT_CONFLICT_PROMPT, sort: 'config', order: [], groups: [] }
     if (value === undefined) {
       return settings
     }
     if (!isObject(value)) {
-      this.addWarning('adt.git', 'must be a map of repositories, ignore, conflictPrompt, sort, order and groups')
+      this.addWarning('adt.git', 'must be a map of repositories, ignore, list, conflictPrompt, sort, order and groups')
       return settings
     }
+    settings.list = this.readFlag('adt.git.list', value.list, null)
     const ordering = this.readSort('adt.git', value, 'config')
     settings.sort = ordering.sort
     settings.order = ordering.order
@@ -1682,6 +1683,7 @@ export class DevtoolConfigure {
       collapsible: project.collapsible === true,
       worktree,
       git: this.readFlag(`${slug}.git`, project.git, true),
+      gitList: this.readFlag(`${slug}.gitList`, project.gitList, null),
       meta: project.meta
     }
 
@@ -1831,6 +1833,7 @@ export class DevtoolConfigure {
       mcpTarget: this.settingTarget(['projects', directorySlug, 'mcp']),
       restoreRule: this.layeredRules(this.adt.mcp.commands, layers).run,
       git: this.readFlag(`${slug}.git`, directory.git, projectDefinition.git),
+      gitList: this.readFlag(`${slug}.gitList`, directory.gitList, projectDefinition.gitList),
       meta: directory.meta
     }
 
@@ -2953,7 +2956,7 @@ export class DevtoolConfigure {
    * @param fallback The value when the setting is missing or invalid.
    * @returns The value.
    */
-  private readFlag (slug: string, value: unknown, fallback: boolean): boolean {
+  private readFlag<Fallback extends boolean | null> (slug: string, value: unknown, fallback: Fallback): boolean | Fallback {
     if (value !== undefined && typeof value !== 'boolean') {
       this.addWarning(slug, 'must be true or false')
     }

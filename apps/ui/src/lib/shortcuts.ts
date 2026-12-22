@@ -3,6 +3,7 @@ import type { DirectoryDefinition, DirectoryShortcut, ForgeItemsPayload, Integra
 import { forgeCriteriaKeep, forgeEntries, integrationKey, serviceUrl } from '@appsys-sas/devtool-shared'
 import router from '@/router'
 import { commandName, directoryCommandRoute, iconFromMeta, latestCommandStream, startCommandFromButton, startDefaultCommand } from '@/lib/directory-commands'
+import { integrationTabRoute } from '@/lib/git-page'
 import { serviceIcon } from '@/lib/services'
 import type { CommandStreamStore } from '@/stores/command-stream'
 import configStore from '@/stores/config'
@@ -32,13 +33,18 @@ export interface SidebarShortcut {
 }
 
 /**
- * Gives the page of the devtool showing an integration.
+ * Gives the page of the devtool showing an integration: the tab of its repository on the Git page for pull requests and
+ * issues, else a page of its own.
  * @param integration The integration.
  * @param projectSlug The project declaring it, or holding the directory declaring it, if any.
  * @param directorySlug The directory declaring it, if any.
- * @returns Its route, under the project or the directory declaring it when there is one.
+ * @returns Its route, a page of its own being under the project or the directory declaring it when there is one.
  */
 export function integrationRoute (integration: IntegrationDefinition, projectSlug?: string, directorySlug?: string): RouteLocationRaw {
+  const tab = projectSlug && integration.type !== 'web' ? integrationTabRoute(integrationKey(projectSlug, directorySlug ?? null, integration.slug)) : null
+  if (tab) {
+    return tab
+  }
   if (projectSlug && directorySlug) {
     return { name: 'directory-integration', params: { projectSlug, directorySlug, integration: integration.slug } }
   }

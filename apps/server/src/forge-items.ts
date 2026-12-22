@@ -26,7 +26,10 @@ import type {
   ForgeIssueBranchPayload,
   ForgeIssueFormPayload,
   ForgeNoteVersionsPayload,
+  ForgePipelineAction,
   ForgePipelinesPayload,
+  ForgePipelineTarget,
+  ForgeWorkflowsPayload,
   ForgePullRequestCreatedPayload,
   ForgePullRequestFormPayload,
   ForgeUserPayload,
@@ -43,7 +46,7 @@ import type {
   IntegrationDefinition,
   RuntimeConfig
 } from '@appsys-sas/devtool-shared'
-import { FORGE_COMPARED_BRANCHES, forgeChangesTargetName, forgeComparisonTarget, MAX_FORGE_UPLOAD_BYTES, forgeCriteriaQuery, forgeListQuery, gitIntegrationKey, integrationKey, logger } from '@appsys-sas/devtool-shared'
+import { FORGE_COMPARED_BRANCHES, forgeChangesTargetName, forgeComparisonTarget, forgePipelinesName, MAX_FORGE_UPLOAD_BYTES, forgeCriteriaQuery, forgeListQuery, gitIntegrationKey, integrationKey, logger } from '@appsys-sas/devtool-shared'
 import { diffOf, findForge, type ForgeChanges, ForgeError, type ForgeItems, type GitForge, type IssueState, joinStates, type MediaSource, mediaTypeOf, LIST_PAGE_SIZE, repositoryOf, type ForgeRepository } from '@appsys-sas/devtool-git'
 import type { GitMediaShelf } from './git-media.js'
 import { type AuthReader, type CommandAutomation, CommandSecrets, valueReadFailure } from './command-automation.js'
@@ -559,19 +562,21 @@ export class DevtoolForgeItems {
   }
 
   /**
-   * Reads the last pipelines of a pull request of an integration, answering first with those kept from an earlier read.
+   * Reads the last pipelines of a pull request, of a branch or of the whole repository of an integration, answering
+   * first with those kept from an earlier read.
    * @param key The integration, `<section>[/<project>]/<slug>`.
-   * @param number The number of the pull request.
+   * @param target Whose pipelines are read.
    * @param reply Sends the pipelines kept, then those read.
    * @param count How many of the last pipelines are read, by default as many as read last, at first one page.
    */
-  async pipelines (key: string, number: number, reply: (payload: ForgePipelinesPayload) => Promise<void>, count?: number): Promise<void> {
-    const name = `${key}#${number}`
+  async pipelines (key: string, target: ForgePipelineTarget, reply: (payload: ForgePipelinesPayload) => Promise<void>, count?: number): Promise<void> {
+    const name = forgePipelinesName(key, target)
     const kept = this._pipelines.get(name)
     const asked = count !== undefined && Number.isSafeInteger(count) && count > 0 ? count : kept?.count ?? LIST_PAGE_SIZE
+    const unread = { key, target, cached: false, pipelines: [], count: asked, more: false, startable: false }
     const source = this._sources.get(key)
     if (!source) {
-      await reply({ key, number, cached: false, error: `no integration ${key}`, pipelines: [], count: asked, more: false })
+      await reply({ ...unread, error: `no integration ${key}` })
       return
     }
     if (kept) {
@@ -582,9 +587,9 @@ export class DevtoolForgeItems {
     try {
       const { repository, forge } = this.forgeOf(source)
       used = this.token(key, source)
-      read = { key, number, cached: false, error: null, ...await forge.pipelines(repository, await used, number, asked), count: asked }
+      read = { ...unread, error: null, ...await forge.pipelines(repository, await used, target, asked) }
     } catch (error) {
-      read = { key, number, cached: false, error: this.failure(key, error, used), pipelines: [], count: asked, more: false }
+      read = { ...unread, error: this.failure(key, error, used) }
     }
     if (read.error === null && this._sources.get(key) === source) {
       this.keep(this._pipelines, name, read)
@@ -691,19 +696,19 @@ export class DevtoolForgeItems {
   }
 
   /**
-   * Lists the files a pipeline of a pull request of an integration kept, the pipeline being one read last for it.
+   * Lists the files a pipeline of an integration kept, the pipeline being one of those read last for the same target.
    * @param key The integration.
    * @param id The number the interface gave the read.
-   * @param number The number of the pull request.
+   * @param target Whose pipelines hold it.
    * @param pipelineId The identifier of the pipeline.
    * @returns The files, or why they could not be read.
    */
-  async artifacts (key: string, id: number, number: number, pipelineId: string): Promise<ForgeArtifactsPayload> {
+  async artifacts (key: string, id: number, target: ForgePipelineTarget, pipelineId: string): Promise<ForgeArtifactsPayload> {
     const answer = { key, id, artifacts: [] }
     let used: Promise<string | null> | null = null
     try {
       const source = this.pullRequestSource(key)
-      if (!this._pipelines.get(`${key}#${number}`)?.pipelines.some(pipeline => pipeline.id === pipelineId)) {
+      if (!this._pipelines.get(forgePipelinesName(key, target))?.pipelines.some(pipeline => pipeline.id === pipelineId)) {
         throw new Error(`${pipelineId} is not among the pipelines read last, read them again`)
       }
       const { repository, forge } = this.forgeOf(source)
@@ -823,25 +828,25 @@ export class DevtoolForgeItems {
   }
 
   /**
-   * Reads the end of the log of a job of a pipeline of a pull request of an integration.
+   * Reads the end of the log of a job of a pipeline of an integration.
    * @param key The integration, `<section>[/<project>]/<slug>`.
-   * @param number The number of the pull request.
+   * @param target Whose pipelines hold the job.
    * @param job The job, as its pipeline gives it.
    * @param reply Sends the log.
    */
-  async jobLog (key: string, number: number, job: string, reply: (payload: ForgeJobLogPayload) => Promise<void>): Promise<void> {
+  async jobLog (key: string, target: ForgePipelineTarget, job: string, reply: (payload: ForgeJobLogPayload) => Promise<void>): Promise<void> {
     const source = this._sources.get(key)
     if (!source) {
-      await reply({ key, number, job, error: `no integration ${key}`, sections: null, truncated: false, later: false })
+      await reply({ key, target, job, error: `no integration ${key}`, sections: null, truncated: false, later: false })
       return
     }
     let used: Promise<string | null> | null = null
     try {
       const { repository, forge } = this.forgeOf(source)
       used = this.token(key, source)
-      await reply({ key, number, job, error: null, ...await forge.jobLog(repository, await used, job) })
+      await reply({ key, target, job, error: null, ...await forge.jobLog(repository, await used, job) })
     } catch (error) {
-      await reply({ key, number, job, error: this.failure(key, error, used), sections: null, truncated: false, later: false })
+      await reply({ key, target, job, error: this.failure(key, error, used), sections: null, truncated: false, later: false })
     }
   }
 
@@ -898,6 +903,56 @@ export class DevtoolForgeItems {
       }
     }
     await rest
+  }
+
+  /**
+   * Lists the workflows a person may start on a branch of the repository of an integration.
+   * @param key The integration.
+   * @param id The number the interface gave the read.
+   * @param branch The branch.
+   * @returns The workflows, null on a forge running the one pipeline of the branch, or why they could not be read.
+   */
+  async workflows (key: string, id: number, branch: string): Promise<ForgeWorkflowsPayload> {
+    let used: Promise<string | null> | null = null
+    try {
+      const source = this.pullRequestSource(key)
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      return { key, id, workflows: await forge.workflows(repository, await used, branch), error: null }
+    } catch (error) {
+      return { key, id, workflows: null, error: this.failure(key, error, used) }
+    }
+  }
+
+  /**
+   * Does something to the pipelines of a branch or of the whole repository of an integration, then reads those pipelines
+   * again for the interface that asked; the end of an action done is sent once they are read again, the end of an action
+   * refused at once.
+   * @param key The integration.
+   * @param target Whose pipelines are read again.
+   * @param id The number the interface gave the action.
+   * @param action What is done.
+   * @param reply Sends the end of the action and the pipelines read again.
+   */
+  async actOnPipelines (key: string, target: ForgePipelineTarget, id: number, action: ForgePipelineAction, reply: Pick<ForgeActionReplies, 'action' | 'pipelines'>): Promise<void> {
+    let used: Promise<string | null> | null = null
+    try {
+      const source = this.pullRequestSource(key)
+      const { repository, forge } = this.forgeOf(source)
+      used = this.token(key, source)
+      await forge.actOnPipelines(repository, await used, action)
+    } catch (error) {
+      await reply.action({ key, number: null, id, error: this.failure(key, error, used) })
+      return
+    }
+    try {
+      const name = forgePipelinesName(key, target)
+      const count = this._pipelines.get(name)?.count
+      this._pipelines.delete(name)
+      await this.pipelines(key, target, reply.pipelines, count)
+    } finally {
+      await reply.action({ key, number: null, id, error: null })
+    }
   }
 
   /**

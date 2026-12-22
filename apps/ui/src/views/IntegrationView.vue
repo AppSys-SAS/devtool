@@ -1,19 +1,23 @@
 <script setup lang="ts">
-import { computed, useTemplateRef, watchEffect } from 'vue'
+import { computed, useTemplateRef, watch, watchEffect } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
 import { ExternalLink, RotateCw } from '@lucide/vue'
 import { integrationKey } from '@appsys-sas/devtool-shared'
 import ForgeItemDetail from '@/components/forge/ForgeItemDetail.vue'
 import ForgeItemList from '@/components/forge/ForgeItemList.vue'
 import ForgeRefreshButton from '@/components/forge/ForgeRefreshButton.vue'
+import LoadingRows from '@/components/LoadingRows.vue'
 import SidebarToggle from '@/components/SidebarToggle.vue'
 import { Button } from '@/components/ui/button'
 import type { AgentPlace } from '@/lib/agents'
 import { forgeItemRoute } from '@/lib/forge'
+import { integrationTabRoute } from '@/lib/git-page'
 import { integrationRoute } from '@/lib/shortcuts'
 import configStore from '@/stores/config'
 import embedStore from '@/stores/embeds'
 import forgeItemsStore from '@/stores/forge-items'
+import gitStore from '@/stores/git'
 
 const props = defineProps<{
   integration: string
@@ -44,6 +48,15 @@ const integrations = computed(() => {
 const definition = computed(() => integrations.value.find(item => item.slug === props.integration) ?? null)
 const forgeKey = computed(() => (definition.value && definition.value.type !== 'web' && place.value ? integrationKey(place.value.projectSlug, place.value.directorySlug, props.integration) : null))
 const forgeState = computed(() => (forgeKey.value ? forgeItemsStore.get(forgeKey.value) : null))
+const router = useRouter()
+const route = useRoute()
+/** The page of the Git page showing the pull requests or issues instead of this one, null when it shows them not. */
+const gitRoute = computed(() => (forgeKey.value ? integrationTabRoute(forgeKey.value, props.number ? Number(props.number) : undefined) : null))
+watch(gitRoute, shown => {
+  if (shown) {
+    void router.replace({ ...shown, query: route.query, hash: route.hash })
+  }
+}, { immediate: true })
 const frameArea = useTemplateRef<HTMLElement>('frameArea')
 
 watchEffect(onCleanup => {
@@ -103,7 +116,13 @@ watchEffect(onCleanup => {
       >No integration {{ integration }}.</span>
       <SidebarToggle side="right" />
     </div>
-    <template v-if="definition && forgeState && place">
+    <LoadingRows
+      v-if="forgeKey && (!gitStore.repositories.value || gitRoute)"
+      class="p-4"
+      label="Reading the repositories"
+      two-lines
+    />
+    <template v-else-if="definition && forgeState && place">
       <ForgeItemDetail
         v-if="number && forgeKey"
         :integration="definition"

@@ -160,6 +160,10 @@ export interface GitRepositoryPayload {
   owners: GitRepositoryOwner[]
   /** Its integrations, one per kind at most. */
   integrations: GitRepositoryIntegration[]
+  /** Whether git is off for it: it shows its integrations alone, and nothing of it is read or changed with git. */
+  limited: boolean
+  /** Whether the list of the page shows it, a repository left out opening by its address. */
+  listed: boolean
   /** Its main working tree then its worktrees, empty when it could not be read. */
   checkouts: GitCheckoutPayload[]
   /** The folder `adt.git.repositories` declares it with, null when only projects lead to it. */

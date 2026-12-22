@@ -307,6 +307,18 @@ export function forgeLabelScope (name: string): { scope: string, value: string }
 }
 
 /**
+ * Gives the page of a file on the forge, as a commit holds it.
+ * @param baseUrl The address of the repository on the forge.
+ * @param provider The name of the forge.
+ * @param commit The commit.
+ * @param path The path of the file in the repository.
+ * @returns Its address.
+ */
+export function forgeFileUrl (baseUrl: string, provider: string | null, commit: string, path: string): string {
+  return `${baseUrl.replace(/\/+$/, '')}/${provider === 'gitlab' ? '-/blob' : 'blob'}/${commit}/${path.split('/').map(encodeURIComponent).join('/')}`
+}
+
+/**
  * Gives the page of an item of an integration.
  * @param projectSlug The section declaring the integration, or holding the project declaring it.
  * @param directorySlug The project declaring it, null for the section.

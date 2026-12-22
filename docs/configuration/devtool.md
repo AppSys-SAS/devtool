@@ -335,7 +335,8 @@ adt:
 ```
 
 - `environment`, `configs` and `git` add links to the Environment, Configs and [Git](/configuration/git)
-  pages. The pages stay reachable by their address either way.
+  pages. The pages stay reachable by their address either way, the Git page showing pull requests and issues alone
+  while `git` is off.
 - `icons` and `lines` show [root integrations](/configuration/integrations#where-you-declare-them):
   `icons` on a row of their own under the Environment and Configs links, going on to further rows when
   they do not fit, then `lines` as rows under them, in the order given. A
@@ -437,7 +438,7 @@ The colors of a mode:
 |---|---|---|---|
 | `environment` | boolean | `false` | Link to the Environment page. |
 | `configs` | boolean | `false` | Link to the Configs page. |
-| `git` | boolean | `false` | Link to the Git page. See [The Git page](/configuration/git). |
+| `git` | boolean | `false` | Link to the Git page, and git on its repositories. See [The Git page](/configuration/git#without-git). |
 | `login` | boolean | `false` | Sign-in state. |
 | `sort` | `config`, `name` or `manual` | `config` | Order of the sections, and default order of their content. |
 | `order` | list of section slugs | `[]` | With `manual`, the sections shown first. |

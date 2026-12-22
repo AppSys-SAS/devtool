@@ -31,10 +31,10 @@ import {
   githubTimelineQuery
 } from './timeline.js'
 import type { ForgeRepository } from '../../repository.js'
-import { githubAct } from './actions.js'
+import { githubAct, githubPipelineAct } from './actions.js'
 import { createGithubIssue, readGithubChoices, readGithubIssueForm } from './creation.js'
 import { createGithubIssueBranch, createGithubPullRequest, readGithubPullRequestForm } from './pull-request-creation.js'
-import { openGithubArtifact, readGithubArtifacts, readGithubJobLog, readGithubPipelines } from './pipelines.js'
+import { openGithubArtifact, readGithubArtifacts, readGithubBranchPipelines, readGithubJobLog, readGithubPipelines, readGithubWorkflows } from './pipelines.js'
 import { readGithubReferences } from './references.js'
 import { queryGithub, restApi, restInit } from './api.js'
 
@@ -440,8 +440,16 @@ export const github: GitForge = {
     return Promise.reject(new ForgeError(400, 'GitHub takes no attached files from its API: drop the file on its page'))
   },
 
-  pipelines (repository, token, number, count) {
-    return readGithubPipelines(repository, token, number, count)
+  pipelines (repository, token, target, count) {
+    return typeof target === 'number' ? readGithubPipelines(repository, token, target, count) : readGithubBranchPipelines(repository, token, target, count)
+  },
+
+  workflows (repository, token, branch) {
+    return readGithubWorkflows(repository, token, branch)
+  },
+
+  actOnPipelines (repository, token, action) {
+    return githubPipelineAct(repository, token, action)
   },
 
   pipelineArtifacts (repository, token, pipelineId) {
