@@ -53,6 +53,20 @@ export function homeBandGap (band: HomeBand, heightOf: (slug: string) => number)
 }
 
 /**
+ * Tells whether blocks are read in their order where they are: from left to right, then from top to bottom.
+ * @param slugs The blocks, in order.
+ * @param places Where each block is, by slug.
+ * @returns Whether no block is above, or on the left at the same height, of one before it.
+ */
+export function readInOrder (slugs: string[], places: Record<string, HomePlacement>): boolean {
+  return slugs.slice(1).every((slug, index) => {
+    const before = places[slugs[index]]
+    const { top } = places[slug]
+    return before.top < top || (before.top === top && before.column === 'left')
+  })
+}
+
+/**
  * Arranges the blocks of the page, read from left to right then from top to bottom in their order: side by side where
  * two columns end within {@link HOME_MAX_GAP} of each other, else across the page, as few of them across it as
  * possible, then with the columns ending as close as possible.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeHome, HOME_MAX_GAP, HOME_SPACING, homeBandGap, placeHome } from '@/lib/home-layout'
+import { arrangeHome, HOME_MAX_GAP, HOME_SPACING, homeBandGap, placeHome, readInOrder } from '@/lib/home-layout'
 
 /**
  * Gives the height of blocks named by it, such as `running:300`.
@@ -21,6 +21,17 @@ describe('the layout of the home page', () => {
     expect(arrangeHome([], heightOf)).toEqual([])
   })
 
+  it('tells that a block that grew puts the one under it after a later one, its columns still ending close', () => {
+    const slugs = ['a', 'b', 'c', 'd']
+    const heights = (first: number) => (slug: string): number => ({ a: first, b: 120, c: 120, d: 100 })[slug]!
+    const bands = arrangeHome(slugs, heights(100))
+    expect(readInOrder(slugs, placeHome(bands, heights(100)).places)).toBe(true)
+
+    expect(homeBandGap(bands[0], heights(140))).toBeLessThanOrEqual(HOME_MAX_GAP)
+    expect(readInOrder(slugs, placeHome(bands, heights(140)).places)).toBe(false)
+    expect(readInOrder(slugs, placeHome(arrangeHome(slugs, heights(140)), heights(140)).places)).toBe(true)
+  })
+
   it('never leaves a gap nor breaks the order of reading, whatever the heights', () => {
     const heights = [90, 140, 260, 420, 700]
     for (const first of heights) {
@@ -31,8 +42,7 @@ describe('the layout of the home page', () => {
             const bands = arrangeHome(slugs, heightOf)
             expect(Math.max(...bands.map(band => homeBandGap(band, heightOf)))).toBeLessThanOrEqual(HOME_MAX_GAP)
             const { places, height } = placeHome(bands, heightOf)
-            const tops = slugs.map(slug => places[slug].top)
-            expect(tops).toEqual([...tops].sort((left, right) => left - right))
+            expect(readInOrder(slugs, places)).toBe(true)
             for (const side of ['left', 'right']) {
               const column = slugs.map(slug => places[slug]).filter(place => place.column === 'whole' || place.column === side)
               expect(column.reduce((sum, place) => sum + place.height, 0) + HOME_SPACING * (column.length - 1)).toBe(height)

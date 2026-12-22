@@ -1,5 +1,5 @@
 import type { ForgeItemsPayload, HomeBlock, IntegrationDefinition, ProjectDefinition, PullRequestPayload, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
-import { defaultHomeFilters } from '@appsys-sas/devtool-shared'
+import { defaultHomeFilters, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { homeContent, homeShown, limitGroups } from '@/lib/home'
 import bootstrapStore from '@/stores/bootstrap'
@@ -118,6 +118,10 @@ describe('the pull requests of the home page', () => {
     forgeItemsStore.load([read('apps/shop/pulls', [{ number: 5, mine: true, state: 'merged' }], {}, [{ number: 5, mine: true }, { number: 900, mine: true }])])
 
     expect(requestsOf(REVIEWS)).toMatchObject({ SHOP: ['mine 900'] })
+
+    const closed: HomeBlock = { ...REVIEWS, filters: [{ slug: 'closed', name: 'Closed', badge: false, criteria: { ...OPEN_ITEMS, states: ['closed'] } }] }
+    forgeItemsStore.load([read('apps/shop/pulls', [{ number: 7 }], {}, [{ number: 7, state: 'closed', updatedAt: '2026-12-01T10:00:05Z' }])])
+    expect(requestsOf(closed)).toMatchObject({ SHOP: ['closed 7'] })
   })
 
   it('keeps a repository not read yet, or that could not be read, with why', () => {
