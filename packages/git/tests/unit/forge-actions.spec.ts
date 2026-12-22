@@ -394,14 +394,55 @@ describe('the files viewed of a pull request', () => {
   })
 })
 
+/**
+ * Tells whether a call changes something on a forge.
+ * @param call The call.
+ * @returns False for a call that only reads.
+ */
+const writes = (call: Call): boolean => (typeof call.body?.query === 'string' ? call.body.query.startsWith('mutation') : call.method !== 'GET')
+
+describe('the edition of a comment', () => {
+  const editNote = (noteId: string, base: string): ForgeAction => ({ type: 'editNote', noteId, body: 'Better', base })
+
+  it('writes the new text while the comment still holds the one it replaces', async () => {
+    const github = answer({ 'POST graphql': call => (writes(call) ? githubDone() : Response.json({ data: { node: { body: 'Good' } } })) })
+    for (const id of ['IC_1', 'PRRC_1', 'PRR_1']) {
+      await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), editNote(id, 'Good'))
+    }
+    expect(github.filter(writes).map(call => call.body?.variables)).toEqual([
+      { input: { id: 'IC_1', body: 'Better' } },
+      { input: { pullRequestReviewCommentId: 'PRRC_1', body: 'Better' } },
+      { input: { pullRequestReviewId: 'PRR_1', body: 'Better' } }
+    ])
+
+    const gitlab = answer({ 'POST updateNote': gitlabDone, 'POST graphql': () => Response.json({ data: { note: { body: 'Good' } } }) })
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), editNote('gid://gitlab/Note/1', 'Good'))
+    expect(gitlab.filter(writes).map(call => call.body?.variables)).toEqual([{ input: { id: 'gid://gitlab/Note/1', body: 'Better' } }])
+  })
+
+  it('writes nothing over a comment changed or gone since it was read', async () => {
+    for (const note of [{ body: 'Changed' }, null]) {
+      const calls = answer({ 'POST graphql': () => Response.json({ data: { node: note, note } }), 'GET draft_notes/5': () => Response.json({ id: 5, note: 'Changed' }) })
+
+      await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), editNote('IC_1', 'Good'))).rejects.toThrow('changed since it was read')
+      await expect(githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'editPending', id: 'PRRC_1', body: 'Better', base: 'Good' })).rejects.toThrow('changed since it was read')
+      await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), editNote('gid://gitlab/Note/1', 'Good'))).rejects.toThrow('changed since it was read')
+      await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'editPending', id: '5', body: 'Better', base: 'Good' })).rejects.toThrow('changed since it was read')
+
+      expect(calls.filter(writes)).toEqual([])
+    }
+  })
+})
+
 describe('the comments waiting in the review of the person', () => {
   it('changes or deletes a draft note on GitLab', async () => {
-    const calls = answer({ 'PUT draft_notes': () => Response.json({ id: 5 }), 'DELETE draft_notes': () => new Response(null, { status: 204 }) })
+    const calls = answer({ 'GET draft_notes/5': () => Response.json({ id: 5, note: 'Good' }), 'PUT draft_notes': () => Response.json({ id: 5 }), 'DELETE draft_notes': () => new Response(null, { status: 204 }) })
 
-    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'editPending', id: '5', body: 'Better' })
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'editPending', id: '5', body: 'Better', base: 'Good' })
     await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'deletePending', id: '5' })
 
     expect(calls.map(call => [call.method, call.url, call.body])).toEqual([
+      ['GET', `${PROJECT}/merge_requests/3/draft_notes/5`, null],
       ['PUT', `${PROJECT}/merge_requests/3/draft_notes/5`, { note: 'Better' }],
       ['DELETE', `${PROJECT}/merge_requests/3/draft_notes/5`, null]
     ])
@@ -472,12 +513,12 @@ describe('the comments waiting in the review of the person', () => {
   })
 
   it('changes or deletes a pending review comment on GitHub', async () => {
-    const calls = answer({ 'POST graphql': githubDone })
+    const calls = answer({ 'POST graphql': call => (writes(call) ? githubDone() : Response.json({ data: { node: { body: 'Good' } } })) })
 
-    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'editPending', id: 'PRRC_1', body: 'Better' })
+    await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'editPending', id: 'PRRC_1', body: 'Better', base: 'Good' })
     await githubAct(GITHUB, 'token', 'pullRequests', 3, detail(), { type: 'deletePending', id: 'PRRC_1' })
 
-    expect(calls.map(call => [/result: (\w+)/.exec(String(call.body?.query))?.[1], call.body?.variables])).toEqual([
+    expect(calls.filter(writes).map(call => [/result: (\w+)/.exec(String(call.body?.query))?.[1], call.body?.variables])).toEqual([
       ['updatePullRequestReviewComment', { input: { pullRequestReviewCommentId: 'PRRC_1', body: 'Better' } }],
       ['deletePullRequestReviewComment', { input: { id: 'PRRC_1' } }]
     ])

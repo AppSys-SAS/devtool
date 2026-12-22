@@ -148,6 +148,18 @@ async function currentDescription (repository: ForgeRepository, token: string | 
 }
 
 /**
+ * Checks that a comment of GitLab still holds the text a new one replaces.
+ * @param current The text it holds now, in Markdown, undefined for a comment that is gone.
+ * @param base The text replaced.
+ * @throws {ForgeError} When the comment holds another text.
+ */
+function expectNote (current: string | undefined, base: string): void {
+  if (current !== base) {
+    throw new ForgeError(409, 'GitLab: the comment changed since it was read, edit it again from its new text')
+  }
+}
+
+/**
  * Reverts the changes of a merged merge request of GitLab, or picks them, onto a branch: straight onto it, or onto a new
  * branch made from it with a new merge request into it, the new branch deleted again when the changes do not apply. A
  * blank title of the new merge request takes the one GitLab would give.
@@ -193,7 +205,8 @@ async function pickChanges (repository: ForgeRepository, token: string | null, n
  * @param number Its number.
  * @param detail What its page shows: its identifier, its last commit and how it was merged.
  * @param action What is done.
- * @throws {ForgeError} When GitLab refuses or fails, or when the description changed since it was read.
+ * @throws {ForgeError} When GitLab refuses or fails, or when the description or the comment edited changed since it was
+ * read.
  */
 export async function gitlabAct (repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number, detail: Pick<ForgeItemDetail, 'id' | 'pullRequest'>, action: ForgeAction): Promise<void> {
   const item = { projectPath: repository.path, iid: String(number) }
@@ -219,6 +232,7 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
       return
     }
     case 'editNote':
+      expectNote((await queryGitlab<{ note: { body: string } | null }>(repository, token, () => 'query ($id: NoteID!) { note(id: $id) { body } }', { id: action.noteId })).note?.body, action.base)
       return mutate(repository, token, 'updateNote', { id: action.noteId, body: action.body })
     case 'deleteNote':
       return mutate(repository, token, 'destroyNote', { id: action.noteId })
@@ -390,6 +404,7 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
     case 'viewFile':
       throw new ForgeError(400, 'GitLab keeps the files viewed in the browser, not on the forge')
     case 'editPending':
+      expectNote((await rest<{ note: string }>(repository, token, 'GET', `merge_requests/${number}/draft_notes/${encodeURIComponent(action.id)}`)).note, action.base)
       await rest(repository, token, 'PUT', `merge_requests/${number}/draft_notes/${encodeURIComponent(action.id)}`, { note: action.body })
       return
     case 'deletePending':
@@ -405,7 +420,7 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
         : mutate(repository, token, 'updateIssue', { ...item, stateEvent: action.open ? 'REOPEN' : 'CLOSE' })
     case 'description': {
       if (await currentDescription(repository, token, kind, number) !== action.base) {
-        throw new ForgeError(409, 'GitLab: the description changed since it was read, read it again')
+        throw new ForgeError(409, 'GitLab: the description changed since it was read, edit it again from its new text')
       }
       return mutate(repository, token, mergeRequests ? 'mergeRequestUpdate' : 'updateIssue', { ...item, description: action.body })
     }

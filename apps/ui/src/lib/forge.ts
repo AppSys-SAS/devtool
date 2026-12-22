@@ -225,42 +225,6 @@ const FORGE_PATHS: [RegExp, (found: RegExpExecArray) => ForgeLink][] = [
   [/^\/(?:-\/)?(?:issues|work_items)\/(\d+)(?:[/?#]|$)/, found => ({ type: 'item', kind: 'issues', number: Number(found[1]) })]
 ]
 
-/** A line of a task of a Markdown list: its start, then the mark of its box, as forges read them. */
-const TASK_LINE = /^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[)([ xX~])(\])/
-
-/** The fence opening or closing a block of code in Markdown. */
-const FENCE = /^\s*(`{3,}|~{3,})/
-
-/**
- * Checks or unchecks a task of a Markdown text, counting the tasks as the forges render their boxes, those in blocks
- * of code left out.
- * @param body The text.
- * @param index The place of the task among the tasks.
- * @param checked Whether the task is done.
- * @returns The text with the task changed, null when the text holds no such task.
- */
-export function toggleTask (body: string, index: number, checked: boolean): string | null {
-  const lines = body.split('\n')
-  let fence: string | null = null
-  let found = -1
-  for (const [place, line] of lines.entries()) {
-    const marker = FENCE.exec(line)?.[1]
-    if (marker && (fence === null || marker.startsWith(fence))) {
-      fence = fence === null ? marker : null
-      continue
-    }
-    const task = fence === null ? TASK_LINE.exec(line) : null
-    if (task) {
-      found += 1
-      if (found === index) {
-        lines[place] = `${task[1]}${checked ? 'x' : ' '}${task[3]}${line.slice(task[0].length)}`
-        return lines.join('\n')
-      }
-    }
-  }
-  return null
-}
-
 /**
  * Tells where a link of a forge leads in the devtool, when it leads to a page of the repository the devtool shows.
  * @param href The address of the link.

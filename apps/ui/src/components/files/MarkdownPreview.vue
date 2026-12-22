@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { computedAsync } from '@vueuse/core'
-import MarkdownIt, { type StateCore } from 'markdown-it'
+import MarkdownIt from 'markdown-it'
 import { type ForgeSuggestion, splitFrontMatter } from '@appsys-sas/devtool-shared'
 import { replaceEmojiShortcodes } from '@/lib/emoji'
 import type { EditorTheme } from '@/lib/palettes'
 import { markdownAlerts } from '@/lib/markdown-alerts'
+import { markdownTasks, TASK_BOXES } from '@/lib/markdown-tasks'
 import { drawMermaid } from '@/lib/mermaid'
 import { adoptForgeHtml, purify, showSuggestions } from '@/lib/sanitize'
 import appearanceStore from '@/stores/appearance'
@@ -23,30 +24,15 @@ const props = defineProps<{
   compact?: boolean
   /** The changes of the code suggestions of the HTML of a forge, drawn in place of their new lines alone. */
   suggestions?: readonly Pick<ForgeSuggestion, 'from' | 'to'>[]
+  /**
+   * Saves a task checked or unchecked, given its place among the tasks, whether it is done and how many tasks show, and
+   * tells whether it was saved; the tasks are read-only without it.
+   */
+  check?: (index: number, checked: boolean, total: number) => Promise<boolean>
 }>()
 
-/**
- * Turns the items of a list starting with `[ ]` or `[x]` into read-only checkboxes.
- * @param state The parsed document.
- */
-function taskLists (state: StateCore): void {
-  state.tokens.forEach((token, index) => {
-    const first = token.type === 'inline' ? token.children?.[0] : undefined
-    const task = first?.type === 'text' ? /^\[([ xX])\] /.exec(first.content) : null
-    const item = state.tokens[index - 2]
-    if (!first || !task || item?.type !== 'list_item_open') {
-      return
-    }
-    first.content = first.content.slice(task[0].length)
-    const checkbox = new state.Token('html_inline', '', 0)
-    checkbox.content = `<input type="checkbox" disabled${task[1] === ' ' ? '' : ' checked'}> `
-    token.children?.unshift(checkbox)
-    item.attrJoin('class', 'task-list-item')
-  })
-}
-
 const markdown = new MarkdownIt({ html: true, linkify: true })
-markdown.core.ruler.after('inline', 'task-lists', taskLists)
+markdown.core.ruler.after('inline', 'task-lists', markdownTasks)
 markdown.core.ruler.after('inline', 'alerts', markdownAlerts)
 
 /** The languages whose tokens come from a language service started by an editor, colored with a close grammar. */
@@ -106,9 +92,10 @@ async function highlight (root: DocumentFragment, theme: EditorTheme): Promise<v
  * @param html The HTML a forge rendered, in place of the text, undefined for none.
  * @param theme The editor theme the code colors come from.
  * @param dark Whether the page is dark, the diagrams drawn for it.
+ * @param checkable Whether its tasks can be checked.
  * @returns The rendered HTML, not sanitized yet.
  */
-async function render (source: string, html: string | undefined, theme: EditorTheme, dark: boolean): Promise<string> {
+async function render (source: string, html: string | undefined, theme: EditorTheme, dark: boolean, checkable: boolean): Promise<string> {
   const template = document.createElement('template')
   if (html === undefined) {
     template.innerHTML = markdown.render(splitFrontMatter(source).body)
@@ -117,6 +104,9 @@ async function render (source: string, html: string | undefined, theme: EditorTh
     template.innerHTML = html
     adoptForgeHtml(template.content, props.baseUrl, props.media)
     showSuggestions(template.content, props.suggestions ?? [])
+  }
+  if (checkable) {
+    template.content.querySelectorAll(TASK_BOXES).forEach(box => box.removeAttribute('disabled'))
   }
   await drawMermaid(template.content, dark)
   await highlight(template.content, theme)
@@ -129,9 +119,37 @@ const codeColors = computed(() => {
 })
 
 const rendered = computedAsync(
-  async () => purify.sanitize(await render(props.source, props.html, appearanceStore.editorTheme.value, appearanceStore.mode.value === 'dark')),
+  async () => purify.sanitize(await render(props.source, props.html, appearanceStore.editorTheme.value, appearanceStore.mode.value === 'dark', props.check !== undefined)),
   ''
 )
+
+/** Whether a task is being saved, the others waiting for it. */
+const saving = ref(false)
+
+/**
+ * Saves the task whose box was just checked or unchecked, the box put back when it is not saved.
+ * @param event The change of the box.
+ */
+async function toggleBox (event: Event): Promise<void> {
+  const box = event.target
+  if (!(box instanceof HTMLInputElement) || !(event.currentTarget instanceof Element) || !box.matches(TASK_BOXES)) {
+    return
+  }
+  const boxes = [...event.currentTarget.querySelectorAll(TASK_BOXES)]
+  const { checked } = box
+  let saved = false
+  if (props.check && !saving.value) {
+    saving.value = true
+    try {
+      saved = await props.check(boxes.indexOf(box), checked, boxes.length)
+    } finally {
+      saving.value = false
+    }
+  }
+  if (!saved) {
+    box.checked = !checked
+  }
+}
 </script>
 
 <template>
@@ -140,6 +158,8 @@ const rendered = computedAsync(
     class="markdown-preview overflow-auto text-sm"
     :class="compact ? 'py-1' : 'px-6 py-4'"
     :style="codeColors"
+    :aria-busy="saving"
+    @change="toggleBox"
     v-html="rendered"
   />
   <!-- eslint-enable vue/no-v-html -->
@@ -327,5 +347,12 @@ const rendered = computedAsync(
   width: 1em;
   height: 1em;
   margin: 0;
+}
+.markdown-preview :deep(.task-list-item-checkbox:enabled) {
+  cursor: pointer;
+}
+.markdown-preview[aria-busy="true"] :deep(.task-list-item-checkbox:enabled) {
+  cursor: progress;
+  opacity: 0.5;
 }
 </style>
