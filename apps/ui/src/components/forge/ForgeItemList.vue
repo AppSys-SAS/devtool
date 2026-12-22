@@ -370,6 +370,7 @@ useForgeAutoRefresh(key, kind, () => forgeListsStore.refresh(key.value, query.va
         :key="entry.item.number"
         :entry="entry"
         :integration="integration"
+        :forge-key="key"
         :to="withListQuery(itemRoute(entry.item.number), listQuery)"
         @start="(action, agent) => startForgeAction(place, entry, action, agent)"
       />

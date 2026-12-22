@@ -1,123 +1,124 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { useEventListener } from '@vueuse/core'
+import { useEventListener, useMutationObserver } from '@vueuse/core'
 import { Briefcase, LoaderCircle, MapPin, Smile } from '@lucide/vue'
 import { PopoverContent, PopoverPortal, PopoverRoot } from 'reka-ui'
-import type { ForgeKind } from '@appsys-sas/devtool-shared'
 import ForgeLabelBadge from '@/components/forge/ForgeLabelBadge.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
-import { forgeItemReference, forgeLink, forgeReferenceIcon } from '@/lib/forge'
+import { openDialogs } from '@/components/ui/dialog'
+import { forgeItemReference, forgeReferenceIcon } from '@/lib/forge'
+import { type ForgeHover, forgeHover } from '@/lib/forge-hover'
 import forgeListsStore from '@/stores/forge-lists'
-import gitStore from '@/stores/git'
-
-const props = defineProps<{
-  /** The element whose links and names show a card when the pointer rests on them. */
-  root: HTMLElement | null
-  /** The integration of the item shown. */
-  forgeKey: string
-  /** What the item shown is. */
-  kind: ForgeKind
-  /** The name of the forge. */
-  provider: string | null
-  /** The address of the repository on the forge, which its links are relative to. */
-  baseUrl: string
-}>()
 
 /** How long the pointer rests on a name or a link before its card shows, in milliseconds. */
 const OPEN_DELAY_MS = 400
 /** How long a card stays once the pointer left it and its name, in milliseconds. */
 const CLOSE_DELAY_MS = 200
 
-/** What a card shows: a person, or an item of the repository. */
-type Shown = { type: 'user', username: string } | { type: 'item', key: string, kind: ForgeKind, number: number }
-
-const anchor = shallowRef<HTMLElement | null>(null)
-const shown = shallowRef<Shown | null>(null)
+/** What the card shows, null before the first one. */
+const shown = shallowRef<ForgeHover | null>(null)
 const open = ref(false)
+/** The element with a card the pointer is on, or the card itself, null for neither; a card closed there stays closed. */
+let pointed: Element | null = null
 let openTimer: ReturnType<typeof setTimeout> | undefined
 let closeTimer: ReturnType<typeof setTimeout> | undefined
 
 /**
- * Tells what a card shows for an element: the person a name or a mention is, or the item of the repository a link
- * leads to.
- * @param element The element under the pointer.
- * @returns The element the card is placed against and what it shows, null for none.
+ * Closes the card, the one about to open included.
  */
-function shownFor (element: Element): { element: HTMLElement, shown: Shown } | null {
-  const named = element.closest<HTMLElement>('[data-forge-user]')
-  if (named?.dataset.forgeUser) {
-    return { element: named, shown: { type: 'user', username: named.dataset.forgeUser } }
-  }
-  const link = element.closest('a')
-  if (!link || !props.root?.contains(link)) {
-    return null
-  }
-  if (link.matches('[data-reference-type="user"], [data-hovercard-type="user"]')) {
-    const username = decodeURIComponent(new URL(link.href).pathname.split('/').filter(Boolean).at(-1) ?? '')
-    return username ? { element: link, shown: { type: 'user', username } } : null
-  }
-  const found = forgeLink(link.href, props.baseUrl)
-  const key = found?.type === 'item' ? gitStore.integrationBeside(props.forgeKey, found.kind, props.kind) : null
-  return found?.type === 'item' && key ? { element: link, shown: { type: 'item', key, kind: found.kind, number: found.number } } : null
+function close (): void {
+  clearTimeout(openTimer)
+  clearTimeout(closeTimer)
+  open.value = false
 }
 
 /**
- * Keeps the card open, the pointer back on it.
+ * Opens the card of an element, unless the element left the page or shows none any more.
+ * @param element The element.
  */
-function keepOpen (): void {
-  clearTimeout(closeTimer)
-}
-
-/**
- * Closes the card after a moment, unless the pointer comes back.
- */
-function closeLater (): void {
-  clearTimeout(openTimer)
-  clearTimeout(closeTimer)
-  closeTimer = setTimeout(() => {
-    open.value = false
-  }, CLOSE_DELAY_MS)
-}
-
-useEventListener(() => props.root, 'pointerover', (event: PointerEvent) => {
-  const found = event.target instanceof Element ? shownFor(event.target) : null
-  if (!found) {
-    return
-  }
-  found.element.removeAttribute('title')
-  clearTimeout(closeTimer)
-  if (open.value && found.element === anchor.value) {
-    return
-  }
-  clearTimeout(openTimer)
-  openTimer = setTimeout(() => {
-    anchor.value = found.element
-    shown.value = found.shown
+function show (element: Element): void {
+  const found = element.isConnected ? forgeHover(element) : null
+  if (found) {
+    shown.value = found
     open.value = true
-  }, OPEN_DELAY_MS)
-})
-
-useEventListener(() => props.root, 'pointerout', (event: PointerEvent) => {
-  const from = event.target instanceof Element ? shownFor(event.target) : null
-  if (from && !(event.relatedTarget instanceof Node && from.element.contains(event.relatedTarget))) {
-    closeLater()
   }
-})
+}
 
-onBeforeUnmount(() => {
+/**
+ * Gives the card a place of the page is in.
+ * @param target The place.
+ * @returns The card, null outside it.
+ */
+function cardAround (target: EventTarget | null): Element | null {
+  return target instanceof Element ? target.closest('[data-forge-card]') : null
+}
+
+/**
+ * Follows the pointer: the card of an element opens once the pointer rests on it, stays while the pointer is on either
+ * of them, and closes a moment after it left both.
+ * @param element The element with a card the pointer is on, or the card itself, null for neither.
+ */
+function point (element: Element | null): void {
+  if (element === pointed) {
+    return
+  }
+  pointed = element
   clearTimeout(openTimer)
   clearTimeout(closeTimer)
-})
+  if (!element) {
+    closeTimer = setTimeout(close, CLOSE_DELAY_MS)
+  } else if (!cardAround(element) && !(open.value && element === shown.value?.element)) {
+    openTimer = setTimeout(show, OPEN_DELAY_MS, element)
+  }
+}
+
+useEventListener(document, 'pointerover', (event: PointerEvent) => {
+  if (event.pointerType !== 'touch' && event.buttons === 0 && event.target instanceof Element) {
+    point(cardAround(event.target) ?? forgeHover(event.target)?.element ?? null)
+  }
+}, { passive: true })
+useEventListener(document, 'pointerout', (event: PointerEvent) => {
+  if (event.relatedTarget === null) {
+    point(null)
+  }
+}, { passive: true })
+useEventListener(document, ['pointerdown', 'wheel'], (event: Event) => {
+  if (!cardAround(event.target)) {
+    close()
+  }
+}, { passive: true, capture: true })
+useEventListener(document, 'scroll', (event: Event) => {
+  const scrolled = event.target
+  if (scrolled instanceof Node && [pointed, open.value ? shown.value?.element : null].some(element => element && scrolled.contains(element))) {
+    pointed = null
+    close()
+  }
+}, { passive: true, capture: true })
+useEventListener(document, 'keydown', (event: KeyboardEvent) => {
+  if (event.key === 'Escape') {
+    clearTimeout(openTimer)
+  }
+}, { passive: true, capture: true })
+useEventListener(window, ['resize', 'blur'], close)
+watch(openDialogs, close)
+useMutationObserver(() => (open.value ? document.body : null), records => {
+  const element = shown.value?.element
+  if (!element?.isConnected || records.some(record => record.type === 'attributes' && record.target === element)) {
+    open.value = false
+  }
+}, { childList: true, subtree: true, attributeFilter: ['data-forge-user', 'data-forge-link'] })
+
+onBeforeUnmount(close)
 
 watch(shown, value => {
   if (value?.type === 'user') {
-    forgeListsStore.readUser(props.forgeKey, value.username)
+    forgeListsStore.readUser(value.key, value.username)
   } else if (value && !forgeListsStore.itemOf(value.key, value.number)?.item) {
     forgeListsStore.readItem(value.key, value.number)
   }
 })
 
-const user = computed(() => (shown.value?.type === 'user' ? forgeListsStore.userOf(props.forgeKey, shown.value.username) : null))
+const user = computed(() => (shown.value?.type === 'user' ? forgeListsStore.userOf(shown.value.key, shown.value.username) : null))
 const item = computed(() => {
   const value = shown.value
   return value?.type === 'item' ? forgeListsStore.itemOf(value.key, value.number) : null
@@ -128,12 +129,15 @@ const itemIcon = computed(() => {
 })
 </script>
 
+<!--
+  Portal of the card, moved to the end of the page each time the card opens, over a dialog opened before it.
+-->
 <template>
   <PopoverRoot :open="open">
-    <PopoverPortal>
+    <PopoverPortal v-if="open && shown">
       <PopoverContent
-        v-if="anchor && shown"
-        :reference="anchor"
+        :reference="shown.element"
+        data-forge-card
         side="bottom"
         align="start"
         :side-offset="6"
@@ -141,8 +145,6 @@ const itemIcon = computed(() => {
         class="z-50 w-80 rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-md"
         @open-auto-focus.prevent
         @close-auto-focus.prevent
-        @pointerenter="keepOpen"
-        @pointerleave="closeLater"
         @escape-key-down="open = false"
         @interact-outside="open = false"
       >
@@ -158,7 +160,7 @@ const itemIcon = computed(() => {
             v-else-if="!user.user"
             class="text-muted-foreground"
           >
-            {{ user.error ?? `The forge knows no @${shown.username}` }}
+            {{ user.error ? `@${shown.username}: ${user.error}` : `The forge knows no @${shown.username}` }}
           </p>
           <div
             v-else
@@ -215,12 +217,12 @@ const itemIcon = computed(() => {
             v-if="!item?.item"
             class="flex items-center gap-2 text-muted-foreground"
           >
-            <template v-if="item?.error">
-              {{ item.error }}
+            <template v-if="item">
+              {{ forgeItemReference(shown.provider, shown.kind, shown.number) }}: {{ item.error ?? "not found on the forge" }}
             </template>
             <template v-else>
               <LoaderCircle class="size-4 animate-spin" />
-              Reading {{ forgeItemReference(provider, shown.kind, shown.number) }}
+              Reading {{ forgeItemReference(shown.provider, shown.kind, shown.number) }}
             </template>
           </div>
           <div
@@ -234,7 +236,7 @@ const itemIcon = computed(() => {
                 class="size-4"
                 :class="itemIcon.class"
               />
-              {{ forgeItemReference(provider, shown.kind, shown.number) }}
+              {{ forgeItemReference(shown.provider, shown.kind, shown.number) }}
               <span v-if="item.item.author">· {{ item.item.author.name }}</span>
             </p>
             <p class="font-semibold">
@@ -252,6 +254,12 @@ const itemIcon = computed(() => {
             </div>
           </div>
         </template>
+        <p
+          v-if="shown.note"
+          class="mt-2 border-t pt-2 text-xs text-muted-foreground"
+        >
+          {{ shown.note }}
+        </p>
       </PopoverContent>
     </PopoverPortal>
   </PopoverRoot>

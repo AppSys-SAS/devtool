@@ -54,7 +54,8 @@ A repository has these tabs:
   months or years, or an interval to the minute), a file or folder the commits change; **Clear** shows it all again.
   The view options show the picture of the author of each commit, from the forge of the repository when it has an
   integration of pull requests (its initials otherwise), and the **Avatar graph** draws each commit as that picture
-  on wider, rounded lines. **Only its history**, next to the checkout chosen above the history, shows the history of the
+  on wider, rounded lines. Rest the pointer on an author to see who they are on the forge, when it knows them.
+  **Only its history**, next to the checkout chosen above the history, shows the history of the
   branch that checkout has checked out alone, and the changes it has not committed yet sit on top, on their own row:
   click it to stage them and commit, as in Checkouts. The **Branches** filter leaves merges out, and shows the history
   of every branch, remote branch and tag but those hidden: hide the local branches, the branches of a remote or the

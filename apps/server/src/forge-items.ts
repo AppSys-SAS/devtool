@@ -43,6 +43,7 @@ import type {
   ForgeOptionsPayload,
   ForgeTimelineEvent,
   ForgeTimelinePayload,
+  GitAvatar,
   GitAvatarAuthor,
   ForgeItemDetail,
   IntegrationDefinition,
@@ -1242,13 +1243,13 @@ export class DevtoolForgeItems {
   }
 
   /**
-   * Reads the pictures the forge of an integration shows for authors of commits.
+   * Finds the persons of the forge of an integration the authors of commits are.
    * @param key The integration.
    * @param authors The authors, by email and name.
-   * @returns The address of each picture, by email in lower case, null when the forge shows none.
+   * @returns The picture and username of each author, by email in lower case, null when the forge does not know them.
    * @throws {Error} When no integration has that key, no forge hosts it, or the forge refuses or fails.
    */
-  async avatars (key: string, authors: readonly GitAvatarAuthor[]): Promise<Record<string, string | null>> {
+  async avatars (key: string, authors: readonly GitAvatarAuthor[]): Promise<Record<string, GitAvatar | null>> {
     const source = this._sources.get(key)
     if (!source) {
       throw new Error(`no integration ${key}`)

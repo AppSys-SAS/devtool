@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { GitActionRequest, GitActionState, GitRequestDownloadRequest, GitAvatarAuthor, GitLineChange, GitOptimizeOption, GitOrdering, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { GitActionRequest, GitActionState, GitRequestDownloadRequest, GitAvatar, GitAvatarAuthor, GitLineChange, GitOptimizeOption, GitOrdering, GitRefNames, GitRepositoriesPayload, GitRepositorySetting, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { isUncommittedHash, NO_REF_NAMES, NO_TREE_FILTER } from '@appsys-sas/devtool-shared'
 import { GitMediaShelf } from '../../src/git-media.js'
 import { DevtoolGitPage } from '../../src/git-page.js'
@@ -60,14 +60,14 @@ async function createRepository (name: string): Promise<string> {
  * Creates the Git page over repositories of `adt.git.repositories`, keeping what it sends to the pages.
  * @param repositories The repositories.
  * @param forgeProtected The branches the forge protects.
- * @param forgeAvatars Reads the pictures of authors from the forge.
+ * @param forgeAvatars Finds the persons of the forge the authors are.
  * @param ordering How `adt.git` orders and groups the repositories, as configured by default when left out.
  * @returns The page and what it sent.
  */
 function createPage (
   repositories: Partial<GitRepositorySetting>[],
   forgeProtected: string[] = [],
-  forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, string | null>> = async () => ({}),
+  forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, GitAvatar | null>> = async () => ({}),
   ordering: Partial<GitOrdering> = {}
 ): { page: DevtoolGitPage, published: GitRepositoriesPayload[] } {
   const config = {
@@ -2265,26 +2265,29 @@ describe('pictures of the authors', () => {
    * @returns The authors.
    */
   const authors = (...emails: string[]): GitAvatarAuthor[] => emails.map(email => ({ email, name: email.split('@')[0] }))
+  /** Two persons of the forge. */
+  const ada: GitAvatar = { url: 'https://avatars.example.dev/ada', username: 'ada' }
+  const bob: GitAvatar = { url: 'https://avatars.example.dev/bob', username: 'bob' }
 
-  it('reads each email once from the forge of the repository, leaves out pictures from Gravatar or not over HTTPS, and none without a forge', async () => {
+  it('reads each email once from the forge of the repository, leaves out pictures from Gravatar or not over HTTPS but not the usernames, and none without a forge', async () => {
     const shop = await createRepository('shop')
     const asked: GitAvatarAuthor[][] = []
     const integration = { type: 'pullRequests', slug: 'pulls', name: 'Pull requests' } as unknown as GitRepositorySetting['integrations'][number]
     const { page } = createPage([{ path: shop, integrations: [integration] }], [], async (_key, wanted) => {
       asked.push([...wanted])
-      return { 'ada@example.dev': 'https://avatars.example.dev/ada', 'bob@example.dev': 'https://secure.gravatar.com/avatar/1', 'eve@example.dev': 'http://avatars.example.dev/eve' }
+      return { 'ada@example.dev': ada, 'bob@example.dev': { url: 'https://secure.gravatar.com/avatar/1', username: 'bob' }, 'eve@example.dev': { url: 'http://avatars.example.dev/eve', username: null } }
     })
 
     expect(await page.avatars('shop', authors('Ada@example.dev', 'bob@example.dev', 'eve@example.dev', 'joe@example.dev'))).toEqual({
       repository: 'shop',
-      avatars: { 'ada@example.dev': 'https://avatars.example.dev/ada', 'bob@example.dev': null, 'eve@example.dev': null, 'joe@example.dev': null }
+      avatars: { 'ada@example.dev': ada, 'bob@example.dev': { url: null, username: 'bob' }, 'eve@example.dev': null, 'joe@example.dev': null }
     })
-    expect(await page.avatars('shop', authors('ada@example.dev', 'kim@example.dev'))).toMatchObject({ avatars: { 'ada@example.dev': 'https://avatars.example.dev/ada', 'kim@example.dev': null } })
+    expect(await page.avatars('shop', authors('ada@example.dev', 'kim@example.dev'))).toMatchObject({ avatars: { 'ada@example.dev': ada, 'kim@example.dev': null } })
     expect(asked).toEqual([
       [{ email: 'ada@example.dev', name: 'Ada' }, { email: 'bob@example.dev', name: 'bob' }, { email: 'eve@example.dev', name: 'eve' }, { email: 'joe@example.dev', name: 'joe' }],
       [{ email: 'kim@example.dev', name: 'kim' }]
     ])
-    expect(await page.avatars('shop', authors('a b@example.dev', 'ada@example.dev'))).toEqual({ repository: 'shop', avatars: { 'a b@example.dev': null, 'ada@example.dev': 'https://avatars.example.dev/ada' } })
+    expect(await page.avatars('shop', authors('a b@example.dev', 'ada@example.dev'))).toEqual({ repository: 'shop', avatars: { 'a b@example.dev': null, 'ada@example.dev': ada } })
     expect(await page.avatars('shop', ['ada@example.dev'])).toEqual({ repository: 'shop', avatars: {} })
     expect(await page.avatars('gone', authors('ada@example.dev'))).toEqual({ repository: 'gone', avatars: {} })
     expect(asked).toHaveLength(2)
@@ -2305,13 +2308,13 @@ describe('pictures of the authors', () => {
       if (failing) {
         throw new Error('rate limit')
       }
-      return { 'ada@example.dev': 'https://avatars.example.dev/ada', 'bob@example.dev': 'https://avatars.example.dev/bob' }
+      return { 'ada@example.dev': ada, 'bob@example.dev': bob }
     })
 
     expect(await page.avatars('shop', authors('ada@example.dev'))).toEqual({ repository: 'shop', avatars: {} })
     failing = false
-    expect(await page.avatars('shop', authors('ada@example.dev'))).toEqual({ repository: 'shop', avatars: { 'ada@example.dev': 'https://avatars.example.dev/ada' } })
-    expect(await page.avatars('shop', authors('bob@example.dev'))).toEqual({ repository: 'shop', avatars: { 'bob@example.dev': 'https://avatars.example.dev/bob' } })
+    expect(await page.avatars('shop', authors('ada@example.dev'))).toEqual({ repository: 'shop', avatars: { 'ada@example.dev': ada } })
+    expect(await page.avatars('shop', authors('bob@example.dev'))).toEqual({ repository: 'shop', avatars: { 'bob@example.dev': bob } })
     expect(asked).toEqual([['ada@example.dev'], ['ada@example.dev']])
   })
 })

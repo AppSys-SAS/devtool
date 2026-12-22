@@ -33,6 +33,7 @@ import type {
   ForgeUser,
   ForgeUserCard,
   ForgeWorkflow,
+  GitAvatar,
   GitAvatarAuthor,
   GitFileChange,
   IssuePayload,
@@ -408,15 +409,15 @@ export interface GitForge {
    */
   protectedBranches(repository: ForgeRepository, token: string | null): Promise<string[]>
   /**
-   * Reads the pictures the forge shows for authors of commits.
+   * Finds the persons of the forge the authors of commits are.
    * @param repository The repository.
    * @param token The access token, null to read as an anonymous person.
    * @param authors The authors, by email and name.
-   * @returns The address of the picture of each author, by email in lower case, null when the forge shows none; and of
-   * other authors the forge gave on the way.
+   * @returns The picture and username of each author, by email in lower case, null when the forge does not know them;
+   * and those of other authors the forge gave on the way.
    * @throws {ForgeError} When the forge refuses or fails.
    */
-  avatars(repository: ForgeRepository, token: string | null, authors: readonly GitAvatarAuthor[]): Promise<Record<string, string | null>>
+  avatars(repository: ForgeRepository, token: string | null, authors: readonly GitAvatarAuthor[]): Promise<Record<string, GitAvatar | null>>
   /**
    * Reads what the forge tells of a person.
    * @param repository The repository, which gives the forge.

@@ -14,6 +14,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
+import { hoverUsername } from '@/lib/forge-hover'
 import { formatRelativeDate } from '@/lib/format'
 import { TASK_NOT_FOUND, toggleTask } from '@/lib/markdown-tasks'
 import forgeListsStore from '@/stores/forge-lists'
@@ -262,6 +263,7 @@ async function checkTask (index: number, checked: boolean, total: number): Promi
       :email="note.author.username"
       :url="note.author.avatarUrl"
       :size="28"
+      :data-forge-user="hoverUsername(note.author)"
     />
     <span
       v-else
@@ -271,12 +273,15 @@ async function checkTask (index: number, checked: boolean, total: number): Promi
       <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
         <a
           :href="note.author?.url ?? undefined"
-          :data-forge-user="note.author?.username"
+          :data-forge-user="hoverUsername(note.author)"
           target="_blank"
           rel="noopener noreferrer"
           class="text-sm font-semibold text-foreground hover:underline"
         >{{ note.author?.name ?? "Someone" }}</a>
-        <span v-if="note.author">@{{ note.author.username }}</span>
+        <span
+          v-if="note.author"
+          :data-forge-user="hoverUsername(note.author)"
+        >@{{ note.author.username }}</span>
         <template v-if="note.createdAt">
           <span>·</span>
           <span :title="new Date(note.createdAt).toLocaleString()">{{ formatRelativeDate(note.createdAt) }}</span>
@@ -334,9 +339,15 @@ async function checkTask (index: number, checked: boolean, total: number): Promi
                         :email="version.editor.username"
                         :url="version.editor.avatarUrl"
                         :size="16"
+                        :data-forge-key="context.forgeKey"
+                        :data-forge-user="hoverUsername(version.editor)"
                       />
                       <span class="min-w-0 flex-1 truncate">
-                        <span class="font-medium">{{ version.editor?.name ?? "Someone" }}</span>
+                        <span
+                          class="font-medium"
+                          :data-forge-key="context.forgeKey"
+                          :data-forge-user="hoverUsername(version.editor)"
+                        >{{ version.editor?.name ?? "Someone" }}</span>
                         {{ index === versions.versions.length - 1 && version.at === note.createdAt ? "created" : "edited" }}
                       </span>
                       <span

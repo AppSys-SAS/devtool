@@ -7,6 +7,7 @@ import BootstrapDialog from '@/components/BootstrapDialog.vue'
 import CommandDialog from '@/components/CommandDialog.vue'
 import CommandInputsDialog from '@/components/CommandInputsDialog.vue'
 import EmbedFrames from '@/components/EmbedFrames.vue'
+import ForgeHoverCard from '@/components/forge/ForgeHoverCard.vue'
 import GlobalHint from '@/components/GlobalHint.vue'
 import McpRequestDialog from '@/components/mcp/McpRequestDialog.vue'
 import McpToasts from '@/components/mcp/McpToasts.vue'
@@ -134,5 +135,6 @@ onMounted(() => {
     <McpToasts />
     <SecretPromptDialog />
     <GlobalHint />
+    <ForgeHoverCard />
   </div>
 </template>

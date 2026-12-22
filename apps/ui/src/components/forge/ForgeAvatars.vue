@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { ForgeReviewerState, ForgeUser } from '@appsys-sas/devtool-shared'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
+import { hoverUsername } from '@/lib/forge-hover'
 
 const props = defineProps<{
   /** The people, with where their review stands for reviewers. */
@@ -38,6 +39,8 @@ const hidden = computed(() => props.users.length - shown.value.length)
       class="rounded-full ring-2"
       :class="user.state ? STATES[user.state].ring : 'ring-card'"
       :title="`${role}: ${user.name} (@${user.username})${user.state ? `, ${STATES[user.state].text}` : ''}`"
+      :data-forge-user="hoverUsername(user)"
+      :data-forge-note="user.state ? `${role}, ${STATES[user.state].text}` : role"
     >
       <GitAuthorAvatar
         :name="user.name"

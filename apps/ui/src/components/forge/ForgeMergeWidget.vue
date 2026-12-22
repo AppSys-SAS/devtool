@@ -13,6 +13,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import { FORGE_CHECK_STATES, forgeItemReference } from '@/lib/forge'
+import { hoverUsername } from '@/lib/forge-hover'
 import { formatDuration, formatRelativeDate } from '@/lib/format'
 import { shortHash } from '@/lib/git'
 
@@ -980,7 +981,7 @@ async function requestChanges (body: string): Promise<string | null> {
             :users="[ended.by]"
             :role="detail.merged ? 'Merged by' : 'Closed by'"
           />
-          <strong>{{ ended.by?.name ?? "someone" }}</strong>
+          <strong :data-forge-user="hoverUsername(ended.by)">{{ ended.by?.name ?? "someone" }}</strong>
           <span
             v-if="ended.at"
             class="text-muted-foreground"

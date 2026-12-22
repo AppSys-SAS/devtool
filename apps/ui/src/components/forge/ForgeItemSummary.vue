@@ -6,6 +6,7 @@ import Hint from '@/components/Hint.vue'
 import ForgeFilterMenu from '@/components/forge/ForgeFilterMenu.vue'
 import { Badge } from '@/components/ui/badge'
 import { forgeItemReference, PULL_REQUEST_CHECKS, PULL_REQUEST_REVIEWS } from '@/lib/forge'
+import { hoverUsername } from '@/lib/forge-hover'
 import { formatRelativeDate } from '@/lib/format'
 
 const props = defineProps<{
@@ -138,7 +139,7 @@ async function copyBranch (): Promise<void> {
     <template v-if="entry.item.author">
       ·&#32;<span
         class="text-foreground"
-        :data-forge-user="entry.item.author.username"
+        :data-forge-user="hoverUsername(entry.item.author)"
       >{{ entry.item.author.name }}</span>&#32;{{ action }}
     </template>
     <template v-if="pullRequest">

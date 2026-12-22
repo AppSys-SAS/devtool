@@ -14,7 +14,6 @@ import ForgeComposer, { type ForgeComposerOptions } from '@/components/forge/For
 import ForgeImageViewer from '@/components/forge/ForgeImageViewer.vue'
 import ForgeCodeMenu from '@/components/forge/ForgeCodeMenu.vue'
 import ForgeNewPullRequestDialog from '@/components/forge/ForgeNewPullRequestDialog.vue'
-import ForgeHoverCard from '@/components/forge/ForgeHoverCard.vue'
 import ForgeItemActions from '@/components/forge/ForgeItemActions.vue'
 import ForgeItemMenu from '@/components/forge/ForgeItemMenu.vue'
 import ForgeItemSidebar from '@/components/forge/ForgeItemSidebar.vue'
@@ -957,14 +956,11 @@ const closeLabel = computed(() => {
   <div
     ref="page"
     class="flex min-h-0 flex-1 flex-col"
+    :data-forge-key="forgeKey"
+    :data-forge-kind="integration.type"
+    :data-forge-provider="provider"
+    :data-forge-url="integration.url"
   >
-    <ForgeHoverCard
-      :root="page"
-      :forge-key="forgeKey"
-      :kind="integration.type === 'issues' ? 'issues' : 'pullRequests'"
-      :provider="provider"
-      :base-url="integration.url"
-    />
     <div
       class="w-full shrink-0 space-y-4 px-4 pt-4"
       :class="!pullRequest && 'pb-3'"

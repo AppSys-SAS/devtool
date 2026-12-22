@@ -108,6 +108,7 @@ import type {
   GitTreeOrderPayload,
   GitTreePayload,
   GitAuthorsPayload,
+  GitAvatar,
   GitAvatarAuthor,
   GitAvatarsPayload,
   IntegrationDefinition,
@@ -147,12 +148,12 @@ export interface GitPageHost {
    */
   forgeProtected: (key: string) => Promise<string[]>
   /**
-   * Reads the pictures the forge of an integration shows for authors of commits.
+   * Finds the persons of the forge of an integration the authors of commits are.
    * @param key The integration.
    * @param authors The authors, by email and name.
-   * @returns The address of each picture, by email in lower case, null when the forge shows none.
+   * @returns The picture and username of each author, by email in lower case, null when the forge does not know them.
    */
-  forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, string | null>>
+  forgeAvatars: (key: string, authors: readonly GitAvatarAuthor[]) => Promise<Record<string, GitAvatar | null>>
   /** Where the versions of the media of the diffs are served. */
   media: Pick<GitMediaShelf, 'publish' | 'address'>
 }
@@ -168,10 +169,10 @@ const AVATAR_NAME_LENGTH = 200
 /** The most files a stash of some files of a checkout takes, each given to git as one argument. */
 const MAX_STASHED_FILES = 1000
 
-/** The picture of an author asked of a forge: when, and its address once read, undefined when the read failed. */
+/** An author asked of a forge: when, and who they are there once read, undefined when the read failed. */
 interface ForgeAvatar {
   at: number
-  url: Promise<string | null | undefined>
+  person: Promise<GitAvatar | null | undefined>
 }
 
 /**
@@ -180,13 +181,24 @@ interface ForgeAvatar {
  * @param url The address the forge gave, null for none.
  * @returns The address, null when it is not kept.
  */
-function safeAvatar (url: string | null): string | null {
+function safeAvatarUrl (url: string | null): string | null {
   try {
     const parsed = url ? new URL(url) : null
     return parsed?.protocol === 'https:' && !/(^|\.)gravatar\.com$/i.test(parsed.hostname) ? parsed.href : null
   } catch {
     return null
   }
+}
+
+/**
+ * Gives what the page is told of an author: their username, and their picture when the page may load it.
+ * @param person What the forge gave, null for an author it does not know.
+ * @returns The author, null when nothing is left to tell.
+ */
+function safeAvatar (person: GitAvatar | null): GitAvatar | null {
+  const url = safeAvatarUrl(person?.url ?? null)
+  const username = person?.username ?? null
+  return url === null && username === null ? null : { url, username }
 }
 
 /** The commands changing the branches, tags and their remotes, run from the main working tree one at a time. */
@@ -510,7 +522,7 @@ export class DevtoolGitPage {
   private _reads: Promise<unknown> = Promise.resolve()
   /** The branches the forge of each integration protects, with when they were read, by integration. */
   private readonly _forgeProtected = new Map<string, { at: number, names: Promise<string[]> }>()
-  /** The pictures of authors read from each forge integration, by email in lower case. */
+  /** The authors read from each forge integration, by email in lower case. */
   private readonly _forgeAvatars = new Map<string, Map<string, ForgeAvatar>>()
 
   /**
@@ -1366,12 +1378,12 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Gives the pictures the forge of a repository shows for authors of its commits, each read once an hour at most:
-   * none for a repository without a forge or a picture the page could not load, those a failing forge could not read
+   * Gives the persons the authors of the commits of a repository are on its forge, each read once an hour at most:
+   * none for a repository without a forge, no picture the page could not load, those a failing forge could not read
    * left out to be asked again.
    * @param id The identifier of the repository.
    * @param authors The authors, by email and name, {@link AVATARS_PER_REQUEST} at most.
-   * @returns The address of each picture, by email in lower case, null for none.
+   * @returns The picture and username of each author, by email in lower case, null for one the forge does not know.
    */
   async avatars (id: string, authors: unknown): Promise<GitAvatarsPayload> {
     const listed = Array.isArray(authors) && authors.length <= AVATARS_PER_REQUEST
@@ -1409,7 +1421,7 @@ export class DevtoolGitPage {
           return null
         }
       )
-      const asked = new Map(missing.map(email => [email, { at: now, url: read.then(found => (found ? safeAvatar(found.get(email) ?? null) : undefined)) }]))
+      const asked = new Map(missing.map(email => [email, { at: now, person: read.then(found => (found ? safeAvatar(found.get(email) ?? null) : undefined)) }]))
       for (const [email, entry] of asked) {
         kept.set(email, entry)
       }
@@ -1419,15 +1431,15 @@ export class DevtoolGitPage {
             kept.delete(email)
           }
         }
-        for (const [email, url] of found ?? []) {
+        for (const [email, person] of found ?? []) {
           if (!kept.has(email) && kept.size < FORGE_AVATARS_KEPT) {
-            kept.set(email, { at: now, url: Promise.resolve(safeAvatar(url)) })
+            kept.set(email, { at: now, person: Promise.resolve(safeAvatar(person)) })
           }
         }
       })
     }
-    const answered = await Promise.all(wanted.map(async email => [email, await kept.get(email)?.url] as const))
-    return { repository: id, avatars: { ...none(invalid).avatars, ...Object.fromEntries(answered.filter((entry): entry is readonly [string, string | null] => entry[1] !== undefined)) } }
+    const answered = await Promise.all(wanted.map(async email => [email, await kept.get(email)?.person] as const))
+    return { repository: id, avatars: { ...none(invalid).avatars, ...Object.fromEntries(answered.filter((entry): entry is readonly [string, GitAvatar | null] => entry[1] !== undefined)) } }
   }
 
   /**

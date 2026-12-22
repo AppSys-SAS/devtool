@@ -9,11 +9,14 @@ import ForgeLabelBadge from '@/components/forge/ForgeLabelBadge.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { Badge } from '@/components/ui/badge'
 import { forgeItemIcon, forgeItemReference, PULL_REQUEST_CHECKS, PULL_REQUEST_REVIEWS } from '@/lib/forge'
+import { hoverUsername } from '@/lib/forge-hover'
 import { formatRelativeDate } from '@/lib/format'
 
 const props = defineProps<{
   entry: ForgeEntry
   integration: IntegrationDefinition
+  /** The key of the integration, `<section>[/<project>]/<slug>`. */
+  forgeKey: string
   /** Gives the page of the item. */
   to: RouteLocationRaw
   /** The name of its repository, shown where the items of several are listed together. */
@@ -40,7 +43,10 @@ const approvals = computed(() => {
 </script>
 
 <template>
-  <div class="@container/row flex items-start gap-3 border-t px-4 py-2.5 transition-colors hover:bg-accent/30">
+  <div
+    class="@container/row flex items-start gap-3 border-t px-4 py-2.5 transition-colors hover:bg-accent/30"
+    :data-forge-key="forgeKey"
+  >
     <component
       :is="icon.icon"
       class="mt-0.5 size-4 shrink-0"
@@ -93,6 +99,7 @@ const approvals = computed(() => {
               rel="noopener noreferrer"
               class="flex items-center gap-1 whitespace-nowrap hover:text-foreground"
               :title="`@${item.author.username}`"
+              :data-forge-user="hoverUsername(item.author)"
             >
               <GitAuthorAvatar
                 :name="item.author.name"

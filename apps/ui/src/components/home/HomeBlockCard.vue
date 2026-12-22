@@ -135,6 +135,7 @@ const beyond = computed(() => (total.value !== null && content.block.limit !== n
               v-else
               :entry="row.entry"
               :integration="row.integration"
+              :forge-key="row.forgeKey"
               :to="row.route"
               :repository="row.repository"
               class="border-t-0"

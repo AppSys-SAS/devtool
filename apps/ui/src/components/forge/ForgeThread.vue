@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import { pendingNote } from '@/lib/forge-pending'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
+import { hoverUsername } from '@/lib/forge-hover'
 import appearanceStore from '@/stores/appearance'
 
 const props = defineProps<{
@@ -255,7 +256,7 @@ const colored = computedAsync(async () => {
       <span
         v-else
         class="font-medium text-foreground"
-      >{{ discussion.notes[0]?.author?.name ?? "Someone" }} started a thread</span>
+      ><span :data-forge-user="hoverUsername(discussion.notes[0]?.author)">{{ discussion.notes[0]?.author?.name ?? "Someone" }}</span> started a thread</span>
       <Badge
         v-if="position?.outdated"
         variant="outline"
@@ -268,6 +269,8 @@ const colored = computedAsync(async () => {
         variant="outline"
         class="border-transparent bg-emerald-500/15 text-[10px] text-emerald-700 dark:text-emerald-400"
         :title="discussion.resolvedBy ? `Resolved by ${discussion.resolvedBy.name}` : undefined"
+        :data-forge-user="hoverUsername(discussion.resolvedBy)"
+        data-forge-note="Resolved the thread"
       >
         Resolved
       </Badge>

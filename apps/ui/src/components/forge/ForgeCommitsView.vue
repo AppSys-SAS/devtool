@@ -108,6 +108,7 @@ async function copy (hash: string): Promise<void> {
             :email="commit.author"
             :url="commit.avatarUrl"
             :size="28"
+            :data-forge-user="commit.username"
           />
           <div class="min-w-0 flex-1 space-y-1">
             <div class="flex items-start gap-1.5">
@@ -130,7 +131,10 @@ async function copy (hash: string): Promise<void> {
               </Hint>
             </div>
             <p class="text-xs text-muted-foreground">
-              <span class="text-foreground">{{ commit.author }}</span> authored {{ formatRelativeDate(new Date(commit.date).toISOString()) }}
+              <span
+                class="text-foreground"
+                :data-forge-user="commit.username"
+              >{{ commit.author }}</span> authored {{ formatRelativeDate(new Date(commit.date).toISOString()) }}
             </p>
             <pre
               v-if="commit.body && opened.has(commit.hash)"

@@ -216,7 +216,7 @@ let stopFollowingPointer = (): void => undefined
 const view = useGitTreeView()
 /** The width of a lane of the graph and the margin around it, as the graph is drawn. */
 const sizes = computed(() => LANE_SIZES[view.value.avatarGraph ? 'avatars' : 'classic'])
-/** The pictures of the authors the forge shows. */
+/** The pictures and usernames the forge knows the authors by. */
 const authorAvatars = useGitAvatars(() => props.repository.id)
 /** The pictures of authors the graph could not load, drawn as initials instead. */
 const brokenAvatars = ref(new Set<string>())
@@ -368,7 +368,7 @@ const { list, containerProps, wrapperProps, scrollTo } = useVirtualRows(rows, { 
 useKeptScroll(() => containerProps.ref.value, () => `git-tree:${repositoryId}:history`)
 const { width: treeWidth } = useElementSize(containerProps.ref)
 watch(
-  () => ((view.value.avatar || view.value.avatarGraph) && view.value.forgeAvatars ? list.value.flatMap(({ data }) => (data.kind === 'commit' ? [{ email: data.commit.email, name: data.commit.author }] : [])) : []),
+  () => list.value.flatMap(({ data }) => (data.kind === 'commit' ? [{ email: data.commit.email, name: data.commit.author }] : [])),
   authors => authorAvatars.want(authors)
 )
 /** The width the graph was dragged to, in pixels, 0 for its default share of the history. */
@@ -1416,8 +1416,17 @@ function laneColor (lane: number): string {
  * @returns The address, null when the forge shows none, failed to load or is not asked.
  */
 function avatarUrl (entry: GitTreeCommit): string | null {
-  const url = view.value.forgeAvatars ? authorAvatars.avatars.value[entry.email.toLowerCase()] ?? null : null
+  const url = view.value.forgeAvatars ? authorAvatars.avatars.value[entry.email.toLowerCase()]?.url : null
   return url && !brokenAvatars.value.has(url) ? url : null
+}
+
+/**
+ * Gives the username of the author of a commit on the forge, for the hover card to show the person.
+ * @param entry The commit.
+ * @returns The username, undefined while it is not read or when the forge does not know the author.
+ */
+function authorUsername (entry: GitTreeCommit): string | undefined {
+  return authorAvatars.avatars.value[entry.email.toLowerCase()]?.username ?? undefined
 }
 
 /**
@@ -1483,7 +1492,10 @@ function isCount (value: unknown): value is number {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
+  <div
+    class="flex min-h-0 flex-1 flex-col gap-3 p-4"
+    :data-forge-key="gitStore.authorsForge(repository.id)"
+  >
     <div class="flex shrink-0 flex-wrap items-center gap-2">
       <span class="text-sm text-muted-foreground">Checkout</span>
       <Select
@@ -1800,6 +1812,7 @@ function isCount (value: unknown): value is number {
                   <g
                     v-else-if="view.avatarGraph && row.commit.parents.length < 2"
                     data-graph-avatar
+                    :data-forge-user="authorUsername(row.commit)"
                   >
                     <clipPath :id="`${graphId}-avatar-${row.commit.hash}`">
                       <circle
@@ -1843,7 +1856,7 @@ function isCount (value: unknown): value is number {
                         class="select-none"
                       >{{ authorInitials(row.commit.author, row.commit.email) }}</text>
                     </template>
-                    <title>{{ row.commit.author }}</title>
+                    <title v-if="!authorUsername(row.commit)">{{ row.commit.author }}</title>
                   </g>
                   <circle
                     v-else
@@ -1896,21 +1909,26 @@ function isCount (value: unknown): value is number {
               </span>
               <span
                 v-if="view.author || view.avatar"
-                :class="cn('shrink-0 items-center gap-1.5 text-xs text-muted-foreground', view.author ? 'hidden sm:flex' : 'flex')"
+                :class="cn('shrink-0 text-xs text-muted-foreground', view.author ? 'hidden sm:flex' : 'flex')"
                 :style="{ width: `${view.author ? columnWidths.author : AVATAR_SIZE}px` }"
-                :title="row.commit.author"
               >
-                <GitAuthorAvatar
-                  v-if="view.avatar && row.commit.hash !== WIP"
-                  :name="row.commit.author"
-                  :email="row.commit.email"
-                  :url="avatarUrl(row.commit)"
-                  :size="AVATAR_SIZE"
-                />
                 <span
-                  v-if="view.author"
-                  class="min-w-0 truncate"
-                >{{ row.commit.author }}</span>
+                  class="flex min-w-0 items-center gap-1.5"
+                  :title="row.commit.author"
+                  :data-forge-user="authorUsername(row.commit)"
+                >
+                  <GitAuthorAvatar
+                    v-if="view.avatar && row.commit.hash !== WIP"
+                    :name="row.commit.author"
+                    :email="row.commit.email"
+                    :url="avatarUrl(row.commit)"
+                    :size="AVATAR_SIZE"
+                  />
+                  <span
+                    v-if="view.author"
+                    class="min-w-0 truncate"
+                  >{{ row.commit.author }}</span>
+                </span>
               </span>
               <span
                 v-if="view.date"
@@ -1983,7 +2001,7 @@ function isCount (value: unknown): value is number {
         </p>
         <p class="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
           <span class="font-mono text-primary">{{ shortHash(commit.hash) }}</span>
-          <span>{{ commit.author }}</span>
+          <span :data-forge-user="authorUsername(commit)">{{ commit.author }}</span>
           <span>{{ commitDate(commit) }}</span>
           <span v-if="commit.parents.length">parents <span class="font-mono">{{ commit.parents.map(shortHash).join(' ') }}</span></span>
           <span v-if="files && !files.error">{{ files.files.length }} {{ files.files.length === 1 ? 'file' : 'files' }}</span>

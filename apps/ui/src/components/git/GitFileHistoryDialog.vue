@@ -3,7 +3,7 @@ import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { DialogClose, DialogContent, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import { Copy, GitCommitHorizontal, History, RotateCcw, ScanText, X } from '@lucide/vue'
-import type { GitDiffTarget, GitFileHistoryCommit } from '@appsys-sas/devtool-shared'
+import type { GitAvatar, GitDiffTarget, GitFileHistoryCommit } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import GitBlameDialog from '@/components/git/GitBlameDialog.vue'
@@ -69,11 +69,19 @@ const filtered = computed(() => {
   return search ? commits.value.filter(entry => [entry.subject, entry.author, entry.email, entry.hash].some(text => text.toLowerCase().includes(search))) : commits.value
 })
 const commit = computed(() => commits.value.find(entry => entry.hash === selected.value) ?? null)
-/** The pictures of the authors, from the forge of the repository, the initials drawn without one. */
+/** The authors as the forge of the repository knows them, the initials drawn for one without a picture. */
 const authorAvatars = useGitAvatars(() => props.request.repository)
 watch(filtered, entries => {
   authorAvatars.want(entries.map(entry => ({ email: entry.email, name: entry.author })))
 }, { immediate: true })
+/**
+ * Gives the author of a commit as the forge knows them.
+ * @param entry The commit.
+ * @returns The picture and username, undefined while they are not read.
+ */
+function authorOf (entry: GitFileHistoryCommit): GitAvatar | undefined {
+  return authorAvatars.avatars.value[entry.email.toLowerCase()]
+}
 /** The checkout the versions are compared with and brought back to, the main working tree unless one is given. */
 const checkout = computed(() => {
   const checkouts = gitStore.repositories.value?.find(entry => entry.id === props.request.repository)?.checkouts ?? []
@@ -285,6 +293,7 @@ watch([commit, () => checkout.value?.changes, open], ([chosen]) => {
     <DialogPortal>
       <DialogOverlay class="data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/50" />
       <DialogContent
+        :data-forge-key="gitStore.authorsForge(request.repository)"
         class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed top-1/2 left-1/2 z-50 flex h-[calc(100dvh-4rem)] w-[calc(100%-4rem)] max-w-7xl -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-lg border p-4 shadow-lg"
       >
         <div class="flex items-center gap-2">
@@ -362,12 +371,13 @@ watch([commit, () => checkout.value?.changes, open], ([chosen]) => {
                 <GitAuthorAvatar
                   :name="entry.author"
                   :email="entry.email"
-                  :url="authorAvatars.avatars.value[entry.email.toLowerCase()] ?? null"
+                  :url="authorOf(entry)?.url ?? null"
                   :size="18"
+                  :data-forge-user="authorOf(entry)?.username"
                 />
                 <span class="min-w-0 flex-1">
                   <span class="block truncate text-xs">{{ entry.subject }}</span>
-                  <span class="block truncate text-[11px] text-muted-foreground">{{ entry.author }} · {{ commitDate(entry) }}</span>
+                  <span class="block truncate text-[11px] text-muted-foreground"><span :data-forge-user="authorOf(entry)?.username">{{ entry.author }}</span> · {{ commitDate(entry) }}</span>
                   <span
                     v-if="entry.path !== request.path"
                     class="block truncate font-mono text-[11px] text-amber-600 dark:text-amber-400"
@@ -402,7 +412,7 @@ watch([commit, () => checkout.value?.changes, open], ([chosen]) => {
                 </p>
                 <p class="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
                   <span class="font-mono text-primary">{{ shortHash(commit.hash) }}</span>
-                  <span>{{ commit.author }}</span>
+                  <span :data-forge-user="authorOf(commit)?.username">{{ commit.author }}</span>
                   <span>{{ commitDate(commit) }}</span>
                   <span class="font-mono">{{ commit.path }}</span>
                 </p>

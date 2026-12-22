@@ -50,6 +50,8 @@ export interface HomeItem {
   key: string
   entry: ForgeEntry
   integration: IntegrationDefinition
+  /** The key of the integration, `<section>[/<project>]/<slug>`. */
+  forgeKey: string
   /** The name of its repository. */
   repository: string
   /** Its page in the devtool. */
@@ -281,7 +283,7 @@ function itemsOf (forges: HomeForge[], filters: ForgeFilter[]): HomeGroup<HomeIt
     const url = repositoryUrl(forges[index])
     return (state ? homeEntries(state) : []).map((entry): HomeItem => {
       const { number } = entry.item
-      return { key: `${url}#${number}`, entry, integration, repository: names.get(url) ?? '', place, route: integrationTabRoute(key, number) ?? routeOf(number) }
+      return { key: `${url}#${number}`, entry, integration, forgeKey: key, repository: names.get(url) ?? '', place, route: integrationTabRoute(key, number) ?? routeOf(number) }
     })
   })
   const changedAt = (item: HomeItem): number => Date.parse(item.entry.item.updatedAt)

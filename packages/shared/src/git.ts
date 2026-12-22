@@ -660,11 +660,19 @@ export function isUncommittedHash (hash: string): boolean {
   return /^0+$/.test(hash)
 }
 
-/** The pictures of authors of a repository as its forge shows them, by email in lower case. */
+/** Who a forge says an author of commits is. */
+export interface GitAvatar {
+  /** The address of the picture, null when the forge shows none. */
+  url: string | null
+  /** The username of the person, null when the forge gives none, as for a robot. */
+  username: string | null
+}
+
+/** The authors of a repository as its forge knows them, by email in lower case. */
 export interface GitAvatarsPayload {
   repository: string
-  /** The address of each picture, null for an author the forge shows none of, an author it failed to read left out. */
-  avatars: Record<string, string | null>
+  /** Each author, null for one the forge does not know, an author it failed to read left out. */
+  avatars: Record<string, GitAvatar | null>
 }
 
 /** How many authors a request for their pictures names at most. */
@@ -833,6 +841,8 @@ export interface ForgeCommit extends GitCommit {
   body: string
   /** The address of the picture of its author, null when unknown. */
   avatarUrl: string | null
+  /** The username of its author, null when the forge knows no such person. */
+  username: string | null
   /** Its address on the forge, null when unknown. */
   url: string | null
   /** Whether the forge verified its signature, null when it is not signed or the forge does not tell. */

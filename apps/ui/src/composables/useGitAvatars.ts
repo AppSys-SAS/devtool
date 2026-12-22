@@ -1,20 +1,20 @@
 import { computed, type ComputedRef, type MaybeRefOrGetter, toValue, watch } from 'vue'
 import { createGlobalState, useLocalStorage } from '@vueuse/core'
-import type { GitAvatarAuthor } from '@appsys-sas/devtool-shared'
+import type { GitAvatar, GitAvatarAuthor } from '@appsys-sas/devtool-shared'
 import { AVATARS_PER_REQUEST } from '@appsys-sas/devtool-shared'
 import gitStore from '@/stores/git'
 import wsStore from '@/stores/ws'
 
-/** The pictures of authors of a repository, and how to ask for those not read yet. */
+/** The authors of a repository as its forge knows them, and how to ask for those not read yet. */
 export interface GitAvatars {
-  /** The address of the picture of each author read, by email in lower case, null for none. */
-  avatars: ComputedRef<Record<string, string | null>>
-  /** Asks for the pictures of authors not read yet, an author asked for already asked again only after a while. */
+  /** The picture and username of each author read, by email in lower case. */
+  avatars: ComputedRef<Record<string, GitAvatar>>
+  /** Asks for the authors not read yet, an author asked for already asked again only after a while. */
   want: (authors: readonly GitAvatarAuthor[]) => void
 }
 
-/** A picture of an author kept in the browser, with when it was read; an author without one is never kept. */
-interface KeptAvatar {
+/** An author kept in the browser, with when they were read; one without a picture is never kept. */
+interface KeptAvatar extends GitAvatar {
   url: string
   at: number
 }
@@ -46,7 +46,7 @@ const useKept = createGlobalState(() => {
     ]))
     for (const [repository, avatars] of Object.entries(read)) {
       const newer = Object.entries(avatars).filter((entry): entry is [string, KeptAvatar] => entry[1].url !== null && now - entry[1].at < KEEP_MS && (next[repository]?.[entry[0]]?.at ?? -Infinity) < entry[1].at)
-      next[repository] = { ...next[repository], ...Object.fromEntries(newer.map(([email, avatar]) => [email, { url: avatar.url, at: avatar.at }])) }
+      next[repository] = { ...next[repository], ...Object.fromEntries(newer) }
     }
     kept.value = Object.fromEntries(Object.entries(next).filter(([, avatars]) => Object.keys(avatars).length))
   })
@@ -59,20 +59,20 @@ const useKept = createGlobalState(() => {
  * @param kept What the browser keeps.
  * @param repository The identifier of the repository.
  * @param now The time now.
- * @returns The address of the picture of each author, null for none, by email in lower case.
+ * @returns The picture and username of each author, by email in lower case.
  */
-function freshAnswers (kept: unknown, repository: string, now: number): Record<string, string | null> {
-  const answers = new Map<string, { url: string | null, at: number }>()
+function freshAnswers (kept: unknown, repository: string, now: number): Record<string, GitAvatar> {
+  const answers = new Map<string, GitAvatar & { at: number }>()
   for (const [email, answer] of [...Object.entries(readKept(kept)[repository] ?? {}), ...Object.entries(gitStore.avatars.value[repository] ?? {})]) {
     if (now - answer.at < KEEP_MS && (answers.get(email)?.at ?? -Infinity) <= answer.at) {
       answers.set(email, answer)
     }
   }
-  return Object.fromEntries([...answers].map(([email, answer]) => [email, answer.url]))
+  return Object.fromEntries(answers)
 }
 
 /**
- * Gives the pictures kept in the browser, any malformed part read as none.
+ * Gives the authors kept in the browser, any malformed part, or one kept without its username, read as none.
  * @param value What the browser keeps.
  * @returns The pictures, by repository then email.
  */
@@ -85,7 +85,7 @@ function readKept (value: unknown): Record<string, Record<string, KeptAvatar>> {
     repository,
     Object.fromEntries(Object.entries(avatars).filter((entry): entry is [string, KeptAvatar] => {
       const avatar = entry[1] as Partial<KeptAvatar> | null
-      return isObject(avatar) && typeof avatar.at === 'number' && typeof avatar.url === 'string' && avatar.url.startsWith('https://')
+      return isObject(avatar) && typeof avatar.at === 'number' && typeof avatar.url === 'string' && avatar.url.startsWith('https://') && (avatar.username === null || typeof avatar.username === 'string')
     }))
   ]))
 }
@@ -105,10 +105,10 @@ function flush (): void {
 }
 
 /**
- * Gives the pictures the forge of a repository shows for its authors: those read within a day, kept in the browser,
- * the others asked for as they are wanted.
+ * Gives the pictures and usernames the forge of a repository knows its authors by: those read within a day, kept in the
+ * browser, the others asked for as they are wanted.
  * @param repository The identifier of the repository.
- * @returns The pictures and how to ask for more.
+ * @returns The authors and how to ask for more.
  */
 export function useGitAvatars (repository: MaybeRefOrGetter<string>): GitAvatars {
   const kept = useKept()

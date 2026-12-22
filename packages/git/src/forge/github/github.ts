@@ -1,4 +1,4 @@
-import type { ForgeCommit, ForgeFileChange, ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeSavedReply, ForgeTimelinePage, ForgeUser, GitFileChange } from '@appsys-sas/devtool-shared'
+import type { ForgeCommit, ForgeFileChange, ForgeItemBase, ForgeItemState, ForgeKind, ForgeLabel, ForgeListQuery, ForgeSavedReply, ForgeTimelinePage, ForgeUser, GitAvatar, GitFileChange } from '@appsys-sas/devtool-shared'
 import { BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, ForgeError, forgeFile, type ForgeList, type GitForge, joinStates, labelColor, LIST_SIZE, patchLines, readBodySide, readPages, REQUEST_STATE_RANK, requestFile, requestJson, SAVED_REPLIES, savedRepliesMatching } from '../forge.js'
 import { type ChangeSide, MAX_CHANGE_BYTES } from '../../status.js'
 import {
@@ -290,12 +290,20 @@ export function githubContentSide (content: GithubContent | null): ChangeSide {
   return { kind: 'bytes', bytes: Buffer.from(content.content ?? '', 'base64') }
 }
 
+/** The account of the author of a commit, as the REST API of GitHub gives it, empty or null when it knows none. */
+interface GithubCommitAuthor {
+  login?: string
+  avatar_url?: string
+  /** `User` for a person, `Bot` for a robot. */
+  type?: string
+}
+
 /** A commit of a pull request, as the REST API of GitHub gives it. */
 export interface GithubCommit {
   sha: string
   html_url?: string
   commit: { message: string, author: { name?: string, date?: string } | null, verification?: { verified: boolean, reason?: string } | null }
-  author: { login?: string, avatar_url?: string } | null
+  author: GithubCommitAuthor | null
   parents: { sha: string }[]
 }
 
@@ -307,7 +315,7 @@ const COMMIT_CHECKS_QUERY = `query ($owner: String!, $name: String!, $number: In
 /** A commit of a repository with the account of its author, as the REST API of GitHub lists it. */
 interface GithubAuthoredCommit {
   commit: { author: { email?: string } | null }
-  author: { avatar_url?: string } | null
+  author: GithubCommitAuthor | null
 }
 
 /** How many pages of commits are read at most to find the pictures of authors. */
@@ -332,6 +340,16 @@ export function githubFileChange (entry: GithubDiffEntry): GitFileChange {
 }
 
 /**
+ * Reads who the author of a commit is on GitHub.
+ * @param author The account of the author, null for none.
+ * @returns The picture and username, null when GitHub knows no account; a robot, which has no page of a person, without
+ * its username.
+ */
+function commitAuthor (author: GithubCommitAuthor | null): GitAvatar | null {
+  return author?.login ? { url: author.avatar_url ?? null, username: author.type === 'Bot' ? null : author.login } : null
+}
+
+/**
  * Reads a commit of a pull request as the REST API of GitHub lists it.
  * @param entry The commit.
  * @returns The commit, its checks unknown.
@@ -346,6 +364,7 @@ export function githubCommit (entry: GithubCommit): ForgeCommit {
     date: Date.parse(entry.commit.author?.date ?? '') || 0,
     body: commitBody(entry.commit.message),
     avatarUrl: entry.author?.avatar_url ?? null,
+    username: commitAuthor(entry.author)?.username ?? null,
     url: entry.html_url ?? null,
     verified: !verification || (!verification.verified && verification.reason === 'unsigned') ? null : verification.verified,
     checks: null
@@ -630,14 +649,14 @@ export const github: GitForge = {
   },
 
   async avatars (repository, token, authors) {
-    const found = new Map<string, string | null>(authors.map(author => [author.email.toLowerCase(), null]))
+    const found = new Map<string, GitAvatar | null>(authors.map(author => [author.email.toLowerCase(), null]))
     const wanted = new Set(found.keys())
     for (let page = 1; page <= AVATAR_PAGES && [...wanted].some(email => found.get(email) === null); page += 1) {
       const commits = await requestJson<GithubAuthoredCommit[]>('GitHub', `${restApi(repository)}/commits?per_page=${CHANGE_PAGE_SIZE}&page=${page}`, restInit(token))
       for (const entry of commits) {
         const email = entry.commit.author?.email?.toLowerCase()
         if (email && !found.get(email)) {
-          found.set(email, entry.author?.avatar_url ?? null)
+          found.set(email, commitAuthor(entry.author))
         }
       }
       if (commits.length < CHANGE_PAGE_SIZE) {
