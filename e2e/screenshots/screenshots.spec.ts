@@ -288,7 +288,9 @@ test('captures every page of the demo', async ({ page }) => {
   await fs.mkdir(staging, { recursive: true })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto('/')
-  await expect(page.getByText('No warnings detected.')).toBeVisible()
+  await page.getByRole('button', { name: /^Server settings/ }).click()
+  await expect(page.getByText('Sidebar', { exact: true })).toBeVisible()
+  await expect(page.getByText(/\d+ config warning/)).toHaveCount(0)
   await page.waitForTimeout(25_000)
   await signIn(page)
 
@@ -302,11 +304,13 @@ test('captures every page of the demo', async ({ page }) => {
 
   await page.goto('/')
   await assertCertificatesHealthy(page)
-  await capture(page, 'server')
   await page.getByRole('heading', { name: 'Certificates' }).scrollIntoViewIfNeeded()
   await capture(page, 'certificates')
 
   await page.getByRole('button', { name: 'Start the section' }).click()
+  await page.getByRole('button', { name: /^Server settings/ }).click()
+  await expect(page.getByRole('region', { name: 'Running' }).getByRole('button', { name: /^Stop / }).first()).toBeVisible()
+  await capture(page, 'server')
   await page.goto('/p/apps/d/api')
   await page.getByRole('button', { name: /^Greet sh -c/ }).click()
   await capture(page, 'project')

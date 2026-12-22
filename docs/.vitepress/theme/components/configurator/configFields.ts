@@ -319,6 +319,42 @@ const INTEGRATION_FIELDS: FieldDefinition[] = [
 ]
 
 /**
+ * Builds the filters of a block of pull requests or issues of the home page.
+ * @param kind The kind of item the block shows.
+ * @returns The field.
+ */
+function homeFiltersField (kind: ForgeKind): FieldDefinition {
+  return {
+    path: ['filters'],
+    label: 'Filters',
+    type: 'entries',
+    base: 'mine',
+    addLabel: 'Add a filter',
+    hint: kind === 'pullRequests' ? 'Those waiting for your review and yours when empty.' : 'Those assigned to you and yours when empty.',
+    newValue: () => ({ name: 'Mine', author: true }),
+    fields: [{ path: ['name'], label: 'Name' }, ...criteriaFields(kind, false)]
+  }
+}
+
+/** The fields of the blocks of the home page showing what belongs to sections and projects. */
+const HOME_PLACED_FIELDS: FieldDefinition[] = [
+  { path: ['limit'], label: 'Rows shown', type: 'number', hint: 'All when unset.', advanced: true },
+  { path: ['only'], label: 'Only', type: 'list', placeholder: 'section:shop\nproject:api', hint: 'Every section and project when empty.', advanced: true },
+  { path: ['ignore'], label: 'Leave out', type: 'list', placeholder: 'project:storybook', advanced: true }
+]
+
+const HOME_BLOCK_VARIANTS: FieldVariants = {
+  by: 'type',
+  fields: {
+    attention: HOME_PLACED_FIELDS,
+    running: HOME_PLACED_FIELDS,
+    links: [{ path: ['links'], label: 'Buttons', type: 'list', placeholder: 'integration:mailpit\ncommand:api/seed', hint: 'Every root integration when empty.' }],
+    pullRequests: [homeFiltersField('pullRequests'), ...HOME_PLACED_FIELDS],
+    issues: [homeFiltersField('issues'), ...HOME_PLACED_FIELDS]
+  }
+}
+
+/**
  * Builds a map of integrations.
  * @param path Keys of the map.
  * @param newValue The value of a new integration.
@@ -573,6 +609,25 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
           ...paletteModeFields('dark')
         ],
         advanced: true
+      }
+    ]
+  },
+  {
+    title: 'Home page',
+    description: 'The blocks of the home page, in the order shown.',
+    fields: [
+      {
+        path: ['adt', 'home'],
+        label: '',
+        type: 'entries',
+        base: 'running',
+        addLabel: 'Add a block',
+        newValue: () => ({ type: 'running' }),
+        fields: [
+          { path: ['type'], label: 'Shows', type: 'select', options: ['attention', 'running', 'links', 'pullRequests', 'issues'] },
+          { path: ['name'], label: 'Title', hint: 'The one of its type when unset.' }
+        ],
+        variants: HOME_BLOCK_VARIANTS
       }
     ]
   },

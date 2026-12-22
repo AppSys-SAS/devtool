@@ -59,13 +59,14 @@ your repositories live, extra DNS names, a different port. It is merged last, so
 - **The project page** lists the commands, scripts, services, files and integrations of a project.
 - **Terminals** open in tabs. They keep running when you close the browser, and you get a
   notification when a command ends.
-- **The Server page** shows the certificates, the ports, the warnings about your configuration and the
+- **The home page** shows what needs your attention, what runs, your tools and your pull requests, in the
+  [blocks you choose](/configuration/devtool#the-home-page), then the settings of the server: the certificates and the
   order of the sidebar.
 - **The Environment page** compares your local files, databases and buckets with the copies of their
   backends and lets you pull or push them.
 - **The Agents page** shows which coding agents are connected, what they asked and what you allowed.
 
-<demo-screenshot name="server" alt="The Server page: configuration warnings and the order of the sidebar" />
+<demo-screenshot name="server" alt="The home page: what needs attention, what runs, the tools and the pull requests, above the settings of the server" />
 
 <demo-screenshot name="project" alt="A project: its main command in a terminal, its services and commands next to it" />
 

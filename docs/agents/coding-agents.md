@@ -452,7 +452,7 @@ An action is a `name`, an `icon`, a `prompt` and conditions: see
 
 ### Warnings
 
-The Server page shows these warnings, and the agent or action is left out:
+The home page shows these warnings, and the agent or action is left out:
 
 - `adt.agents: must be a map of agents`
 - `adt.agents.<slug>: is not a slug (a-z0-9-/_.)`, `adt.agents.<slug>.name: is not a string`

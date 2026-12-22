@@ -105,7 +105,7 @@ describe('list_pull_requests', () => {
       reviewers: [],
       approvals: { given: 0, required: null }
     })
-    const states: ForgeItemsPayload[] = [{ key: 'main/api', kind: 'pullRequests', counts: {}, viewer: 'ada', updatedAt: null, loading: false, error: null, items: [read(1, 'open'), read(2, 'merged'), read(3, 'closed'), read(4, 'open')] }]
+    const states: ForgeItemsPayload[] = [{ key: 'main/api', kind: 'pullRequests', counts: {}, home: {}, homeError: null, viewer: 'ada', updatedAt: null, loading: false, error: null, items: [read(1, 'open'), read(2, 'merged'), read(3, 'closed'), read(4, 'open')] }]
 
     expect((await listPullRequests([pulls('api', 'allow')], states)).numbers).toEqual([[1, 4]])
   })

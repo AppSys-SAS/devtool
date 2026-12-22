@@ -3,8 +3,8 @@ import fs from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import type { DirectoryLoadBalancerRule, WorktreeDefinition } from '@appsys-sas/devtool-shared'
-import type { AgentDefinition, CertificateAcme, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemState, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryDependency, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, GitRepositoryGroup, GitSettings, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
-import { DEFAULT_AGENT_ACTIONS, DEFAULT_CONFLICT_PROMPT, DEFAULT_FORGE_FILTERS, defaultAppearance, defaultCommandInputs, FORGE_ITEM_STATES, OPEN_ITEMS, defaultMcpRules, gitIntegrationKey, integrationKey, isMcpLevel, loadBalancerAddress, logger, missingCommandInputs, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
+import type { AgentDefinition, CertificateAcme, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemState, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryDependency, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, DirectoryExtra, GitRepositoryGroup, GitSettings, HomeBlock, HomeBlockType, HomeLink, HomePlace, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
+import { DEFAULT_AGENT_ACTIONS, DEFAULT_CONFLICT_PROMPT, DEFAULT_FORGE_FILTERS, defaultAppearance, defaultCommandInputs, defaultHome, defaultHomeFilters, FORGE_ITEM_STATES, OPEN_ITEMS, defaultMcpRules, gitIntegrationKey, integrationKey, isMcpLevel, loadBalancerAddress, logger, missingCommandInputs, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
 import { filePatternProblem } from '@appsys-sas/devtool-shared/file-filter'
 import { type AuthOptions, readAuthOptions } from '@appsys-sas/devtool-auth'
 import { readBackends } from '@appsys-sas/devtool-environment'
@@ -87,6 +87,17 @@ const MAX_SHOWN_PATTERN = 80
 const INTEGRATION_TYPES: readonly IntegrationType[] = ['web', ...FORGE_KINDS]
 /** The optional parts of the sidebar, each shown or hidden. */
 const SIDEBAR_PARTS = ['environment', 'configs', 'git', 'login', 'worktrees'] as const satisfies readonly (keyof SidebarSettings)[]
+/** The settings of a block of the home page showing what belongs to sections and projects. */
+const PLACED_BLOCK_KEYS = ['type', 'name', 'limit', 'only', 'ignore'] as const
+/** The settings of each type of block of the home page. */
+const HOME_BLOCK_KEYS: Record<HomeBlockType, readonly string[]> = {
+  attention: PLACED_BLOCK_KEYS,
+  running: PLACED_BLOCK_KEYS,
+  links: ['type', 'name', 'links'],
+  pullRequests: [...PLACED_BLOCK_KEYS, 'filters'],
+  issues: [...PLACED_BLOCK_KEYS, 'filters']
+}
+const HOME_PLACE_REGEXP = /^(section|project):(.+)$/
 /** The ports given to the git worktrees when the configuration names none. */
 const DEFAULT_WORKTREE_PORTS = { from: 20000, to: 29999 }
 const PORT_RANGE_REGEXP = /^(\d{1,5})-(\d{1,5})$/
@@ -120,6 +131,7 @@ function defaultAdt (): AdtDefinition {
     exposeToDesktop: true,
     access: 'local',
     sidebar: { environment: false, configs: false, git: false, login: false, worktrees: true, sort: 'config', order: [], sections: [], icons: [], lines: [] },
+    home: defaultHome(),
     mcp: defaultMcpSettings(true),
     agents: [],
     terminals: { history: DEFAULT_TERMINAL_HISTORY_MB * MEGABYTE, scrollback: DEFAULT_TERMINAL_SCROLLBACK, colors: 'palette' },
@@ -432,6 +444,7 @@ export class DevtoolConfigure {
       integrations: this.integrations,
       projects: this.projects,
       sidebar: this.adt.sidebar,
+      home: this.adt.home,
       git: { sort: this.adt.git.sort, order: this.adt.git.order, groups: this.adt.git.groups, target: this.settingTarget(['adt', 'git', 'sort']) },
       agents: this.adt.agents,
       terminals: this.adt.terminals,
@@ -594,6 +607,7 @@ export class DevtoolConfigure {
       this.addWarning('worktrees', error instanceof Error ? error.message : String(error))
     }
     this.bootstrap = await this.readBootstrap(this.expandOwned('bootstrap', this.initialConfig.bootstrap, view, null))
+    this.adt.home = this.readHome(toRecord(this.initialConfig.adt).home)
     this.adt.git = await this.readGit(toRecord(this.initialConfig.adt).git)
     this.adt.sidebar.sections = this.sortItems(
       'adt.sidebar.order',
@@ -2313,15 +2327,17 @@ export class DevtoolConfigure {
    * @param setting Names the setting in warnings.
    * @param kind The kind of the items listed.
    * @param value The raw `filters`.
+   * @param defaults The default filters.
+   * @param own The keys of a filter besides its criteria.
    * @returns The filters.
    */
-  private readForgeFilters (setting: string, kind: ForgeKind, value: unknown): ForgeFilter[] {
+  private readForgeFilters (setting: string, kind: ForgeKind, value: unknown, defaults: readonly ForgeFilter[] = DEFAULT_FORGE_FILTERS[kind], own: readonly string[] = ['name', 'badge']): ForgeFilter[] {
     if (value === undefined) {
-      return [...DEFAULT_FORGE_FILTERS[kind]]
+      return [...defaults]
     }
     if (!isObject(value)) {
       this.addWarning(setting, 'must be a map of filters, the default filters are shown')
-      return [...DEFAULT_FORGE_FILTERS[kind]]
+      return [...defaults]
     }
     const filters: ForgeFilter[] = []
     for (const [slug, raw] of Object.entries(value)) {
@@ -2330,24 +2346,24 @@ export class DevtoolConfigure {
         continue
       }
       if (!isObject(raw)) {
-        this.addWarning(entry, 'must be a map of a name, badge and criteria')
+        this.addWarning(entry, `must be a map of a ${own.join(', ')} and criteria`)
         continue
       }
       if (!this.checkText(`${entry}.name`, raw.name)) {
         continue
       }
-      if (raw.badge !== undefined && typeof raw.badge !== 'boolean') {
+      if (own.includes('badge') && raw.badge !== undefined && typeof raw.badge !== 'boolean') {
         this.addWarning(`${entry}.badge`, 'must be true or false')
         continue
       }
-      const criteria = this.readForgeCriteria(entry, kind, raw, ['name', 'badge'], OPEN_ITEMS)
+      const criteria = this.readForgeCriteria(entry, kind, raw, own, OPEN_ITEMS)
       if (criteria) {
         filters.push({ slug, name: raw.name as string, badge: raw.badge === true, criteria })
       }
     }
     if (!filters.length) {
       this.addWarning(setting, 'holds no valid filter, the default filters are shown')
-      return [...DEFAULT_FORGE_FILTERS[kind]]
+      return [...defaults]
     }
     return filters
   }
@@ -2692,25 +2708,11 @@ export class DevtoolConfigure {
    * project is not on this machine.
    */
   private findBootstrapCommand (slug: string, value: string): { command: BootstrapCommand, name: string, prompt: boolean } | null {
-    const target = value.startsWith('command:') ? value.slice('command:'.length) : ''
-    if (!target.includes('/')) {
-      this.addWarning(slug, 'must be command:<project>/<command> or a command line, a list of strings or numbers')
-      return null
-    }
-    const candidates = Object.values(this.projects)
-      .filter(project => !project.worktree)
-      .flatMap(project => Object.values(project.directories).map(directory => ({ project, directory, name: target.slice(directory.slug.length + 1) })))
-      .filter(({ directory }) => !directory.missing && target.startsWith(`${directory.slug}/`))
-    if (!candidates.length) {
-      return null
-    }
-    const found = candidates.find(({ directory, name }) => Object.hasOwn(directory.extras, name))
+    const found = this.findProjectCommand(slug, value, 'command:<project>/<command> or a command line, a list of strings or numbers')
     if (!found) {
-      this.addWarning(slug, `${value} names no command of the project ${candidates[0].directory.slug}`)
       return null
     }
-    const { project, directory } = found
-    const extra = directory.extras[found.name]
+    const { project, directory, extra } = found
     if (extra.detached) {
       this.addWarning(slug, `${value} is detached, nothing tells when it ends`)
       return null
@@ -2729,6 +2731,130 @@ export class DevtoolConfigure {
         automation: this.automations[`${project.slug}/${directory.slug}/${extra.slug}`] ?? null
       }
     }
+  }
+
+  /**
+   * Finds the command a setting names, `command:<project>/<command>`, among the projects themselves, their copies in
+   * worktrees left out.
+   * @param slug Names the setting in warnings.
+   * @param value The raw setting.
+   * @param expected The forms the setting may take, told when it has none of them.
+   * @returns The command with its project and section, null when it names none, without a warning when its project is not
+   * on this machine.
+   */
+  private findProjectCommand (slug: string, value: string, expected: string): { project: ProjectDefinition, directory: DirectoryDefinition, extra: DirectoryExtra } | null {
+    const target = value.startsWith('command:') ? value.slice('command:'.length) : ''
+    if (!target.includes('/')) {
+      this.addWarning(slug, `must be ${expected}`)
+      return null
+    }
+    const candidates = Object.values(this.projects)
+      .filter(project => !project.worktree)
+      .flatMap(project => Object.values(project.directories).map(directory => ({ project, directory, name: target.slice(directory.slug.length + 1) })))
+      .filter(({ directory }) => !directory.missing && target.startsWith(`${directory.slug}/`))
+    if (!candidates.length) {
+      return null
+    }
+    const found = candidates.find(({ directory, name }) => Object.hasOwn(directory.extras, name))
+    if (!found) {
+      this.addWarning(slug, `${value} names no command of the project ${candidates[0].directory.slug}`)
+      return null
+    }
+    return { project: found.project, directory: found.directory, extra: found.directory.extras[found.name] }
+  }
+
+  /**
+   * Reads `adt.home`, the blocks of the home page by slug.
+   * @param value The raw setting.
+   * @returns The blocks, in the order they are declared, the default ones when the setting is absent or no map.
+   */
+  private readHome (value: unknown): HomeBlock[] {
+    if (value === undefined) {
+      return defaultHome()
+    }
+    if (!isObject(value)) {
+      this.addWarning('adt.home', 'must be a map of blocks, the default blocks are shown')
+      return defaultHome()
+    }
+    return Object.entries(value).flatMap(([slug, raw]) => (this.checkSlug(`adt.home.${slug}`, slug) ? this.readHomeBlock(slug, toRecord(raw)) ?? [] : []))
+  }
+
+  /**
+   * Reads a block of `adt.home`: its `type`, `name`, `limit`, `only` and `ignore`, the `links` of a block of links and
+   * the `filters` of a block of pull requests or issues.
+   * @param slug The slug of the block.
+   * @param raw The raw block.
+   * @returns The block, null when its type is unknown.
+   */
+  private readHomeBlock (slug: string, raw: Record<string, unknown>): HomeBlock | null {
+    const setting = `adt.home.${slug}`
+    const types = Object.keys(HOME_BLOCK_KEYS) as HomeBlockType[]
+    const type = types.find(candidate => candidate === raw.type)
+    if (!type) {
+      this.addWarning(`${setting}.type`, `must be ${types.join(', ')}`)
+      return null
+    }
+    const block = Object.fromEntries(Object.entries(raw).filter(([key]) => HOME_BLOCK_KEYS[type].includes(key) || this.addWarning(`${setting}.${key}`, `is no setting of a block of type ${type}`)))
+    const limited = block.limit !== undefined && ((Number.isInteger(block.limit) && (block.limit as number) >= 1) || this.addWarning(`${setting}.limit`, 'must be a whole number of rows, 1 or more, every row is shown'))
+    const common = {
+      slug,
+      name: block.name !== undefined && this.checkText(`${setting}.name`, block.name) ? block.name as string : null,
+      limit: limited ? block.limit as number : null,
+      only: block.only === undefined ? null : this.readHomePlaces(`${setting}.only`, block.only),
+      ignore: block.ignore === undefined ? [] : this.readHomePlaces(`${setting}.ignore`, block.ignore)
+    }
+    if (type === 'attention' || type === 'running') {
+      return { ...common, type }
+    }
+    if (type === 'links') {
+      return { ...common, type, links: block.links === undefined ? null : this.readHomeLinks(`${setting}.links`, block.links) }
+    }
+    return { ...common, type, filters: this.readForgeFilters(`${setting}.filters`, type, block.filters, defaultHomeFilters(type), ['name']) }
+  }
+
+  /**
+   * Reads the sections and projects a block of the home page shows or leaves out, each `section:<slug>` or
+   * `project:<slug>`, those this machine does not have included.
+   * @param setting Names the setting in warnings.
+   * @param value The raw setting.
+   * @returns The valid ones.
+   */
+  private readHomePlaces (setting: string, value: unknown): HomePlace[] {
+    if (!Array.isArray(value)) {
+      this.addWarning(setting, 'must be a list of section:<slug> or project:<slug>')
+      return []
+    }
+    return value.flatMap((entry: unknown, index) => {
+      const [, type, slug] = typeof entry === 'string' ? HOME_PLACE_REGEXP.exec(entry) ?? [] : []
+      if (!slug) {
+        this.addWarning(`${setting}[${index}]`, 'must be section:<slug> or project:<slug>')
+        return []
+      }
+      return [{ type: type as HomePlace['type'], slug }]
+    })
+  }
+
+  /**
+   * Reads the buttons of a block of links, each `integration:<slug>`, an integration of the configuration, or
+   * `command:<project>/<command>`.
+   * @param setting Names the setting in warnings.
+   * @param value The raw setting.
+   * @returns The buttons naming something of this machine, in order.
+   */
+  private readHomeLinks (setting: string, value: unknown): HomeLink[] {
+    if (!Array.isArray(value)) {
+      this.addWarning(setting, 'must be a list of integration:<slug> or command:<project>/<command>')
+      return []
+    }
+    return value.flatMap((entry: unknown, index): HomeLink[] => {
+      const name = `${setting}[${index}]`
+      if (typeof entry === 'string' && entry.startsWith('integration:')) {
+        const shortcut = this.readShortcut(name, { integrations: this.integrations }, entry, 'the configuration')
+        return shortcut ? [{ type: 'integration', slug: shortcut.slug }] : []
+      }
+      const found = this.findProjectCommand(name, typeof entry === 'string' ? entry : '', 'integration:<slug> or command:<project>/<command>')
+      return found ? [{ type: 'command', projectSlug: found.project.slug, directorySlug: found.directory.slug, slug: found.extra.slug }] : []
+    })
   }
 
   /**

@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { ForgeError, LIST_PAGE_SIZE, type MediaChange, type MediaSource } from '@appsys-sas/devtool-git'
-import type { ForgeAction, ForgeItemPayload, ForgeItemsPayload, ForgeListPayload, ForgeReportsPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import { ForgeError, LIST_PAGE_SIZE, LIST_SIZE, type MediaChange, type MediaSource } from '@appsys-sas/devtool-git'
+import type { ForgeAction, ForgeItemPayload, ForgeItemsPayload, ForgeListPayload, ForgeListQuery, ForgeReportsPayload, HomeBlock, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, DEFAULT_FORGE_LIST_QUERY, FORGE_COMPARED_BRANCHES, forgeComparisonTarget, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommandAutomation } from '../../src/command-automation.js'
@@ -10,8 +10,8 @@ import { integrationAutomationKey } from '../../src/configure.js'
 import { DevtoolForgeItems } from '../../src/forge-items.js'
 import { GitMediaShelf } from '../../src/git-media.js'
 
-/** The settings of the devtool the items read: no repository of the Git page. */
-const NO_GIT = { git: { repositories: [], ignore: [] } }
+/** The settings of the devtool the items read: no repository of the Git page, no block of the home page. */
+const NO_GIT = { git: { repositories: [], ignore: [] }, home: [] }
 
 let folder: string
 
@@ -397,10 +397,107 @@ describe('a read of the items in other states than open', () => {
   })
 })
 
+describe('the items of the home page', () => {
+  const mine = { slug: 'mine', name: 'Mine', badge: false, criteria: { ...OPEN_ITEMS, author: true } }
+  const merged = { slug: 'merged', name: 'Merged', badge: false, criteria: { ...OPEN_ITEMS, states: ['merged' as const], author: true } }
+
+  /**
+   * Builds a block of pull requests of the home page.
+   * @param settings Its filters, and the places it shows.
+   * @returns The block.
+   */
+  function block (settings: Partial<HomeBlock>): HomeBlock {
+    return { slug: 'reviews', name: null, limit: null, only: null, ignore: [], type: 'pullRequests', filters: [mine], ...settings } as HomeBlock
+  }
+
+  /**
+   * Reads the pull requests of the project `api`, the last changed ones being those of others.
+   * @param home The blocks of the home page.
+   * @param open How many open pull requests the forge gives.
+   * @param list Answers the lists of the filters.
+   * @returns The queries of the lists asked for, the state published, and what reads it again.
+   */
+  async function readHome (home: HomeBlock[], open: number, list: () => Promise<unknown> = async () => ({ viewer: 'ada', next: null, items: [{ number: 900, state: 'open', updatedAt: '2026-01-01T09:00:00Z' }] })): Promise<{ asked: ForgeListQuery[], state: ForgeItemsPayload | undefined, items: DevtoolForgeItems, config: RuntimeConfig, published: () => ForgeItemsPayload | undefined }> {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    const config = { adt: { ...NO_GIT, home }, projects: { main: { slug: 'main', path: folder, integrations: [], directories: { api: { slug: 'api', path: folder, integrations: [pulls] } } } } } as unknown as RuntimeConfig
+    let published: ForgeItemsPayload[] = []
+    const items = new DevtoolForgeItems({ publish: async payload => void (published = payload), readAuth: async () => '', media: new GitMediaShelf() })
+    items.configure(config, {}, {})
+    const asked: ForgeListQuery[] = []
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'github.com', path: 'example/api' },
+      forge: {
+        pullRequests: async () => ({ viewer: 'ada', items: Array.from({ length: open }, (_, index) => ({ number: index + 1, state: 'open', updatedAt: '2026-12-01T09:00:00Z' })) }),
+        pullRequestList: async (_repository: unknown, _token: unknown, query: ForgeListQuery) => {
+          asked.push(query)
+          return list()
+        }
+      }
+    })
+    await items.refresh('main/api/pulls')
+    return { asked, state: published[0], items, config, published: () => published[0] }
+  }
+
+  /**
+   * Lists the pull requests read for the home page alone.
+   * @param state The state published.
+   * @returns Their numbers.
+   */
+  function homeOf (state: ForgeItemsPayload | undefined): number[] {
+    return Object.values(state?.home ?? {}).flat().map(item => item.number)
+  }
+
+  it('reads an old pull request of the person the last changed ones hide, once for the blocks sharing a filter', async () => {
+    const { asked, state } = await readHome([block({}), block({ slug: 'again' })], LIST_SIZE)
+
+    expect(asked).toEqual([{ ...DEFAULT_FORGE_LIST_QUERY, author: { username: 'ada', exclude: false }, sort: 'updatedDesc' }])
+    expect(homeOf(state)).toEqual([900])
+    expect(state?.items).toHaveLength(LIST_SIZE)
+    expect(state?.homeError).toBeNull()
+  })
+
+  it('reads nothing more while every open item is read, but for a filter on another state', async () => {
+    const { asked } = await readHome([block({ filters: [mine, merged] })], LIST_SIZE - 1)
+
+    expect(asked.map(query => query.state)).toEqual(['merged'])
+  })
+
+  it('reads nothing more for a repository no block shows', async () => {
+    expect((await readHome([block({ ignore: [{ type: 'project', slug: 'api' }] })], LIST_SIZE)).asked).toEqual([])
+    expect((await readHome([block({ only: [{ type: 'section', slug: 'other' }] })], LIST_SIZE)).asked).toEqual([])
+  })
+
+  it('asks for each state of a filter apart, no item of another state taking the place of those it keeps', async () => {
+    const both = { ...merged, criteria: { ...merged.criteria, states: ['open' as const, 'merged' as const] } }
+
+    expect((await readHome([block({ filters: [both] })], LIST_SIZE)).asked.map(query => query.state)).toEqual(['open', 'merged'])
+    expect((await readHome([block({ filters: [both] })], 1)).asked.map(query => query.state)).toEqual(['merged'])
+  })
+
+  it('keeps the items of the home page through a reload of the configuration, then a read that fails, with why', async () => {
+    let failing = false
+    const { items, config, published } = await readHome([block({ filters: [merged] })], 1, async () => {
+      if (failing) {
+        throw new ForgeError(502, 'GitHub 502: Bad Gateway')
+      }
+      return { viewer: 'ada', next: null, items: [{ number: 900, state: 'merged', updatedAt: '2026-01-01T09:00:00Z' }] }
+    })
+    expect(homeOf(published())).toEqual([900])
+
+    items.configure(config, {}, {})
+    expect(homeOf(published())).toEqual([900])
+
+    failing = true
+    await items.refresh('main/api/pulls')
+    expect(homeOf(published())).toEqual([900])
+    expect(published()).toMatchObject({ error: null, homeError: 'GitHub 502: Bad Gateway', items: [{ number: 1 }] })
+  })
+})
+
 describe('the files of a pull request', () => {
   it('reads the pull requests of a repository of the Git page, and the diff of a file only among the files read last', async () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
-    const config = { adt: { git: { repositories: [{ path: folder, integrations: [pulls], restore: null }], ignore: [] } }, projects: {} } as unknown as RuntimeConfig
+    const config = { adt: { git: { repositories: [{ path: folder, integrations: [pulls], restore: null }], ignore: [] }, home: [] }, projects: {} } as unknown as RuntimeConfig
     const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
     items.configure(config, {}, {})
     const key = `git:${folder}:pulls`
@@ -433,7 +530,7 @@ describe('the files of a pull request', () => {
 
   it('reads the reports of the last pipeline or of one read last, and their tests and findings only for reports read', async () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
-    const config = { adt: { git: { repositories: [{ path: folder, integrations: [pulls], restore: null }], ignore: [] } }, projects: {} } as unknown as RuntimeConfig
+    const config = { adt: { git: { repositories: [{ path: folder, integrations: [pulls], restore: null }], ignore: [] }, home: [] }, projects: {} } as unknown as RuntimeConfig
     const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
     const key = `git:${folder}:pulls`
     items.configure(config, {}, { [key]: 'first' })
@@ -467,7 +564,7 @@ describe('the files of a pull request', () => {
 
   it('lists the files of a pipeline read last and serves only those listed and still kept, never once the integration changed', async () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
-    const config = { adt: { git: { repositories: [{ path: folder, integrations: [pulls], restore: null }], ignore: [] } }, projects: {} } as unknown as RuntimeConfig
+    const config = { adt: { git: { repositories: [{ path: folder, integrations: [pulls], restore: null }], ignore: [] }, home: [] }, projects: {} } as unknown as RuntimeConfig
     const shelf = new GitMediaShelf()
     const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: shelf })
     const key = `git:${folder}:pulls`
@@ -508,7 +605,7 @@ describe('the files of a pull request', () => {
 
   it('opens a medium of a pull request with the token of the integration as it reads now, forgetting a token refused, and never once the integration changed or left', async () => {
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
-    const config = { adt: { git: { repositories: [{ path: folder, integrations: [pulls], restore: null }], ignore: [] } }, projects: {} } as unknown as RuntimeConfig
+    const config = { adt: { git: { repositories: [{ path: folder, integrations: [pulls], restore: null }], ignore: [] }, home: [] }, projects: {} } as unknown as RuntimeConfig
     const shelf = new GitMediaShelf()
     const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: shelf })
     const key = `git:${folder}:pulls`
@@ -541,7 +638,7 @@ describe('the files of a pull request', () => {
 
     items.configure(config, {}, { [key]: 'second' })
     expect(await after.open()).toBeNull()
-    items.configure({ ...config, adt: { git: { repositories: [], ignore: [] } } } as unknown as RuntimeConfig, {}, {})
+    items.configure({ ...config, adt: NO_GIT } as unknown as RuntimeConfig, {}, {})
     expect(await after.open()).toBeNull()
     expect(fileStream).toHaveBeenCalledTimes(2)
   })

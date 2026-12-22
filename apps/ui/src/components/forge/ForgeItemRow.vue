@@ -22,6 +22,11 @@ const emit = defineEmits<{
   start: [action: ForgeAgentAction, agent: AgentDefinition]
 }>()
 
+defineSlots<{
+  /** Marks shown after the title. */
+  default?: () => unknown
+}>()
+
 const item = computed(() => props.entry.item)
 const pullRequest = computed(() => (props.entry.kind === 'pullRequests' ? props.entry.item : null))
 const icon = computed(() => forgeItemIcon(props.entry))
@@ -60,6 +65,7 @@ const approvals = computed(() => {
           >
             Draft
           </Badge>
+          <slot />
         </div>
         <div
           v-if="item.labels.length"

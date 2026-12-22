@@ -1,3 +1,5 @@
+import type { CertificatePayload } from '@appsys-sas/devtool-shared'
+
 const DAY_MS = 24 * 60 * 60 * 1000
 
 /**
@@ -31,4 +33,28 @@ export function expiryClass (expiresAt: string, warnDays = 30): string {
     return 'text-destructive'
   }
   return expiresWithin(expiresAt, warnDays) ? 'text-amber-600 dark:text-amber-400' : ''
+}
+
+/**
+ * Warns about a certificate that expires within its warning days and is not renewing.
+ * @param certificate The certificate.
+ * @returns The warning, null when there is none.
+ */
+export function certificateWarning (certificate: CertificatePayload): string | null {
+  if (!certificate.expiresAt || certificate.renewal || !expiresWithin(certificate.expiresAt, certificate.warnDays)) {
+    return null
+  }
+  if (certificate.trigger === 'auto' || certificate.trigger === 'both') {
+    return 'The automatic renewal has not succeeded yet.'
+  }
+  return certificate.trigger === 'button' ? 'Renew it soon.' : 'Replace it soon.'
+}
+
+/**
+ * Says whether a certificate offers its renewal button.
+ * @param certificate The certificate.
+ * @returns True when it is renewed from its button.
+ */
+export function certificateRenewable (certificate: CertificatePayload): boolean {
+  return certificate.trigger === 'button' || certificate.trigger === 'both'
 }

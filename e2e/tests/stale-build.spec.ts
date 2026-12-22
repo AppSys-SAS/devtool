@@ -57,7 +57,7 @@ test.describe('interface files of another version', () => {
 
     await expect.poll(loads).toBe(1)
     await expect(page).toHaveURL(/\/$/)
-    await expect(page.getByText('Configuration status and validation warnings.')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Rescan Config Paths' })).toBeVisible()
   })
 
   test('reloads at the latest destination when an earlier navigation ends first', async ({ page }) => {
@@ -78,7 +78,7 @@ test.describe('interface files of another version', () => {
 
     await expect.poll(loads).toBe(1)
     await expect(page).toHaveURL(/\/$/)
-    await expect(page.getByText('Configuration status and validation warnings.')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Rescan Config Paths' })).toBeVisible()
   })
 
   test('reloads the current page when a navigation back to it cancelled the one that fails', async ({ page }) => {
@@ -95,7 +95,7 @@ test.describe('interface files of another version', () => {
 
     await expect.poll(loads).toBe(1)
     await expect(page).toHaveURL(/\/$/)
-    await expect(page.getByText('Configuration status and validation warnings.')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Rescan Config Paths' })).toBeVisible()
   })
 
   test('reloads only once when the page keeps failing to load', async ({ page }) => {

@@ -7,7 +7,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { configSourceKey } from '@appsys-sas/devtool-config'
 import { BUILTIN_PALETTES, DEFAULT_AGENT_ACTIONS, DEFAULT_CONFLICT_PROMPT, DEFAULT_FORGE_FILTERS, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
-import type { DirectoryDefinition, McpRules } from '@appsys-sas/devtool-shared'
+import type { DirectoryDefinition, HomeBlock, McpRules } from '@appsys-sas/devtool-shared'
 import { dependencyKey } from '../../src/config-variables.js'
 import { agentAutomationKey, certificateAutomationKey, DevtoolConfigure, integrationAutomationKey } from '../../src/configure.js'
 import { DevtoolProxy } from '../../src/proxy.js'
@@ -3328,6 +3328,63 @@ describe('worktrees', () => {
     } finally {
       process.env.PATH = pathVariable
     }
+  })
+})
+
+describe('home page', () => {
+  /**
+   * Reads a configuration with the integration `mail`, and the projects `api`, with a command, and `absent`, whose
+   * folder is missing.
+   * @param home - The raw home page.
+   * @returns The blocks and the warnings about them.
+   */
+  async function loadHome (home: unknown): Promise<{ home: HomeBlock[], warnings: string[] }> {
+    const extras = { seed: { args: ['./seed.sh'] } }
+    const configure = await load(sectionConfig({ api: directory('api', { extras }), absent: directory('absent', { extras }) }, {}, { integrations: { mail: { name: 'Mail', url: 'https://mail.example.dev' } }, adt: { home } }))
+    return { home: configure.adt.home, warnings: configure.warnings.filter(warning => warning.startsWith('adt.home')) }
+  }
+
+  it('shows what needs attention, what runs, every integration and the pull requests of the person unless it is declared', async () => {
+    const { home } = await loadHome(undefined)
+    expect(home.map(block => block.type)).toEqual(['attention', 'running', 'links', 'pullRequests'])
+    expect(home[2]).toMatchObject({ links: null })
+    expect(home[3]).toMatchObject({ filters: [{ slug: 'review-requested' }, { slug: 'mine' }] })
+    expect((await loadHome([])).warnings).toEqual(['adt.home: must be a map of blocks, the default blocks are shown.'])
+    expect((await loadHome({})).home).toEqual([])
+  })
+
+  it('reads the blocks in order, several of a type each with its own filters and places', async () => {
+    const { home, warnings } = await loadHome({
+      tools: { type: 'links', name: 'Tools', links: ['integration:mail', 'command:api/seed', 'command:absent/seed'] },
+      reviews: { type: 'pullRequests', limit: 10, only: ['section:main', 'project:elsewhere'], ignore: ['project:api'], filters: { ready: { name: 'Ready', labels: ['ready'], reviewer: true } } },
+      mine: { type: 'issues' }
+    })
+    expect(warnings).toEqual([])
+    expect(home).toMatchObject([
+      { slug: 'tools', type: 'links', name: 'Tools', links: [{ type: 'integration', slug: 'mail' }, { type: 'command', projectSlug: 'main', directorySlug: 'api', slug: 'seed' }] },
+      { slug: 'reviews', name: null, limit: 10, only: [{ type: 'section', slug: 'main' }, { type: 'project', slug: 'elsewhere' }], ignore: [{ type: 'project', slug: 'api' }], filters: [{ slug: 'ready', name: 'Ready', criteria: { states: ['open'], labels: ['ready'], reviewer: true } }] },
+      { slug: 'mine', limit: null, only: null, ignore: [], filters: [{ slug: 'assigned' }, { slug: 'mine' }] }
+    ])
+  })
+
+  it('warns about what a block cannot take, a wrong place never showing everything', async () => {
+    const { home, warnings } = await loadHome({
+      unknown: { type: 'charts' },
+      running: { type: 'running', filters: {}, limit: 0, only: ['api'] },
+      tools: { type: 'links', only: ['project:api'], links: ['integration:nothing', 'command:api/nothing', 'mail'] },
+      reviews: { type: 'pullRequests', filters: { ready: { name: 'Ready', badge: true } } }
+    })
+    expect(home).toMatchObject([
+      { slug: 'running', limit: null, only: [] },
+      { slug: 'tools', only: null, links: [] },
+      { slug: 'reviews', filters: [{ slug: 'review-requested' }, { slug: 'mine' }] }
+    ])
+    expect(warnings.map(warning => warning.split(': ')[0])).toEqual([
+      'adt.home.unknown.type',
+      'adt.home.running.filters', 'adt.home.running.limit', 'adt.home.running.only[0]',
+      'adt.home.tools.only', 'adt.home.tools.links[0]', 'adt.home.tools.links[1]', 'adt.home.tools.links[2]',
+      'adt.home.reviews.filters.ready.badge', 'adt.home.reviews.filters'
+    ])
   })
 })
 

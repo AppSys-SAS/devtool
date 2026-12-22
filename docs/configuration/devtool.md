@@ -110,7 +110,7 @@ environment can keep its volumes there.
 ## Desktop applications
 
 The [desktop app](https://github.com/AppSys-SAS/devtool-desktop/releases/latest) shows the devtools running on
-your machine; the Server page links to its last version.
+your machine; the [home page](#the-home-page) links to its last version.
 
 Several devtools can run on one machine, each with its own configuration and ports. So that a desktop
 application can find them, a running devtool lists itself in a file of
@@ -343,7 +343,7 @@ adt:
 - `icons` and `lines` show [root integrations](/configuration/integrations#where-you-declare-them):
   `icons` on a row of their own under the Environment and Configs links, going on to further rows when
   they do not fit, then `lines` as rows under them, in the order given. A
-  root integration listed in neither stays out of the sidebar; the Server page lists them all.
+  root integration listed in neither stays out of the sidebar; the [home page](#the-home-page) lists them all.
 - `login` shows whether you are signed in with the [identity provider](/configuration/auth).
 - `sort` orders the sections: `config` (the order of your files), `name`, or `manual`. With `manual`,
   the slugs of `order` come first, then the others in the order of your files.
@@ -352,9 +352,60 @@ adt:
   their projects still run in every worktree. `adt.worktrees.ports` sets the ports given to them.
 
 ::: tip Order by drag and drop
-The Sidebar card of the Server page edits these orders: choose the file to write (Personal or Shared),
-drag the items, then save.
+The Sidebar card, in the **Server settings** of the home page, edits these orders: choose the file to write
+(Personal or Shared), drag the items, then save.
 :::
+
+## The home page
+
+The home page, behind the name of the devtool at the bottom of the sidebar, shows what matters now in blocks:
+what needs your attention, what runs, your tools, your pull requests. **Server settings**, under them, holds the
+rest: the configuration read again, the order of the sidebar, and the root integrations, setup and certificates the
+blocks do not show.
+
+Without `adt.home`, it shows what needs attention, what runs, every root integration, and the pull requests
+waiting for your review or written by you. Declare `adt.home` to choose:
+
+```yaml [config.yml]
+adt:
+  home:
+    attention: { type: attention }
+    running: { type: running, ignore: [ section:tools ] }
+    tools:
+      type: links
+      name: Tools
+      links: [ integration:mail, integration:db, command:shop/seed ]
+    reviews:
+      type: pullRequests
+      name: To review
+      only: [ project:shop ]
+      limit: 10
+      filters:
+        review-requested: { name: Review requested, reviewer: true }
+        mine: { name: Mine, author: true }
+```
+
+Each entry is a block, as many of the same type as you want, in the order shown: from left to right, then from top
+to bottom. Two sides share the width when they end at about the same height, else a block takes it all; a narrow
+window shows one block under the other. A block with nothing to show is left out.
+
+| `type` | Shows |
+|---|---|
+| `attention` | Commands that failed or run with [values the configuration changed](/configuration/commands), the [setup](/configuration/bootstrap) to finish, certificates to renew, warnings of the configuration. |
+| `running` | Commands running, by section, with the address of their project, and buttons to restart and stop them. |
+| `links` | Buttons: `integration:<slug>` opens a root integration, `command:<project>/<command>` runs a command and tells whether it runs. Without `links`, every root integration. |
+| `pullRequests`, `issues` | Items of your [integrations](/configuration/integrations#pull-requests-and-issues), by repository, with their labels and the state of their checks. |
+
+- `filters` says which items show, with the [criteria of the integrations](/configuration/integrations#filter). An
+  item several filters keep shows once, under the first one.
+- `only` and `ignore` name sections, `section:<slug>`, and projects, `project:<slug>`; `ignore` wins. A repository
+  is named by the section or project declaring its integration, a worktree follows its section, and a terminal of
+  no section is left out by `only`. Certificates and warnings always need attention. A name this machine does not have
+  is ignored.
+- `limit` keeps the first rows of a block, the others behind **more**. Every row shows by default.
+
+Items are read with those of their integration, every `refresh` minutes: the 50 open ones changed last and, when a
+repository has more of them or a filter names another `state`, the 30 changed last each filter keeps in each state.
 
 ## Reference
 
@@ -383,6 +434,7 @@ drag the items, then save.
 | `builtinPalettes` | list of built-in palette slugs | all | Built-in palettes offered, `default` always among them. |
 | `palettes` | map of palettes by slug | | See below. |
 | `sidebar` | map | | See below. |
+| `home` | map of blocks by slug | see [The home page](#the-home-page) | Blocks of the home page, below. |
 | `git` | map | | Repositories of the Git page. See [The Git page](/configuration/git). |
 | `mcp` | map | | See [Agent permissions (MCP)](/configuration/mcp). |
 | `agents`, `agentActions` | map | | See [Coding agents](/agents/coding-agents). |
@@ -449,6 +501,18 @@ The colors of a mode:
 | `lines` | list of `integration:<slug>` | `[]` | Root integrations shown as rows under the links. |
 | `worktrees` | boolean | `true` | Worktree menu of the sections. See [Worktrees](/configuration/worktrees#in-the-sidebar). |
 
+### `adt.home.<slug>`
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `type` | `attention`, `running`, `links`, `pullRequests` or `issues` | required | What the block shows. |
+| `name` | text | the one of its type | Title of the block. |
+| `limit` | whole number, 1 or more | every row | Rows shown before **more**. Not for `links`. |
+| `only` | list of `section:<slug>` or `project:<slug>` | all | The only sections and projects shown. Not for `links`. |
+| `ignore` | list of `section:<slug>` or `project:<slug>` | `[]` | Sections and projects left out. Not for `links`. |
+| `links` | list of `integration:<slug>` or `command:<project>/<command>` | every root integration | Buttons of a block of `links`. |
+| `filters` | map of a `name` and [criteria](/configuration/integrations#filter) | Review requested and Mine; for issues Assigned and Mine | Items of a block of `pullRequests` or `issues`. |
+
 ### `adt.worktrees`
 
 | Key | Type | Default | Description |
@@ -492,5 +556,15 @@ The colors of a mode:
 - `adt.sidebar.icons: must be a list of <type>:<slug>` (same for `lines`)
 - `adt.sidebar.icons[<index>]: <entry> names no integration of the configuration`, or `must be <type>:<slug>`
   (same for `lines`)
+- `adt.home: must be a map of blocks, the default blocks are shown`
+- `adt.home.<slug>.type: must be attention, running, links, pullRequests, issues` (the block is left out)
+- `adt.home.<slug>.<key>: is no setting of a block of type <type>`
+- `adt.home.<slug>.limit: must be a whole number of rows, 1 or more, every row is shown`
+- `adt.home.<slug>.only: must be a list of section:<slug> or project:<slug>` (same for `ignore`), or
+  `adt.home.<slug>.only[<index>]: must be section:<slug> or project:<slug>`
+- `adt.home.<slug>.links: must be a list of integration:<slug> or command:<project>/<command>`, or
+  `adt.home.<slug>.links[<index>]: must be integration:<slug> or command:<project>/<command>`, `<entry> names no
+  integration of the configuration`, `<entry> names no command of the project <project>`
+- `adt.home.<slug>.filters`: the warnings of the [filters of an integration](/configuration/integrations#warnings)
 
 An invalid port or `notifications` value is ignored without a warning: the default is used.

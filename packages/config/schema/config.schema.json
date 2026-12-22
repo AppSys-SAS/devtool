@@ -314,6 +314,12 @@
             "worktrees": { "type": "boolean", "default": true, "description": "Offer the git worktrees of their repositories in the headers of the sections." }
           }
         },
+        "home": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-zA-Z0-9\\-/_.]+$" },
+          "description": "The blocks of the home page by slug, in the order shown. Default: what needs attention, what runs, the root integrations, and the pull requests waiting for your review or written by you.",
+          "additionalProperties": { "$ref": "#/$defs/homeBlock" }
+        },
         "worktrees": {
           "type": "object",
           "additionalProperties": false,
@@ -576,6 +582,58 @@
         "badge": { "type": "boolean", "default": false, "description": "Count the items it keeps in the sidebar." }
       }
     },
+    "homePlaces": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^(section|project):.+$" },
+      "examples": [["section:shop", "project:api"]]
+    },
+    "homeFilter": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/forgeCriteria" }],
+      "required": ["name"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "\\S", "description": "Shown next to the items it keeps." }
+      }
+    },
+    "homeBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Each block needs a type once the configuration files are merged.",
+      "allOf": [
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "issues" } } },
+          "then": { "properties": { "filters": { "additionalProperties": { "$ref": "#/$defs/issueCriteria" } } } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "links" } } },
+          "then": { "not": { "anyOf": [{ "required": ["limit"] }, { "required": ["only"] }, { "required": ["ignore"] }, { "required": ["filters"] }] } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "enum": ["attention", "running"] } } },
+          "then": { "not": { "anyOf": [{ "required": ["links"] }, { "required": ["filters"] }] } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "enum": ["pullRequests", "issues"] } } },
+          "then": { "not": { "required": ["links"] } }
+        }
+      ],
+      "properties": {
+        "type": { "type": "string", "enum": ["attention", "running", "links", "pullRequests", "issues"], "description": "What the block shows." },
+        "name": { "type": "string", "pattern": "\\S", "description": "Title of the block. Default: the one of its type." },
+        "limit": { "type": "integer", "minimum": 1, "description": "Rows shown before the others are asked for, all by default. Not for links." },
+        "only": { "$ref": "#/$defs/homePlaces", "description": "The only sections and projects shown. Default: all of them. Not for links." },
+        "ignore": { "$ref": "#/$defs/homePlaces", "description": "Sections and projects left out, those of only included. Not for links." },
+        "links": { "type": "array", "items": { "type": "string", "pattern": "^(integration:[^:]+|command:.+/.+)$" }, "description": "links: the buttons, integration:<slug> for a root integration or command:<project>/<command>. Default: every root integration." },
+        "filters": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-zA-Z0-9\\-/_.]+$" },
+          "minProperties": 1,
+          "description": "pullRequests and issues: what the items shown match, each shown once under the first filter keeping it. Default: Review requested and Mine, or Assigned and Mine.",
+          "additionalProperties": { "$ref": "#/$defs/homeFilter" }
+        }
+      }
+    },
     "agentAction": {
       "type": "object",
       "allOf": [{ "$ref": "#/$defs/forgeCriteria" }],
@@ -654,7 +712,7 @@
       "properties": {
         "crt": { "type": "string", "description": "Certificate: a file (relative to the configuration folder) or PEM text." },
         "key": { "type": "string", "description": "Private key: a file or PEM text." },
-        "warn": { "type": "integer", "minimum": 1, "default": 30, "description": "Days before the expiry from which the Server page warns." },
+        "warn": { "type": "integer", "minimum": 1, "default": 30, "description": "Days before the expiry from which the home page warns." },
         "acme": { "$ref": "#/$defs/acme" },
         "mcp": { "$ref": "#/$defs/mcpRules" }
       }
@@ -666,7 +724,7 @@
       "oneOf": [{ "required": ["lego"] }, { "required": ["command"] }],
       "unevaluatedProperties": false,
       "properties": {
-        "trigger": { "type": "string", "enum": ["button", "auto", "both"], "default": "button", "description": "Renew from the Server page, on its own, or both." },
+        "trigger": { "type": "string", "enum": ["button", "auto", "both"], "default": "button", "description": "Renew from the home page, on its own, or both." },
         "before": { "type": "integer", "minimum": 1, "default": 30, "description": "Days before the expiry from which auto renews." },
         "lego": {
           "type": "object",

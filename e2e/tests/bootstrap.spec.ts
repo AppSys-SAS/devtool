@@ -2,6 +2,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 import { callAsNewAgent, denyRequests } from '../mcp.js'
+import { closeTerminals } from '../terminals.js'
 
 const folder = process.env.E2E_FOLDER ?? ''
 const configPath = path.join(folder, 'devtool', 'config.yml')
@@ -26,39 +27,6 @@ async function reread (page: Page): Promise<void> {
       }
     }
   }))
-}
-
-/**
- * Stops and closes the terminals opened since a date, asking again until none is left.
- * @param page - A page of the devtool.
- * @param since - The date.
- */
-async function closeTerminals (page: Page, since: number): Promise<void> {
-  await page.evaluate(async since => new Promise<void>(resolve => {
-    const socket = new WebSocket(`ws://${window.location.host}/ws/`)
-    const actions = new Map<string, string>()
-    const close = (): void => {
-      if (!actions.size) {
-        socket.close()
-        resolve()
-        return
-      }
-      for (const [streamSlug, action] of actions) {
-        socket.send(JSON.stringify({ type: 'updateCommandStream', data: { streamSlug, action } }))
-      }
-      setTimeout(close, 100)
-    }
-    socket.onmessage = event => {
-      const { type, data } = JSON.parse(event.data as string) as { type: string, data: { slug: string, creationDate: number, stoppedDate: number | null } }
-      if (type === 'streamUpdate' && data.creationDate >= since) {
-        actions.set(data.slug, data.stoppedDate === null ? 'stop' : 'close')
-      } else if (type === 'streamRemove') {
-        actions.delete(data.slug)
-      } else if (type === 'ready') {
-        close()
-      }
-    }
-  }), since)
 }
 
 test.describe('bootstrap', () => {
@@ -144,7 +112,7 @@ test.describe('bootstrap', () => {
     await expect(setup).toBeHidden()
   })
 
-  test('keeps what was put off at hand: the wrench of the sidebar opens the window again, the Server page tells where each entry stands', async ({ page }) => {
+  test('keeps what was put off at hand: the wrench of the sidebar opens the window again, the Setup card tells where each entry stands', async ({ page }) => {
     await declare(page, `${TOOLS}  ready:
     name: Ready
     action: [ 'true' ]
@@ -164,23 +132,27 @@ test.describe('bootstrap', () => {
     await page.keyboard.press('Escape')
     await expect(setup).toBeHidden()
 
-    const main = page.getByRole('main')
-    await expect(main).toContainText('The tools are not installed · checked')
-    await expect(main).toContainText('Nothing to do · checked')
+    const attention = page.getByRole('region', { name: 'Needs attention' })
+    await expect(attention).toContainText('The tools are not installed · checked')
+    await page.getByRole('button', { name: /^Server settings/ }).click()
+    const card = page.locator('[data-slot="card"]', { hasText: 'What your machine needs' })
+    await expect(card).toContainText('Nothing to do · checked')
+    await expect(card).not.toContainText('Install the tools')
     await writeFile(path.join(demo, 'tools.broken'), '')
-    await main.getByRole('button', { name: 'Check again' }).click()
-    await expect(main).toContainText('The tools are not installed (could not be checked: The network is down) · checked')
+    await attention.getByRole('button', { name: 'Check the setup again' }).click()
+    await expect(attention).toContainText('The tools are not installed (could not be checked: The network is down) · checked')
     await rm(path.join(demo, 'tools.broken'))
     await writeFile(path.join(demo, 'tools.ready'), 'stable\n')
-    await main.getByRole('button', { name: 'Check again' }).click()
-    await expect(main).not.toContainText('The tools are not installed')
+    await attention.getByRole('button', { name: 'Check the setup again' }).click()
+    await expect(card).toContainText('Install the tools')
+    await expect(attention).not.toContainText('Install the tools')
     await expect(wrench).toBeHidden()
 
     await rm(path.join(demo, 'tools.ready'))
-    await main.getByRole('button', { name: 'Check again' }).click()
+    await card.getByRole('button', { name: 'Check again' }).click()
     await expect(wrench).toBeVisible()
     await expect(setup).toBeHidden()
-    await main.getByRole('button', { name: 'Run Install the tools' }).click()
+    await attention.getByRole('button', { name: 'Run Install the tools' }).click()
     await expect(page.getByRole('dialog', { name: 'Install the tools' })).toContainText('Channel?')
     await page.getByRole('dialog', { name: 'Install the tools' }).getByRole('textbox').fill('beta')
     await page.getByRole('button', { name: 'Send' }).click()
