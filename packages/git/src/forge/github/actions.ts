@@ -1,4 +1,4 @@
-import type { ForgeAction, ForgeCodeTarget, ForgeHideReason, ForgeItemDetail, ForgeKind, ForgePipelineOperation, ForgeReviewEvent } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeCodeTarget, ForgeHideReason, ForgeItemDetail, ForgeKind, ForgePipelineAction, ForgePipelineOperation, ForgeReviewEvent } from '@appsys-sas/devtool-shared'
 import { ForgeError, requestJson } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
 import { queryGithub, restApi, restInit } from './api.js'
@@ -125,6 +125,38 @@ function threadOf (target: ForgeCodeTarget): Record<string, unknown> {
 
 /** The route of the REST API of GitHub acting on a workflow run in each way. */
 const RUN_OPERATIONS: Record<ForgePipelineOperation, string> = { retry: 'rerun-failed-jobs', rerun: 'rerun', cancel: 'cancel' }
+
+/**
+ * Does something to a workflow run of GitHub or to one of its jobs, or starts a workflow on a branch.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param action What is done.
+ * @throws {ForgeError} When GitHub refuses or fails, or cannot do it.
+ */
+export async function githubPipelineAct (repository: ForgeRepository, token: string | null, action: ForgePipelineAction): Promise<void> {
+  const actions = `${restApi(repository)}/actions`
+  const init = restInit(token)
+  if (action.type === 'pipeline') {
+    await requestJson('GitHub', `${actions}/runs/${encodeURIComponent(action.pipelineId)}/${RUN_OPERATIONS[action.operation]}`, { ...init, method: 'POST' })
+    return
+  }
+  if (action.type === 'job') {
+    if (action.operation !== 'retry') {
+      throw new ForgeError(400, `GitHub cannot ${action.operation} a job alone`)
+    }
+    await requestJson('GitHub', `${actions}/jobs/${encodeURIComponent(action.jobId)}/rerun`, { ...init, method: 'POST' })
+    return
+  }
+  if (action.workflow === null) {
+    throw new ForgeError(400, 'GitHub runs a workflow, not a branch: choose the workflow')
+  }
+  await requestJson('GitHub', `${actions}/workflows/${encodeURIComponent(action.workflow)}/dispatches`, {
+    ...init,
+    method: 'POST',
+    headers: { ...init.headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ref: action.branch, inputs: action.inputs })
+  })
+}
 
 /** The event of GitHub ending a review in each way. */
 const REVIEW_EVENTS: Record<ForgeReviewEvent, string> = { comment: 'COMMENT', approve: 'APPROVE', requestChanges: 'REQUEST_CHANGES' }
@@ -373,14 +405,8 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       return mutate(repository, token, pullRequests ? 'updatePullRequest' : 'updateIssue', pullRequests ? { pullRequestId: detail.id, body: action.body } : { id: detail.id, body: action.body })
     }
     case 'job':
-      if (action.operation !== 'retry') {
-        throw new ForgeError(400, `GitHub cannot ${action.operation} a job alone`)
-      }
-      await requestJson('GitHub', `${restApi(repository)}/actions/jobs/${encodeURIComponent(action.jobId)}/rerun`, { ...restInit(token), method: 'POST' })
-      return
     case 'pipeline':
-      await requestJson('GitHub', `${restApi(repository)}/actions/runs/${encodeURIComponent(action.pipelineId)}/${RUN_OPERATIONS[action.operation]}`, { ...restInit(token), method: 'POST' })
-      return
+      return githubPipelineAct(repository, token, action)
     case 'runPipeline':
       throw new ForgeError(400, 'GitHub runs the workflows of a pull request only when its branch changes')
     case 'cherryPick':

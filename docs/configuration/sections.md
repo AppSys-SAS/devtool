@@ -143,7 +143,8 @@ ports and hosts of its own, and offers a menu choosing the worktree the header s
 ## The Git page
 
 The [Git page](/configuration/git) shows the repositories of the projects of every section. `git: false`
-hides those of the section, unless a project of it says `git: true`.
+turns git off for those of the section, unless a project of it says `git: true`: the page shows their pull requests and
+issues alone. `gitList` says whether its list shows them. See [Without git](/configuration/git#without-git).
 
 ## Projects without a section
 
@@ -188,7 +189,8 @@ sections:
 | `order` | list | `[]` | With `manual`: project slugs and line shortcuts shown first. |
 | `collapsible` | boolean | `false` | Whether the section folds in the sidebar. |
 | `worktrees` | `true`, `false` or `{ copy }` | `false` | Copies of the section in the worktrees of its repositories. See [Worktrees](/configuration/worktrees). |
-| `git` | boolean | `true` | Whether the Git page shows the repositories of its projects. See [The Git page](/configuration/git#hide-a-repository). |
+| `git` | boolean | `true` | Whether the devtool uses git on its repository and those of its projects. See [The Git page](/configuration/git#without-git). |
+| `gitList` | boolean | `adt.git.list` | Whether the list of the Git page shows them. See [The Git page](/configuration/git#without-git). |
 | `meta.icon` | Iconify name | `lucide:folder-tree` | Icon of the section. |
 
 ### Warnings

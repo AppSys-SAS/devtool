@@ -34,6 +34,11 @@ watch(waiting, count => {
 }, { immediate: true })
 useFavicon(computed(() => `/app-icon?loaded=${configStore.loadedAt.value}`))
 worktreesStore.follow()
+watch([() => wsStore.ready.value, () => configStore.loadedAt.value], ([ready]) => {
+  if (ready) {
+    wsStore.gitRead(true)
+  }
+}, { immediate: true })
 
 /** What the page tells while disconnected: connecting the first time, else why the connection was lost. */
 const connectionStatus = computed(() => {

@@ -71,7 +71,7 @@ function createPage (
   ordering: Partial<GitOrdering> = {}
 ): { page: DevtoolGitPage, published: GitRepositoriesPayload[] } {
   const config = {
-    adt: { git: { repositories: repositories.map(entry => ({ integrations: [], restore: null, path: '', ...entry })), ignore: [], conflictPrompt: 'Fix the %{ADT:OPERATION} on %{ADT:BRANCH}:\n%{ADT:FILES}', sort: 'config', order: [], groups: [], ...ordering } },
+    adt: { sidebar: { git: true }, git: { repositories: repositories.map(entry => ({ integrations: [], restore: null, path: '', ...entry })), ignore: [], list: null, conflictPrompt: 'Fix the %{ADT:OPERATION} on %{ADT:BRANCH}:\n%{ADT:FILES}', sort: 'config', order: [], groups: [], ...ordering } },
     projects: {}
   } as unknown as RuntimeConfig
   const published: GitRepositoriesPayload[] = []
@@ -274,6 +274,101 @@ describe('the repositories of the Git page', () => {
     const { repositories } = await page.repositories()
     expect(repositories.find(repository => repository.path === shop)?.checkouts[0]).toMatchObject({ error: null, branch: 'main' })
     expect(repositories.find(repository => repository.path === tools)?.checkouts[0].error).toMatch(/index/)
+  })
+})
+
+describe('repositories git is off for', () => {
+  /** What a section or a project says of git on its repository, on by default and saying nothing of the list. */
+  interface Said {
+    git?: boolean
+    gitList?: boolean | null
+  }
+
+  /**
+   * Creates the Git page over the repository `shop`, which a section leads to, and one of its projects when given.
+   * @param shop The folder of the repository.
+   * @param said What the configuration says of git, on everywhere by default.
+   * @param said.sidebar Whether `adt.sidebar.git` is on.
+   * @param said.list The value of `adt.git.list`.
+   * @param said.section What the section says.
+   * @param said.project What its project says, left out for a section without project.
+   * @param said.integrated Whether the section lists the pull requests of the repository.
+   * @param said.others The folders of other repositories, each led to by a section of its own, with what it says.
+   * @returns The page.
+   */
+  function pageOf (shop: string, { sidebar = true, list = null, section = {}, project, integrated = true, others = [] }: { sidebar?: boolean, list?: boolean | null, section?: Said, project?: Said, integrated?: boolean, others?: [string, Said][] }): DevtoolGitPage {
+    const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/shop', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 }
+    const integrations = integrated ? [pulls] : []
+    const config = {
+      adt: { sidebar: { git: sidebar }, git: { repositories: [], ignore: [], list, conflictPrompt: '', sort: 'config', order: [], groups: [] } },
+      projects: {
+        acme: {
+          slug: 'acme',
+          name: 'Acme',
+          path: shop,
+          worktree: null,
+          missing: false,
+          integrations,
+          git: true,
+          gitList: null,
+          ...section,
+          directories: project ? { web: { slug: 'web', name: 'Web', path: shop, missing: false, integrations, git: true, gitList: null, ...project } } : {}
+        },
+        ...Object.fromEntries(others.map(([other, said], index) => [`other-${index}`, { slug: `other-${index}`, name: 'Other', path: other, worktree: null, missing: false, integrations, git: true, gitList: null, ...said, directories: {} }]))
+      }
+    } as unknown as RuntimeConfig
+    const page = new DevtoolGitPage({ config: () => config, publish: async () => undefined, forgeProtected: async () => [], forgeAvatars: async () => ({}), media: new GitMediaShelf() })
+    pages.push(page)
+    return page
+  }
+
+  it.each([
+    ['everywhere', {}, { limited: false, listed: true }],
+    ['on the devtool', { sidebar: false }, { limited: true, listed: false }],
+    ['on the devtool, its section asking for the list', { sidebar: false, section: { gitList: true } }, { limited: true, listed: true }],
+    ['on the devtool, adt.git.list being on', { sidebar: false, list: true }, { limited: true, listed: true }],
+    ['on its section alone', { section: { git: false } }, { limited: true, listed: false }],
+    ['nowhere, its section leaving it out of the list', { section: { gitList: false } }, { limited: false, listed: false }],
+    ['on its section, its project saying otherwise', { section: { git: false }, project: { git: true } }, { limited: false, listed: true }],
+    ['on its project, its section saying otherwise', { project: { git: false } }, { limited: true, listed: false }],
+    ['on its project asking for the list against adt.git.list', { list: false, project: { git: false, gitList: true } }, { limited: true, listed: true }]
+  ])('tells whether git is off and whether the list shows a repository: %s', async (_where, said, expected) => {
+    const page = pageOf(await createRepository('shop'), said)
+    expect((await page.repositories()).repositories).toMatchObject([{ id: 'shop', ...expected }])
+  })
+
+  it('gives the integrations of a limited repository alone, and neither reads nor changes it', async () => {
+    const shop = await createRepository('shop')
+    await fs.writeFile(path.join(shop, 'a.txt'), 'two\n')
+    const page = pageOf(shop, { sidebar: false })
+    const { repositories } = await page.repositories()
+    expect(repositories).toMatchObject([{ id: 'shop', path: shop, checkouts: [], refs: null, me: null, error: null, owners: [{ section: 'acme', project: null }], integrations: [{ key: 'acme/pulls' }] }])
+
+    const off = 'the configuration turns git off for shop'
+    expect((await page.branches('shop')).error).toBe(off)
+    expect((await page.stashList('shop')).error).toBe(off)
+    expect((await page.stage('shop', shop, ['a.txt'], true)).error).toBe(off)
+    expect((await page.run({ repository: 'shop', checkout: shop, action: 'branchCreate', name: 'feat/new', base: 'main' })).error).toBe(off)
+    expect(git(shop, 'diff', '--cached', '--name-only')).toBe('')
+    expect(git(shop, 'branch', '--list', 'feat/new')).toBe('')
+  })
+
+  it('keeps the name of a repository of a project whatever limited one or one of a section alone has the same folder name', async () => {
+    const shop = await createRepository('shop')
+    await Promise.all(['limited', 'section'].map(async name => fs.mkdir(path.join(folder, name))))
+    const others = [await createRepository('limited/shop'), await createRepository('section/shop')]
+    const page = pageOf(shop, { project: {}, others: [[others[0], { git: false }], [others[1], {}]] })
+
+    const ids = Object.fromEntries((await page.repositories()).repositories.map(repository => [repository.path, repository.id]))
+
+    expect(ids[shop]).toBe('shop')
+    expect(others.map(other => ids[other])).toEqual([expect.stringMatching(/^shop-[\da-f]+$/), expect.stringMatching(/^shop-[\da-f]+$/)])
+    expect(new Set(Object.values(ids)).size).toBe(3)
+  })
+
+  it('leaves out a limited repository without integration', async () => {
+    const page = pageOf(await createRepository('shop'), { sidebar: false, integrated: false })
+    expect((await page.repositories()).repositories).toEqual([])
   })
 })
 
@@ -1794,7 +1889,7 @@ describe('stashes', () => {
       release = resolve
     })
     const pulls = { slug: 'pulls', name: 'Pulls', type: 'pullRequests', url: 'https://github.com/example/shop', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 }
-    const config = { adt: { git: { repositories: [{ path: shop, integrations: [pulls], restore: null }], ignore: [], conflictPrompt: '', sort: 'config', order: [], groups: [] } }, projects: {} } as unknown as RuntimeConfig
+    const config = { adt: { sidebar: { git: true }, git: { repositories: [{ path: shop, integrations: [pulls], restore: null }], ignore: [], list: null, conflictPrompt: '', sort: 'config', order: [], groups: [] } }, projects: {} } as unknown as RuntimeConfig
     const page = new DevtoolGitPage({ config: () => config, publish: async () => undefined, forgeProtected: async () => checked.then(() => []), forgeAvatars: async () => ({}), media: new GitMediaShelf() })
     pages.push(page)
     await page.repositories()

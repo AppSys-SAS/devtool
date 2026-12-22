@@ -9,6 +9,7 @@ import type { ForgeKind, GitCheckoutPayload, GitHistoryStart, GitRepositoryInteg
 import ForgeItemDetail from '@/components/forge/ForgeItemDetail.vue'
 import ForgeItemList from '@/components/forge/ForgeItemList.vue'
 import ForgeRefreshButton from '@/components/forge/ForgeRefreshButton.vue'
+import ForgeRepositoryPipelines from '@/components/forge/ForgeRepositoryPipelines.vue'
 import GitBranches from '@/components/git/GitBranches.vue'
 import GitFileHistoryDialog from '@/components/git/GitFileHistoryDialog.vue'
 import GitOptimizeDialog from '@/components/git/GitOptimizeDialog.vue'
@@ -21,6 +22,7 @@ import { Button } from '@/components/ui/button'
 import { useArrowKeys } from '@/composables/useArrowKeys'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import { FILE_HISTORY, type FileHistoryRequest } from '@/lib/file-history'
+import { branchPipelinesRoute, type GitPageRoute, repositoryTabs, tabRoute } from '@/lib/git-page'
 import { badgeCount, BADGE_COUNT_CLASS } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import commandRunsStore from '@/stores/command-runs'
@@ -29,13 +31,10 @@ import forgeItemsStore from '@/stores/forge-items'
 import gitStore from '@/stores/git'
 import wsStore from '@/stores/ws'
 
-/** The tabs of a repository and the kind of items each forge tab lists. */
-const FORGE_TABS: Record<string, ForgeKind> = { pulls: 'pullRequests', issues: 'issues' }
-
 const props = defineProps<{
   /** The identifier of the repository shown. */
   repository?: string
-  /** The tab shown: checkouts, stash, tree, branches, pulls or issues. */
+  /** The tab shown: checkouts, stash, tree, branches, pulls, pipelines or issues. */
   tab?: string
   /** The number of the pull request or issue shown. */
   number?: string
@@ -44,6 +43,8 @@ const props = defineProps<{
 const router = useRouter()
 const route = useRoute()
 const repositories = computed(() => gitStore.repositories.value ?? [])
+/** The repositories of the list, the others opening by their address only. */
+const listed = computed(() => repositories.value.filter(repository => repository.listed))
 /** Whether the address shown is that of the page, rather than of another page while this one is kept aside. */
 const onPage = computed(() => route.name === 'git')
 /** The window open over the page, `order` or `optimize`, kept in the address so it opens again once the page loads. */
@@ -153,7 +154,7 @@ const foldedGroups = useLocalStorage<string[]>('devtool-git-folded-groups', [])
 function toggleGroup (group: string): void {
   foldedGroups.value = foldedGroups.value.includes(group) ? foldedGroups.value.filter(entry => entry !== group) : [...foldedGroups.value, group]
 }
-/** The repository shown last, given back when the page opens without naming one. */
+/** The repository of the list shown last, given back when the page opens without naming one. */
 const lastRepository = useLocalStorage('devtool-git-last-repository', '')
 /** The tab shown last in each repository, by its identifier, given back when the repository is opened again. */
 const lastTabs = useLocalStorage<Record<string, string>>('devtool-git-last-tabs', {})
@@ -161,17 +162,28 @@ const lastTabs = useLocalStorage<Record<string, string>>('devtool-git-last-tabs'
  * The repository shown: the one the address names, or, while the page opens without naming one, the one shown last,
  * so that its tabs stay as they were left until the address names it.
  */
-const current = computed<GitRepositoryPayload | null>(() => repositories.value.find(repository => repository.id === (props.repository || lastRepository.value)) ?? null)
+const current = computed<GitRepositoryPayload | null>(() => (props.repository
+  ? repositories.value.find(repository => repository.id === props.repository)
+  : listed.value.find(repository => repository.id === lastRepository.value)) ?? null)
+/**
+ * Whether the list of the repositories shows: when it holds one, or when the page has nothing else to show; before they
+ * are read, unless the address names a repository the list did not show last.
+ */
+const listShown = computed(() => (gitStore.repositories.value
+  ? listed.value.length > 0 || current.value === null
+  : !props.repository || props.repository === lastRepository.value))
 /** Whether the window optimizing the repository shown is open, closed when another repository is shown. */
-const optimizeOpen = dialogOpen('optimize', () => current.value?.missing === false)
+const optimizeOpen = dialogOpen('optimize', () => current.value?.missing === false && !current.value.limited)
 watch(() => props.repository, () => {
   optimizeOpen.value = false
 })
+/** The tabs of the repository shown. */
+const tabs = computed(() => (current.value ? repositoryTabs(current.value) : []))
 /** The tab shown: the one the address names, the one shown last while the address names no repository, else the first. */
-const tab = computed(() => props.tab || (props.repository ? '' : lastTabs.value[current.value?.id ?? '']) || 'checkouts')
+const tab = computed(() => props.tab || (props.repository ? '' : lastTabs.value[current.value?.id ?? '']) || tabs.value[0]?.name || '')
 const forgeTab = computed(() => {
-  const kind = FORGE_TABS[tab.value] as ForgeKind | undefined
-  return kind ? current.value?.integrations.find(entry => entry.integration.type === kind) ?? null : null
+  const kind = tabs.value.find(entry => entry.name === tab.value)?.kind
+  return kind && current.value ? integrationOf(current.value, kind) : null
 })
 const forgeState = computed(() => (forgeTab.value ? forgeItemsStore.get(forgeTab.value.key) : null))
 
@@ -244,17 +256,6 @@ function ownersOf (repository: GitRepositoryPayload): string {
 }
 
 /**
- * Gives the page of a tab of a repository, or of an item of its forge tab.
- * @param repository The identifier of the repository.
- * @param name The tab.
- * @param number The number of the item, none for the tab itself.
- * @returns The route.
- */
-function tabRoute (repository: string, name: string, number?: number): { name: 'git', params: Record<string, string> } {
-  return { name: 'git', params: { repository, tab: name, ...(number === undefined ? {} : { number: String(number) }) } }
-}
-
-/**
  * Brings back the missing folder of a repository of the configuration in a terminal, the repositories read again once
  * it ends.
  * @param repository The repository.
@@ -281,23 +282,21 @@ const active = ref(true)
 
 /**
  * Gives the page of a repository, on the tab shown last in it while the repository still has it, else on its first.
- * @param repository The identifier of the repository.
+ * @param repository The repository.
  * @returns The route.
  */
-function repositoryRoute (repository: string): { name: 'git', params: Record<string, string> } {
-  const tab = lastTabs.value[repository]
-  const kind = tab ? FORGE_TABS[tab] as ForgeKind | undefined : undefined
-  const row = repositories.value.find(entry => entry.id === repository)
-  return tab && (!kind || (row && integrationOf(row, kind))) ? tabRoute(repository, tab) : { name: 'git', params: { repository } }
+function repositoryRoute (repository: GitRepositoryPayload): GitPageRoute {
+  const last = lastTabs.value[repository.id]
+  return repositoryTabs(repository).some(entry => entry.name === last) ? tabRoute(repository.id, last) : { name: 'git', params: { repository: repository.id } }
 }
 
 const repositoryList = useTemplateRef<HTMLElement>('repositoryList')
-const moveWithArrows = useArrowKeys(repositories, {
+const moveWithArrows = useArrowKeys(listed, {
   container: repositoryList,
   chosen: repository => repository.id === current.value?.id,
   choosable: () => true,
   choose: repository => {
-    void router.push(repositoryRoute(repository.id))
+    void router.push(repositoryRoute(repository))
   }
 })
 onActivated(() => {
@@ -311,31 +310,31 @@ onActivated(() => {
 onDeactivated(() => {
   active.value = false
 })
-watch([() => wsStore.ready.value, () => configStore.loadedAt.value], ([ready]) => {
-  if (ready && active.value) {
-    wsStore.gitRead(true)
-  }
-}, { immediate: true })
 useEventListener(window, 'focus', () => active.value && wsStore.ready.value && wsStore.gitRead(true))
-watch([repositories, () => props.repository, active], ([list, id, shown]) => {
-  if (!shown || !list.length || list.some(repository => repository.id === id)) {
+watch([listed, () => props.repository, active], ([list, id, shown]) => {
+  if (!shown || !list.length || repositories.value.some(repository => repository.id === id)) {
     return
   }
-  const kept = list.find(repository => repository.id === lastRepository.value)
-  void router.replace(repositoryRoute(kept?.id ?? list[0].id))
+  void router.replace(repositoryRoute(list.find(repository => repository.id === lastRepository.value) ?? list[0]))
 }, { immediate: true })
-watch([() => props.repository, () => props.tab, active], ([repository, shownTab, shown]) => {
-  if (shown && repository) {
-    lastRepository.value = repository
-    lastTabs.value = { ...lastTabs.value, [repository]: shownTab ?? '' }
+watch([current, () => props.repository, () => props.tab, active], ([repository, id, shownTab, shown]) => {
+  if (!shown || !repository || repository.id !== id) {
+    return
+  }
+  if (repository.listed) {
+    lastRepository.value = id
+  }
+  lastTabs.value = { ...lastTabs.value, [id]: shownTab ?? '' }
+  if (shownTab && tabs.value.length && !tabs.value.some(entry => entry.name === shownTab)) {
+    void router.replace(tabRoute(id, tabs.value[0].name))
   }
 }, { immediate: true })
 onMounted(() => {
   void import('@/components/DiffEditor.vue')
   void import('@/lib/monaco').then(monaco => monaco.warmDiffWorker())
 })
-watch([() => current.value?.id, active], ([id, shown]) => {
-  if (shown && id && !current.value?.missing && current.value?.error === null) {
+watch([() => current.value?.id, () => current.value?.limited, active], ([id, limited, shown]) => {
+  if (shown && id && !limited && !current.value?.missing && current.value?.error === null) {
     void nextTick(() => {
       wsStore.gitBranchListRead(id)
       wsStore.gitStashListRead(id)
@@ -351,6 +350,7 @@ watch([() => current.value?.id, active], ([id, shown]) => {
       <GitBranch class="size-4 shrink-0" />
       <span class="min-w-0 flex-1 truncate text-sm font-medium">Git</span>
       <Button
+        v-if="listShown"
         size="icon"
         variant="ghost"
         class="size-7"
@@ -367,6 +367,7 @@ watch([() => current.value?.id, active], ([id, shown]) => {
         :request="fileHistory"
       />
       <Button
+        v-if="listShown"
         size="icon"
         variant="ghost"
         class="size-7"
@@ -380,6 +381,7 @@ watch([() => current.value?.id, active], ([id, shown]) => {
     </div>
     <div class="flex min-h-0 flex-1">
       <nav
+        v-if="listShown"
         ref="repositoryList"
         class="flex w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r p-2 outline-none"
         tabindex="-1"
@@ -392,17 +394,17 @@ watch([() => current.value?.id, active], ([id, shown]) => {
           two-lines
         />
         <p
-          v-else-if="!repositories.length"
+          v-else-if="!listed.length"
           class="p-2 text-sm text-muted-foreground"
         >
           No repository.
         </p>
         <template
-          v-for="(row, index) in repositories"
+          v-for="(row, index) in listed"
           :key="row.id"
         >
           <button
-            v-if="row.group !== null && row.group !== repositories[index - 1]?.group"
+            v-if="row.group !== null && row.group !== listed[index - 1]?.group"
             type="button"
             class="mt-2 flex items-center gap-1 rounded-sm px-1 py-0.5 text-left text-xs font-medium text-muted-foreground hover:text-foreground"
             :aria-expanded="!foldedGroups.includes(row.group)"
@@ -420,7 +422,7 @@ watch([() => current.value?.id, active], ([id, shown]) => {
           </button>
           <RouterLink
             v-if="row.group === null || !foldedGroups.includes(row.group) || row.id === current?.id"
-            :to="repositoryRoute(row.id)"
+            :to="repositoryRoute(row)"
             data-arrow-row
             :class="cn('flex flex-col gap-0.5 rounded-md border border-transparent px-2.5 py-1.5 hover:bg-accent/50', row.id === current?.id && 'border-border bg-accent', row.missing && 'opacity-60')"
             :data-repository="row.id"
@@ -449,19 +451,25 @@ watch([() => current.value?.id, active], ([id, shown]) => {
               v-else
               class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
             >
-              <GitBranch class="size-3 shrink-0" />
               <span
+                v-if="row.limited"
                 class="min-w-0 truncate"
-                :title="mainOf(row)?.branch"
-              >{{ mainOf(row)?.branch || 'detached HEAD' }}</span>
-              <span
-                v-if="mainOf(row)?.ahead"
-                class="flex shrink-0 items-center text-emerald-600"
-              ><ArrowUp class="size-3" />{{ mainOf(row)?.ahead }}</span>
-              <span
-                v-if="mainOf(row)?.behind"
-                class="flex shrink-0 items-center text-amber-600"
-              ><ArrowDown class="size-3" />{{ mainOf(row)?.behind }}</span>
+              >{{ repositoryTabs(row).map(entry => entry.label).join(', ') }}</span>
+              <template v-else>
+                <GitBranch class="size-3 shrink-0" />
+                <span
+                  class="min-w-0 truncate"
+                  :title="mainOf(row)?.branch"
+                >{{ mainOf(row)?.branch || 'detached HEAD' }}</span>
+                <span
+                  v-if="mainOf(row)?.ahead"
+                  class="flex shrink-0 items-center text-emerald-600"
+                ><ArrowUp class="size-3" />{{ mainOf(row)?.ahead }}</span>
+                <span
+                  v-if="mainOf(row)?.behind"
+                  class="flex shrink-0 items-center text-amber-600"
+                ><ArrowDown class="size-3" />{{ mainOf(row)?.behind }}</span>
+              </template>
               <span class="flex-1" />
               <template
                 v-for="entry in badges(row)"
@@ -482,6 +490,12 @@ watch([() => current.value?.id, active], ([id, shown]) => {
           </RouterLink>
         </template>
       </nav>
+      <LoadingRows
+        v-if="!listShown && !gitStore.repositories.value"
+        class="min-w-0 flex-1 p-4"
+        label="Reading the repositories"
+        two-lines
+      />
       <main
         v-if="current"
         class="flex min-w-0 flex-1 flex-col"
@@ -495,7 +509,7 @@ watch([() => current.value?.id, active], ([id, shown]) => {
               {{ current.name }}
             </h1>
             <Button
-              v-if="!current.missing"
+              v-if="!current.missing && !current.limited"
               size="sm"
               variant="ghost"
               class="h-7 shrink-0 gap-1.5 text-xs"
@@ -518,26 +532,29 @@ watch([() => current.value?.id, active], ([id, shown]) => {
               {{ ownersOf(current) }} ·
             </template>{{ current.path }}
           </p>
-          <nav
+          <div
             v-if="!current.missing"
-            class="mt-2 flex items-center gap-1 overflow-x-auto border-b [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            class="@container/forge-bar mt-2 flex items-center gap-1 border-b"
           >
-            <RouterLink
-              v-for="entry in [{ name: 'checkouts', label: 'Checkouts', kind: null }, { name: 'stash', label: 'Stash', kind: null }, { name: 'tree', label: 'Tree', kind: null }, { name: 'branches', label: 'Branches', kind: null }, { name: 'pulls', label: 'Pull requests', kind: 'pullRequests' }, { name: 'issues', label: 'Issues', kind: 'issues' }] as const"
-              v-show="!entry.kind || integrationOf(current, entry.kind)"
-              :key="entry.name"
-              :to="tabRoute(current.id, entry.name)"
-              :class="cn('-mb-px flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground', tab === entry.name && 'border-foreground text-foreground')"
-            >
-              {{ entry.label }}
-              <span
-                v-if="entry.kind && tabCount(current, entry.kind) !== null"
-                class="rounded-full bg-muted px-1.5 text-[11px] tabular-nums text-muted-foreground"
-              >{{ tabCount(current, entry.kind) }}</span>
-            </RouterLink>
-            <span class="flex-1" />
+            <nav class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] @max-4xl/forge-bar:gap-0 [&::-webkit-scrollbar]:hidden">
+              <RouterLink
+                v-for="entry in tabs"
+                :key="entry.name"
+                :to="tabRoute(current.id, entry.name)"
+                :class="cn('-mb-px flex shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground @max-4xl/forge-bar:px-2', tab === entry.name && 'border-foreground text-foreground')"
+              >
+                {{ entry.label }}
+                <span
+                  v-if="entry.kind && entry.items && tabCount(current, entry.kind) !== null"
+                  class="rounded-full bg-muted px-1.5 text-[11px] tabular-nums text-muted-foreground"
+                >{{ tabCount(current, entry.kind) }}</span>
+              </RouterLink>
+            </nav>
             <template v-if="forgeTab">
-              <ForgeRefreshButton :state="forgeState" />
+              <ForgeRefreshButton
+                v-if="tab !== 'pipelines'"
+                :state="forgeState"
+              />
               <Button
                 as-child
                 size="icon"
@@ -554,7 +571,7 @@ watch([() => current.value?.id, active], ([id, shown]) => {
                 </a>
               </Button>
             </template>
-          </nav>
+          </div>
         </header>
         <section
           v-if="current.missing"
@@ -584,9 +601,9 @@ watch([() => current.value?.id, active], ([id, shown]) => {
           {{ current.error }}
         </p>
         <KeepAlive
-          v-else-if="tab === 'checkouts' || tab === 'tree' || tab === 'branches' || tab === 'stash' || (forgeTab && forgeState)"
+          v-else-if="tabs.some(entry => entry.name === tab) && (!forgeTab || forgeState)"
           :max="10"
-          :exclude="['ForgeItemDetail', 'ForgeItemList']"
+          :exclude="['ForgeItemDetail', 'ForgeItemList', 'ForgeRepositoryPipelines']"
         >
           <GitCheckouts
             v-if="tab === 'checkouts'"
@@ -604,11 +621,19 @@ watch([() => current.value?.id, active], ([id, shown]) => {
             :key="`branches:${current.id}`"
             :repository="current"
             @open-pull-request="item => router.push(tabRoute(current!.id, 'pulls', item))"
+            @open-pipelines="branch => router.push(branchPipelinesRoute(current!.id, branch))"
           />
           <GitStash
             v-else-if="tab === 'stash'"
             :key="`stash:${current.id}`"
             :repository="current"
+          />
+          <ForgeRepositoryPipelines
+            v-else-if="forgeTab && tab === 'pipelines'"
+            :key="`pipelines:${current.id}`"
+            :repository="current.id"
+            :integration="forgeTab.integration"
+            :forge-key="forgeTab.key"
           />
           <ForgeItemDetail
             v-else-if="forgeTab && forgeState && number"

@@ -88,6 +88,9 @@ projects:
 
 ### What you see
 
+The integration opens the tab of its repository on [the Git page](/configuration/git#pull-requests-and-issues), or a
+page of its own when the Git page does not show that repository.
+
 The tab counts are read again every `refresh` minutes (5 by default) once an interface is open, and from its
 Reload button. Set `refresh: 0` to read them only from the button. The list shown is read when it opens, then as
 often as its refresh menu says: off, or from every 10 seconds to every hour, every minute by default, one choice for

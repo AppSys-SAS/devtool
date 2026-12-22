@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ArrowDown, ArrowRightLeft, ArrowUp, ChevronDown, ChevronRight, Copy, Folder, FolderGit2, GitBranch, GitBranchPlus, GitMerge, GitPullRequestArrow, GitPullRequestCreate, Link, Lock, Pencil, Plus, Trash2, Unlink } from '@lucide/vue'
+import { ArrowDown, ArrowRightLeft, ArrowUp, ChevronDown, ChevronRight, Copy, Folder, FolderGit2, GitBranch, GitBranchPlus, GitMerge, GitPullRequestArrow, GitPullRequestCreate, Link, Lock, Pencil, Plus, Trash2, Unlink, Workflow } from '@lucide/vue'
 import type { GitBranchInfo, GitCheckoutPayload, GitRepositoryPayload } from '@appsys-sas/devtool-shared'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
@@ -93,6 +93,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** Asks to show a pull request of the repository, by its number. */
   openPullRequest: [number: number]
+  /** Asks to show the pipelines of a branch, by its name on the forge. */
+  openPipelines: [branch: string]
 }>()
 
 /**
@@ -400,7 +402,12 @@ function menuOf (branch: GitBranchInfo): ContextMenuEntry[] {
     { label: 'Switch the main folder to it', icon: ArrowRightLeft, disabled: !canSwitch(branch), run: () => ask(branch, 'switch') },
     ...joins,
     ...(branch.remote === null && branch.upstream ? [{ label: updateLabel(branch), icon: ArrowDown, disabled: !canUpdate(branch), run: () => run({ action: 'branchUpdate', branch: branch.name }) }] : []),
-    ...(pulls.value ? [{ label: `Open a ${requestNoun.value}…`, icon: GitPullRequestCreate, run: () => openRequest(branch) }] : []),
+    ...(pulls.value
+      ? [
+          { label: `Open a ${requestNoun.value}…`, icon: GitPullRequestCreate, run: () => openRequest(branch) },
+          { label: 'Show its pipelines', icon: Workflow, run: () => emit('openPipelines', forgeBranchOf(branch)) }
+        ]
+      : []),
     'separator',
     { label: 'Create a branch from it…', icon: GitBranchPlus, disabled: busy.value, run: () => ask(branch, 'branch') },
     { label: 'Create a worktree from it…', icon: FolderGit2, disabled: !main.value || main.value.action?.status === 'running', run: () => ask(branch, 'worktree') },
@@ -952,6 +959,16 @@ useKeptScroll(() => containerProps.ref.value, () => stateName(`${tab.value}-scro
                 :name="row.branch.name"
               />
               <div class="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+                <Button
+                  v-if="pulls"
+                  size="icon"
+                  variant="ghost"
+                  class="size-6"
+                  :title="`Show the pipelines of ${row.branch.name}`"
+                  @click="emit('openPipelines', forgeBranchOf(row.branch))"
+                >
+                  <Workflow class="size-3.5" />
+                </Button>
                 <Button
                   size="icon"
                   variant="ghost"

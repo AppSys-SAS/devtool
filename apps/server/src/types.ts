@@ -1,7 +1,7 @@
 import type { ConfigSources, RawConfig } from '@appsys-sas/devtool-config'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { McpUiMessage } from '@appsys-sas/devtool-mcp'
-import type { CommandInputValue, EnvironmentAction, FileEntryPayload, ForgeAction, ForgeChangesTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { CommandInputValue, EnvironmentAction, FileEntryPayload, ForgeAction, ForgeChangesTarget, ForgePipelineAction, ForgePipelineTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
@@ -210,7 +210,7 @@ export type ConnectionMessage
   }
   | {
     type: 'forgeArtifactsRead'
-    data: { key: string, id: number, number: number, pipelineId: string }
+    data: { key: string, id: number, target: ForgePipelineTarget, pipelineId: string }
   }
   | {
     type: 'forgeArtifactAddressRead'
@@ -224,11 +224,21 @@ export type ConnectionMessage
   | {
     type: 'forgePipelinesRead'
     /** `count`: how many of the last pipelines are read, by default as many as read last. */
-    data: { key: string, number: number, count?: number }
+    data: { key: string, target: ForgePipelineTarget, count?: number }
+  }
+  | {
+    type: 'forgeWorkflowsRead'
+    /** `id`: numbers the read, given back with the workflows. */
+    data: { key: string, id: number, branch: string }
+  }
+  | {
+    type: 'forgePipelineAction'
+    /** `target`: whose pipelines are read again once done. `id`: numbers the action, given back with its end. */
+    data: { key: string, target: ForgePipelineTarget, id: number, action: ForgePipelineAction }
   }
   | {
     type: 'forgeJobLogRead'
-    data: { key: string, number: number, job: string }
+    data: { key: string, target: ForgePipelineTarget, job: string }
   }
   | {
     type: 'forgeReportsRead'

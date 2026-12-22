@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ForgeAction, ForgeItemDetail } from '@appsys-sas/devtool-shared'
-import { gitlabAct } from '../../src/forge/gitlab/actions.js'
-import { githubAct } from '../../src/forge/github/actions.js'
+import { gitlabAct, gitlabPipelineAct } from '../../src/forge/gitlab/actions.js'
+import { githubAct, githubPipelineAct } from '../../src/forge/github/actions.js'
 import type { ForgeRepository } from '../../src/repository.js'
 
 const GITLAB: ForgeRepository = { host: 'gitlab.example.dev', path: 'team/api', webUrl: 'https://gitlab.example.dev/team/api' }
@@ -519,6 +519,20 @@ describe('the comments waiting in the review of the person', () => {
     await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), { type: 'pipeline', pipelineId: 'gid://gitlab/Ci::Pipeline/7', operation: 'rerun' })).rejects.toThrow('new pipeline')
 
     expect(calls.map(call => call.body?.variables)).toEqual([{ input: { id: 'gid://gitlab/Ci::Pipeline/7' } }])
+  })
+
+  it('starts the pipeline of a branch on GitLab, or the workflow chosen with its inputs on GitHub, which refuses a branch alone', async () => {
+    const calls = answer({ 'POST /pipeline': () => Response.json({ id: 9 }, { status: 201 }), 'POST /dispatches': () => new Response(null, { status: 204 }) })
+
+    await gitlabPipelineAct(GITLAB, 'token', { type: 'startPipeline', branch: 'feat/cart', workflow: null, inputs: {} })
+    await githubPipelineAct(GITHUB, 'token', { type: 'startPipeline', branch: 'feat/cart', workflow: '12', inputs: { place: 'staging' } })
+
+    expect(calls).toEqual([
+      { method: 'POST', url: `${PROJECT}/pipeline`, body: { ref: 'feat/cart' } },
+      { method: 'POST', url: 'https://api.github.com/repos/acme/api/actions/workflows/12/dispatches', body: { ref: 'feat/cart', inputs: { place: 'staging' } } }
+    ])
+    await expect(githubPipelineAct(GITHUB, 'token', { type: 'startPipeline', branch: 'feat/cart', workflow: null, inputs: {} })).rejects.toThrow('choose the workflow')
+    expect(calls).toHaveLength(2)
   })
 
   it('changes or deletes a pending review comment on GitHub', async () => {

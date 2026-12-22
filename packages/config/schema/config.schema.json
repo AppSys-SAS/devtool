@@ -276,7 +276,7 @@
           "properties": {
             "environment": { "type": "boolean", "default": false, "description": "Show the link to the Environment page." },
             "configs": { "type": "boolean", "default": false, "description": "Show the link to the Configs page." },
-            "git": { "type": "boolean", "default": false, "description": "Show the link to the Git page." },
+            "git": { "type": "boolean", "default": false, "description": "Show the link to the Git page, and use git on its repositories. When false, their pull requests and issues alone show, from the links of their integrations." },
             "login": { "type": "boolean", "default": false, "description": "Show the sign-in state of the identity provider." },
             "sort": { "type": "string", "enum": ["config", "name", "manual"], "default": "config", "description": "Order of the sections, and default order of their content." },
             "order": { "type": "array", "items": { "type": "string" }, "description": "With sort: manual, the section slugs shown first." },
@@ -318,6 +318,7 @@
               }
             },
             "ignore": { "type": "array", "items": { "type": "string", "pattern": "\\S" }, "description": "Folders of repositories never shown on the Git page, relative to the workspace." },
+            "list": { "type": "boolean", "description": "Whether the list of the Git page shows a repository, unless gitList of its project or section says otherwise. Default: the repositories git is on for." },
             "conflictPrompt": { "type": "string", "pattern": "\\S", "description": "Prompt of the agent resolving the conflicts of a checkout: %{ADT:OPERATION}, %{ADT:BRANCH} and %{ADT:FILES} are replaced by the operation, the branch and the files in conflict." },
             "sort": { "type": "string", "enum": ["config", "name", "manual"], "default": "config", "description": "Order of the repositories in the list of the Git page, within each group." },
             "order": { "type": "array", "items": { "type": "string" }, "description": "With sort: manual, the identifiers of the repositories shown first, as their addresses on the Git page name them." },
@@ -769,7 +770,8 @@
         "sort": { "type": "string", "enum": ["config", "name", "manual"], "description": "Order of the content. Default: adt.sidebar.sort." },
         "order": { "type": "array", "items": { "type": "string" }, "description": "With sort: manual, project slugs and rows (integration:<slug>) shown first." },
         "collapsible": { "type": "boolean", "default": false, "description": "Whether the section folds in the sidebar." },
-        "git": { "type": "boolean", "default": true, "description": "false hides the repositories of the projects of the section from the Git page, unless a project says otherwise." },
+        "git": { "type": "boolean", "default": true, "description": "false turns git off for the repositories of the section and of its projects, unless a project says otherwise: their pull requests and issues alone show on the Git page." },
+        "gitList": { "type": "boolean", "description": "Whether the list of the Git page shows the repositories of the section and of its projects, unless a project says otherwise. Default: adt.git.list." },
         "worktrees": {
           "description": "Run copies of the projects of the section in the git worktrees of their repositories, each with its folder there, its own ports and the hosts %{ADT:WORKTREE} builds; %{ADT:WORKTREE_SHARED} keeps the host of the section too, served by the section until the worktree serves it.",
           "oneOf": [
@@ -823,7 +825,8 @@
           "description": "Ports of the project, by name, given by %{ADT:PORT:<name>}: the port written here in the folder of the section, a free port of adt.worktrees.ports in a worktree."
         },
         "worktrees": { "type": "boolean", "description": "false leaves the project out of the worktrees its section offers, such as a stack shared by every worktree." },
-        "git": { "type": "boolean", "description": "Whether the Git page shows the repository of the folder of the project. Default: git of its section." },
+        "git": { "type": "boolean", "description": "Whether the devtool uses git on the repository of the folder of the project. When false, its pull requests and issues alone show on the Git page. Default: git of its section." },
+        "gitList": { "type": "boolean", "description": "Whether the list of the Git page shows the repository of the folder of the project. Default: gitList of its section." },
         "meta": { "$ref": "#/$defs/meta" }
       }
     },

@@ -43,7 +43,7 @@ const copied = ref<string | null>(null)
 /** Whether the checkout was asked for since the dialog opened, its outcome then shown. */
 const started = ref(false)
 
-const repository = computed(() => gitStore.repositoryShowing(props.forgeKey))
+const repository = computed(() => gitStore.repositoryWithGit(props.forgeKey))
 const main = computed(() => repository.value?.checkouts.find(checkout => checkout.main) ?? null)
 const requestRef = computed(() => forgeRequestRef(props.provider, props.number))
 /** The checkout the branch is checked out in once done: the main working tree, or the new worktree. */
@@ -193,7 +193,7 @@ async function copyCommands (): Promise<void> {
           v-if="!repository || !main"
           class="rounded-md border border-dashed p-3 text-sm text-muted-foreground"
         >
-          No repository of the devtool shows these {{ provider === "gitlab" ? "merge requests" : "pull requests" }}: check it out with the commands below.
+          The devtool uses git on no repository of these {{ provider === "gitlab" ? "merge requests" : "pull requests" }}: check it out with the commands below.
         </p>
         <form
           v-else

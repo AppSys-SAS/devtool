@@ -514,8 +514,8 @@ export class DevtoolServer implements McpServerHost {
     }
 
     if (message.type === 'forgeArtifactsRead') {
-      const { key, id, number, pipelineId } = message.data
-      await this.http.sendToWsConnections('forgeArtifacts', await this.forgeItems.artifacts(key, Number(id), Number(number), String(pipelineId)), ws)
+      const { key, id, target, pipelineId } = message.data
+      await this.http.sendToWsConnections('forgeArtifacts', await this.forgeItems.artifacts(key, Number(id), target, String(pipelineId)), ws)
       return
     }
 
@@ -548,7 +548,21 @@ export class DevtoolServer implements McpServerHost {
     }
 
     if (message.type === 'forgePipelinesRead') {
-      await this.forgeItems.pipelines(message.data.key, message.data.number, payload => this.http.sendToWsConnections('forgePipelines', payload, ws), message.data.count)
+      await this.forgeItems.pipelines(message.data.key, message.data.target, payload => this.http.sendToWsConnections('forgePipelines', payload, ws), message.data.count)
+      return
+    }
+
+    if (message.type === 'forgeWorkflowsRead') {
+      await this.http.sendToWsConnections('forgeWorkflows', await this.forgeItems.workflows(message.data.key, Number(message.data.id), String(message.data.branch)), ws)
+      return
+    }
+
+    if (message.type === 'forgePipelineAction') {
+      const { key, target, id, action } = message.data
+      await this.forgeItems.actOnPipelines(key, target, Number(id), action, {
+        action: payload => this.http.sendToWsConnections('forgeAction', payload, ws),
+        pipelines: payload => this.http.sendToWsConnections('forgePipelines', payload, ws)
+      })
       return
     }
 
@@ -573,7 +587,7 @@ export class DevtoolServer implements McpServerHost {
     }
 
     if (message.type === 'forgeJobLogRead') {
-      await this.forgeItems.jobLog(message.data.key, message.data.number, message.data.job, payload => this.http.sendToWsConnections('forgeJobLog', payload, ws))
+      await this.forgeItems.jobLog(message.data.key, message.data.target, message.data.job, payload => this.http.sendToWsConnections('forgeJobLog', payload, ws))
       return
     }
 

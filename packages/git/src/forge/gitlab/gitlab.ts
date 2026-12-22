@@ -2,10 +2,10 @@ import type { ForgeCommit, ForgeItemBase, ForgePendingComment, ForgeItemState, F
 import { DEFAULT_FORGE_LIST_QUERY } from '@appsys-sas/devtool-shared'
 import { absoluteUrl, BRANCH_PAGE, CHANGE_PAGE_SIZE, CHANGE_PAGES, commitBody, countPatchLines, ForgeError, forgeFile, type ForgeItems, type GitForge, joinStates, LIST_SIZE, readBodySide, readPages, REQUEST_STATE_RANK, requestFile, requestJson } from '../forge.js'
 import { checkState, countGitlab, GITLAB_UPLOAD, type GitlabItemNode, gitlabIssue, type GitlabUserNode, queryGitlab, readGitlabDetail, type GitlabMergeRequestNode, gitlabPullRequest, readGitlabItem, readGitlabList, readGitlabOptions, readGitlabSavedReplies, userOf } from './items.js'
-import { gitlabAct } from './actions.js'
+import { gitlabAct, gitlabPipelineAct } from './actions.js'
 import { createGitlabIssue, readGitlabChoices, readGitlabIssueForm } from './creation.js'
 import { createGitlabIssueBranch, createGitlabMergeRequest, readGitlabPullRequestForm } from './merge-request-creation.js'
-import { openGitlabArtifact, readGitlabArtifacts, readGitlabJobLog, readGitlabPipelines } from './pipelines.js'
+import { openGitlabArtifact, readGitlabArtifacts, readGitlabBranchPipelines, readGitlabJobLog, readGitlabPipelines } from './pipelines.js'
 import { readGitlabFindings, readGitlabReports, readGitlabTestCases } from './reports.js'
 import { readGitlabReferences } from './references.js'
 import { readGitlabTimeline } from './timeline.js'
@@ -359,8 +359,16 @@ export const gitlab: GitForge = {
     return gitlabAct(repository, token, kind, number, detail, action)
   },
 
-  pipelines (repository, token, number, count) {
-    return readGitlabPipelines(repository, token, number, count)
+  pipelines (repository, token, target, count) {
+    return typeof target === 'number' ? readGitlabPipelines(repository, token, target, count) : readGitlabBranchPipelines(repository, token, target, count)
+  },
+
+  workflows () {
+    return Promise.resolve(null)
+  },
+
+  actOnPipelines (repository, token, action) {
+    return gitlabPipelineAct(repository, token, action)
   },
 
   pipelineArtifacts (repository, token, pipelineId) {

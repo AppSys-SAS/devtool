@@ -19,6 +19,12 @@ const props = defineProps<{
 const now = useNow({ scheduler: tick => useIntervalFn(tick, 1000) })
 const { choice, refresh } = useRefreshChoice(() => props.state?.kind ?? 'pullRequests')
 const intervalTitle = computed(() => (refresh.value.seconds ? `Read again every ${refresh.value.label}` : 'Read again only when opened'))
+const readTitle = computed(() => {
+  if (props.state?.loading) {
+    return 'Reading'
+  }
+  return props.state?.updatedAt ? `Read them again now, last read at ${new Date(props.state.updatedAt).toLocaleTimeString()}` : 'Read them again now'
+})
 
 /**
  * Reads the items of the integration again now, and what the page shows of them.
@@ -33,7 +39,7 @@ function readNow (key: string): void {
 <template>
   <span
     v-if="state?.updatedAt"
-    class="text-xs whitespace-nowrap text-muted-foreground"
+    class="text-xs whitespace-nowrap text-muted-foreground @max-5xl/forge-bar:hidden"
     :title="new Date(state.updatedAt).toLocaleString()"
   >Read {{ formatRelativeDate(state.updatedAt, now.getTime()) }}</span>
   <div
@@ -44,7 +50,8 @@ function readNow (key: string): void {
       size="sm"
       variant="ghost"
       class="h-7 gap-1.5 rounded-r-none px-2 text-xs"
-      :title="state.loading ? 'Reading' : 'Read them again now'"
+      :title="readTitle"
+      aria-label="Refresh"
       :disabled="state.loading"
       @click="readNow(state.key)"
     >
@@ -52,7 +59,7 @@ function readNow (key: string): void {
         class="size-3.5"
         :class="state.loading && 'animate-spin'"
       />
-      Refresh
+      <span class="@max-4xl/forge-bar:hidden">Refresh</span>
     </Button>
     <DropdownMenuRoot>
       <DropdownMenuTrigger as-child>

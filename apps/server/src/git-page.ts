@@ -239,9 +239,22 @@ interface Lead {
   folder: string
   /** The section or project, null for a repository of the configuration. */
   owner: GitRepositoryOwner | null
-  /** Whether it makes its repository shown: projects and repositories of the configuration do, sections do not. */
-  shows: boolean
+  /** Whether it asks for its repository to be read with git. */
+  git: boolean
+  /** Whether it asks for the list of the page to show its repository, null when it says nothing of it. */
+  list: boolean | null
   declared: GitRepositorySetting | null
+}
+
+/**
+ * Keeps the folders whose settings count for the repository they lead to: a section counts only where none of its
+ * projects does, their settings being closer.
+ * @param leads The folders leading to the repository.
+ * @returns Those that count.
+ */
+function deciding (leads: Lead[]): Lead[] {
+  const sections = new Set(leads.flatMap(({ owner }) => (owner && owner.project !== null ? [owner.section] : [])))
+  return leads.filter(({ owner }) => owner?.project !== null || !sections.has(owner.section))
 }
 
 /** A repository found from the configuration, before its checkouts are read. */
@@ -253,8 +266,12 @@ export interface FoundRepository {
   path: string
   owners: GitRepositoryOwner[]
   integrations: GitRepositoryIntegration[]
+  /** Whether git is off for it: nothing of it but where it lies is read, and nothing changed. */
+  limited: boolean
+  /** Whether the list of the page shows it. */
+  listed: boolean
   declared: GitRepositorySetting | null
-  /** Its worktrees as git lists them, the main one first, empty when it is missing or cannot be read. */
+  /** Its worktrees as git lists them, the main one first, empty when it is missing, limited or cannot be read. */
   worktrees: GitWorktree[]
   error: string | null
 }
@@ -511,18 +528,20 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Lists the folders leading to repositories: the projects whose `git` is true, their sections, used for their
-   * integrations only, and the repositories of the configuration; copies of sections and missing folders of projects
-   * and sections are left out.
+   * Lists the folders leading to repositories: the repositories of the configuration, the sections and their projects,
+   * git being off for all of them while `adt.sidebar.git` is; copies of sections and missing folders of projects and
+   * sections are left out.
    * @returns The folders, in the order of the configuration, those of `adt.git.repositories` first.
    */
   private leads (): Lead[] {
-    const config = this._host.config()
-    const leads: Lead[] = config.adt.git.repositories.map(declared => ({ folder: declared.path, owner: null, shows: true, declared }))
-    for (const section of Object.values(config.projects).filter(project => !project.worktree && !project.missing)) {
-      leads.push({ folder: section.path, owner: { section: section.slug, project: null, name: section.name }, shows: false, declared: null })
+    const { adt, projects } = this._host.config()
+    const { git } = adt.sidebar
+    const { repositories, list } = adt.git
+    const leads: Lead[] = repositories.map(declared => ({ folder: declared.path, owner: null, git, list, declared }))
+    for (const section of Object.values(projects).filter(project => !project.worktree && !project.missing)) {
+      leads.push({ folder: section.path, owner: { section: section.slug, project: null, name: section.name }, git: git && section.git, list: section.gitList ?? list, declared: null })
       for (const directory of Object.values(section.directories).filter(candidate => !candidate.missing)) {
-        leads.push({ folder: directory.path, owner: { section: section.slug, project: directory.slug, name: directory.name }, shows: directory.git, declared: null })
+        leads.push({ folder: directory.path, owner: { section: section.slug, project: directory.slug, name: directory.name }, git: git && directory.git, list: directory.gitList ?? list, declared: null })
       }
     }
     return leads
@@ -549,7 +568,7 @@ export class DevtoolGitPage {
     const leads = JSON.stringify(this.leads())
     const repositories = await this.findFrom(this.leads())
     this._found = { leads, repositories }
-    this._watchers.watch(repositories.filter(repository => repository.error === null && repository.commonDir !== '').map(repository => ({
+    this._watchers.watch(repositories.filter(repository => !repository.limited && repository.error === null && repository.commonDir !== '').map(repository => ({
       id: repository.id,
       gitFolder: repository.commonDir,
       folders: [repository.commonDir, ...repository.worktrees.filter(worktree => !worktree.bare && !worktree.prunable).map(worktree => worktree.path)]
@@ -586,7 +605,8 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Finds the repositories some folders lead to, as {@link findNow} tells it.
+   * Finds the repositories some folders lead to, as {@link findNow} tells it, each named after its folder: those git is
+   * on for that a project or the configuration leads to are named first, the others never changing their names.
    * @param leads The folders.
    * @returns The repositories, in the order of the folders.
    */
@@ -609,41 +629,52 @@ export class DevtoolGitPage {
     }))
     const groups = new Map<string, Lead[]>()
     const failures: FoundRepository[] = []
+    const counted = new Set(deciding(leads))
     for (const { lead, commonDir, error: failure } of resolved) {
       const error = failure ?? (commonDir === '' && lead.declared ? `${lead.folder} is not in a git repository` : null)
       if (commonDir === null || error !== null) {
-        if (lead.shows) {
-          failures.push({ id: '', commonDir: '', path: lead.folder, owners: lead.owner ? [lead.owner] : [], integrations: [], declared: lead.declared, worktrees: [], error })
+        if (lead.git && counted.has(lead)) {
+          failures.push({ id: '', commonDir: '', path: lead.folder, owners: lead.owner ? [lead.owner] : [], integrations: [], limited: false, listed: lead.list ?? true, declared: lead.declared, worktrees: [], error })
         }
       } else if (commonDir !== '' && !ignored.has(commonDir)) {
         groups.set(commonDir, [...groups.get(commonDir) ?? [], lead])
       }
     }
-    const found = await Promise.all([...groups].filter(([, members]) => members.some(member => member.shows)).map(async ([commonDir, members]) => this.describe(commonDir, members)))
-    const repositories = [...found, ...failures]
-    const ids = worktreeNames(repositories.map(repository => repository.path))
+    const found = await Promise.all([...groups].map(async ([commonDir, members]) => this.describe(commonDir, members)))
+    const repositories = [...found.filter(repository => repository !== null), ...failures]
+    const primary = repositories.filter(repository => !repository.limited && (repository.declared !== null || repository.owners.some(owner => owner.project !== null)))
+    const ids = new Map([...worktreeNames(repositories.map(repository => repository.path)), ...worktreeNames(primary.map(repository => repository.path))])
     return repositories.map(repository => ({ ...repository, id: ids.get(repository.path) ?? repository.path }))
   }
 
   /**
    * Describes a repository from the folders leading to it: its worktrees, the sections and projects leading to it,
-   * and one integration per kind, the one of `adt.git.repositories` replacing those of its projects and sections.
+   * and one integration per kind, the one of `adt.git.repositories` replacing those of its projects and sections. It is
+   * limited to its integrations when none of the folders that count asks for git, and listed when one asks for it, or
+   * asks for git without a word on the list.
    * @param commonDir The folder shared by its worktrees.
    * @param members The folders leading to it.
-   * @returns The repository.
+   * @returns The repository, null for a limited one without integration, which has nothing to show.
    */
-  private async describe (commonDir: string, members: Lead[]): Promise<FoundRepository> {
+  private async describe (commonDir: string, members: Lead[]): Promise<FoundRepository | null> {
     const declared = members.find(member => member.declared)?.declared ?? null
-    const owners = members.filter(member => member.shows && member.owner).map(member => member.owner!)
+    const counted = deciding(members)
+    const limited = !counted.some(member => member.git)
+    const listed = counted.some(member => member.list ?? member.git)
+    const owners = counted.filter(member => limited || member.git).flatMap(member => member.owner ?? [])
     const integrations = REPOSITORY_KINDS.flatMap(kind => {
       const own = declared ? integrationOf(declared.integrations, kind, slug => gitIntegrationKey(declared.path, slug), { projectSlug: null, directorySlug: null, path: declared.path }) : null
       return own ? [own] : members.flatMap(member => this.ownerIntegration(member.owner, kind)).slice(0, 1)
     })
+    if (limited && !integrations.length) {
+      return null
+    }
+    const repository = { id: '', commonDir, path: members[0].folder, owners, integrations, limited, listed, declared, worktrees: [], error: null }
     try {
       const worktrees = await listGitWorktrees(members[0].folder)
-      return { id: '', commonDir, path: worktrees[0]?.path ?? members[0].folder, owners, integrations, declared, worktrees, error: null }
+      return { ...repository, path: worktrees[0]?.path ?? repository.path, worktrees: limited ? [] : worktrees }
     } catch (error) {
-      return { id: '', commonDir, path: members[0].folder, owners, integrations, declared, worktrees: [], error: messageOf(error) }
+      return { ...repository, error: messageOf(error) }
     }
   }
 
@@ -688,12 +719,12 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Reads every repository, the top of the history of each, then the branches of each, ahead of the first opening of
-   * the page, so that it shows at once; a failure is left to the reads asked later, which tell it.
+   * Reads every repository, then the top of the history and the branches of each one git is on for, ahead of the first
+   * opening of the page, so that it shows at once; a failure is left to the reads asked later, which tell it.
    */
   async preload (): Promise<void> {
     await this.repositories()
-    const found = (await this.find()).filter(repository => repository.error === null && repository.commonDir !== '')
+    const found = (await this.find()).filter(repository => !repository.limited && repository.error === null && repository.commonDir !== '')
     for (const repository of found) {
       await readTreePage(repository.path, 0, null).catch(() => undefined)
     }
@@ -855,8 +886,8 @@ export class DevtoolGitPage {
   }
 
   /**
-   * Reads a repository: its name and each of its checkouts, a command stopped on conflicts in a checkout told resolved
-   * once no file of it conflicts any more.
+   * Reads a repository: its name, and each of its checkouts unless it is limited, a command stopped on conflicts in a
+   * checkout told resolved once no file of it conflicts any more.
    * @param repository The repository.
    * @returns What the page shows of it.
    */
@@ -868,6 +899,8 @@ export class DevtoolGitPage {
       path: repository.path,
       owners: repository.owners,
       integrations: repository.integrations,
+      limited: repository.limited,
+      listed: repository.listed,
       checkouts: [],
       declared: repository.declared?.path ?? null,
       group: this._host.config().adt.git.groups.find(group => group.repositories.includes(repository.id))?.name ?? null,
@@ -881,6 +914,9 @@ export class DevtoolGitPage {
     }
     if (missing || repository.error !== null) {
       return payload
+    }
+    if (repository.limited) {
+      return { ...payload, name: await repositoryName(repository.path).catch(() => payload.name) }
     }
     try {
       [payload.name, payload.me, payload.refs] = await Promise.all([repositoryName(repository.path), readCommitterEmail(repository.path), keptRefsVersion(repository.path).catch(() => null)])
@@ -929,7 +965,7 @@ export class DevtoolGitPage {
    * @param id The identifier.
    * @param known Whether the repository found last does, for a read that needs only where it lies.
    * @returns The repository.
-   * @throws {Error} When the page shows no such repository, or it cannot be read.
+   * @throws {Error} When the page shows no such repository, git is off for it, or it cannot be read.
    */
   private async repository (id: string, known = false): Promise<FoundRepository> {
     const found = this._found
@@ -937,6 +973,9 @@ export class DevtoolGitPage {
     const repository = kept?.error === null && kept.commonDir !== '' && existsSync(kept.path) ? kept : (await this.find()).find(candidate => candidate.id === id)
     if (!repository) {
       throw new Error(`no repository ${id}`)
+    }
+    if (repository.limited) {
+      throw new Error(`the configuration turns git off for ${id}`)
     }
     if (repository.error !== null || repository.commonDir === '') {
       throw new Error(repository.error ?? `${repository.path} is missing`)

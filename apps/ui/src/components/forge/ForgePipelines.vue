@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, inject, ref, useTemplateRef, watch } from 'vue'
+import { computed, onActivated, onDeactivated, ref, useTemplateRef, watch } from 'vue'
 import { useIntervalFn, useLocalStorage } from '@vueuse/core'
 import { ArrowLeft, Download, ExternalLink, LoaderCircle, Play, RefreshCw } from '@lucide/vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
-import type { ForgeAction, ForgeArtifact, ForgeArtifactsPayload, ForgeCheckState, ForgeJob, ForgeJobOperation, ForgePipeline, ForgePipelineOperation } from '@appsys-sas/devtool-shared'
+import type { ForgeArtifact, ForgeArtifactsPayload, ForgeCheckState, ForgeJob, ForgeJobOperation, ForgePipeline, ForgePipelineOperation, ForgePipelineTarget, ForgeRunAction } from '@appsys-sas/devtool-shared'
+import { forgePipelinesName } from '@appsys-sas/devtool-shared'
 import Hint from '@/components/Hint.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import ForgeJobLog from '@/components/forge/ForgeJobLog.vue'
@@ -13,7 +14,6 @@ import ForgePipelineGraph from '@/components/forge/ForgePipelineGraph.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import { FORGE_CHECK_STATES, forgeOperation } from '@/lib/forge'
 import { formatBytes, formatDuration, formatRelativeDate } from '@/lib/format'
 import forgeListsStore from '@/stores/forge-lists'
@@ -22,12 +22,18 @@ import wsStore from '@/stores/ws'
 const props = defineProps<{
   /** The integration. */
   forgeKey: string
-  /** The number of the pull request. */
-  number: number
+  /** Whose pipelines are shown: the number of a pull request, a branch, or null for the whole repository. */
+  target: ForgePipelineTarget
   /** The name of the forge, in the words of the links to its pages. */
   forge: string
-  /** Whether the branch of the pull request comes from a fork. */
-  fork?: boolean
+  /** The name of the forge, telling what it allows, null when unknown. */
+  provider: string | null
+  /** Whether the person may act on the pipelines and their jobs. */
+  operable: boolean
+  /** Does something to a pipeline or a job, and gives why the forge refused it, null once done. */
+  act: (action: ForgeRunAction) => Promise<string | null>
+  /** Runs a new pipeline, and gives why the forge refused it, null once done; absent when none is run from here. */
+  run?: () => Promise<string | null>
 }>()
 
 /** The pipeline shown, by its identifier, null for the one holding the job shown, else the last one. */
@@ -43,11 +49,10 @@ const ACTIVE: ReadonlySet<ForgeCheckState> = new Set(['running', 'pending'])
 const PIPELINES_EVERY = 10_000
 const LOG_EVERY = 4000
 
-const context = inject(FORGE_ITEM_CONTEXT, null)
 const busy = ref<string | null>(null)
 const error = ref<string | null>(null)
 
-const read = computed(() => forgeListsStore.pipelinesOf(props.forgeKey, props.number))
+const read = computed(() => forgeListsStore.pipelinesOf(props.forgeKey, props.target))
 const pipelines = computed(() => read.value?.pipelines ?? [])
 
 /** The pipeline the address names, or the one holding the job it names, undefined when it names none read yet. */
@@ -60,7 +65,7 @@ const seeking = computed(() => (pipelineId.value !== null || jobId.value !== nul
 
 const pipeline = computed(() => named.value ?? (seeking.value ? null : pipelines.value[0] ?? null))
 const job = computed(() => pipeline.value?.jobs.find(entry => entry.id === jobId.value) ?? null)
-const log = computed(() => (job.value ? forgeListsStore.jobLogOf(props.forgeKey, props.number, job.value.id) : null))
+const log = computed(() => (job.value ? forgeListsStore.jobLogOf(props.forgeKey, props.target, job.value.id) : null))
 
 /** Whether the log of a job is shown step by step, each step folded apart, rather than in one terminal. */
 const bySteps = useLocalStorage('devtool-forge-job-log-by-steps', false)
@@ -90,19 +95,19 @@ const logText = computed(() => (log.value?.sections ?? []).map(section => {
  */
 function refresh (): void {
   if (wsStore.ready.value) {
-    forgeListsStore.readPipelines(props.forgeKey, props.number)
+    forgeListsStore.readPipelines(props.forgeKey, props.target)
   }
 }
 
 /** Whether the pipelines asked for last are awaited. */
-const reading = computed(() => forgeListsStore.readingPipelines(props.forgeKey, props.number))
+const reading = computed(() => forgeListsStore.readingPipelines(props.forgeKey, props.target))
 
 /**
  * Reads one more page of older pipelines, or, after a read that failed, the same pipelines again.
  */
 function readOlder (): void {
   if (wsStore.ready.value) {
-    forgeListsStore.readPipelines(props.forgeKey, props.number, !read.value?.error)
+    forgeListsStore.readPipelines(props.forgeKey, props.target, !read.value?.error)
   }
 }
 
@@ -111,47 +116,39 @@ function readOlder (): void {
  */
 function refreshLog (): void {
   if (job.value && wsStore.ready.value) {
-    forgeListsStore.readJobLog(props.forgeKey, props.number, job.value.id)
+    forgeListsStore.readJobLog(props.forgeKey, props.target, job.value.id)
   }
 }
 
 /**
  * Does something to a job or to the pipeline shown, the operation being one the forge offers it.
- * @param target What is acted on: a job, or the pipeline.
+ * @param on What is acted on: a job, or the pipeline.
  * @param operation What is done.
  */
-async function act (target: { job: ForgeJob } | { pipeline: ForgePipeline }, operation: ForgeJobOperation | ForgePipelineOperation): Promise<void> {
-  if (!context || busy.value) {
+async function operate (on: { job: ForgeJob } | { pipeline: ForgePipeline }, operation: ForgeJobOperation | ForgePipelineOperation): Promise<void> {
+  if (!props.operable || busy.value) {
     return
   }
-  const action: ForgeAction | null = 'job' in target
-    ? (target.job.operations.find(entry => entry === operation) ? { type: 'job', jobId: target.job.id, operation: operation as ForgeJobOperation } : null)
-    : (target.pipeline.operations.find(entry => entry === operation) ? { type: 'pipeline', pipelineId: target.pipeline.id, operation: operation as ForgePipelineOperation } : null)
+  const action: ForgeRunAction | null = 'job' in on
+    ? (on.job.operations.find(entry => entry === operation) ? { type: 'job', jobId: on.job.id, operation: operation as ForgeJobOperation } : null)
+    : (on.pipeline.operations.find(entry => entry === operation) ? { type: 'pipeline', pipelineId: on.pipeline.id, operation: operation as ForgePipelineOperation } : null)
   if (!action) {
     return
   }
-  busy.value = `${'job' in target ? target.job.id : target.pipeline.id}:${operation}`
-  error.value = await context.act(action)
+  busy.value = `${'job' in on ? on.job.id : on.pipeline.id}:${operation}`
+  error.value = await props.act(action)
   busy.value = null
 }
 
 /**
- * Runs a new pipeline for the pull request, once the person confirms it when its branch comes from a fork, whose
- * code then runs in the project.
+ * Runs a new pipeline, then reads the pipelines again.
  */
 async function runPipeline (): Promise<void> {
-  if (!context || busy.value) {
-    return
-  }
-  if (props.fork && !await context.confirm({
-    title: 'Run a pipeline for this fork?',
-    body: 'Its jobs run the code of the fork in the project, with the variables and secrets of the project.',
-    confirmLabel: 'Run pipeline'
-  })) {
+  if (!props.run || busy.value) {
     return
   }
   busy.value = 'run'
-  error.value = await context.act({ type: 'runPipeline' })
+  error.value = await props.run()
   busy.value = null
   refresh()
 }
@@ -163,7 +160,7 @@ const artifacts = ref<ForgeArtifactsPayload | null>(null)
 const offered = computed(() => (artifacts.value?.artifacts ?? []).filter(artifact => !job.value || artifact.id === job.value.id))
 
 /** Whether files are offered where the pipeline or job shown stands: GitHub keeps them by run only. */
-const artifactsShown = computed(() => !job.value || context?.provider === 'gitlab')
+const artifactsShown = computed(() => !job.value || props.provider === 'gitlab')
 
 const artifactsTrigger = useTemplateRef<{ $el: HTMLElement }>('artifactsTrigger')
 /** The button the menu of the files opens from, which the hint around it hides from the menu. */
@@ -179,7 +176,7 @@ async function readArtifacts (open: boolean): Promise<void> {
     return
   }
   artifacts.value = null
-  const read = await forgeListsStore.readArtifacts(props.forgeKey, props.number, shown.id)
+  const read = await forgeListsStore.readArtifacts(props.forgeKey, props.target, shown.id)
   if (pipeline.value?.id === shown.id) {
     artifacts.value = read
   }
@@ -208,7 +205,23 @@ async function download (artifact: ForgeArtifact): Promise<void> {
   }
 }
 
-watch([() => props.forgeKey, () => props.number, wsStore.ready], refresh, { immediate: true })
+/** Whether the page holding the pipelines is shown, rather than kept aside: nothing is read again meanwhile. */
+const active = ref(true)
+onActivated(() => {
+  if (!active.value) {
+    active.value = true
+    refresh()
+    refreshLog()
+  }
+})
+onDeactivated(() => {
+  active.value = false
+})
+
+watch([() => props.forgeKey, () => props.target], () => {
+  error.value = null
+})
+watch([() => props.forgeKey, () => props.target, wsStore.ready], refresh, { immediate: true })
 watch([seeking, reading], ([sought, waiting]) => {
   if (sought && !waiting) {
     readOlder()
@@ -221,12 +234,12 @@ watch(() => [job.value?.id, job.value?.state] as const, ([id, state], [beforeId,
   }
 })
 useIntervalFn(() => {
-  if (pipelines.value.some(entry => ACTIVE.has(entry.state))) {
+  if (active.value && pipelines.value.some(entry => ACTIVE.has(entry.state))) {
     refresh()
   }
 }, PIPELINES_EVERY)
 useIntervalFn(() => {
-  if (job.value && (ACTIVE.has(job.value.state) || log.value?.later)) {
+  if (active.value && job.value && (ACTIVE.has(job.value.state) || log.value?.later)) {
     refreshLog()
   }
 }, LOG_EVERY)
@@ -239,7 +252,7 @@ useIntervalFn(() => {
         <div class="flex items-center gap-2 border-b px-3 py-2 text-xs text-muted-foreground">
           <span class="flex-1 font-medium text-foreground">Pipelines</span>
           <Hint
-            v-if="context?.provider === 'gitlab' && context.permissions?.pipelines"
+            v-if="run"
             label="Run pipeline"
           >
             <Button
@@ -289,7 +302,7 @@ useIntervalFn(() => {
             v-else-if="!pipelines.length"
             class="p-3 text-sm text-muted-foreground"
           >
-            No pipeline ran for it.
+            No pipeline ran yet.
           </p>
           <button
             v-for="entry in pipelines"
@@ -309,6 +322,10 @@ useIntervalFn(() => {
                 <span class="font-medium">{{ entry.label }}</span>
                 <span class="truncate text-muted-foreground">{{ entry.name ?? entry.source ?? "" }}</span>
               </span>
+              <code
+                v-if="typeof target !== 'number' && entry.ref && entry.ref !== target"
+                class="block truncate text-xs text-muted-foreground"
+              >{{ entry.ref }}</code>
               <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <code v-if="entry.sha">{{ entry.sha.slice(0, 8) }}</code>
                 <span :title="new Date(entry.createdAt).toLocaleString()">{{ formatRelativeDate(entry.createdAt) }}</span>
@@ -481,7 +498,7 @@ useIntervalFn(() => {
               </DropdownMenuContent>
             </DropdownMenuPortal>
           </DropdownMenuRoot>
-          <template v-if="context?.permissions?.pipelines">
+          <template v-if="operable">
             <Hint
               v-for="operation in (job ? job.operations : pipeline.operations)"
               :key="operation"
@@ -493,7 +510,7 @@ useIntervalFn(() => {
                 class="h-7 gap-1.5"
                 :aria-label="forgeOperation(operation, job).label"
                 :disabled="busy !== null"
-                @click="act(job ? { job } : { pipeline }, operation)"
+                @click="operate(job ? { job } : { pipeline }, operation)"
               >
                 <component
                   :is="forgeOperation(operation, job).icon"
@@ -576,7 +593,7 @@ useIntervalFn(() => {
             :key="job.id"
             :sections="log.sections"
             :later="log.later"
-            :state-key="`${forgeKey}#${number}:${job.id}`"
+            :state-key="`${forgePipelinesName(forgeKey, target)}:${job.id}`"
           />
           <ForgeJobLog
             v-else
@@ -589,10 +606,10 @@ useIntervalFn(() => {
         >
           <ForgePipelineGraph
             :jobs="pipeline.jobs"
-            :operable="context?.permissions?.pipelines === true"
+            :operable="operable"
             :busy="busy !== null"
             @open="id => jobId = id"
-            @act="(entry, operation) => act({ job: entry }, operation)"
+            @act="(entry, operation) => operate({ job: entry }, operation)"
           />
         </div>
       </section>

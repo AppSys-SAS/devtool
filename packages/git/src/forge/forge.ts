@@ -22,7 +22,9 @@ import type {
   ForgeListQuery,
   ForgeNoteVersion,
   ForgeOptionField,
-  ForgePipeline,
+  ForgePipelineAction,
+  ForgePipelineList,
+  ForgePipelineTarget,
   ForgePullRequestForm,
   ForgePullRequestInput,
   ForgeReference,
@@ -30,6 +32,7 @@ import type {
   ForgeTimelinePart,
   ForgeUser,
   ForgeUserCard,
+  ForgeWorkflow,
   GitAvatarAuthor,
   GitFileChange,
   IssuePayload,
@@ -200,15 +203,32 @@ export interface GitForge {
    */
   act(repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number, detail: Pick<ForgeItemDetail, 'id' | 'pullRequest'>, action: ForgeAction): Promise<void>
   /**
-   * Reads the last pipelines of a pull request, the last first, with their jobs.
+   * Reads the last pipelines of a pull request, of a branch or of the whole repository, the last first, with their jobs.
    * @param repository The repository.
    * @param token The access token, null to read as an anonymous person.
-   * @param number The number of the pull request.
+   * @param target Whose pipelines are read.
    * @param count The most pipelines read.
    * @returns The pipelines, none when the forge holds none for it, and whether older ones follow.
    * @throws {ForgeError} When the forge refuses or fails.
    */
-  pipelines(repository: ForgeRepository, token: string | null, number: number, count: number): Promise<{ pipelines: ForgePipeline[], more: boolean }>
+  pipelines(repository: ForgeRepository, token: string | null, target: ForgePipelineTarget, count: number): Promise<ForgePipelineList>
+  /**
+   * Lists the workflows a person may start on a branch.
+   * @param repository The repository.
+   * @param token The access token.
+   * @param branch The branch.
+   * @returns The workflows, null on a forge running the one pipeline of the branch.
+   * @throws {ForgeError} When the forge refuses or fails.
+   */
+  workflows(repository: ForgeRepository, token: string | null, branch: string): Promise<ForgeWorkflow[] | null>
+  /**
+   * Does something to a pipeline or to one of its jobs, or starts a new pipeline of a branch.
+   * @param repository The repository.
+   * @param token The access token.
+   * @param action What is done.
+   * @throws {ForgeError} When the forge refuses or fails, or cannot do it.
+   */
+  actOnPipelines(repository: ForgeRepository, token: string | null, action: ForgePipelineAction): Promise<void>
   /**
    * Lists the files a pipeline kept: the archives of the jobs of GitLab, the artifacts of a workflow run of GitHub.
    * @param repository The repository.

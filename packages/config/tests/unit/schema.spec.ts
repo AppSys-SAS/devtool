@@ -122,6 +122,13 @@ describe('config schema', () => {
     expect(validate({ adt: { git: { conflictPrompt: '  ' } } })).toBe(false)
   })
 
+  it('accepts whether the list of the Git page shows a repository, for all, a section or a project', () => {
+    expect(validate({ adt: { git: { list: true } }, sections: { acme: { gitList: false } }, projects: { api: { section: 'acme', gitList: true } } })).toBe(true)
+    expect(validate({ adt: { git: { list: 'yes' } } })).toBe(false)
+    expect(validate({ sections: { acme: { gitList: 'yes' } } })).toBe(false)
+    expect(validate({ projects: { api: { section: 'acme', gitList: 1 } } })).toBe(false)
+  })
+
   it('accepts the order and the groups of the Git page, and rejects a group without a name', () => {
     expect(validate({ adt: { git: { sort: 'manual', order: ['shop'], groups: [{ name: 'Tools', repositories: ['infra'] }] } } })).toBe(true)
     expect(validate({ adt: { git: { sort: 'date' } } })).toBe(false)

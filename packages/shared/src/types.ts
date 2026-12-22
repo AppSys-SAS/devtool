@@ -49,6 +49,8 @@ export interface GitSettings {
   repositories: GitRepositorySetting[]
   /** Folders of repositories never shown, as the configuration resolves them. */
   ignore: string[]
+  /** Whether the list of the page shows a repository its projects do not say it of, null for those git is on for. */
+  list: boolean | null
   /** The prompt an agent resolving conflicts is started with, its variables not replaced yet. */
   conflictPrompt: string
   /** How the repositories are ordered in the list of the page, within each group. */
@@ -190,7 +192,7 @@ export interface SidebarSettings {
   environment: boolean
   /** The link to the Configs page. */
   configs: boolean
-  /** The link to the Git page. */
+  /** The link to the Git page, whose repositories are read with git only while it shows. */
   git: boolean
   /** The sign-in state of the CDN. */
   login: boolean
@@ -810,10 +812,28 @@ export type ForgeAction = (
   | { type: 'reviewers', add: string[], remove: string[] }
   | { type: 'rerequestReview', username: string }
   | { type: 'milestone', title: string | null }
-  | { type: 'job', jobId: string, operation: ForgeJobOperation }
-  | { type: 'pipeline', pipelineId: string, operation: ForgePipelineOperation }
+  | ForgeRunAction
   | { type: 'runPipeline' }
 )
+
+/** Something the person does to a pipeline that ran, or to one of its jobs. */
+export type ForgeRunAction = (
+  | { type: 'job', jobId: string, operation: ForgeJobOperation }
+  | { type: 'pipeline', pipelineId: string, operation: ForgePipelineOperation }
+)
+
+/** Something the person does to the pipelines of a repository, outside any pull request. */
+export type ForgePipelineAction = ForgeRunAction | ForgePipelineStart
+
+/** A new pipeline of a branch. */
+export interface ForgePipelineStart {
+  type: 'startPipeline'
+  branch: string
+  /** The workflow run, null on a forge running the one pipeline of the branch. */
+  workflow: string | null
+  /** The values of the inputs of the workflow, by name. */
+  inputs: Record<string, string>
+}
 
 /** A line of one version of a file of a pull request, with where it stands in the other version. */
 export interface ForgeCodeLine {
@@ -864,7 +884,7 @@ export interface ForgeArtifact {
   expired: boolean
 }
 
-/** The files a pipeline of a pull request kept, read when asked for. */
+/** The files a pipeline kept, read when asked for. */
 export interface ForgeArtifactsPayload {
   /** The integration, `<section>[/<project>]/<slug>`. */
   key: string
@@ -908,7 +928,7 @@ export interface ForgeJob {
   needs: string[]
 }
 
-/** A pipeline of a pull request: a pipeline of GitLab, a workflow run of GitHub. */
+/** A pipeline of a repository: a pipeline of GitLab, a workflow run of GitHub. */
 export interface ForgePipeline {
   /** Its identifier for the forge, given back to act on it. */
   id: string
@@ -935,20 +955,62 @@ export interface ForgePipeline {
   jobs: ForgeJob[]
 }
 
-/** The pipelines of a pull request, the last first. */
-export interface ForgePipelinesPayload {
+/** Whose pipelines are read: the number of a pull request, the name of a branch, or null for the whole repository. */
+export type ForgePipelineTarget = number | string | null
+
+/** The last pipelines of a target, as a forge gives them, the last first. */
+export interface ForgePipelineList {
+  pipelines: ForgePipeline[]
+  /** Whether older pipelines follow those read. */
+  more: boolean
+  /** Whether the person may start a new pipeline of a branch, never told for a pull request. */
+  startable: boolean
+}
+
+/** A field a workflow asks when it is started. */
+export interface ForgeWorkflowInput {
+  name: string
+  /** What it is for, null when the workflow does not tell. */
+  description: string | null
+  type: 'string' | 'number' | 'boolean' | 'choice'
+  required: boolean
+  /** Its value when none is given, empty for none. */
+  default: string
+  /** The values it takes, empty unless it is a choice. */
+  options: string[]
+}
+
+/** A workflow a person may start on a branch. */
+export interface ForgeWorkflow {
+  /** Its identifier for the forge, given back to start it. */
+  id: string
+  name: string
+  inputs: ForgeWorkflowInput[]
+}
+
+/** The workflows a person may start on a branch, read when asked for. */
+export interface ForgeWorkflowsPayload {
   /** The integration, `<section>[/<project>]/<slug>`. */
   key: string
-  number: number
+  /** The number the interface gave the read. */
+  id: number
+  /** The workflows, null on a forge running the one pipeline of the branch, and when they could not be read. */
+  workflows: ForgeWorkflow[] | null
+  /** Why they could not be read, null when they were. */
+  error: string | null
+}
+
+/** The pipelines of a pull request, of a branch or of a repository, the last first. */
+export interface ForgePipelinesPayload extends ForgePipelineList {
+  /** The integration, `<section>[/<project>]/<slug>`. */
+  key: string
+  target: ForgePipelineTarget
   /** Whether they are the pipelines the server kept from an earlier read, read again following them. */
   cached: boolean
   /** Why they could not be read. */
   error: string | null
-  pipelines: ForgePipeline[]
   /** How many of the last pipelines were asked for. */
   count: number
-  /** Whether older pipelines follow those read. */
-  more: boolean
 }
 
 /** The severity of a finding of a security scan or of the analysis of the quality of the code, most severe last. */
@@ -1136,7 +1198,8 @@ export interface ForgeUploadPayload {
 export interface ForgeJobLogPayload {
   /** The integration, `<section>[/<project>]/<slug>`. */
   key: string
-  number: number
+  /** Whose pipelines the job was read among. */
+  target: ForgePipelineTarget
   /** The job, as its pipeline gives it. */
   job: string
   /** Why it could not be read. */
@@ -1165,7 +1228,8 @@ export interface ForgeJobLogSection {
 export interface ForgeActionPayload {
   /** The integration, `<section>[/<project>]/<slug>`. */
   key: string
-  number: number
+  /** The number of the item, null for an action on the pipelines of the repository. */
+  number: number | null
   /** The action, as the interface numbered it. */
   id: number
   /** Why the forge refused it or could not be reached, null once done. */
@@ -2049,8 +2113,10 @@ export interface DirectoryDefinition {
   mcpTarget: McpTarget
   /** The rule of running its restore, a command of the configuration. */
   restoreRule: McpRule
-  /** Whether the Git page shows the repository of its folder, its own setting else the one of its section. */
+  /** Whether the Git page reads the repository of its folder with git, its own setting else the one of its section. */
   git: boolean
+  /** Whether the list of the Git page shows that repository, its own setting else the one of its section, null for none. */
+  gitList: boolean | null
   meta?: unknown
 }
 
@@ -2092,8 +2158,10 @@ export interface ProjectDefinition {
   collapsible: boolean
   /** The git worktree it is a copy of the section in, null for the section itself. */
   worktree: WorktreeDefinition | null
-  /** Whether the Git page shows the repositories of its projects, unless a project says otherwise. */
+  /** Whether the Git page reads the repositories of its projects with git, unless a project says otherwise. */
   git: boolean
+  /** Whether the list of the Git page shows the repositories of its projects, unless a project says otherwise, null for none. */
+  gitList: boolean | null
   meta?: unknown
 }
 
@@ -2513,6 +2581,7 @@ export interface WsPayloadMap {
   forgeItem: ForgeItemPayload
   forgeAction: ForgeActionPayload
   forgePipelines: ForgePipelinesPayload
+  forgeWorkflows: ForgeWorkflowsPayload
   forgeJobLog: ForgeJobLogPayload
   forgeMarkdown: ForgeMarkdownPayload
   forgeUpload: ForgeUploadPayload

@@ -140,8 +140,9 @@ adt:
   worktrees:
     ports: 17850-17869
 
-  # The Git page: the repositories of the projects, one more created by its button, one never shown, and the prompt
-  # of the agent resolving conflicts.
+  # The Git page: the repositories of the projects, one more created by its button, one never shown, the list showing
+  # those git is off for too unless their section or project says otherwise, and the prompt of the agent resolving
+  # conflicts.
   git:
     repositories:
       - path: data/infra
@@ -149,6 +150,7 @@ adt:
         integrations:
           pulls: { name: Pull requests, type: pullRequests, url: https://github.com/vuejs/core, token: "{{ $(gh auth token) }}" }
     ignore: [ data/archive ]
+    list: true
     conflictPrompt: |-
       Resolve the conflicts of the %{ADT:OPERATION} on %{ADT:BRANCH} in these files, then stage them:
       %{ADT:FILES}

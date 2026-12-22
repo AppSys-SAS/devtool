@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, inject, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { useRoute } from 'vue-router'
 import { useLocalStorage } from '@vueuse/core'
 import { Check, Copy, ExternalLink, Eye, EyeOff, History, LoaderCircle, MessageSquarePlus, X } from '@lucide/vue'
 import type { ForgeChangesTarget, ForgeDiscussion, ForgePendingComment, GitFileChange } from '@appsys-sas/devtool-shared'
@@ -18,6 +17,7 @@ import { useDiffPrefetch } from '@/composables/useDiffPrefetch'
 import { isStringList, useKeptState } from '@/composables/useKeptState'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import { FILE_HISTORY } from '@/lib/file-history'
+import { forgeFileUrl } from '@/lib/forge'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import { pendingDiscussion } from '@/lib/forge-pending'
 import { fileRows, FILES_TREE_KEY, shortHash } from '@/lib/git'
@@ -41,7 +41,6 @@ const target = defineModel<ForgeChangesTarget | null>('target', { default: null 
 const context = inject(FORGE_ITEM_CONTEXT, null)
 /** Opens the history of a file, null outside the Git page. */
 const showFileHistory = inject(FILE_HISTORY, null)
-const route = useRoute()
 const file = ref<string | null>(null)
 const whole = computed(() => gitStore.forgeChanges.value[forgeChangesKey(props.forgeKey, props.number, null)] ?? null)
 /** The commits of the pull request, the newest first. */
@@ -307,11 +306,7 @@ const pathCopied = ref(false)
 const fileUrl = computed(() => {
   const change = shownChange.value
   const commit = change?.status === 'D' ? changes.value?.base : changes.value?.head
-  if (!change || !commit || !context?.baseUrl) {
-    return null
-  }
-  const route = `${context.provider === 'gitlab' ? '-/blob' : 'blob'}/${commit}/${change.path.split('/').map(encodeURIComponent).join('/')}`
-  return `${context.baseUrl.replace(/\/$/, '')}/${route}`
+  return change && commit && context?.baseUrl ? forgeFileUrl(context.baseUrl, context.provider, commit, change.path) : null
 })
 
 /**
@@ -427,7 +422,7 @@ function fileMenu (change: GitFileChange): ContextMenuEntry[] {
     ]
   }
   const marked = viewed.value.has(change.path)
-  const repository = typeof route.params.repository === 'string' ? route.params.repository : null
+  const repository = gitStore.repositoryWithGit(props.forgeKey)?.id
   const commit = change.status === 'D' ? changes.value?.base : changes.value?.head
   return [
     ...(whole.value?.files.some(entry => entry.path === change.path)

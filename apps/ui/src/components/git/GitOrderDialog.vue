@@ -80,8 +80,8 @@ watch([file, sort, order, groups], () => {
   }
 })
 
-/** The repositories of the page, as items of an ordered list. */
-const items = computed<SidebarOrderItem[]>(() => (gitStore.repositories.value ?? []).map(repository => ({ key: repository.id, name: repository.name, icon: 'lucide:git-branch' })))
+/** The repositories the list of the page shows, as items of an ordered list. */
+const items = computed<SidebarOrderItem[]>(() => (gitStore.repositories.value ?? []).filter(repository => repository.listed).map(repository => ({ key: repository.id, name: repository.name, icon: 'lucide:git-branch' })))
 /** The identifiers of the repositories in the order the list would show them, groups aside. */
 const sorted = computed(() => sortKeys(items.value, sort.value, order.value))
 /**

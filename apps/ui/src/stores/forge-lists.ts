@@ -1,6 +1,6 @@
 import { shallowRef } from 'vue'
-import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelinesPayload, ForgeReportsPayload, ForgeTestCasesPayload, ForgeFindingsPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeArtifactAddressPayload, ForgeArtifactsPayload, ForgeIssueBranchPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
-import { LIST_PAGE_SIZE, MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelineAction, ForgePipelinesPayload, ForgePipelineTarget, ForgeWorkflowsPayload, ForgeReportsPayload, ForgeTestCasesPayload, ForgeFindingsPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeArtifactAddressPayload, ForgeArtifactsPayload, ForgeIssueBranchPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
+import { forgePipelinesName, LIST_PAGE_SIZE, MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
 import { refreshedEntries } from '@/lib/forge-refresh'
 import wsStore from './ws'
 
@@ -110,7 +110,7 @@ class ForgeListsStore {
   /** The suggestions waiting for an answer of the forge, by `<integration>\n<field>`. */
   optionsReading = shallowRef<Record<string, boolean>>({})
 
-  /** The pipelines of the pull requests read, by `<integration>#<number>`. */
+  /** The pipelines read, by the name `forgePipelinesName` gives them. */
   pipelines = shallowRef<Record<string, ForgePipelinesPayload>>({})
   /** The reports of the pull requests read, by `<integration>#<number>`. */
   reports = shallowRef<Record<string, ForgeReportsPayload>>({})
@@ -121,7 +121,7 @@ class ForgeListsStore {
   /** Why what the devtool keeps about an item could not be read or kept last, by `<integration>#<number>`. */
   localErrors = shallowRef<Record<string, string>>({})
 
-  /** The log of the job read last of each pull request, by `<integration>#<number>`. */
+  /** The log of the job read last among the pipelines of each target, by the name `forgePipelinesName` gives them. */
   jobLogs = shallowRef<Record<string, ForgeJobLogPayload>>({})
 
   private _lastId = 0
@@ -130,34 +130,34 @@ class ForgeListsStore {
 
   private readonly _optionReads = new Map<string, number>()
 
-  /** The job whose log was asked for last, by `<integration>#<number>`. */
+  /** The job whose log was asked for last, by the name of the pipelines holding it. */
   private readonly _jobReads = new Map<string, string>()
 
-  /** How many of the last pipelines of each pull request are asked for, by `<integration>#<number>`. */
+  /** How many of the last pipelines of each target are asked for, by the name `forgePipelinesName` gives them. */
   pipelineCounts = shallowRef<Record<string, number>>({})
 
-  /** The pull requests whose pipelines are read again after a read that failed, by `<integration>#<number>`. */
+  /** The names of the pipelines read again after a read that failed. */
   pipelineRetries = shallowRef<ReadonlySet<string>>(new Set())
 
   /** What the last suggestions asked for of each filter were searched with, to read their next page alike. */
   private readonly _optionSearches = new Map<string, { search: string, kinds: ForgeKind[] | null }>()
 
-  /** The actions waiting for their end, by number: the item they are done to, and what is told once they end. */
+  /** The actions waiting for their end, by number: the item or pipelines they are done to, and what is told once they end. */
   private readonly _actions = new Map<number, { item: string, resolve: (error: string | null) => void }>()
 
   /** What was read again of each item while an action on it waited for its end, applied once it ends, by item. */
   private readonly _held = new Map<string, (() => void)[]>()
 
   /**
-   * Keeps what was read again of an item while an action on it waits for its end, so that what the action changed
-   * shows at the moment it ends.
+   * Keeps what was read again of an item, or of the pipelines of a branch or repository, while an action on it waits
+   * for its end, so that what the action changed shows at the moment it ends.
    * @param key The integration.
-   * @param number The number of the item.
+   * @param target The number of the item, or whose pipelines were read.
    * @param apply Shows what was read.
    * @returns Whether it was kept, else it is to be shown now.
    */
-  holdWhileActing (key: string, number: number, apply: () => void): boolean {
-    const item = `${key}#${number}`
+  holdWhileActing (key: string, target: ForgePipelineTarget, apply: () => void): boolean {
+    const item = forgePipelinesName(key, target)
     if (![...this._actions.values()].some(action => action.item === item)) {
       return false
     }
@@ -167,7 +167,7 @@ class ForgeListsStore {
 
   /**
    * Shows what was kept of an item while actions on it waited, once none waits any more.
-   * @param item The item, `<integration>#<number>`.
+   * @param item The item, `<integration>#<number>`, or the name of the pipelines.
    */
   private releaseHeld (item: string): void {
     if ([...this._actions.values()].some(action => action.item === item)) {
@@ -196,6 +196,54 @@ class ForgeListsStore {
       this._actions.set(id, { item: `${key}#${number}`, resolve })
       wsStore.send('forgeAction', { key, number, id, action })
     })
+  }
+
+  /**
+   * Does something to the pipelines of a branch or of the whole repository of an integration, read again once done.
+   * @param key The integration listing the pull requests of the repository.
+   * @param target Whose pipelines are shown.
+   * @param action What is done.
+   * @returns Why the forge refused it or could not be reached, null once done.
+   */
+  actOnPipelines (key: string, target: ForgePipelineTarget, action: ForgePipelineAction): Promise<string | null> {
+    if (!wsStore.ready.value) {
+      return Promise.resolve('The devtool is not connected')
+    }
+    this._lastId += 1
+    const id = this._lastId
+    return new Promise(resolve => {
+      this._actions.set(id, { item: forgePipelinesName(key, target), resolve })
+      wsStore.send('forgePipelineAction', { key, target, id, action })
+    })
+  }
+
+  private readonly _workflowReads = new Map<number, (payload: ForgeWorkflowsPayload) => void>()
+
+  /**
+   * Lists the workflows a person may start on a branch.
+   * @param key The integration listing the pull requests of the repository.
+   * @param branch The branch.
+   * @returns The workflows, null on a forge running the one pipeline of the branch, or why they could not be read.
+   */
+  readWorkflows (key: string, branch: string): Promise<ForgeWorkflowsPayload> {
+    this._lastId += 1
+    const id = this._lastId
+    if (!wsStore.ready.value) {
+      return Promise.resolve({ key, id, workflows: null, error: 'The devtool is not connected' })
+    }
+    return new Promise(resolve => {
+      this._workflowReads.set(id, resolve)
+      wsStore.send('forgeWorkflowsRead', { key, id, branch })
+    })
+  }
+
+  /**
+   * Takes the workflows of a branch sent by the server.
+   * @param payload The workflows, or why they could not be read.
+   */
+  loadWorkflows (payload: ForgeWorkflowsPayload): void {
+    this._workflowReads.get(payload.id)?.(payload)
+    this._workflowReads.delete(payload.id)
   }
 
   /**
@@ -357,13 +405,13 @@ class ForgeListsStore {
   private readonly _artifactReads = new Map<number, (payload: ForgeArtifactsPayload) => void>()
 
   /**
-   * Lists the files a pipeline of a pull request kept.
+   * Lists the files a pipeline kept.
    * @param key The integration listing the pull requests.
-   * @param number The number of the pull request.
+   * @param target Whose pipelines hold it.
    * @param pipelineId The identifier of the pipeline.
    * @returns The files, or why they could not be read.
    */
-  readArtifacts (key: string, number: number, pipelineId: string): Promise<ForgeArtifactsPayload> {
+  readArtifacts (key: string, target: ForgePipelineTarget, pipelineId: string): Promise<ForgeArtifactsPayload> {
     this._lastId += 1
     const id = this._lastId
     if (!wsStore.ready.value) {
@@ -371,7 +419,7 @@ class ForgeListsStore {
     }
     return new Promise(resolve => {
       this._artifactReads.set(id, resolve)
-      wsStore.send('forgeArtifactsRead', { key, id, number, pipelineId })
+      wsStore.send('forgeArtifactsRead', { key, id, target, pipelineId })
     })
   }
 
@@ -730,14 +778,14 @@ class ForgeListsStore {
   }
 
   /**
-   * Reads the last pipelines of a pull request, as many as asked for last; at first as many as the server read last
-   * for it, the count it answers being kept.
+   * Reads the last pipelines of a pull request, of a branch or of the whole repository, as many as asked for last; at
+   * first as many as the server read last for it, the count it answers being kept.
    * @param key The integration.
-   * @param number The number of the pull request.
+   * @param target Whose pipelines are read.
    * @param more Whether one more page of older pipelines is read than asked for last.
    */
-  readPipelines (key: string, number: number, more = false): void {
-    const name = `${key}#${number}`
+  readPipelines (key: string, target: ForgePipelineTarget, more = false): void {
+    const name = forgePipelinesName(key, target)
     const known = this.pipelineCounts.value[name]
     const count = known === undefined ? undefined : known + (more ? LIST_PAGE_SIZE : 0)
     if (count !== undefined) {
@@ -746,16 +794,16 @@ class ForgeListsStore {
     if (this.pipelines.value[name]?.error) {
       this.pipelineRetries.value = new Set([...this.pipelineRetries.value, name])
     }
-    wsStore.send('forgePipelinesRead', { key, number, count })
+    wsStore.send('forgePipelinesRead', { key, target, count })
   }
 
   /**
-   * Takes the pipelines of a pull request sent by the server, unless they answer another count than the one asked
-   * for last; a read that failed keeps the pipelines read before, with why it failed.
+   * Takes the pipelines sent by the server, unless they answer another count than the one asked for last; a read that
+   * failed keeps the pipelines read before, with why it failed.
    * @param payload The pipelines.
    */
   loadPipelines (payload: ForgePipelinesPayload): void {
-    const name = `${payload.key}#${payload.number}`
+    const name = forgePipelinesName(payload.key, payload.target)
     const asked = this.pipelineCounts.value[name]
     if (asked !== undefined && payload.count !== asked) {
       return
@@ -764,7 +812,7 @@ class ForgeListsStore {
       this.pipelineCounts.value = { ...this.pipelineCounts.value, [name]: payload.count }
     }
     const before = this.pipelines.value[name]
-    const taken = payload.error !== null && before?.pipelines.length ? { ...payload, pipelines: before.pipelines, more: before.more } : payload
+    const taken = payload.error !== null && before?.pipelines.length ? { ...payload, pipelines: before.pipelines, more: before.more, startable: before.startable } : payload
     this.pipelines.value = { ...this.pipelines.value, [name]: taken }
     if (this.pipelineRetries.value.has(name)) {
       this.pipelineRetries.value = new Set([...this.pipelineRetries.value].filter(entry => entry !== name))
@@ -772,25 +820,25 @@ class ForgeListsStore {
   }
 
   /**
-   * Tells whether the pipelines of a pull request asked for last are awaited.
+   * Tells whether the pipelines asked for last are awaited.
    * @param key The integration.
-   * @param number The number of the pull request.
+   * @param target Whose pipelines they are.
    * @returns Whether no answer for the count asked for last came yet, or for the read again of pipelines that failed.
    */
-  readingPipelines (key: string, number: number): boolean {
-    const name = `${key}#${number}`
+  readingPipelines (key: string, target: ForgePipelineTarget): boolean {
+    const name = forgePipelinesName(key, target)
     const asked = this.pipelineCounts.value[name]
     return asked !== undefined && (this.pipelines.value[name]?.count !== asked || this.pipelineRetries.value.has(name))
   }
 
   /**
-   * Gives the pipelines of a pull request.
+   * Gives the pipelines of a pull request, of a branch or of the whole repository.
    * @param key The integration.
-   * @param number The number of the pull request.
+   * @param target Whose pipelines they are.
    * @returns The pipelines, null until the server sends them.
    */
-  pipelinesOf (key: string, number: number): ForgePipelinesPayload | null {
-    return this.pipelines.value[`${key}#${number}`] ?? null
+  pipelinesOf (key: string, target: ForgePipelineTarget): ForgePipelinesPayload | null {
+    return this.pipelines.value[forgePipelinesName(key, target)] ?? null
   }
 
   /**
@@ -912,37 +960,37 @@ class ForgeListsStore {
   }
 
   /**
-   * Reads the log of a job of a pipeline of a pull request.
+   * Reads the log of a job of a pipeline.
    * @param key The integration.
-   * @param number The number of the pull request.
+   * @param target Whose pipelines hold the job.
    * @param job The job.
    */
-  readJobLog (key: string, number: number, job: string): void {
-    this._jobReads.set(`${key}#${number}`, job)
-    wsStore.send('forgeJobLogRead', { key, number, job })
+  readJobLog (key: string, target: ForgePipelineTarget, job: string): void {
+    this._jobReads.set(forgePipelinesName(key, target), job)
+    wsStore.send('forgeJobLogRead', { key, target, job })
   }
 
   /**
-   * Takes the log of a job sent by the server, the log of one job kept by pull request, unless the log of another job
-   * was asked for since.
+   * Takes the log of a job sent by the server, the log of one job kept for the pipelines of each target, unless the
+   * log of another job was asked for since.
    * @param payload The log.
    */
   loadJobLog (payload: ForgeJobLogPayload): void {
-    const name = `${payload.key}#${payload.number}`
+    const name = forgePipelinesName(payload.key, payload.target)
     if (this._jobReads.get(name) === payload.job) {
       this.jobLogs.value = { ...this.jobLogs.value, [name]: payload }
     }
   }
 
   /**
-   * Gives the log of a job of a pull request.
+   * Gives the log of a job.
    * @param key The integration.
-   * @param number The number of the pull request.
+   * @param target Whose pipelines hold the job.
    * @param job The job.
    * @returns The log, null until the server sends it.
    */
-  jobLogOf (key: string, number: number, job: string): ForgeJobLogPayload | null {
-    const log = this.jobLogs.value[`${key}#${number}`]
+  jobLogOf (key: string, target: ForgePipelineTarget, job: string): ForgeJobLogPayload | null {
+    const log = this.jobLogs.value[forgePipelinesName(key, target)]
     return log?.job === job ? log : null
   }
 
@@ -1051,6 +1099,8 @@ class ForgeListsStore {
     this._issueBranches.clear()
     this._artifactReads.forEach((resolve, id) => resolve({ key: '', id, artifacts: [], error: 'The connection to the devtool closed before the forge answered' }))
     this._artifactReads.clear()
+    this._workflowReads.forEach((resolve, id) => resolve({ key: '', id, workflows: null, error: 'The connection to the devtool closed before the forge answered' }))
+    this._workflowReads.clear()
     this._artifactAddresses.forEach((resolve, id) => resolve({ key: '', id, address: null, error: 'The connection to the devtool closed before the forge answered' }))
     this._artifactAddresses.clear()
     this._testCaseReads.forEach((resolve, id) => resolve({ key: '', id, cases: [], next: null, error: 'The connection to the devtool closed before the forge answered' }))

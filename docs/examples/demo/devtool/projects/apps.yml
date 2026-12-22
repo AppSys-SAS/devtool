@@ -219,6 +219,7 @@ projects:
     path: ../data/legacy
     restore: { name: Create, args: [ mkdir, -p, "%{ADT:PATH}" ] }
     git: false
+    gitList: false
 
   storefront:
     section: shop

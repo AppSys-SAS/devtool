@@ -5,13 +5,17 @@ description: The Git page - the repositories of your projects, their checkouts, 
 # The Git page
 
 The Git page lists the git repositories of your projects. For each one it shows its main folder and its
-worktrees, its history, and its pull requests and issues. Turn on its link in the sidebar:
+worktrees, its history, and its pull requests and issues. Turn it on, with its link in the sidebar:
 
 ```yaml [config.yml]
 adt:
   sidebar:
     git: true
 ```
+
+While it is off, the default, the devtool uses git on none of your repositories: the
+[integrations](/configuration/integrations) listing pull requests and issues open the page of their repository
+with those tabs alone. See [Without git](#without-git).
 
 ## What you see
 
@@ -20,7 +24,7 @@ The list on the left holds one row per repository, named after its `origin` repo
 branch of the main folder, how far it is ahead (↑) and behind (↓), and how many pull requests and issues
 wait for you, counted like in the sidebar.
 
-A repository has six tabs:
+A repository has these tabs:
 
 - **Checkouts**: the main folder, then each worktree. Each one shows its branch, the branch it follows, its
   last commit and its changed files, as a list or as a tree of their folders. Click a file to see its diff;
@@ -78,6 +82,11 @@ A repository has six tabs:
   or on that remote.
 - **Pull requests** and **Issues**: the same lists as the integrations of its projects, with a **Files** tab
   on each pull request.
+- **Pipelines**: the last pipelines of the whole repository, or of the branch chosen above them, with their jobs,
+  logs and artifacts. The Branches tab opens those of a branch from its row or its menu. Retry or cancel a pipeline
+  or a job, or **Run a pipeline** on a branch, when the forge lets you: GitLab runs the pipeline of the branch; on
+  GitHub, choose one of the workflows of the branch with the `workflow_dispatch` event and fill its inputs. This tab
+  comes with an integration of pull requests and uses its token.
 
 **Fetch** fetches every remote and forgets the branches gone from them. **Pull** and **Push** first show the
 commits they would bring or send; with nothing known to bring, Pull fetches and fast-forwards at once, and
@@ -145,12 +154,23 @@ it a few seconds later only if it did not.
 
 ## Which repositories
 
-The page shows the repository of the folder of every project. A repository several projects lead to shows
-once. A section or a project leaves its repositories out with `git: false`; a project inherits the setting
-of its section and its own value wins. A repository stays shown as long as one project leading to it does
-not hide it.
+The page shows the repository of the folder of every section and of every project. A repository several of them
+lead to shows once.
 
-### Hide a repository
+### Without git
+
+`git: false` on a section or a project turns git off for its repository, and `adt.sidebar.git: false` for every
+repository. The page then shows its pull requests, issues and pipelines alone, opened from the links of their
+integrations: no checkout, stash, tree or branch is shown or read, and no git action is offered. A
+repository without such an integration is left out.
+
+The closest setting wins: the project, else its section, else `adt.sidebar.git`, which turns git off for all
+whatever they say. A section decides for the repository of its own folder when none of its projects leads to it.
+When several projects lead to a repository, git stays on as long as it is on for one of them.
+
+The list on the left shows the repositories git is on for. `gitList` on a project or a section, else
+`adt.git.list`, says otherwise: `true` lists a repository git is off for, `false` leaves one out of the list, its page
+opening from the links of its integrations.
 
 ```yaml [config.yml]
 sections:
@@ -160,13 +180,24 @@ projects:
   infra:
     section: tools
     git: true
+  website:
+    section: tools
+    gitList: true
+```
+
+Here the page shows `infra` whole, lists `website` with its pull requests and issues, and opens those of the other
+projects of `tools` from their integrations only.
+
+### Hide a repository
+
+```yaml [config.yml]
 adt:
   git:
     ignore:
       - vendor/legacy
 ```
 
-`adt.git.ignore` hides a repository whatever its projects say.
+`adt.git.ignore` hides a repository whatever its projects say; its integrations open on a page of their own.
 
 ### More repositories
 
@@ -222,7 +253,7 @@ each, create, rename or remove groups, then save to your personal override or to
 ## Pull requests and issues
 
 The tabs of a repository take the [integrations](/configuration/integrations) listing pull requests and
-issues of its projects, one of each kind. An entry of `adt.git.repositories` can declare its own, in the
+issues of its projects, one of each kind, and the links of these integrations open them. An entry of `adt.git.repositories` can declare its own, in the
 same form; each one replaces the one of its kind its projects declare:
 
 ```yaml [config.yml]
@@ -249,17 +280,20 @@ and leave it out of the `icons` and `lines` of the project.
 | `repositories[].integrations` | map | the ones of its projects | Pull requests and issues of the repository, one of each kind. |
 | `repositories[].restore` | `{ name, args }` | none | Command bringing back its missing folder. |
 | `ignore` | list of folders | `[]` | Repositories never shown. |
+| `list` | boolean | those git is on for | Whether the list shows a repository, see [Without git](#without-git). |
 | `conflictPrompt` | text | asks to resolve and stage the files | Prompt of **Resolve with AI**, see [Conflicts](#conflicts). |
 | `sort` | `config`, `name` or `manual` | `config` | Order of the repositories in the list, within each group. |
 | `order` | list of identifiers | `[]` | With `sort: manual`, the repositories shown first. |
 | `groups` | list of `{ name, repositories }` | `[]` | Groups of the list, in their order; the repositories of none come first. |
 
-`sections.<slug>.git` and `projects.<slug>.git` (boolean, `true` by default) hide or show the repositories of
-their projects.
+`sections.<slug>.git` and `projects.<slug>.git` (boolean, `true` by default) turn git on or off for their
+repositories, `sections.<slug>.gitList` and `projects.<slug>.gitList` (boolean, `adt.git.list` by default) put them in
+the list or leave them out of it.
 
 ### Warnings
 
-- `adt.git: must be a map of repositories, ignore, conflictPrompt, sort, order and groups`
+- `adt.git: must be a map of repositories, ignore, list, conflictPrompt, sort, order and groups`
+- `adt.git.list`, `projects[<slug>].gitList`, `projects[<slug>].directories[<slug>].gitList: must be true or false`
 - `adt.git.sort: must be config, name, manual`, `adt.git.order: must be a list`
 - `adt.git.groups: must be a list of { name, repositories }`, `adt.git.groups[<n>]: must be { name, repositories },
   a name that is not empty and a list of repositories`, `adt.git.groups[<n>].name: <name> names another group
