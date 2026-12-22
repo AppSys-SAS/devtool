@@ -82,6 +82,36 @@ describe('DevtoolCommandStream start', () => {
       await fs.rm(real, { recursive: true, force: true })
     }
   })
+
+  it('tells a process stopped on demand from one that ended on its own, until the command is asked to start again', async () => {
+    const server = {
+      config: { adt: { cacheDir: '/tmp', shell: null, terminals: { history: 1000, scrollback: 0 } }, projects: {} },
+      http: { openConnections: () => [], sendToWsConnections: async () => undefined },
+      removeCommandStream: () => undefined,
+      startRefusal: (): string | null => null
+    }
+    const create = DevtoolCommandStream.create.bind(DevtoolCommandStream) as unknown as (owner: unknown, data: unknown) => Promise<DevtoolCommandStream>
+    let exit = (_exitCode: number): void => undefined
+    const spawn = vi.spyOn(ptyHost, 'spawn').mockImplementation((_request, listeners) => {
+      exit = listeners.exit
+      return { started: Promise.resolve(4242), errors: [], write: () => undefined, resize: () => undefined, remember: () => undefined, kill: () => undefined }
+    })
+    try {
+      const stream = await create(server, { projectSlug: null, args: ['true'], options: { cwd: os.tmpdir() } })
+      const internals = stream as unknown as { killTree: () => Promise<void> }
+      internals.killTree = async () => exit(143)
+      exit(0)
+      expect(stream).toMatchObject({ running: false, stopped: false, exitCode: 0 })
+      await stream.update({ action: 'start' })
+      await stream.update({ action: 'stop' })
+      expect(stream).toMatchObject({ running: false, stopped: true, exitCode: 0 })
+      server.startRefusal = () => 'Not started: the worktree is being removed'
+      await stream.update({ action: 'start' })
+      expect(stream).toMatchObject({ running: false, stopped: false, exitCode: 127 })
+    } finally {
+      spawn.mockRestore()
+    }
+  })
 })
 
 describe('DevtoolCommandStream configuration changes', () => {

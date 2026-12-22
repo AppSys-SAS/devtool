@@ -206,6 +206,9 @@ export class DevtoolCommandStream {
   /** Whether a stop of the running process was asked, its end then told as killed. */
   private _stopAsked = false
 
+  /** Whether its last process was stopped on demand, its exit code then 0, rather than ending on its own. */
+  public stopped = false
+
   public exitCode: number | null
 
   public portConflict: PortConflict | null
@@ -841,6 +844,7 @@ export class DevtoolCommandStream {
     const template = this._template ?? args
     const { env, automation, _inputs: inputs } = this
     const finalArgs = this.replaceVariables(expandCommandArgs(template, inputs))
+    this.stopped = false
     if (this.refuseStart()) {
       await this.sendUpdate()
       return
@@ -950,6 +954,7 @@ export class DevtoolCommandStream {
           secrets.close()
           const killed = this._stopAsked
           this._stopAsked = false
+          this.stopped = killed
           this.exitCode = exitCode ?? 1
           if (exitCode === null) {
             this.addOutput('info', 'Process lost: the terminal host stopped')

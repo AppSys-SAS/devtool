@@ -76,8 +76,12 @@ command -v release-tool >/dev/null || { echo "release-tool is not installed"; ex
 ```
 
 It runs without a terminal nor input and cannot ask anything. A check that cannot run (exit codes 126 and 127), that a
-signal stops, or that takes more than two minutes says nothing: no action is proposed, and the Setup card tells why. When a check needs the network, exit with `0` if the network is down, so that nothing is proposed for the
-wrong reason.
+signal stops, or that takes more than two minutes says nothing: no action is proposed, and the Setup card tells why. An
+entry already to do stays to do, and one whose action just failed or was stopped is to do. When a check needs the
+network, exit with `0` if the network is down, so that nothing is proposed for the wrong reason.
+
+What a check or its value blocks leave running in the background is stopped shortly after, except a daemon in a session
+of its own.
 
 ## When it is checked
 

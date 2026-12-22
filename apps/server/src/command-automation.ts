@@ -502,12 +502,15 @@ export class CommandSecrets {
   /**
    * Replaces the value blocks of a text by their values.
    * @param text The text.
+   * @param signal Lets no other block be read once aborted.
    * @returns The text with the values read.
+   * @throws When a value cannot be read, or when the signal is aborted before one is.
    */
-  async resolve (text: string): Promise<string> {
+  async resolve (text: string, signal?: AbortSignal): Promise<string> {
     let resolved = ''
     let end = 0
     for (const match of text.matchAll(VALUE_BLOCK)) {
+      signal?.throwIfAborted()
       resolved += text.slice(end, match.index) + (await this.read(match[1]))
       end = match.index + match[0].length
     }

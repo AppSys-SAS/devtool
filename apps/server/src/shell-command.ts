@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 
-/** How long the outputs of a stoppable command may stay open once its shell exited, a process it left holding them. */
+/** How long the processes a stoppable command left may go on once its shell exited, its outputs held open or not. */
 const EXIT_GRACE_MS = 500
 
 /** Where a shell command runs. */
@@ -120,8 +120,8 @@ export function getShellArgs (shell: string, command: string): string[] {
 
 /**
  * Runs a shell command without terminal nor input. One given a signal runs in a process group of its own, killed whole
- * when the signal aborts or the current process exits, and ends shortly after its shell even when a process it left
- * holds its outputs open.
+ * when the signal aborts, when the current process exits or shortly after its shell ended, and ends no later than that
+ * even when a process it left holds its outputs open.
  * @param command The shell command.
  * @param place Where it runs.
  * @param signal Stops it once aborted.
@@ -137,21 +137,19 @@ export function execInShell (command: string, place: ShellPlace, signal?: AbortS
     const line = signal && runsInteractive(shell) ? `set +m; ${command}` : command
     const child = spawn(shell, getShellArgs(shell, line), { cwd: place.cwd, env: { ...process.env, ...place.env }, detached: signal !== undefined, stdio: ['ignore', 'pipe', 'pipe'] })
     const group = signal ? child.pid : undefined
-    let graceTimer: NodeJS.Timeout | undefined
     let stdout = ''
     let stderr = ''
-    const end = (code: number | null): void => {
-      clearTimeout(graceTimer)
-      signal?.removeEventListener('abort', stop)
-      if (group !== undefined) {
-        runningGroups.delete(group)
+    const release = (): void => {
+      if (group !== undefined && runningGroups.delete(group)) {
+        killGroup(group)
       }
+    }
+    const end = (code: number | null): void => {
+      signal?.removeEventListener('abort', stop)
       resolve({ code, stdout, stderr })
     }
     const stop = (): void => {
-      if (group !== undefined) {
-        killGroup(group)
-      }
+      release()
       end(null)
     }
     child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()))
@@ -165,7 +163,8 @@ export function execInShell (command: string, place: ShellPlace, signal?: AbortS
       runningGroups.add(group)
       signal?.addEventListener('abort', stop, { once: true })
       child.on('exit', code => {
-        graceTimer = setTimeout(() => {
+        setTimeout(() => {
+          release()
           child.stdout.destroy()
           child.stderr.destroy()
           end(code)

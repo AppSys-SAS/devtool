@@ -28,15 +28,15 @@ function statusText (task: BootstrapTaskPayload): string {
   switch (task.status) {
     case 'unchecked': return task.checking ? 'Checking…' : 'Not checked yet'
     case 'done': return 'Nothing to do'
-    case 'unknown': return `Could not be checked: ${task.reason}`
-    case 'todo': return task.reason
+    case 'unknown': return `Could not be checked: ${task.failure}`
+    case 'todo': return task.failure === null ? task.reason : `${task.reason} (could not be checked: ${task.failure})`
     case 'running': return 'Running…'
   }
 }
 
 /**
  * Gives when an entry was checked.
- * @param date When its check answered.
+ * @param date When its check ended.
  * @returns The date and time, in the format of the browser.
  */
 function dateText (date: number): string {

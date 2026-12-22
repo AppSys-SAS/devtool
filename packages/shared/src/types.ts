@@ -2517,11 +2517,13 @@ export interface BootstrapTaskPayload {
   /** The command of the configuration it runs, null when it runs a command line of its own. */
   command: { projectSlug: string, directorySlug: string, slug: string } | null
   status: BootstrapStatus
-  /** Why its action is needed, or why its check could not tell. */
+  /** Why its action is needed or could not start, empty when neither is known. */
   reason: string
+  /** Why its last check could not tell, null when it could. */
+  failure: string | null
   /** Whether its check is in progress. */
   checking: boolean
-  /** When its check last answered, null before it does. */
+  /** When its check last ended, null before it does. */
   checkedAt: number | null
   /** Whether the developer put it off until its next check. */
   postponed: boolean
