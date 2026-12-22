@@ -7,6 +7,7 @@ import { isUncommittedHash } from '@appsys-sas/devtool-shared'
 import Hint from '@/components/Hint.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { DialogPortal } from '@/components/ui/dialog'
+import { useGitAvatars } from '@/composables/useGitAvatars'
 import { useVirtualRows } from '@/composables/useVirtualRows'
 import { formatRelativeDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -36,6 +37,12 @@ const blame = computed(() => {
   const read = props.path === null ? null : gitStore.blames.value[blameKey(props.checkout, props.commit, props.path)] ?? null
   return read?.repository === props.repository ? read : null
 })
+
+/** The authors as the forge of the repository knows them. */
+const authorAvatars = useGitAvatars(() => props.repository)
+watch(blame, read => {
+  authorAvatars.want(Object.entries(read?.commits ?? {}).filter(([hash]) => !isUncommittedHash(hash)).map(([, commit]) => ({ email: commit.email, name: commit.author })))
+}, { immediate: true })
 
 /** The lines, each marked when it starts a run of lines of the same commit, the runs drawn in turn on two shades. */
 const rows = computed(() => {
@@ -78,16 +85,18 @@ watch([open, () => props.path, () => props.commit], ([shown, path, commit], prev
 /**
  * Tells what the margin of a run of lines says of its commit.
  * @param hash The whole hash of the commit.
- * @returns The author, the date and the summary, or that the lines are not committed yet.
+ * @returns The author, with their username on the forge once read, the date and the summary, or that the lines are not
+ * committed yet.
  */
-function describe (hash: string): { author: string, email: string, when: string, summary: string, short: string } {
+function describe (hash: string): { author: string, email: string, username: string | null, when: string, summary: string, short: string } {
   if (isUncommittedHash(hash)) {
-    return { author: 'Not committed yet', email: '', when: '', summary: 'Lines changed on disk, not committed yet', short: '' }
+    return { author: 'Not committed yet', email: '', username: null, when: '', summary: 'Lines changed on disk, not committed yet', short: '' }
   }
   const commit = blame.value?.commits[hash]
   return {
     author: commit?.author ?? '',
     email: commit?.email ?? '',
+    username: authorAvatars.avatars.value[commit?.email.toLowerCase() ?? '']?.username ?? null,
     when: commit?.time ? formatRelativeDate(new Date(commit.time * 1000).toISOString()) : '',
     summary: commit?.summary ?? '',
     short: hash.slice(0, 7)
@@ -112,6 +121,7 @@ function showCommit (hash: string): void {
     <DialogPortal>
       <DialogOverlay class="data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/50" />
       <DialogContent
+        :data-forge-key="gitStore.authorsForge(repository)"
         class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed top-1/2 left-1/2 z-50 flex h-[calc(100dvh-4rem)] w-[calc(100%-4rem)] max-w-6xl -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-lg border p-4 shadow-lg"
       >
         <div class="flex items-center justify-between gap-2">
@@ -164,6 +174,7 @@ function showCommit (hash: string): void {
                       :email="describe(row.commit).email"
                       :url="null"
                       :size="14"
+                      :data-forge-user="describe(row.commit).username"
                     />
                     <Hint :label="describe(row.commit).summary || describe(row.commit).author">
                       <button
@@ -182,7 +193,7 @@ function showCommit (hash: string): void {
                     <span
                       v-if="describe(row.commit).short"
                       class="min-w-0 flex-1 truncate"
-                    >{{ describe(row.commit).author }}</span>
+                    ><span :data-forge-user="describe(row.commit).username">{{ describe(row.commit).author }}</span></span>
                     <span class="shrink-0 text-muted-foreground">{{ describe(row.commit).when }}</span>
                   </template>
                 </div>

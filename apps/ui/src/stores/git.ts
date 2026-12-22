@@ -7,6 +7,7 @@ import type {
   GitBranchListPayload,
   GitBranchLostPayload,
   GitAuthorsPayload,
+  GitAvatar,
   GitAvatarsPayload,
   GitBlamePayload,
   GitRequestDownloadPayload,
@@ -240,10 +241,10 @@ class GitStore {
   /** The authors of the commits of each repository read, by identifier of the repository, kept for the session. */
   authors = keptForSession<Record<string, GitAuthorsPayload>>('devtool-git-authors', {}, isRecord)
   /**
-   * The pictures of the authors of each repository read, by identifier of the repository then email in lower case,
-   * each with when it was read; null for an author without one.
+   * The picture and username of the authors of each repository read, by identifier of the repository then email in
+   * lower case, each with when it was read; both null for an author the forge does not know.
    */
-  avatars = shallowRef<Record<string, Record<string, { url: string | null, at: number }>>>({})
+  avatars = shallowRef<Record<string, Record<string, GitAvatar & { at: number }>>>({})
   /** The addresses of the patches and diffs of pull requests the server gave, by {@link requestDownloadKey}. */
   requestDownloads = shallowRef<Record<string, GitRequestDownloadPayload>>({})
   /** The positions HEAD of each checkout held, as last read, by folder. */
@@ -363,13 +364,22 @@ class GitStore {
   }
 
   /**
-   * Takes pictures of authors of a repository, those read before kept.
-   * @param payload The pictures.
+   * Takes pictures and usernames of authors of a repository, those read before kept.
+   * @param payload The authors.
    */
   loadAvatars (payload: GitAvatarsPayload): void {
     const at = Date.now()
-    const read = Object.fromEntries(Object.entries(payload.avatars).map(([email, url]) => [email, { url, at }]))
+    const read = Object.fromEntries(Object.entries(payload.avatars).map(([email, author]) => [email, { url: author?.url ?? null, username: author?.username ?? null, at }]))
     this.avatars.value = { ...this.avatars.value, [payload.repository]: { ...this.avatars.value[payload.repository], ...read } }
+  }
+
+  /**
+   * Gives the integration whose forge knows the authors of the commits of a repository: its first one.
+   * @param id The identifier of the repository.
+   * @returns The key of the integration, null when the repository has none or before the repositories are read.
+   */
+  authorsForge (id: string): string | null {
+    return this.repositories.value?.find(repository => repository.id === id)?.integrations[0]?.key ?? null
   }
 
   /**

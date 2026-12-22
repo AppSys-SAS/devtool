@@ -99,8 +99,8 @@ describe('the changes of a GitHub pull request', () => {
     })
     expect(await github.pullRequestChanges(GITHUB, 'token', 7, null)).toEqual({
       commits: [
-        { hash: 'c1', parents: ['p0'], subject: 'feat: login', author: 'ada', date: Date.parse('2026-12-01T10:00:00Z'), body: 'body', avatarUrl: 'https://avatars.example.dev/ada', url: 'https://github.com/acme/shop/commit/c1', verified: true, checks: 'failure' },
-        { hash: 'c2', parents: ['c1'], subject: 'fix: typo', author: 'Ada', date: Date.parse('2026-12-01T10:00:00Z'), body: '', avatarUrl: null, url: null, verified: null, checks: null }
+        { hash: 'c1', parents: ['p0'], subject: 'feat: login', author: 'ada', date: Date.parse('2026-12-01T10:00:00Z'), body: 'body', avatarUrl: 'https://avatars.example.dev/ada', username: 'ada', url: 'https://github.com/acme/shop/commit/c1', verified: true, checks: 'failure' },
+        { hash: 'c2', parents: ['c1'], subject: 'fix: typo', author: 'Ada', date: Date.parse('2026-12-01T10:00:00Z'), body: '', avatarUrl: null, username: null, url: null, verified: null, checks: null }
       ],
       base: 'ancestor',
       head: 'c2',
@@ -173,7 +173,7 @@ describe('the changes of a GitLab merge request', () => {
               commits: {
                 pageInfo: { hasNextPage: false, endCursor: null },
                 nodes: [
-                  { sha: 'c2', author: { avatarUrl: '/uploads/ada.png' }, signature: { verificationStatus: 'VERIFIED_SYSTEM' }, pipelines: { nodes: [{ status: 'RUNNING' }] } },
+                  { sha: 'c2', author: { username: 'ada', avatarUrl: '/uploads/ada.png' }, signature: { verificationStatus: 'VERIFIED_SYSTEM' }, pipelines: { nodes: [{ status: 'RUNNING' }] } },
                   { sha: 'c1', author: null, signature: { verificationStatus: 'UNVERIFIED' }, pipelines: { nodes: [] } }
                 ]
               }
@@ -189,8 +189,8 @@ describe('the changes of a GitLab merge request', () => {
     })
     expect(await gitlab.pullRequestChanges(GITLAB, 'token', 7, null)).toEqual({
       commits: [
-        { hash: 'c1', parents: ['p0'], subject: 'first', author: 'Ada', date: Date.parse('2026-12-01T10:00:00Z'), body: '', avatarUrl: null, url: null, verified: false, checks: null },
-        { hash: 'c2', parents: ['c1'], subject: 'second', author: 'Ada', date: Date.parse('2026-12-02T10:00:00Z'), body: '  indented body', avatarUrl: 'https://gitlab.example.dev/uploads/ada.png', url: 'https://gitlab.example.dev/acme/shop/-/commit/c2', verified: true, checks: 'running' }
+        { hash: 'c1', parents: ['p0'], subject: 'first', author: 'Ada', date: Date.parse('2026-12-01T10:00:00Z'), body: '', avatarUrl: null, username: null, url: null, verified: false, checks: null },
+        { hash: 'c2', parents: ['c1'], subject: 'second', author: 'Ada', date: Date.parse('2026-12-02T10:00:00Z'), body: '  indented body', avatarUrl: 'https://gitlab.example.dev/uploads/ada.png', username: 'ada', url: 'https://gitlab.example.dev/acme/shop/-/commit/c2', verified: true, checks: 'running' }
       ],
       base: 'ancestor',
       head: 'c2',
@@ -248,25 +248,31 @@ describe('the changes of a GitLab merge request', () => {
   })
 })
 
-describe('the pictures of the authors', () => {
-  it('finds them among the commits GitHub lists, by email whatever its case, until each is found', async () => {
-    const page = (from: number): unknown[] => Array.from({ length: 100 }, (_, index) => ({ commit: { author: { email: `dev${from + index}@example.dev` } }, author: index % 2 ? null : { avatar_url: `https://avatars.example.dev/${from + index}` } }))
+describe('the persons the authors are', () => {
+  it('finds them among the commits GitHub lists, by email whatever its case, until each is found, a robot without its username', async () => {
+    const page = (from: number): unknown[] => Array.from({ length: 100 }, (_, index) => ({ commit: { author: { email: `dev${from + index}@example.dev` } }, author: index % 2 ? null : { login: `dev${from + index}`, avatar_url: `https://avatars.example.dev/${from + index}`, type: 'User' } }))
     const requests = answer({
       [`${GITHUB_API}/commits?per_page=100&page=1`]: page(0),
-      [`${GITHUB_API}/commits?per_page=100&page=2`]: [{ commit: { author: { email: 'Ada@Example.dev' } }, author: { avatar_url: 'https://avatars.example.dev/ada' } }]
+      [`${GITHUB_API}/commits?per_page=100&page=2`]: [
+        { commit: { author: { email: 'Ada@Example.dev' } }, author: { login: 'ada', avatar_url: 'https://avatars.example.dev/ada', type: 'User' } },
+        { commit: { author: { email: 'robot@example.dev' } }, author: { login: 'robot[bot]', avatar_url: 'https://avatars.example.dev/robot', type: 'Bot' } },
+        { commit: { author: { email: 'empty@example.dev' } }, author: {} }
+      ]
     })
     const found = await github.avatars(GITHUB, 'token', ['ada@example.dev', 'DEV2@example.dev', 'dev1@example.dev', 'nobody@example.dev'].map(email => ({ email, name: '' })))
     expect(found).toMatchObject({
-      'ada@example.dev': 'https://avatars.example.dev/ada',
-      'dev2@example.dev': 'https://avatars.example.dev/2',
+      'ada@example.dev': { url: 'https://avatars.example.dev/ada', username: 'ada' },
+      'robot@example.dev': { url: 'https://avatars.example.dev/robot', username: null },
+      'empty@example.dev': null,
+      'dev2@example.dev': { url: 'https://avatars.example.dev/2', username: 'dev2' },
       'dev1@example.dev': null,
       'nobody@example.dev': null,
-      'dev98@example.dev': 'https://avatars.example.dev/98'
+      'dev98@example.dev': { url: 'https://avatars.example.dev/98', username: 'dev98' }
     })
-    expect(Object.keys(found)).toHaveLength(102)
+    expect(Object.keys(found)).toHaveLength(104)
     expect(requests).toHaveLength(2)
     const once = answer({ [`${GITHUB_API}/commits?per_page=100&page=1`]: page(0) })
-    expect(await github.avatars(GITHUB, 'token', [{ email: 'dev0@example.dev', name: '' }])).toMatchObject({ 'dev0@example.dev': 'https://avatars.example.dev/0' })
+    expect(await github.avatars(GITHUB, 'token', [{ email: 'dev0@example.dev', name: '' }])).toMatchObject({ 'dev0@example.dev': { url: 'https://avatars.example.dev/0', username: 'dev0' } })
     expect(once).toHaveLength(1)
   })
 
@@ -287,14 +293,14 @@ describe('the pictures of the authors', () => {
       { email: 'francois-frederic.lang@example.dev', name: 'francois lang' },
       { email: 'john@example.dev', name: 'Johnny' },
       { email: '7-outsider@users.noreply.gitlab.example.dev', name: 'Bérénice Martin' }
-    ])).toEqual({ 'francois-frederic.lang@example.dev': 'https://gitlab.example.dev/uploads/ffl.png', 'john@example.dev': null, '7-outsider@users.noreply.gitlab.example.dev': null })
+    ])).toEqual({ 'francois-frederic.lang@example.dev': { url: 'https://gitlab.example.dev/uploads/ffl.png', username: 'francois-frederic.lang' }, 'john@example.dev': null, '7-outsider@users.noreply.gitlab.example.dev': null })
     expect(await gitlab.avatars(GITLAB, 'token', [
       { email: 'ada.lovelace@mail.gitlab.example.dev', name: '' },
       { email: 'ada.lovelace@example.dev', name: '' },
       { email: '12-john@users.noreply.github.com', name: '' },
       { email: 'someone@gmail.com', name: '' }
     ])).toEqual({
-      'ada.lovelace@mail.gitlab.example.dev': 'https://gitlab.example.dev/uploads/ada.png',
+      'ada.lovelace@mail.gitlab.example.dev': { url: 'https://gitlab.example.dev/uploads/ada.png', username: 'ada.lovelace' },
       'ada.lovelace@example.dev': null,
       '12-john@users.noreply.github.com': null,
       'someone@gmail.com': null
@@ -308,12 +314,12 @@ describe('the pictures of the authors', () => {
       { email: '12-john@users.noreply.gitlab.example.dev', name: 'Johnny' },
       { email: 'jm@gmail.com', name: 'Jean Martin' }
     ])).toEqual({
-      'ada.lovelace@gitlab.example.dev': 'https://gitlab.example.dev/uploads/ada.png',
-      'berenice@example.dev': 'https://gitlab.example.dev/uploads/bm.png',
-      'noimage@example.dev': null,
+      'ada.lovelace@gitlab.example.dev': { url: 'https://gitlab.example.dev/uploads/ada.png', username: 'ada.lovelace' },
+      'berenice@example.dev': { url: 'https://gitlab.example.dev/uploads/bm.png', username: 'bmartin' },
+      'noimage@example.dev': { url: null, username: 'noimage' },
       'nobody@example.dev': null,
       'john@gmail.com': null,
-      '12-john@users.noreply.gitlab.example.dev': 'https://gitlab.example.dev/uploads/john.png',
+      '12-john@users.noreply.gitlab.example.dev': { url: 'https://gitlab.example.dev/uploads/john.png', username: 'john' },
       'jm@gmail.com': null
     })
     const british: ForgeRepository = { host: 'gitlab.example.co.uk', path: 'acme/shop', webUrl: 'https://gitlab.example.co.uk/acme/shop' }
@@ -321,7 +327,7 @@ describe('the pictures of the authors', () => {
     expect(await gitlab.avatars(british, 'token', [{ email: 'john@other.co.uk', name: '' }, { email: 'john@example.co.uk', name: '' }, { email: 'john@gitlab.example.co.uk', name: '' }])).toEqual({
       'john@other.co.uk': null,
       'john@example.co.uk': null,
-      'john@gitlab.example.co.uk': 'https://gitlab.example.co.uk/uploads/john.png'
+      'john@gitlab.example.co.uk': { url: 'https://gitlab.example.co.uk/uploads/john.png', username: 'john' }
     })
     answer({ [`${GITLAB_API}/members/all?per_page=100&page=1`]: new Response('{"message":"refused"}', { status: 429 }) })
     await expect(gitlab.avatars(GITLAB, 'token', [{ email: 'ada@example.dev', name: 'Ada' }])).rejects.toMatchObject({ status: 429 })

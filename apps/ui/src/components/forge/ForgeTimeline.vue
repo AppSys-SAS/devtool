@@ -9,6 +9,7 @@ import ForgeThread from '@/components/forge/ForgeThread.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { Badge } from '@/components/ui/badge'
 import type { ForgeActivityFilter } from '@/lib/forge'
+import { hoverUsername } from '@/lib/forge-hover'
 import { formatRelativeDate } from '@/lib/format'
 import { forgeHtml } from '@/lib/sanitize'
 
@@ -115,6 +116,7 @@ const entries = computed(() => {
                 <span
                   v-if="commit.actor"
                   class="shrink-0"
+                  :data-forge-user="hoverUsername(commit.actor)"
                 >{{ commit.actor.name }}</span>
               </button>
             </li>
@@ -137,10 +139,11 @@ const entries = computed(() => {
               :email="entry.event.actor.username"
               :url="entry.event.actor.avatarUrl"
               :size="16"
+              :data-forge-user="hoverUsername(entry.event.actor)"
             />
             <span
               class="font-medium text-foreground"
-              :data-forge-user="entry.event.actor?.username"
+              :data-forge-user="hoverUsername(entry.event.actor)"
             >{{ entry.event.actor?.name ?? "Someone" }}</span>
             <Badge
               variant="outline"
@@ -184,11 +187,12 @@ const entries = computed(() => {
             :email="entry.event.actor.username"
             :url="entry.event.actor.avatarUrl"
             :size="16"
+            :data-forge-user="hoverUsername(entry.event.actor)"
           />
           <div class="min-w-0 flex-1">
             <span
               class="font-medium text-foreground"
-              :data-forge-user="entry.event.actor?.username"
+              :data-forge-user="hoverUsername(entry.event.actor)"
             >{{ entry.event.actor?.name ?? "Someone" }}</span>
             {{ " " }}
             <!-- eslint-disable vue/no-v-html -- sanitized by DOMPurify -->

@@ -133,6 +133,62 @@ test.describe('hints', () => {
     await expect(changing).not.toHaveAttribute('aria-label')
   })
 
+  test('shows the card of a person in place of the hint, over the window naming them, and closes it alone', async ({ page }) => {
+    await page.goto('/git/tools/checkouts')
+    await page.getByRole('button', { name: 'Order and group the repositories' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Order' })
+    await expect(dialog).toBeVisible()
+    await dialog.evaluate(element => {
+      const named = document.createElement('span')
+      named.title = 'Ada Lovelace'
+      named.dataset.test = 'person'
+      named.dataset.forgeKey = 'main/gone'
+      named.dataset.forgeUser = 'ada'
+      named.dataset.forgeNote = 'Reviewer'
+      named.textContent = 'Ada'
+      element.prepend(named)
+    })
+    const person = page.locator('[data-test="person"]')
+    const card = page.locator('[data-forge-card]')
+
+    await person.hover()
+    await expect(card).toContainText('@ada: no integration main/gone')
+    await expect(card).toContainText('Reviewer')
+    await expect(page.getByRole('tooltip')).toHaveCount(0)
+    await card.click()
+    await expect(card).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(card).toHaveCount(0)
+    await expect(dialog).toBeVisible()
+    await page.mouse.move(0, 0)
+    await expect(person).toHaveAttribute('title', 'Ada Lovelace')
+
+    await person.hover()
+    await expect(card).toBeVisible()
+    await person.evaluate(element => element.remove())
+    await expect(card).toHaveCount(0)
+  })
+
+  test('shows the card of the item a link of the forge leads to, until the pointer leaves both, and the hint of any other link', async ({ page }) => {
+    await page.goto('/')
+    await addBox(page, `<div data-forge-key="main/gone" data-forge-kind="issues" data-forge-provider="gitlab" data-forge-url="https://gitlab.example.dev/acme/shop">
+      <button type="button" title="The issue" data-forge-link="https://gitlab.example.dev/acme/shop/-/issues/7" data-test="item">Issue</button>
+      <button type="button" title="Another repository" data-forge-link="https://gitlab.example.dev/acme/blog/-/issues/7" data-test="other">Other</button>
+    </div>`)
+    const card = page.locator('[data-forge-card]')
+
+    await page.locator('[data-test="item"]').hover()
+    await expect(card).toHaveText('#7: no integration main/gone')
+    await card.hover()
+    await page.waitForTimeout(400)
+    await expect(card).toBeVisible()
+    await page.mouse.move(0, 0)
+    await expect(card).toHaveCount(0)
+    await page.locator('[data-test="other"]').hover()
+    await expect(page.getByRole('tooltip')).toHaveText('Another repository')
+    await expect(card).toHaveCount(0)
+  })
+
   test('lets a first Escape close the window a hint shows in', async ({ page }) => {
     await page.goto('/git/tools/checkouts')
     await page.getByRole('button', { name: 'Order and group the repositories' }).click()

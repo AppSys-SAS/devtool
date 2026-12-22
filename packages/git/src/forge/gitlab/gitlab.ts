@@ -161,27 +161,28 @@ function pendingOf (draft: GitlabDraftNote, author: ForgeUser | null): ForgePend
 /** What GitLab tells of a commit of a merge request besides its REST list, as {@link readCommitStates} reads it. */
 interface GitlabCommitStateNode {
   sha: string
-  author: { avatarUrl: string | null } | null
+  author: { username: string, avatarUrl: string | null } | null
   signature: { verificationStatus: string | null } | null
   pipelines: { nodes: { status: string }[] } | null
 }
 
-/** The commits of a merge request GitLab gives with the picture of their author, their signature and their last pipeline. */
+/** The commits of a merge request GitLab gives with the person who wrote them, their signature and their last pipeline. */
 const COMMIT_STATES_QUERY = `query ($path: ID!, $iid: String!, $after: String) { project(fullPath: $path) { mergeRequest(iid: $iid) {
-  commits(first: ${CHANGE_PAGE_SIZE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { sha author { avatarUrl } signature { verificationStatus } pipelines(first: 1) { nodes { status } } } }
+  commits(first: ${CHANGE_PAGE_SIZE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { sha author { username avatarUrl } signature { verificationStatus } pipelines(first: 1) { nodes { status } } } }
 } } }`
 
 /**
- * Reads the picture of the author, the signature and the last pipeline of each commit of a merge request of GitLab.
+ * Reads the picture and username of the author, the signature and the last pipeline of each commit of a merge request
+ * of GitLab.
  * @param repository The repository.
  * @param token The access token, null to read as an anonymous person.
  * @param number The number of the merge request.
  * @returns What GitLab tells of each commit, by its hash.
  * @throws {ForgeError} When GitLab refuses, fails or holds no such merge request.
  */
-async function readCommitStates (repository: ForgeRepository, token: string | null, number: number): Promise<Map<string, Pick<ForgeCommit, 'avatarUrl' | 'verified' | 'checks'>>> {
+async function readCommitStates (repository: ForgeRepository, token: string | null, number: number): Promise<Map<string, Pick<ForgeCommit, 'avatarUrl' | 'username' | 'verified' | 'checks'>>> {
   const origin = new URL(repository.webUrl).origin
-  const states = new Map<string, Pick<ForgeCommit, 'avatarUrl' | 'verified' | 'checks'>>()
+  const states = new Map<string, Pick<ForgeCommit, 'avatarUrl' | 'username' | 'verified' | 'checks'>>()
   let after: string | null = null
   for (let page = 0; page < CHANGE_PAGES.commits; page += 1) {
     const answer: { project: { mergeRequest: { commits: { pageInfo: { hasNextPage: boolean, endCursor: string | null }, nodes: GitlabCommitStateNode[] } } | null } | null } = await queryGitlab(repository, token, () => COMMIT_STATES_QUERY, { path: repository.path, iid: String(number), after })
@@ -194,6 +195,7 @@ async function readCommitStates (repository: ForgeRepository, token: string | nu
       const pipeline = node.pipelines?.nodes[0]?.status ?? null
       states.set(node.sha, {
         avatarUrl: absoluteUrl(node.author?.avatarUrl ?? null, origin),
+        username: node.author?.username ?? null,
         verified: status === null ? null : status.startsWith('VERIFIED'),
         checks: pipeline === null ? null : checkState(pipeline)
       })
@@ -222,7 +224,7 @@ export function gitlabFileChange (entry: GitlabDiff): GitFileChange {
 /**
  * Reads a commit of a merge request as the REST API of GitLab lists it.
  * @param entry The commit.
- * @returns The commit, the picture of its author, its signature and its checks unknown.
+ * @returns The commit, the picture and username of its author, its signature and its checks unknown.
  */
 export function gitlabCommit (entry: GitlabCommit): ForgeCommit {
   return {
@@ -233,6 +235,7 @@ export function gitlabCommit (entry: GitlabCommit): ForgeCommit {
     date: Date.parse(entry.committed_date) || 0,
     body: commitBody(entry.message ?? ''),
     avatarUrl: null,
+    username: null,
     url: entry.web_url ?? null,
     verified: null,
     checks: null
@@ -539,7 +542,7 @@ export const gitlab: GitForge = {
       const member = noreply
         ? byLocal
         : (byLocal && (onHost || namesMatch(author.name, byLocal.name)) ? byLocal : undefined) ?? (plainName(author.name) ? byName.get(plainName(author.name)) : undefined)
-      return [author.email.toLowerCase(), member?.avatar_url ?? null]
+      return [author.email.toLowerCase(), member ? { url: member.avatar_url, username: member.username } : null]
     }))
   }
 }

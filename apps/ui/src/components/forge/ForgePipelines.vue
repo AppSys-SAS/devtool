@@ -15,6 +15,7 @@ import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { FORGE_CHECK_STATES, forgeOperation } from '@/lib/forge'
+import { hoverUsername } from '@/lib/forge-hover'
 import { formatBytes, formatDuration, formatRelativeDate } from '@/lib/format'
 import forgeListsStore from '@/stores/forge-lists'
 import wsStore from '@/stores/ws'
@@ -381,17 +382,20 @@ useIntervalFn(() => {
             v-if="!job"
             class="flex min-w-0 shrink! items-center gap-1.5 overflow-hidden text-xs text-muted-foreground"
           >
-            <GitAuthorAvatar
-              v-if="pipeline.author"
-              :name="pipeline.author.name"
-              :email="pipeline.author.username"
-              :url="pipeline.author.avatarUrl"
-              :size="16"
-            />
             <span
               v-if="pipeline.author"
-              class="text-foreground"
-            >{{ pipeline.author.name }}</span>
+              class="flex items-center gap-1.5 text-foreground"
+              :data-forge-key="forgeKey"
+              :data-forge-user="hoverUsername(pipeline.author)"
+            >
+              <GitAuthorAvatar
+                :name="pipeline.author.name"
+                :email="pipeline.author.username"
+                :url="pipeline.author.avatarUrl"
+                :size="16"
+              />
+              {{ pipeline.author.name }}
+            </span>
             <span
               v-if="pipeline.ref"
               class="min-w-0 truncate"

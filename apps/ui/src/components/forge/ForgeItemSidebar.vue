@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Select } from '@/components/ui/select'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
+import { hoverUsername } from '@/lib/forge-hover'
 import { formatDuration } from '@/lib/format'
 import forgeItemsStore from '@/stores/forge-items'
 
@@ -296,16 +297,21 @@ function people (name: string): (ForgeUser & { state?: ForgeReviewerState })[] {
           :key="person.username"
           class="flex items-center gap-2"
         >
-          <GitAuthorAvatar
-            :name="person.name"
-            :email="person.username"
-            :url="person.avatarUrl"
-            :size="20"
-          />
-          <span
-            class="min-w-0 flex-1 truncate"
-            :title="`@${person.username}`"
-          >{{ person.name }}</span>
+          <span class="flex min-w-0 flex-1">
+            <span
+              class="flex min-w-0 items-center gap-2"
+              :title="`@${person.username}`"
+              :data-forge-user="hoverUsername(person)"
+            >
+              <GitAuthorAvatar
+                :name="person.name"
+                :email="person.username"
+                :url="person.avatarUrl"
+                :size="20"
+              />
+              <span class="min-w-0 truncate">{{ person.name }}</span>
+            </span>
+          </span>
           <button
             v-if="field.editable && person.state && person.state !== 'pending'"
             type="button"
@@ -397,6 +403,7 @@ function people (name: string): (ForgeUser & { state?: ForgeReviewerState })[] {
               type="button"
               class="min-w-0 flex-1 truncate text-left hover:underline"
               :title="`${item.type ?? 'Issue'} #${item.number}: ${item.title}`"
+              :data-forge-link="item.url"
               @click="item.url && context?.openLink(item.url)"
             >
               <span class="text-muted-foreground">#{{ item.number }}</span> {{ item.title }}
@@ -541,6 +548,7 @@ function people (name: string): (ForgeUser & { state?: ForgeReviewerState })[] {
           target="_blank"
           rel="noopener noreferrer"
           :title="`${person.name} (@${person.username})`"
+          :data-forge-user="hoverUsername(person)"
         >
           <GitAuthorAvatar
             :name="person.name"

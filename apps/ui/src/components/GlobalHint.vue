@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { openDialogs } from '@/components/ui/dialog'
+import { forgeHover } from '@/lib/forge-hover'
 import { hintSource, isOnShown, shownMiddle, titledAround } from '@/lib/hints'
 
 /** How long the pointer rests on an element before its hint shows, as long as a `Hint`, in milliseconds. */
@@ -206,13 +207,13 @@ function follow (element: Element | null, delay: number, focus: boolean): void {
 
 /**
  * Follows the pointer: the hint of an element shows while the pointer is on what it shows, and once hidden otherwise,
- * as by a click, waits for the pointer to leave it and come back.
+ * as by a click, waits for the pointer to leave it and come back. A place with a hover card has no hint.
  * @param event The move of the pointer.
  */
 function followPointer (event: PointerEvent): void {
   const entered = event.type === 'pointerover'
   over = event.target instanceof Element ? event.target : null
-  const element = hintedElement(over, candidate => isOnShown(candidate, event.clientX, event.clientY))
+  const element = over && forgeHover(over) ? null : hintedElement(over, candidate => isOnShown(candidate, event.clientX, event.clientY))
   if (element !== pointed || (entered && (!element || (byFocus && held.value)))) {
     pointed = element
     follow(element, DELAY_MS, false)

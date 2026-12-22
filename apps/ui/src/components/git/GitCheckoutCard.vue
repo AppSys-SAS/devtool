@@ -57,12 +57,15 @@ const copy = computed(() => {
   const project = slug ? configStore.projects.value?.[slug] : undefined
   return project?.worktree ? { slug, name: project.worktree.name } : null
 })
-/** The open pull request of the branch checked out, with the icon of its state and of its checks, and its title. */
+/**
+ * The open pull request of the branch checked out, with the icon of its state and of its checks, its title, and what
+ * the hover card reads to show it.
+ */
 const pullRequest = computed(() => {
   const entry = props.repository.integrations.find(integration => integration.integration.type === 'pullRequests')
   const state = entry ? forgeItemsStore.get(entry.key) : null
   const found = state && props.checkout.branch ? forgeEntries(state).find(item => item.kind === 'pullRequests' && item.item.state === 'open' && item.item.branch === props.checkout.branch) : undefined
-  if (found?.kind !== 'pullRequests') {
+  if (!entry || found?.kind !== 'pullRequests') {
     return null
   }
   const checks = found.item.checks ? PULL_REQUEST_CHECKS[found.item.checks] : null
@@ -71,7 +74,15 @@ const pullRequest = computed(() => {
     number: found.item.number,
     state: forgeItemIcon(found),
     checks,
-    title: [`${found.item.draft ? 'Draft pull request' : 'Pull request'}: ${found.item.title}`, checks?.title, review].filter(Boolean).join(' · ')
+    title: [`${found.item.draft ? 'Draft pull request' : 'Pull request'}: ${found.item.title}`, checks?.title, review].filter(Boolean).join(' · '),
+    hover: {
+      'data-forge-key': entry.key,
+      'data-forge-kind': 'pullRequests',
+      'data-forge-provider': entry.integration.provider?.name,
+      'data-forge-url': entry.integration.url,
+      'data-forge-link': found.item.url,
+      'data-forge-note': [found.item.draft && 'Draft', checks?.title, review].filter(Boolean).join(' · ') || undefined
+    }
   }
 })
 /** The files in conflict, to resolve before the operation in progress goes on. */
@@ -191,6 +202,7 @@ function askSwitch (branch: string): void {
         </button>
         <Button
           v-if="pullRequest !== null"
+          v-bind="pullRequest.hover"
           size="sm"
           variant="outline"
           class="h-6 gap-1 px-2 text-xs"
