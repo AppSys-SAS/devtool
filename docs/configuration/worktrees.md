@@ -219,13 +219,14 @@ shows the projects of the section in that worktree; the sections of the same rep
 the choice is remembered. Each worktree, and the folder of the section, keeps the last page of a section, a project
 or a terminal opened in it: choosing it again opens that page, or its project, else its section, once the page is
 gone. A terminal of a project running in the folder of a worktree belongs to that worktree, shown only while it is
-chosen; the button with stacked sheets, at the bottom of the sidebar, shows the terminals of every worktree at once.
+chosen; the button with stacked sheets, at the bottom of the sidebar, shows the terminals of every worktree at once,
+the main command of a project started in another one listed under the project by the name of its worktree.
 A green dot on the menu tells another worktree, or the folder of the section, runs a command.
 
 <demo-screenshot name="worktrees" alt="The worktree menu of a section header, the folder of the section and its worktree feature-login" />
 
-While the folder of the section shows, a project running in worktrees shows how many, and a project whose
-host a worktree serves shows it too. Opening the page of a copy shows its worktree, its ports and its
+While the folder of the section shows, a project running in worktrees shows how many, unless the terminals of every
+worktree are listed, and a project whose host a worktree serves shows it too. Opening the page of a copy shows its worktree, its ports and its
 shared hosts. `adt.sidebar.worktrees: false` hides the menu.
 
 <demo-screenshot name="worktree-project" alt="A project in the worktree feature-login, running on its own port and host, serving a shared host" />

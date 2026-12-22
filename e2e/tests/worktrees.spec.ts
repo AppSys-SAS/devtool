@@ -283,6 +283,34 @@ test.describe('worktrees', () => {
     expect(await readFile(path.join(worktree, 'shop', '.env'), 'utf8')).toBe('SECRET=local\n')
   })
 
+  test('lists the main command of another worktree under its project, opening its own page, once every worktree is shown', async ({ page }) => {
+    await page.goto('/p/repo@feature-login/d/shop')
+    const sidebar = page.getByRole('complementary').first()
+    await sidebar.locator('a[href="/p/repo@feature-login/d/shop"]').getByRole('button', { name: 'Shop', exact: true }).click()
+    try {
+      await expect.poll(async () => (await askHost('shop-feature-login.example.test')).status).toBe(200)
+      await openWorktreeMenu(page)
+      await page.getByRole('menuitem', { name: 'base', exact: true }).click()
+      const shop = sidebar.locator('a[href="/p/repo/d/shop"]')
+      const copy = sidebar.locator('a[href^="/p/repo@feature-login/d/shop/s/"]')
+      const copies = shop.getByRole('button', { name: 'Runs in the worktrees feature-login' })
+      await expect(copies).toBeVisible()
+      await expect(copy).toHaveCount(0)
+
+      await sidebar.getByRole('button', { name: 'Show the terminals of every worktree' }).click()
+      await expect(copy.locator('.truncate')).toHaveText('feature-login')
+      await expect(copies).toHaveCount(0)
+      await expect(shop.getByRole('button', { name: 'Shop', exact: true })).toHaveCount(1)
+      await copy.click()
+      await expect(page).toHaveURL(/\/p\/repo@feature-login\/d\/shop\/s\/[^/]+$/)
+      await expect(page.getByRole('main').getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+    } finally {
+      await page.goto('/p/repo@feature-login/d/shop')
+      await sidebar.getByRole('button', { name: 'Stop the section' }).click({ force: true })
+      await expect.poll(async () => (await askHost('shop-feature-login.example.test')).status).toBe(503)
+    }
+  })
+
   test('opens a terminal an agent started in the copy of a section from its row of the sidebar', async ({ page }) => {
     await page.goto('/p/repo@feature-login/d/shop')
     const answer = callAsNewAgent('e2e-copy-agent', 'run_shell', { command: 'echo e2e-copy-terminal', cwd: 'repo@feature-login' })

@@ -25,7 +25,7 @@ import commandRunsStore from '@/stores/command-runs'
 import configStore from '@/stores/config'
 import layoutStore from '@/stores/layout'
 import mcpStore from '@/stores/mcp'
-import worktreesStore, { copySlug } from '@/stores/worktrees'
+import worktreesStore, { copySlug, worktreeOf } from '@/stores/worktrees'
 import wsStore from '@/stores/ws'
 import type { CommandStream } from '@/types'
 
@@ -37,7 +37,7 @@ interface SidebarDirectory {
   repository: string | null
   /** The worktree shown for its repository when it holds no copy of the directory, null otherwise. */
   absentFrom: string | null
-  /** While the directory itself is shown, its copies in worktrees running a command. */
+  /** While the directory itself is shown, its copies in worktrees running a command, none once their commands are listed. */
   runningCopies: string[]
   /** The hosts of its services served by a worktree, with the worktree. */
   servedBy: { host: string, worktree: string }[]
@@ -53,7 +53,9 @@ interface SidebarDirectory {
   extras: Record<string, { name: string, args: CommandArg[], killSignal: string | null, startWithSection: boolean, meta?: unknown }>
   killSignal: string | null
   notifications: boolean
+  /** The main command of the directory shown, null when none was started there or when its row cannot show it. */
   stream: CommandStream | null
+  /** The commands listed under its row: its others, and the main ones of its other copies. */
   streams: CommandStream[]
   /** Whether the folder of the directory is missing on this machine. */
   missing: boolean
@@ -166,7 +168,7 @@ const sidebarData = computed(() => {
           projectSlug: ownerSlug,
           repository: baseDirectory.repository,
           absentFrom: absent ? shown : null,
-          runningCopies: shown ? [] : copies.filter(candidate => candidate.directories[directorySlug] && allStreams.value.some(stream => stream.projectSlug === candidate.slug && stream.directorySlug === directorySlug && stream.status === 'RUNNING')).map(candidate => candidate.worktree!.name),
+          runningCopies: shown || everyWorktreeShown.value ? [] : copies.filter(candidate => candidate.directories[directorySlug] && allStreams.value.some(stream => stream.projectSlug === candidate.slug && stream.directorySlug === directorySlug && stream.status === 'RUNNING')).map(candidate => candidate.worktree!.name),
           servedBy: Object.values(baseDirectory.loadBalancer).flatMap(rule => Object.entries(rule.servedBy).map(([host, worktree]) => ({ host, worktree }))),
           name: directory.name || directorySlug,
           args: directory.args,
@@ -191,7 +193,7 @@ const sidebarData = computed(() => {
             if (!everyWorktreeShown.value && (stream.projectSlug === projectSlug ? !inShownFolder(stream, copies, ownerSlug !== projectSlug) : stream.projectSlug !== ownerSlug)) {
               continue
             }
-            if (stream.primary && (!directoryItem.stream || stream.projectSlug === ownerSlug)) {
+            if (stream.primary && stream.projectSlug === ownerSlug && !absent && !directory.missing) {
               directoryItem.stream = stream
             } else if (!lineStreams.has(stream.slug)) {
               directoryItem.streams.push(stream)
@@ -485,6 +487,18 @@ function areArgsEqual (left: CommandArg[], right: string[]): boolean {
   }
 
   return true
+}
+
+/**
+ * Names a command listed under a directory: the main command of another copy, which is named as the directory, by its
+ * worktree.
+ * @param directory The directory.
+ * @param stream The command.
+ * @returns The name, `base` for the main command of the section itself.
+ */
+function streamLabel (directory: SidebarDirectory, stream: CommandStream): string {
+  const elsewhere = directory.absentFrom !== null || stream.projectSlug !== directory.projectSlug
+  return stream.primary && elsewhere ? worktreeOf(stream.projectSlug)?.name ?? 'base' : stream.name
 }
 
 function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream): string {
@@ -919,12 +933,12 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                     v-for="stream in directory.streams"
                     :key="`project/${project.slug}/directory/${directory.slug}/stream/${stream.slug}`"
                     :stream="stream"
-                    :label="stream.name"
+                    :label="streamLabel(directory, stream)"
                     :icon="resolveStreamIcon(directory, stream)"
                     nested
                     :route="{
                       name: 'directory-stream',
-                      params: { projectSlug: directory.projectSlug, directorySlug: directory.slug, streamSlug: stream.slug }
+                      params: { projectSlug: stream.projectSlug!, directorySlug: directory.slug, streamSlug: stream.slug }
                     }"
                     @start="streamUpdate($event, 'start')"
                     @stop="streamUpdate($event, 'stop')"
@@ -1039,6 +1053,8 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
         size="icon"
         variant="ghost"
         class="size-8 shrink-0"
+        title="Read the configuration files again"
+        aria-label="Read the configuration files again"
         @click="wsStore.reconfigure()"
       >
         <RefreshCw class="size-3.5" />
