@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.5.3](https://github.com/AppSys-SAS/devtool/compare/v1.5.2...v1.5.3) (2026-12-22)
+
+
+### Features
+
+* add pipelines to the Git page and show repositories without git ([2c3faf6](https://github.com/AppSys-SAS/devtool/commit/2c3faf640544177e2ea541ddabec4c75cf6fce58))
+* check at startup or on a schedule what the machine needs, and propose or run what is missing ([f9562a0](https://github.com/AppSys-SAS/devtool/commit/f9562a03ec023753e28e960be5cc8412ef93d64f))
+* show the dependencies of a project in their own tab and change their worktree at once ([9472027](https://github.com/AppSys-SAS/devtool/commit/947202793c80a4133d4f3d239869f645af50c012))
+* turn the Server page into a home page made of blocks ([d30525a](https://github.com/AppSys-SAS/devtool/commit/d30525acefb33a18277f26a6b215235ccbf32f47))
+* **ui:** link the Server page to the last version of the desktop app ([47021aa](https://github.com/AppSys-SAS/devtool/commit/47021aa70675d134a8a38ab632a9847e0254b026))
+
+
+### Bug Fixes
+
+* check the tasks of an item as the rights on it allow ([4e0dcfd](https://github.com/AppSys-SAS/devtool/commit/4e0dcfd6e0b354168527b7c894cb9dd2e884252e))
+* follow a merge to its end and read the lists again after an action ([51f22e7](https://github.com/AppSys-SAS/devtool/commit/51f22e7d5e39194aa5342f10df4c54c9b4e9975c))
+* **server:** follow the actions and checks of the bootstrap to their real end ([ea50a4a](https://github.com/AppSys-SAS/devtool/commit/ea50a4ad898421d0b3407d3efcd6a6ab39793e3d))
+* **server:** keep the failure of an action through a change of its entry ([0bc698c](https://github.com/AppSys-SAS/devtool/commit/0bc698c5b4fc8716e85467508a79680e32e4e508))
+* **server:** run each action of the bootstrap once, and follow those started by hand ([f9d3167](https://github.com/AppSys-SAS/devtool/commit/f9d3167777c7251b13af59414b627dffed03cef9))
+* **ui:** keep a dialog opening on its own from taking the keys typed elsewhere ([c2e35d1](https://github.com/AppSys-SAS/devtool/commit/c2e35d1de33fd3b4891527be64120125c13314a2))
+* **ui:** keep the blocks of the home page read in order as they grow ([fc2416d](https://github.com/AppSys-SAS/devtool/commit/fc2416d7f20ec03128de5666a0bc564ed37a97c9))
+* **ui:** keep the links of the sidebar on their row on a phone ([9eaaa51](https://github.com/AppSys-SAS/devtool/commit/9eaaa51c773e85ab839ff02afaee78dc75e13216))
+* **ui:** show hints over the text they explain only ([37130d8](https://github.com/AppSys-SAS/devtool/commit/37130d812894e550a923ab0df4e1720f7833d4ec))
+* **ui:** show the request of an agent over everything, then the secret, then the other dialogs ([fc777af](https://github.com/AppSys-SAS/devtool/commit/fc777af9263c2307e965c1707ccebf2a100ddb3a))
+
+
+### Miscellaneous Chores
+
+* release 1.5.3 ([5ee942c](https://github.com/AppSys-SAS/devtool/commit/5ee942c6d21ecb16477a82ca847f35cf28e63240))
+
 ## [1.5.2](https://github.com/AppSys-SAS/devtool/compare/v1.5.1...v1.5.2) (2026-12-19)
 
 
