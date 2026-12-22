@@ -2181,7 +2181,7 @@ export class DevtoolConfigure {
   }
 
   /**
-   * Reads the integrations, `{ <slug>: { name, type, url, icon, embed } }`, in the order they are
+   * Reads the integrations, `{ <slug>: { name, type, url, icon, embed, rightSidebar } }`, in the order they are
    * declared; those listing pull requests or issues are read by {@link readForgeIntegration}, their
    * token kept in {@link integrationTokens}.
    * @param slug Names the setting in warnings.
@@ -2213,6 +2213,10 @@ export class DevtoolConfigure {
       if (integration.icon !== undefined && !this.checkString(`${setting}.icon`, integration.icon)) {
         continue
       }
+      if (integration.rightSidebar !== undefined && typeof integration.rightSidebar !== 'boolean') {
+        this.addWarning(`${setting}.rightSidebar`, 'must be true or false')
+        continue
+      }
       if (type !== 'web') {
         const forgeIntegration = owner ? this.readForgeIntegration(setting, integrationSlug, type, integration, owner) : null
         if (!owner) {
@@ -2239,6 +2243,7 @@ export class DevtoolConfigure {
         icon: (integration.icon as string | undefined) ?? DEFAULT_INTEGRATION_ICON,
         url: integration.url,
         embed: integration.embed ?? true,
+        rightSidebar: integration.rightSidebar ?? true,
         provider: null,
         filters: [],
         agentActions: [],
@@ -2311,6 +2316,7 @@ export class DevtoolConfigure {
       icon: (integration.icon as string | undefined) ?? DEFAULT_FORGE_ICONS[kind],
       url: repository.webUrl,
       embed: false,
+      rightSidebar: integration.rightSidebar !== false,
       provider: { name: forge.name, label: forge.label },
       filters: this.readForgeFilters(`${setting}.filters`, kind, integration.filters),
       agentActions: this.readAgentActions(`${setting}.agentActions`, kind, integration.agentActions),

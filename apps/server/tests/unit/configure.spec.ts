@@ -1064,13 +1064,13 @@ describe('integrations', () => {
     const configure = await load({
       integrations: {
         mail: { name: 'Mail', url: 'https://mail.example.dev' },
-        docs: { name: 'Docs', type: 'web', icon: 'mdi:book', url: 'http://docs.example.dev/path', embed: false }
+        docs: { name: 'Docs', type: 'web', icon: 'mdi:book', url: 'http://docs.example.dev/path', embed: false, rightSidebar: false }
       }
     })
     expect(configure.warnings).toEqual([])
     expect(configure.integrations).toEqual([
-      { slug: 'mail', name: 'Mail', type: 'web', icon: 'lucide:app-window', url: 'https://mail.example.dev', embed: true, provider: null, filters: [], agentActions: [], badge: false, refresh: 0, mcp: null, mcpTarget: null },
-      { slug: 'docs', name: 'Docs', type: 'web', icon: 'mdi:book', url: 'http://docs.example.dev/path', embed: false, provider: null, filters: [], agentActions: [], badge: false, refresh: 0, mcp: null, mcpTarget: null }
+      { slug: 'mail', name: 'Mail', type: 'web', icon: 'lucide:app-window', url: 'https://mail.example.dev', embed: true, rightSidebar: true, provider: null, filters: [], agentActions: [], badge: false, refresh: 0, mcp: null, mcpTarget: null },
+      { slug: 'docs', name: 'Docs', type: 'web', icon: 'mdi:book', url: 'http://docs.example.dev/path', embed: false, rightSidebar: false, provider: null, filters: [], agentActions: [], badge: false, refresh: 0, mcp: null, mcpTarget: null }
     ])
     expect(configure.getForClient('1.0.0').integrations).toBe(configure.integrations)
   })
@@ -1090,7 +1090,8 @@ describe('integrations', () => {
         'icon': { name: 'Icon', icon: 5, url: 'https://icon.example.dev' },
         'ftp': { name: 'FTP', url: 'ftp://files.example.dev' },
         'nourl': { name: 'No URL' },
-        'embed': { name: 'Embed', url: 'https://embed.example.dev', embed: 'yes' }
+        'embed': { name: 'Embed', url: 'https://embed.example.dev', embed: 'yes' },
+        'wide': { name: 'Wide', url: 'https://wide.example.dev', rightSidebar: 'no' }
       }
     })
     expect(configure.integrations).toEqual([])
@@ -1101,7 +1102,8 @@ describe('integrations', () => {
       'integrations.icon.icon: is not a string.',
       'integrations.ftp.url: must be an http or https URL.',
       'integrations.nourl.url: must be an http or https URL.',
-      'integrations.embed.embed: must be true or false.'
+      'integrations.embed.embed: must be true or false.',
+      'integrations.wide.rightSidebar: must be true or false.'
     ])
   })
 
@@ -1133,6 +1135,7 @@ describe('pull requests and issues', () => {
       icon: 'lucide:git-pull-request',
       url: 'https://github.com/example/api',
       embed: false,
+      rightSidebar: true,
       provider: { name: 'github', label: 'GitHub' },
       filters: DEFAULT_FORGE_FILTERS.pullRequests,
       agentActions: [],

@@ -369,6 +369,8 @@ export interface IntegrationDefinition {
   url: string
   /** Whether the interface shows it in a frame, the load balancer then allowing the devtool to frame its host. */
   embed: boolean
+  /** Whether its page keeps the right sidebar of its project. */
+  rightSidebar: boolean
   /** The forge hosting the repository, its name in the configuration and the one shown, null for a web page. */
   provider: { name: string, label: string } | null
   /** The tabs of the list of its items, in order, none for a web page. */

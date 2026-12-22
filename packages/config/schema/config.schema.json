@@ -37,7 +37,7 @@
     "auth": { "$ref": "#/$defs/auth" },
     "integrations": {
       "type": "object",
-      "description": "Web tools shown under Environment and Configs in the sidebar. Pull requests and issues belong to a section or a project.",
+      "description": "Web tools shown under Env and Configs in the sidebar. Pull requests and issues belong to a section or a project.",
       "additionalProperties": { "allOf": [{ "$ref": "#/$defs/integration" }, { "properties": { "type": { "const": "web" } } }] }
     },
     "sections": {
@@ -309,8 +309,8 @@
             "login": { "type": "boolean", "default": false, "description": "Show the sign-in state of the identity provider." },
             "sort": { "type": "string", "enum": ["config", "name", "manual"], "default": "config", "description": "Order of the sections, and default order of their content." },
             "order": { "type": "array", "items": { "type": "string" }, "description": "With sort: manual, the section slugs shown first." },
-            "icons": { "type": "array", "items": { "type": "string", "pattern": "^integration:[^:]+$" }, "description": "Root integrations shown as icons on rows under the Environment and Configs links." },
-            "lines": { "type": "array", "items": { "type": "string", "pattern": "^integration:[^:]+$" }, "description": "Root integrations shown as rows under the Environment and Configs links." },
+            "icons": { "type": "array", "items": { "type": "string", "pattern": "^integration:[^:]+$" }, "description": "Root integrations shown as icons on rows under the Env and Configs links." },
+            "lines": { "type": "array", "items": { "type": "string", "pattern": "^integration:[^:]+$" }, "description": "Root integrations shown as rows under the Env and Configs links." },
             "worktrees": { "type": "boolean", "default": true, "description": "Offer the git worktrees of their repositories in the headers of the sections." }
           }
         },
@@ -821,6 +821,7 @@
         "type": { "type": "string", "enum": ["web", "pullRequests", "issues"], "default": "web" },
         "url": { "type": "string", "description": "web: the page shown. pullRequests and issues: the repository, its origin remote by default." },
         "embed": { "type": "boolean", "default": true, "description": "Show the page inside the devtool; false opens a new tab." },
+        "rightSidebar": { "type": "boolean", "default": true, "description": "On a project: keep its right sidebar beside the page; false leaves it out, with the button showing it." },
         "provider": { "type": "string", "enum": ["github", "gitlab"], "description": "The forge, guessed from github.* and gitlab.* hosts." },
         "token": { "type": "string", "description": "Access token of the forge. Value blocks are read." },
         "refresh": { "type": "number", "minimum": 0, "default": 5, "description": "Minutes between two reads, 0 to read from the button only." },

@@ -16,7 +16,7 @@ vi.mock('@/router', () => ({ default: { push: vi.fn() } }))
  * @returns The integration.
  */
 function pulls (url: string): IntegrationDefinition {
-  return { slug: 'pulls', name: 'Pull requests', type: 'pullRequests', icon: 'lucide:git-pull-request', url, embed: false, provider: null, filters: [], agentActions: [], badge: true, refresh: 5, mcp: null, mcpTarget: null }
+  return { slug: 'pulls', name: 'Pull requests', type: 'pullRequests', icon: 'lucide:git-pull-request', url, embed: false, rightSidebar: true, provider: null, filters: [], agentActions: [], badge: true, refresh: 5, mcp: null, mcpTarget: null }
 }
 
 /**

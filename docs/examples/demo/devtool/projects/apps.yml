@@ -207,7 +207,7 @@ projects:
     files:
       public: { name: Public files, path: public, showHidden: true, mcp: { read: keys, write: ask, input: deny, control: deny } }
     integrations:
-      front: { name: Front, icon: lucide:app-window, url: "https://app.localhost:17731", embed: true }
+      front: { name: Front, icon: lucide:app-window, url: "https://app.localhost:17731", embed: true, rightSidebar: false }
       pulls:
         name: Pull requests
         type: pullRequests

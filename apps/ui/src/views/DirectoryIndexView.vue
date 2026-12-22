@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { Icon } from '@iconify/vue'
 import { Bookmark, FolderTree, GitBranch, Sparkles, Undo2, Waypoints } from '@lucide/vue'
 import { TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
-import { RouterLink, RouterView } from 'vue-router'
+import { RouterLink, RouterView, useRoute } from 'vue-router'
 import CommandItem from '@/components/CommandItem.vue'
 import IntegrationLink from '@/components/IntegrationLink.vue'
 import DirectoryDependencies from '@/components/project/DirectoryDependencies.vue'
@@ -30,6 +30,9 @@ const TAB_CLASS = '-mb-px flex items-center gap-1.5 border-b-2 border-transparen
 
 const directoryDefinition = computed(() => configStore.getDirectory(props.projectSlug, props.directorySlug))
 const directory = computed(() => directoryDefinition.value?.directory ?? null)
+const route = useRoute()
+/** Whether the page shown keeps the right sidebar, an integration being set to go without it. */
+const sidebarKept = computed(() => directory.value?.integrations.find(integration => integration.slug === route.params.integration)?.rightSidebar !== false)
 const projectName = computed(() => directoryDefinition.value?.project.name ?? props.projectSlug)
 const directoryName = computed(() => directoryDefinition.value?.directory.name ?? props.directorySlug)
 const directoryDescription = computed(() => directoryDefinition.value?.directory.description ?? null)
@@ -107,6 +110,7 @@ function toggleBookmark (): void {
       :inert="layoutStore.covers('right')"
     />
     <SidebarFrame
+      v-if="sidebarKept"
       side="right"
       tag="aside"
       class="w-80 flex-col border-l bg-card"

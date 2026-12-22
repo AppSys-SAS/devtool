@@ -21,7 +21,7 @@ projects:
     lines: [ integration:pulls ]
 ```
 
-This adds a Mailpit button to the home page and a row under Environment in the sidebar, and a Pull requests
+This adds a Mailpit button to the home page and a row under Env in the sidebar, and a Pull requests
 row under the `web` project.
 
 ## Where you declare them
@@ -35,7 +35,7 @@ An integration lives in one of three places, and that decides where it shows:
 | `projects.<slug>.integrations` | the side panel of the project, and its row with `icons` and `lines` |
 
 A root integration shows in the sidebar only when [`adt.sidebar`](/configuration/devtool#the-sidebar) lists
-it: `icons` puts it as an icon on the rows under the Environment and Configs links, `lines` as a row under
+it: `icons` puts it as an icon on the rows under the Env and Configs links, `lines` as a row under
 those icons. The home page
 shows every root integration, listed or not: in its blocks, else under **Server settings**.
 
@@ -47,7 +47,8 @@ section or a project.
 A web integration needs a `name` and an http or https `url`. By default it opens inside the devtool, in a
 frame. To let the page load there, the load balancer removes its `X-Frame-Options` header and sets
 `frame-ancestors` to the devtool host. Set `embed: false` to open it in a new tab instead, which you need
-for pages that are not served by your load balancer and refuse frames.
+for pages that are not served by your load balancer and refuse frames. On a project, `rightSidebar: false` gives the
+page the whole width, without the right sidebar of the project.
 
 ```yaml [config.yml]
 sections:
@@ -234,6 +235,7 @@ to change the default actions of every integration with `adt.agentActions`.
 | `type` | `web`, `pullRequests`, `issues` | `web` | What the integration shows. |
 | `url` | string | origin remote (forges) | Web: required, the http(s) page. Forges: the repository. |
 | `embed` | boolean | `true` | Web: show it inside the devtool. Always `false` for forges. |
+| `rightSidebar` | boolean | `true` | On a project: keep its right sidebar beside the page. `false` leaves it out, with the button showing it. |
 | `provider` | `github`, `gitlab` | guessed | Forge of the repository. |
 | `token` | string | none | Access token, read with value blocks. |
 | `opAccount` | string | none | 1Password account used to read `op://` blocks of the token. |
