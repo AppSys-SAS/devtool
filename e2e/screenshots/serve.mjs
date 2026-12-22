@@ -80,6 +80,10 @@ try {
   await mkdir(path.join(data, 'environment', 'api'), { recursive: true })
   await writeFile(path.join(data, 'environment', 'api', 'config.local.yml'), '# Personal override of api/config.yml, never shared.\nserver:\n  greeting: Hello from my machine\n')
 
+  await mkdir(path.join(data, 'setup', 'reports'), { recursive: true })
+  await writeFile(path.join(data, 'setup', 'api.env'), 'DATABASE=shop\n')
+  await writeFile(path.join(data, 'setup', 'release-tool'), '#!/bin/sh\necho "release-tool 1.0.0"\n', { mode: 0o755 })
+
   server = spawn(process.execPath, [devtool, '--config-folder', path.join(demo, 'devtool'), 'server'], { cwd: demo, env, stdio: 'inherit' })
   server.once('exit', code => stopContainers(code ?? 1))
 } catch (error) {

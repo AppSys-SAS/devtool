@@ -50,9 +50,38 @@
       "description": "Projects (folders) with their commands, services, files and integrations, by slug.",
       "additionalProperties": { "$ref": "#/$defs/project" }
     },
+    "bootstrap": {
+      "type": "object",
+      "description": "What the machine of each developer needs, by slug: a check, and the action proposed when it fails.",
+      "additionalProperties": { "$ref": "#/$defs/bootstrapEntry" }
+    },
     "environment": { "$ref": "#/$defs/environment" }
   },
   "$defs": {
+    "bootstrapCommand": {
+      "description": "A command of a project, command:<project>/<command>, or a command line.",
+      "anyOf": [
+        { "type": "string", "pattern": "^command:.+/.+$" },
+        { "$ref": "#/$defs/plainArgs" }
+      ],
+      "examples": ["command:api/setup", ["node", "setup.mjs"]]
+    },
+    "bootstrapEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Each entry needs an action and a check once the configuration files are merged.",
+      "properties": {
+        "name": { "type": "string", "description": "Default: the name of the command, else the slug." },
+        "action": { "$ref": "#/$defs/bootstrapCommand", "description": "What is run when the check fails: a command of a project, command:<project>/<command>, or a command line. The entry is ignored while the project is not on the machine." },
+        "check": { "$ref": "#/$defs/bootstrapCommand", "description": "Tells with exit code 0 that nothing is to be done, any other code asking for the action; its last line of output is shown as the reason. Same forms as action." },
+        "startup": { "type": "boolean", "default": false, "description": "Check when the devtool starts." },
+        "cron": { "type": "string", "description": "Cron expression: also check on this schedule.", "examples": ["0 9 * * *"] },
+        "confirm": { "type": "boolean", "default": true, "description": "Propose the action in a window; false runs it at once." },
+        "prompt": { "type": "boolean", "description": "Show the action and its questions in a dialog, instead of opening its terminal. Default: the prompt of the command, else false." },
+        "path": { "type": "string", "description": "Folder an action given as a command line runs in, relative to the workspace. Default: the workspace, else the home folder." },
+        "env": { "$ref": "#/$defs/env", "description": "Environment variables of an action given as a command line and of its check." }
+      }
+    },
     "iconName": {
       "type": "string",
       "description": "An Iconify icon name, prefix:name.",

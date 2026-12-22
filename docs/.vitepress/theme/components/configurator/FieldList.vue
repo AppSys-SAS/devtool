@@ -147,6 +147,7 @@ function removeMatching (at: ConfigPath, keys: readonly string[]): void {
       :label="field.label"
       :placeholder="field.placeholder"
       :hint="field.hint"
+      :commands="field.commands"
     />
     <ConfigField
       v-else

@@ -53,8 +53,18 @@ class CommandRunsStore {
    */
   show (title: string, onFinished: (() => void) | null = null): string {
     const tag = `${Date.now()}-${Math.random().toString(36).slice(2)}`
-    this.current.value = { tag, title, onFinished }
+    this.follow(tag, title, onFinished)
     return tag
+  }
+
+  /**
+   * Shows in the dialog a command the server started on its own.
+   * @param tag The tag identifying the command.
+   * @param title The title of the dialog.
+   * @param onFinished Runs once the command is finished.
+   */
+  follow (tag: string, title: string, onFinished: (() => void) | null = null): void {
+    this.current.value = { tag, title, onFinished }
   }
 
   /**

@@ -47,6 +47,8 @@ export interface FieldDefinition {
   numbers?: boolean
   /** A list holding one item is written as the item alone. */
   single?: boolean
+  /** A command line may be command:<project>/<command> instead, a command of the configuration. */
+  commands?: boolean
   /** A list left without items is written as an empty list instead of removing the key. */
   keepEmptyList?: boolean
   /** Map values are read as YAML: true, 42 and [a, b] keep their types. */
@@ -630,6 +632,31 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
         addLabel: 'Add a project',
         newValue: read => ({ name: 'New project', section: sectionSlugs(read)[0] }),
         fields: PROJECT_FIELDS
+      }
+    ]
+  },
+  {
+    title: 'Bootstrap',
+    description: 'What the machine of each developer needs: a check, and the action proposed when it fails.',
+    fields: [
+      {
+        path: ['bootstrap'],
+        label: '',
+        type: 'entries',
+        base: 'setup',
+        addLabel: 'Add an entry',
+        newValue: () => ({ name: 'Install the tools', action: ['./setup.sh'], check: ['./check-setup.sh'], startup: true }),
+        fields: [
+          { path: ['name'], label: 'Name', hint: 'The name of the command, else the slug, when unset.' },
+          { path: ['action'], label: 'Action', type: 'args', commands: true, placeholder: 'command:api/setup', hint: 'command:<project>/<command> or a command line.' },
+          { path: ['check'], label: 'Check', type: 'args', commands: true, placeholder: 'command:api/check-setup', hint: 'Succeeds when nothing is to be done. Same forms as the action.' },
+          { path: ['startup'], label: 'Check when the devtool starts', type: 'checkbox', defaultValue: false },
+          { path: ['cron'], label: 'Check on a schedule', placeholder: '0 9 * * *' },
+          { path: ['confirm'], label: 'Ask before running', type: 'checkbox', defaultValue: true },
+          { path: ['prompt'], label: 'In a dialog', type: 'select', options: BOOLEANS, hint: 'As the command says when unset, else in a terminal.', advanced: true },
+          { path: ['path'], label: 'Folder', placeholder: '~/setup', hint: 'Of a command line: the workspace when unset.', advanced: true },
+          { path: ['env'], label: 'Environment', type: 'map', placeholder: 'NO_COLOR=1', hint: 'Of a command line.', advanced: true }
+        ]
       }
     ]
   },

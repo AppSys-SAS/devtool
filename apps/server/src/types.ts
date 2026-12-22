@@ -153,6 +153,23 @@ export type ConnectionMessage
     data: { id: string, value: string | null }
   }
   | {
+    type: 'bootstrapRun'
+    /** `inputs`: the values typed for the inputs of its command, in order. */
+    data: { slug: string, inputs?: CommandInputValue[] }
+  }
+  | {
+    type: 'bootstrapLater'
+    data: { slugs: string[] }
+  }
+  | {
+    type: 'bootstrapPropose'
+    data: Record<string, never>
+  }
+  | {
+    type: 'bootstrapCheck'
+    data: Record<string, never>
+  }
+  | {
     type: 'certificateRenew'
     data: { name: string, tag: string | null }
   }

@@ -88,6 +88,7 @@ export default defineConfig({
           { text: 'The Git page', link: '/configuration/git' },
           { text: 'Commands and scripts', link: '/configuration/commands' },
           { text: 'Automation and secrets', link: '/configuration/automation' },
+          { text: 'Bootstrap', link: '/configuration/bootstrap' },
           { text: 'Files', link: '/configuration/files' },
           { text: 'Integrations', link: '/configuration/integrations' },
           { text: 'Sign-in', link: '/configuration/auth' },

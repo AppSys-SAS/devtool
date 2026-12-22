@@ -57,7 +57,7 @@ export function commandName (command: DirectoryExtra): string {
  * @param ask Whether the dialog is shown even when the default values are enough.
  * @param run Receives the values.
  */
-function withInputs (command: DirectoryExtra, ask: boolean, run: (inputs: CommandInputValue[]) => void): void {
+export function withInputs (command: DirectoryExtra, ask: boolean, run: (inputs: CommandInputValue[]) => void): void {
   const defaults = defaultCommandInputs(command.args)
   if (!defaults.length || (!ask && !missingCommandInputs(command.args, defaults).length)) {
     run(defaults)

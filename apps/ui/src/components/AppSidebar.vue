@@ -3,7 +3,7 @@ import { computed, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useLocalStorage } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
-import { ArrowDownUp, Bookmark, Bot, ChevronsDownUp, ChevronsUpDown, Download, FileCog, FolderDot, FolderTree, FolderX, GitBranch, Layers, Play, RefreshCw, RotateCcw, Square, Trash2, Waypoints } from '@lucide/vue'
+import { ArrowDownUp, Bookmark, Bot, ChevronsDownUp, ChevronsUpDown, Download, FileCog, FolderDot, FolderTree, FolderX, GitBranch, Layers, Play, RefreshCw, RotateCcw, Square, Trash2, Waypoints, Wrench } from '@lucide/vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import AuthSession from '@/components/AuthSession.vue'
 import PaletteMenu from '@/components/PaletteMenu.vue'
@@ -20,6 +20,7 @@ import { defaultShortcut, directoryShortcuts, integrationShortcuts, type Sidebar
 import { closeSection, iconFromMeta, startSection, stopSection } from '@/lib/directory-commands'
 import { hoverButtonsClass } from '@/lib/utils'
 import bookmarkStore from '@/stores/bookmark'
+import bootstrapStore from '@/stores/bootstrap'
 import commandRunsStore from '@/stores/command-runs'
 import configStore from '@/stores/config'
 import layoutStore from '@/stores/layout'
@@ -926,7 +927,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
     </ScrollArea>
     <Separator />
     <AuthSession v-if="sidebarSettings.login" />
-    <div class="flex items-center justify-between gap-2 px-3 py-2">
+    <div class="flex items-center justify-between gap-1 px-3 py-2">
       <RouterLink
         :to="{ name: 'dashboard' }"
         class="min-w-0 truncate text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
@@ -1001,6 +1002,18 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
             class="absolute -top-0.5 -right-0.5 flex size-4 items-center justify-center rounded-full bg-amber-500 text-[10px] font-semibold text-white"
           >{{ mcpWaiting }}</span>
         </RouterLink>
+      </Button>
+      <Button
+        v-if="bootstrapStore.todo.value.length"
+        size="icon"
+        variant="ghost"
+        class="relative size-8 shrink-0"
+        :title="`Setup: ${bootstrapStore.todo.value.length} to finish`"
+        :aria-label="`Setup: ${bootstrapStore.todo.value.length} to finish`"
+        @click="bootstrapStore.propose()"
+      >
+        <Wrench class="size-3.5" />
+        <span class="absolute -top-0.5 -right-0.5 flex size-4 items-center justify-center rounded-full bg-amber-500 text-[10px] font-semibold text-white">{{ bootstrapStore.todo.value.length }}</span>
       </Button>
       <Button
         size="icon"

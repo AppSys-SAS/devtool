@@ -3,6 +3,7 @@ import { defaultDocument, useEventListener } from '@vueuse/core'
 import type { EnvironmentAction, EnvironmentKeyChoicePayload, FileEntryPayload, ForgeChangesTarget, ForgeItemPayload, ForgePipelinesPayload, ForgeTimelinePayload, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WorktreeSharedHost } from '@/lib/services'
 import type { WsConfigPayload } from '@/types'
+import bootstrapStore from './bootstrap'
 import configStore from './config'
 import { connectStreamOutput } from './command-stream-output'
 import filesStore from './files'
@@ -129,6 +130,9 @@ class WsStore {
             break
           case 'secretDone':
             secretsStore.remove((payload.data as { id: string }).id)
+            break
+          case 'bootstrap':
+            bootstrapStore.load(payload.data as never)
             break
           case 'certificates':
             certificatesStore.load(payload.data as never)
@@ -1032,6 +1036,7 @@ class WsStore {
     sessionStore.load(null)
     environmentStore.load(null)
     secretsStore.reset()
+    bootstrapStore.load([])
     certificatesStore.load([])
     forgeItemsStore.load([])
     forgeListsStore.disconnected()

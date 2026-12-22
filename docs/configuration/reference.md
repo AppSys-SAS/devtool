@@ -35,6 +35,7 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `sections` | map | | [Sections](/configuration/sections) |
 | `projects` | map | | [Projects](/configuration/projects) |
 | `integrations` | map | | [Integrations](/configuration/integrations) |
+| `bootstrap` | map | | [Bootstrap](/configuration/bootstrap) |
 | `loadBalancers` | map | | [Certificates](/configuration/certificates) |
 | `passthrough` | list | | [Network and DNS](/configuration/network) |
 | `dns` | map | | [Network and DNS](/configuration/network) |
@@ -218,6 +219,19 @@ Also under `sections.<slug>.integrations.<slug>`, `projects.<slug>.integrations.
 | `acme.command` | list | none | [Certificates](/configuration/certificates) |
 | `acme.env` | map | none | [Certificates](/configuration/certificates) |
 | `acme.opAccount`, `.unless`, `.answers` | | | [Automation](/configuration/automation) |
+
+## bootstrap
+
+| Key | Type | Default | Page |
+|---|---|---|---|
+| `bootstrap.<slug>.action`, `.check` | `command:<project>/<command>` or a list | required | [Bootstrap](/configuration/bootstrap#the-action-and-its-check) |
+| `bootstrap.<slug>.startup` | boolean | `false` | [Bootstrap](/configuration/bootstrap#when-it-is-checked) |
+| `bootstrap.<slug>.cron` | string | none | [Bootstrap](/configuration/bootstrap#when-it-is-checked) |
+| `bootstrap.<slug>.confirm` | boolean | `true` | [Bootstrap](/configuration/bootstrap#run-without-asking) |
+| `bootstrap.<slug>.prompt` | boolean | the `prompt` of the command | [Bootstrap](/configuration/bootstrap#dialog-or-terminal) |
+| `bootstrap.<slug>.name` | string | the command, else the slug | [Bootstrap](/configuration/bootstrap) |
+| `bootstrap.<slug>.path` | path | `workspace`, else the home folder | [Bootstrap](/configuration/bootstrap#the-action-and-its-check) |
+| `bootstrap.<slug>.env` | map | none | [Bootstrap](/configuration/bootstrap#the-action-and-its-check) |
 
 ## passthrough[] and dns
 

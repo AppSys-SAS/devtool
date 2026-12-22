@@ -73,7 +73,8 @@ running, and trust the new authority again where you trusted the old one.
 
 | Page | What it shows |
 |---|---|
-| **Server** (the home page) | Configuration warnings (none), the order of the sidebar sections by drag and drop, and the two certificates with their **Renew** button: `localhost` renewed by a script, `demo.test` by lego from the local ACME authority |
+| **Setup to finish** (the window of the first start) | The bootstrap: the local settings of the API, asked in a dialog, and a tool installed in a terminal, each proposed while its check fails; a third entry runs without asking. Remove `data/setup` and restart the devtool to see it again |
+| **Server** (the home page) | Configuration warnings (none), where each entry of the bootstrap stands, the order of the sidebar sections by drag and drop, and the two certificates with their **Renew** button: `localhost` renewed by a script, `demo.test` by lego from the local ACME authority |
 | **Apps** section | Its play button starts the API (two instances) and the front together; the pull requests of `vuejs/core` as a row, the issues of the devtool repository and the guide of the demo as icons |
 | **API** project | Commands with every kind of input (buttons, list, checkbox, text), inputs asked in a dialog, in the row or on the page of the command, a command asking a question in a dialog, one answered on its own, value blocks read from files, from a command and from your sign-in, masked in the terminal; the scripts of `scripts/` and `tools/`, described by their header |
 | **Front** project | The front served by the load balancer, embedded, and its public files, hidden ones included |
