@@ -96,7 +96,10 @@ bootstrap:
     cron: "0 9 * * *"
 ```
 
-An entry whose action is running is not checked before its end.
+When items of the [environment](/configuration/environment/) are pulled at startup, the checks of the startup wait for
+the end of that pull, done, failed or cancelled.
+
+An entry whose action is running is not checked before its end, whoever started it.
 
 ## Dialog or terminal
 
@@ -106,9 +109,9 @@ its own way when you start it by hand.
 
 ## Run without asking
 
-`confirm: false` runs the action as soon as its check fails, without the window. If the action does not fix the
-check, the entry is then proposed in the window instead of being run again, at its next checks too. So is a command whose
-[inputs](/configuration/commands) have no default value, since someone has to type them.
+`confirm: false` runs the action as soon as its check fails, without the window. Once it ended, the action
+is not run again on its own until a check succeeds: the entry is proposed in the window instead. So is a command with a
+[choice](/configuration/commands) to make and no default value; a text left without default is run empty.
 
 ## Your own entries
 
@@ -120,6 +123,8 @@ bootstrap:
     startup: false
     cron: "0 14 * * 1"
 ```
+
+`cron: null` removes the schedule of the team.
 
 ## Reference
 
@@ -141,4 +146,5 @@ bootstrap:
 - `names no command of the project <project>`: the project is there, but not the command.
 - `is detached, nothing tells when it ends`: a `detached` command cannot be followed.
 - `needs a default value for <input>`: a command used as a check has an input to choose and no default.
-- `is not a cron expression`: fix the schedule.
+- `is not a cron expression`: fix the schedule, a date being none.
+- `must be a map of strings`: a value of `env` is a number or a boolean, put it in quotes.

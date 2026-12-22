@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import os from 'node:os'
+import { isDeepStrictEqual } from 'node:util'
 import type { BootstrapStatus, BootstrapTaskPayload, CommandArg, CommandInputValue } from '@appsys-sas/devtool-shared'
 import { defaultCommandInputs, expandCommandArgs, logger, missingCommandInputs, replaceVariables, stripAnsi } from '@appsys-sas/devtool-shared'
 import { Cron } from 'croner'
@@ -74,6 +75,8 @@ interface BootstrapTask {
   failure: string | null
   /** Whether its action just failed or was stopped, no check having ended since. */
   failed: boolean
+  /** Whether its action ended, no check having told since that nothing is to be done. */
+  attempted: boolean
   /** When its check last ended, null before it does. */
   checkedAt: number | null
   /** Whether the developer put it off until its next check. */
@@ -113,6 +116,20 @@ function checkValues ({ check }: BootstrapEntry): string {
  */
 function actionValues ({ target, args, cwd, env }: BootstrapCommand): string {
   return JSON.stringify(target ?? { args, cwd, env })
+}
+
+/**
+ * Tells whether a terminal is the one of an action.
+ * @param stream The terminal.
+ * @param action The action.
+ * @returns True for a terminal of the command of the configuration the action names, else of the same command line, in
+ * the same folder with the same environment.
+ */
+function runsAction (stream: DevtoolCommandStream, { target, args, cwd, env }: BootstrapCommand): boolean {
+  if (target) {
+    return stream.projectSlug === target.projectSlug && stream.directorySlug === target.directorySlug && stream.command === target.slug
+  }
+  return stream.projectSlug === null && stream.command === null && isDeepStrictEqual([stream.args, stream.cwd, stream.env], [args, cwd, env])
 }
 
 /**
@@ -165,14 +182,14 @@ export class DevtoolBootstrap {
       const kept = previous.get(entry.slug)
       previous.delete(entry.slug)
       const changed = kept !== undefined && entryValues(kept.entry) !== entryValues(entry)
-      const task: BootstrapTask = kept ?? { entry, status: 'unchecked', reason: '', missing: '', failure: null, failed: false, checkedAt: null, postponed: false, asked: false, tag: null, check: null, unfollow: null }
+      const task: BootstrapTask = kept ?? { entry, status: 'unchecked', reason: '', missing: '', failure: null, failed: false, attempted: false, checkedAt: null, postponed: false, asked: false, tag: null, check: null, unfollow: null }
       if (checkValues(task.entry) !== checkValues(entry)) {
         this.forgetAnswer(task)
       }
       task.entry = entry
       this._tasks.set(entry.slug, task)
       if (entry.cron) {
-        this._jobs.push(new Cron(entry.cron, { protect: true }, async () => this.trigger(task)))
+        this._jobs.push(new Cron(entry.cron, { protect: true }, async () => this._started || !entry.startup ? this.trigger(task) : undefined))
       }
       if (this._started && !kept && entry.startup) {
         checks.push(async () => this.trigger(task))
@@ -203,15 +220,35 @@ export class DevtoolBootstrap {
   }
 
   /**
-   * Checks the entries checked when the server starts.
+   * Checks the entries checked when the server starts, a check in progress done again unless it follows an action.
    */
   start (): void {
     this._started = true
     for (const task of this._tasks.values()) {
-      if (task.entry.startup) {
+      if (task.entry.startup && task.status !== 'running') {
+        this.stopCheck(task)
         void this.trigger(task)
       }
     }
+  }
+
+  /**
+   * Follows a terminal whenever it runs the action of an entry without the bootstrap having started it, the entry then
+   * checked again once it ends.
+   * @param stream The terminal.
+   */
+  watch (stream: DevtoolCommandStream): void {
+    stream.events.on('update', () => {
+      if (!stream.active) {
+        return
+      }
+      for (const task of this._tasks.values()) {
+        if (task.status !== 'running' && runsAction(stream, task.entry.action)) {
+          task.asked = false
+          this.follow(task, stream, task.entry.action)
+        }
+      }
+    })
   }
 
   /**
@@ -303,20 +340,19 @@ export class DevtoolBootstrap {
   }
 
   /**
-   * Finds a terminal already running or starting a command of the configuration.
-   * @param command The command.
+   * Finds a terminal already running or starting an action.
+   * @param action The action.
    * @returns The terminal, undefined when none runs it.
    */
-  private runningStream ({ target }: BootstrapCommand): DevtoolCommandStream | undefined {
-    return target
-      ? this._host.streams().find(stream => stream.active && stream.projectSlug === target.projectSlug && stream.directorySlug === target.directorySlug && stream.command === target.slug)
-      : undefined
+  private runningStream (action: BootstrapCommand): DevtoolCommandStream | undefined {
+    return this._host.streams().find(stream => stream.active && runsAction(stream, action))
   }
 
   /**
-   * Runs the check of an entry, replacing the one in progress, then follows, runs or proposes its action when needed.
-   * A check that cannot tell proposes nothing, but an entry to do stays to do, why it could not tell kept beside its
-   * reason, and one whose action just failed or was stopped is to do.
+   * Runs the check of an entry, replacing the one in progress, then runs or proposes its action when needed. An action
+   * started meanwhile is followed instead, whatever the check said. A check that cannot tell proposes nothing, but an entry to do stays to do, why it could not tell kept beside its
+   * reason, and one whose action just failed or was stopped is to do. An action that ended is run again on its own only
+   * once a check told that nothing was to be done.
    * @param task The entry.
    * @param options What follows.
    * @param options.launch Whether an action needing no confirmation may run at once.
@@ -332,23 +368,24 @@ export class DevtoolBootstrap {
     if (task.check !== controller) {
       return
     }
+    task.check = null
+    const running = this.runningStream(entry.action)
+    if (running) {
+      task.asked = false
+      this.follow(task, running, entry.action)
+      return
+    }
     const { failed } = task
     task.failed = false
-    task.check = null
     task.checkedAt = Date.now()
     task.failure = verdict.needed === null ? verdict.reason : null
     if (verdict.needed !== null) {
       task.missing = verdict.needed ? verdict.reason : ''
+      task.attempted &&= verdict.needed
     }
     if (verdict.needed) {
-      const running = this.runningStream(entry.action)
-      if (running) {
-        task.asked = false
-        this.follow(task, running, entry.action)
-        return
-      }
       const inputs = defaultCommandInputs(entry.action.args)
-      if (launch && !entry.confirm && !missingCommandInputs(entry.action.args, inputs).length) {
+      if (launch && !task.attempted && !entry.confirm && !missingCommandInputs(entry.action.args, inputs).length) {
         task.asked = false
         await this.launch(task, inputs)
         return
@@ -490,6 +527,9 @@ export class DevtoolBootstrap {
    */
   private follow (task: BootstrapTask, stream: DevtoolCommandStream, action: BootstrapCommand): void {
     task.unfollow?.()
+    if (stream.tag !== task.tag) {
+      task.tag = null
+    }
     let active: boolean | null = null
     const updated = (): void => {
       if (stream.active === active) {
@@ -503,9 +543,11 @@ export class DevtoolBootstrap {
       if (active) {
         this.stopCheck(task)
         task.status = 'running'
+        task.failure = null
         this.publish()
       } else {
         task.asked = false
+        task.attempted = true
         task.failed = stream.exitCode !== 0 || stream.stopped
         void this.check(task, { launch: false })
       }

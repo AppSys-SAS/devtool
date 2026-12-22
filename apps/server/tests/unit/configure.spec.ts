@@ -3370,12 +3370,12 @@ describe('bootstrap', () => {
     const setup = await makeFolder('setup')
     const configure = await loadBootstrap({
       tools: { name: 'Tools', path: 'setup', env: { TOKEN: '{{ $(printf token) }}' }, action: ['node', 'install.mjs', 2], check: ['node', 'check.mjs'], cron: '@daily', confirm: false, prompt: true },
-      plain: { action: ['./install.sh'], check: 'command:api/check', startup: true }
+      plain: { action: ['./install.sh'], check: 'command:api/check', startup: true, cron: null, env: null }
     })
     expect(configure.warnings.filter(warning => warning.startsWith('bootstrap'))).toEqual([])
     expect(configure.bootstrap).toMatchObject([
       { name: 'Tools', confirm: false, prompt: true, action: { target: null, args: ['node', 'install.mjs', '2'], env: { TOKEN: '{{ $(printf token) }}' }, cwd: setup }, check: { target: null, args: ['node', 'check.mjs'], env: { TOKEN: '{{ $(printf token) }}' }, cwd: setup } },
-      { name: 'plain', confirm: true, prompt: false, action: { cwd: workspace }, check: { target: { slug: 'check' }, cwd: path.join(workspace, 'api') } }
+      { name: 'plain', cron: null, confirm: true, prompt: false, action: { cwd: workspace, env: {} }, check: { target: { slug: 'check' }, cwd: path.join(workspace, 'api') } }
     ])
     expect(configure.bootstrap[0].check.automation).not.toBeNull()
   })
@@ -3409,12 +3409,15 @@ describe('bootstrap', () => {
       detached: { ...valid, action: 'command:api/server' },
       input: { ...valid, check: 'command:api/channel' },
       cron: { ...valid, cron: 'every day' },
-      never: { ...valid, startup: false },
-      folder: { ...valid, path: 'nowhere' }
+      date: { ...valid, cron: '2030-01-01T09:00:00' },
+      never: { ...valid, startup: false, cron: null },
+      folder: { ...valid, path: 'nowhere' },
+      env: { ...valid, env: { CHANNEL: 'stable', PORT: 3000 } }
     })
     expect(configure.bootstrap).toEqual([])
     const warnings = configure.warnings.filter(warning => warning.startsWith('bootstrap'))
-    expect(warnings.map(warning => warning.split(':')[0])).toEqual(['bootstrap.command.action', 'bootstrap.form.action', 'bootstrap.action.action', 'bootstrap.check.check', 'bootstrap.detached.action', 'bootstrap.input.check', 'bootstrap.cron.cron', 'bootstrap.never', 'bootstrap.folder.path'])
+    expect(warnings.map(warning => warning.split(':')[0])).toEqual(['bootstrap.command.action', 'bootstrap.form.action', 'bootstrap.action.action', 'bootstrap.check.check', 'bootstrap.detached.action', 'bootstrap.input.check', 'bootstrap.cron.cron', 'bootstrap.date.cron', 'bootstrap.never', 'bootstrap.folder.path', 'bootstrap.env.env'])
+    expect(warnings.at(-1)).toContain('PORT')
   })
 
   it('keeps an action whose inputs have to be typed, and warns about the settings it does not use', async () => {

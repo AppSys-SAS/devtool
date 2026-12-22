@@ -318,6 +318,15 @@ export class DevtoolEnvironment {
   }
 
   /**
+   * Whether items are declared to be pulled when the server starts.
+   *
+   * @returns True when some are.
+   */
+  get pullsAtStartup (): boolean {
+    return this._options?.autoPulls.some(autoPull => autoPull.startup) ?? false
+  }
+
+  /**
    * Pulls the items declared to be pulled when the server starts.
    */
   async pullAtStartup (): Promise<void> {
