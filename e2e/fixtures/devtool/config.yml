@@ -95,4 +95,4 @@ projects:
       call:
         name: Call
         args: [ sh, -c, 'echo "calls $SHOP_URL"; sleep 60' ]
-        env: { SHOP_URL: "%{ADT:URL:shop:web}" }
+        env: { SHOP_URL: "%{ADT:URL:shop:web}", SHOP_PORT: "%{ADT:PORT:shop:http}", APP_DIR: "%{ADT:DIR:app}" }

@@ -2,6 +2,7 @@ import type { EventEmitter } from 'node:events'
 import type {
   CertificatePayload,
   CommandInputValue,
+  DependencySource,
   DirectoryDependency,
   ForgeItemsPayload,
   EnvironmentKeysPayload,
@@ -202,16 +203,14 @@ export interface McpHost {
   serveFromWorktree(section: string, directory: string, service: string, hosts: string[] | null, worktree: string | null, folder?: string): Promise<WorktreeServing>
 
   /**
-   * Chooses the copy of the project a dependency of a directory comes from, choosing the default forgetting the choice.
+   * Chooses the copies of the projects dependencies of a directory come from, all of them or none, choosing the
+   * default forgetting the choice.
    * @param section The section holding the directory, the copy of a section in a worktree included.
    * @param directory The directory.
-   * @param dependency The key of the dependency, as the directory lists it.
-   * @param worktree The name of the worktree whose copy gives it, null for the sections themselves.
-   * @param folder When given, the folder the worktree was allowed with, the change being refused once its name names
-   * another folder.
-   * @returns The dependency as the configuration read again lists it, null when it no longer does.
+   * @param sources The dependencies and where each comes from.
+   * @returns Each dependency as the configuration read again lists it, null when it no longer does.
    */
-  dependOn(section: string, directory: string, dependency: string, worktree: string | null, folder?: string): Promise<DirectoryDependency | null>
+  dependOn(section: string, directory: string, sources: DependencySource[]): Promise<(DirectoryDependency | null)[]>
 
   /**
    * Gives what a command of the configuration is as the configuration read last declares it, its automation

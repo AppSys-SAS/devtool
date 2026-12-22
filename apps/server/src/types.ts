@@ -1,7 +1,7 @@
 import type { ConfigSources, RawConfig } from '@appsys-sas/devtool-config'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { McpUiMessage } from '@appsys-sas/devtool-mcp'
-import type { CommandInputValue, EnvironmentAction, FileEntryPayload, ForgeAction, ForgeChangesTarget, ForgePipelineAction, ForgePipelineTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { CommandInputValue, DependencySource, EnvironmentAction, FileEntryPayload, ForgeAction, ForgeChangesTarget, ForgePipelineAction, ForgePipelineTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
@@ -446,9 +446,9 @@ export type ConnectionMessage
     data: { section: string, directory: string, service: string, hosts: string[] | null, worktree: string | null }
   }
   | {
-    /** `dependency`: the key of a dependency of the directory; `worktree`: the worktree whose copy gives it, null for the sections themselves. */
+    /** `sources`: where dependencies of the directory are to come from, all changed or none. */
     type: 'worktreeDepend'
-    data: { section: string, directory: string, dependency: string, worktree: string | null }
+    data: { section: string, directory: string, sources: DependencySource[] }
   }
   | {
     type: 'envRefresh'

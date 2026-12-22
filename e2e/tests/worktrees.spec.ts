@@ -142,15 +142,16 @@ test.describe('worktrees', () => {
     await page.goto('/p/repo@feature-login/d/client')
     const details = page.getByRole('complementary').last()
     const dependency = details.getByTestId('dependency-shop:service:web')
+    await details.getByRole('button', { name: /^Call/ }).locator('..').getByTitle('Start').click()
+    await expect(page.locator('.xterm-rows')).toContainText('calls http://shop-feature-login.example.test:16731')
+    await expect(page.getByTestId('stream-outdated')).toHaveCount(0)
+
+    await details.getByRole('tab', { name: 'Dependencies' }).click()
     await expect(details.getByRole('link', { name: /From Shop/ })).toHaveAttribute('href', '/p/repo@feature-login/d/shop')
     await expect(dependency).toContainText('Service web')
     await expect(dependency).toContainText('shop-feature-login.example.test')
     const picker = dependency.getByRole('button', { name: /^Copy of Shop giving Service web/ })
     await expect(picker).toHaveAccessibleName('Copy of Shop giving Service web: feature-login')
-
-    await details.getByRole('button', { name: /^Call/ }).locator('..').getByTitle('Start').click()
-    await expect(page.locator('.xterm-rows')).toContainText('calls http://shop-feature-login.example.test:16731')
-    await expect(page.getByTestId('stream-outdated')).toHaveCount(0)
 
     await picker.click()
     await expect(page.getByRole('menuitem', { name: 'feature-login default' })).toBeVisible()
@@ -180,6 +181,46 @@ test.describe('worktrees', () => {
     await page.getByRole('complementary').first().getByRole('button', { name: 'Stop the section' }).click({ force: true })
   })
 
+  test('changes every dependency of a project at once in its own tab, still open after a reload', async ({ page }) => {
+    const chosen = async (): Promise<unknown[]> => (JSON.parse(await readFile(stateFile, 'utf8')) as { dependencies: { dependency: string, source: unknown }[] }).dependencies.map(({ dependency, source }) => [dependency, source])
+    await page.goto('/p/repo/d/shop')
+    const details = page.getByRole('complementary').last()
+    await expect(details.getByText('16740')).toBeVisible()
+    await expect(details.getByRole('tab')).toHaveCount(0)
+
+    await page.goto('/p/repo@feature-login/d/client')
+    await expect(details.getByRole('tab', { name: 'Project' })).toHaveAttribute('aria-selected', 'true')
+    await details.getByRole('tab', { name: 'Dependencies 3' }).click()
+    await expect(details.getByRole('button', { name: /^Call/ })).toBeHidden()
+    const every = details.getByRole('button', { name: /^The copy giving every dependency/ })
+    const shop = details.getByRole('button', { name: /^The copy of Shop giving every value/ })
+    await expect(every).toHaveAccessibleName('The copy giving every dependency: mixed')
+    await expect(shop).toHaveAccessibleName('The copy of Shop giving every value: feature-login')
+    await every.click()
+    await expect(page.getByRole('menuitem', { name: 'feature-login 2 of 3' })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Reset to default' })).toHaveCount(0)
+    await page.getByRole('menuitem', { name: 'base 3 of 3' }).click()
+    await expect(every).toHaveAccessibleName('The copy giving every dependency: base')
+    expect(await chosen()).toEqual([['shop:service:web', null], ['shop:port:http', null]])
+
+    await page.reload()
+    await expect(details.getByRole('tab', { name: 'Dependencies 3' })).toHaveAttribute('aria-selected', 'true')
+    await shop.click()
+    await page.getByRole('menuitem', { name: 'feature-login 2 of 2' }).click()
+    await expect(shop).toHaveAccessibleName('The copy of Shop giving every value: feature-login')
+    expect(await chosen()).toEqual([])
+
+    await details.getByTestId('dependency-shop:port:http').getByRole('button', { name: /^Copy of Shop giving Port http/ }).click()
+    await page.getByRole('menuitem', { name: 'base', exact: true }).click()
+    await expect(shop).toHaveAccessibleName('The copy of Shop giving every value: mixed')
+    await every.click()
+    await page.getByRole('menuitem', { name: 'Reset to default' }).click()
+    await expect(shop).toHaveAccessibleName('The copy of Shop giving every value: feature-login')
+    expect(await chosen()).toEqual([])
+    await details.getByRole('tab', { name: 'Project' }).click()
+    await expect(details.getByRole('button', { name: /^Call/ })).toBeVisible()
+  })
+
   test('tells a dependency chosen from a worktree holding no copy of its project, and forgets the choice on reset', async ({ page }) => {
     const state = JSON.parse(await readFile(stateFile, 'utf8')) as Record<string, unknown>
     const gone = { section: 'repo', project: 'client', owner: null, dependency: 'shop:service:web', source: { repository: '/elsewhere/.git', worktree: '/elsewhere/wt' } }
@@ -188,6 +229,7 @@ test.describe('worktrees', () => {
     await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
 
     await page.goto('/p/repo/d/client')
+    await page.getByRole('tab', { name: 'Dependencies' }).click()
     const dependency = page.getByRole('complementary').last().getByTestId('dependency-shop:service:web')
     await expect(dependency).toContainText('/elsewhere/wt holds no copy of Shop')
     await expect(dependency).toContainText('shop.example.test')

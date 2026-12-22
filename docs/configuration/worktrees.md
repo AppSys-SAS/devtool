@@ -151,11 +151,16 @@ Each variable naming another project is a dependency of the project: the folder 
 value comes from the copy of that project in the same worktree, or from the folder of the section when the worktree
 holds no copy of it.
 
-The page of a project lists its dependencies under **Dependencies**, with the value each one gives, and lets you
-take it from somewhere else: `base`, the folder of the section, or any worktree holding a copy of the project. The
-choice holds for that project, in that place, for that dependency only: another project taking the same value
-keeps its own. It works both ways: `web` in a worktree can call the `api` of the section, and `web` in the
+The page of a project lists its dependencies in the **Dependencies** tab of its panel, with the value each one gives,
+and lets you take it from somewhere else: `base`, the folder of the section, or any worktree holding a copy of the
+project. The choice holds for that project, in that place, for that dependency only: another project taking the same
+value keeps its own. It works both ways: `web` in a worktree can call the `api` of the section, and `web` in the
 section can call the `api` of a worktree.
+
+The menu at the top of the tab changes every dependency of the project at once, and the one next to **From** those
+taken from that project, when it gives several. Each worktree tells how many of them it can give, such as `8 of 12`:
+the others stay as they are. The menu shows `mixed` when they come from different places, and **Reset to default**
+forgets the choices made.
 
 Say `web`, in the worktree `feature-login`, must call the `balancer` of the section while `balancer` has a copy
 in `feature-login` too: on the page of `web` in `feature-login`, take `balancer · service balancer` from `base`.

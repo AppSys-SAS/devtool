@@ -5,7 +5,7 @@ import path from 'node:path'
 import { type ConfigFileState, resolveConfigFolder } from '@appsys-sas/devtool-config'
 import { listGitWorktrees, readWorktreeContent, removeGitWorktree, stampCheckout, stampCheckouts, WORKTREE_HEAD_FILE, WORKTREE_INDEX_FILE, WORKTREE_LOGS_FOLDER, WORKTREES_FOLDER } from '@appsys-sas/devtool-git'
 import { SKILLS_FOLDER } from '@appsys-sas/devtool-skills'
-import type { DirectoryDependency, DirectoryExtra, FilePayload, FileTreePayload, GitOrdering, McpMessagePayload, PortOwner, ProjectDefinition, RuntimeConfig, SidebarOrderChange, SortMode, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
+import type { DependencySource, DirectoryDependency, DirectoryExtra, FilePayload, FileTreePayload, GitOrdering, McpMessagePayload, PortOwner, ProjectDefinition, RuntimeConfig, SidebarOrderChange, SortMode, WorktreeFilesApproval, WorktreeFilesPayload, WorktreeRemovalPayload, WorktreeServing } from '@appsys-sas/devtool-shared'
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { DevtoolAuthSession } from './auth-session.js'
@@ -31,7 +31,7 @@ import { DevtoolGitPage, fingerprint } from './git-page.js'
 import { SecretPrompts } from './secret-prompts.js'
 import { isInFolder, realPathOf } from './utils.js'
 import { copyWorktreeFiles, listWorktreeFiles, type WorktreeFilesPlace } from './worktree-files.js'
-import { parseSharedHostKey, type ServingChange, type ServingWorktree, sharedHostKey, WorktreeState } from './worktree-state.js'
+import { type DependencyChange, parseSharedHostKey, type ServingChange, type ServingWorktree, sharedHostKey, WorktreeState } from './worktree-state.js'
 import type {
   AgentStartPayload,
   CommandStreamCreatePayload,
@@ -722,9 +722,9 @@ export class DevtoolServer implements McpServerHost {
     }
 
     if (message.type === 'worktreeDepend') {
-      const { section, directory, dependency, worktree } = message.data
-      await this.dependOn(section, directory, dependency, worktree).catch(async (error: unknown) => {
-        const failure = `${section}/${directory}, ${dependency}: ${error instanceof Error ? error.message : String(error)}`
+      const { section, directory, sources } = message.data
+      await this.dependOn(section, directory, sources).catch(async (error: unknown) => {
+        const failure = `${section}/${directory}: ${error instanceof Error ? error.message : String(error)}`
         logger.warn('Server', 'Worktrees', failure)
         await this.notifyUser({ id: randomUUID(), client: 'devtool', message: failure, level: 'error', date: Date.now() })
       })
@@ -1654,49 +1654,63 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Chooses the copy of the project a dependency of a directory comes from, then reads the configuration again;
-   * choosing the default, the copy in the same worktree or the sections themselves without one, forgets the choice.
+   * Chooses the copies of the projects dependencies of a directory come from, then reads the configuration again;
+   * choosing the default of a dependency, the copy in the same worktree or the sections themselves without one,
+   * forgets its choice. Every change is checked before any is made: one refused leaves them all as they were.
    * @param section The section holding the directory, the copy of a section in a worktree included.
    * @param directory The directory.
-   * @param dependency The key of the dependency, as the directory lists it.
-   * @param worktree The name of the worktree whose copy gives it, null for the sections themselves.
-   * @param folder When given, the folder the worktree was allowed with, the change being refused once its name names
-   * another folder.
-   * @returns The dependency as the configuration read again lists it, null when it no longer does.
-   * @throws When the directory does not list the dependency, the worktree holds no copy of its project or one of the
-   * worktrees is being removed, the choice cannot be kept, or the load balancer fails to apply the configuration.
+   * @param sources The dependencies and where each comes from.
+   * @returns Each dependency as the configuration read again lists it, null when it no longer does.
+   * @throws When the directory does not list a dependency, a worktree holds no copy of its project or one of the
+   * worktrees is being removed, the choices cannot be kept, or the load balancer fails to apply the configuration.
    */
-  async dependOn (section: string, directory: string, dependency: string, worktree: string | null, folder?: string): Promise<DirectoryDependency | null> {
+  async dependOn (section: string, directory: string, sources: DependencySource[]): Promise<(DirectoryDependency | null)[]> {
     const project = this.config.projects[section] as ProjectDefinition | undefined
-    const listed = project?.directories[directory]?.dependencies.find(candidate => candidate.key === dependency)
-    if (!project || !listed) {
-      throw new Error(`${section}/${directory} takes nothing named ${dependency}`)
-    }
-    const owner = project.worktree
+    const owner = project?.worktree ?? null
     if (owner && this.removingWorktree(owner.path) !== null) {
       throw new Error(`the worktree ${owner.name} is being removed`)
     }
-    let source: ServingWorktree | null = null
-    if (worktree !== null) {
-      const copy = Object.values(this.config.projects).find(candidate => candidate.worktree?.name === worktree && Object.hasOwn(candidate.directories, listed.project))?.worktree
-      if (!copy) {
-        throw new Error(`the worktree ${worktree} holds no copy of ${listed.project}`)
+    const changes = sources.map(({ dependency, worktree, folder }): DependencyChange => {
+      const listed = project?.directories[directory]?.dependencies.find(candidate => candidate.key === dependency)
+      if (!listed) {
+        throw new Error(`${section}/${directory} takes nothing named ${dependency}`)
       }
-      if (folder !== undefined && copy.path !== folder) {
-        throw new Error(`the worktree ${worktree} names another folder since it was allowed: ask again`)
+      const source = worktree === null ? null : this.dependencySource(listed.project, worktree, folder)
+      const fallback = owner && listed.worktrees.includes(owner.name) ? owner.name : null
+      return {
+        section: owner?.base ?? section,
+        project: directory,
+        owner: owner ? { repository: owner.repository, worktree: owner.path } : null,
+        dependency,
+        source: worktree === fallback ? undefined : source
       }
-      if (this.removingWorktree(copy.path) !== null) {
-        throw new Error(`the worktree ${worktree} is being removed`)
-      }
-      source = { repository: copy.repository, worktree: copy.path }
-    }
-    const fallback = owner && listed.worktrees.includes(owner.name) ? owner.name : null
-    await this.worktreeState.depend(
-      { section: owner?.base ?? section, project: directory, owner: owner ? { repository: owner.repository, worktree: owner.path } : null, dependency },
-      worktree === fallback ? undefined : source
-    )
+    })
+    await this.worktreeState.depend(changes)
     await this.reconfigure()
-    return this.config.projects[section]?.directories[directory]?.dependencies.find(candidate => candidate.key === dependency) ?? null
+    const dependencies = this.config.projects[section]?.directories[directory]?.dependencies ?? []
+    return sources.map(({ dependency }) => dependencies.find(candidate => candidate.key === dependency) ?? null)
+  }
+
+  /**
+   * Finds the worktree whose copy of a project a dependency is to come from.
+   * @param project The slug of the project.
+   * @param worktree The name of the worktree.
+   * @param folder When given, the folder the worktree was allowed with.
+   * @returns The worktree.
+   * @throws When the worktree holds no copy of the project, is in another folder or is being removed.
+   */
+  private dependencySource (project: string, worktree: string, folder?: string): ServingWorktree {
+    const copy = Object.values(this.config.projects).find(candidate => candidate.worktree?.name === worktree && Object.hasOwn(candidate.directories, project))?.worktree
+    if (!copy) {
+      throw new Error(`the worktree ${worktree} holds no copy of ${project}`)
+    }
+    if (folder !== undefined && copy.path !== folder) {
+      throw new Error(`the worktree ${worktree} names another folder since it was allowed: ask again`)
+    }
+    if (this.removingWorktree(copy.path) !== null) {
+      throw new Error(`the worktree ${worktree} is being removed`)
+    }
+    return { repository: copy.repository, worktree: copy.path }
   }
 
   /**

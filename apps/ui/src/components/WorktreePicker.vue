@@ -10,13 +10,17 @@ export interface WorktreeChoice {
   title?: string
   /** Whether a command runs in it. */
   running?: boolean
+  /** Shown after its name, such as how much it gives. */
+  note?: string
 }
 
 const props = withDefaults(defineProps<{
-  /** The worktree chosen, null for the folder of the section itself. */
-  current: string | null
+  /** The worktree chosen, null for the folder of the section itself, undefined when several are at once. */
+  current?: string | null
   /** The worktrees offered after the folder of the section itself. */
   worktrees: WorktreeChoice[]
+  /** Shown after the folder of the section itself, as the note of a worktree. */
+  baseNote?: string
   /** The choice marked as the default one, the worktree or null for the folder of the section itself; undefined for none. */
   fallback?: string | null
   /** Whether the trigger stands out, as when the choice is not the usual one. */
@@ -28,7 +32,7 @@ const props = withDefaults(defineProps<{
   /** Shown on hover of the trigger. */
   title?: string
   class?: string
-}>(), { fallback: undefined, highlighted: false, dot: false, title: undefined, class: undefined })
+}>(), { current: undefined, baseNote: undefined, fallback: undefined, highlighted: false, dot: false, title: undefined, class: undefined })
 
 const emit = defineEmits<{
   choose: [worktree: string | null]
@@ -66,7 +70,7 @@ function isFallback (worktree: string | null): boolean {
         @click.stop.prevent
       >
         <GitBranch class="size-3 shrink-0" />
-        <span class="truncate">{{ current ?? 'base' }}</span>
+        <span class="truncate">{{ current === undefined ? 'mixed' : current ?? 'base' }}</span>
         <ChevronDown class="size-3 shrink-0" />
         <span
           v-if="dot"
@@ -96,7 +100,11 @@ function isFallback (worktree: string | null): boolean {
             v-if="isFallback(null)"
             class="shrink-0 text-xs text-muted-foreground"
           >default</span>
-        </DropdownMenuItem>
+          <span
+            v-if="baseNote"
+            class="shrink-0 text-xs text-muted-foreground tabular-nums"
+          >{{ baseNote }}</span>
+</DropdownMenuItem>
         <DropdownMenuItem
           v-for="worktree in worktrees"
           :key="worktree.name"
@@ -113,6 +121,10 @@ function isFallback (worktree: string | null): boolean {
             v-if="isFallback(worktree.name)"
             class="shrink-0 text-xs text-muted-foreground"
           >default</span>
+          <span
+            v-if="worktree.note"
+            class="shrink-0 text-xs text-muted-foreground tabular-nums"
+          >{{ worktree.note }}</span>
           <span
             v-if="worktree.running"
             class="size-2 shrink-0 rounded-full bg-valid"

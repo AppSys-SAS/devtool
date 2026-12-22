@@ -3090,8 +3090,10 @@ describe('worktrees', () => {
     it('takes a value from the copy chosen for that project and that place only, the other projects and values keeping theirs', async () => {
       const state = new WorktreeState(null, true, async () => true)
       const feature = { repository: path.join(root, '.git'), worktree: path.join(root, '.worktrees', 'Feature Login') }
-      await state.depend({ section: 'main', project: 'web', owner: feature, dependency: 'api:service:web' }, null)
-      await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api:port:http' }, feature)
+      await state.depend([
+        { section: 'main', project: 'web', owner: feature, dependency: 'api:service:web', source: null },
+        { section: 'main', project: 'web', owner: null, dependency: 'api:port:http', source: feature }
+      ])
       const configure = await loadWithWorktrees(dependentConfig(), state)
 
       const copy = configure.projects['main@feature-login'].directories
@@ -3110,8 +3112,10 @@ describe('worktrees', () => {
       await fs.rm(path.join(root, '.worktrees', 'other', 'api'), { recursive: true })
       const state = new WorktreeState(null, true, async () => true)
       const repository = path.join(root, '.git')
-      await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api:port:http' }, { repository, worktree: path.join(root, '.worktrees', 'other') })
-      await state.depend({ section: 'main', project: 'web', owner: null, dependency: 'api:dir' }, { repository: '/elsewhere/.git', worktree: '/elsewhere/wt' })
+      await state.depend([
+        { section: 'main', project: 'web', owner: null, dependency: 'api:port:http', source: { repository, worktree: path.join(root, '.worktrees', 'other') } },
+        { section: 'main', project: 'web', owner: null, dependency: 'api:dir', source: { repository: '/elsewhere/.git', worktree: '/elsewhere/wt' } }
+      ])
       const configure = await loadWithWorktrees(dependentConfig(), state)
       const web = configure.projects.main.directories.web
       expect(web.env).toMatchObject({ API_PORT: '3000', API_DIR: path.join(workspace, 'api') })
