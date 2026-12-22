@@ -387,13 +387,17 @@ export class DevtoolServer implements McpServerHost {
     void instance._instances.prune()
     void instance.publishInstance()
     instance.certificates.start()
-    instance.bootstrap.start()
-    instance.environment
+    const pulled = instance.environment
       .refresh()
       .then(() => instance.environment.pullAtStartup())
       .catch((error: unknown) => {
         logger.warn('Server', 'Environment', `Not described or pulled at startup: ${error instanceof Error ? error.message : String(error)}`)
       })
+    if (instance.environment.pullsAtStartup) {
+      void pulled.then(() => instance.bootstrap.start())
+    } else {
+      instance.bootstrap.start()
+    }
     return instance
   }
 
@@ -1857,6 +1861,7 @@ export class DevtoolServer implements McpServerHost {
   async newCommandStream (data: CommandStreamCreatePayload, hooks: CommandStreamHooks = {}): Promise<DevtoolCommandStream> {
     return DevtoolCommandStream.create(this, data, false, hooks, stream => {
       this.commandStreams.push(stream)
+      this.bootstrap.watch(stream)
       this.mcp.streamsChanged()
     })
   }

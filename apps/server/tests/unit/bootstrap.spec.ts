@@ -19,7 +19,17 @@ class FakeStream {
 
   stopped = false
 
-  constructor (readonly projectSlug: string | null = null, readonly directorySlug: string | null = null, readonly command: string | null = null) {}
+  tag: string | null = null
+
+  /**
+   * @param projectSlug - The section of its command.
+   * @param directorySlug - The project of its command.
+   * @param command - Its command in the configuration, null for a command line.
+   * @param args - Its arguments.
+   * @param cwd - Its folder.
+   * @param env - Its environment.
+   */
+  constructor (readonly projectSlug: string | null = null, readonly directorySlug: string | null = null, readonly command: string | null = null, readonly args: string[] = [], readonly cwd = '', readonly env: Record<string, string> = {}) {}
 
   /**
    * Ends the process.
@@ -145,8 +155,10 @@ beforeEach(async () => {
       if (refusal) {
         throw refusal
       }
-      const stream = new FakeStream(data.projectSlug, data.directorySlug, data.options?.command ?? null)
+      const stream = new FakeStream(data.projectSlug, data.directorySlug, data.options?.command ?? null, data.args, data.options?.cwd, data.env ?? {})
+      stream.tag = data.options?.tag ?? null
       streams.push(stream)
+      bootstrap.watch(stream as unknown as DevtoolCommandStream)
       return stream as unknown as DevtoolCommandStream
     },
     streams: () => streams as unknown as DevtoolCommandStream[],
@@ -322,6 +334,10 @@ describe('the actions of the bootstrap', () => {
     expect(runs[0].data).toMatchObject({ projectSlug: 'acme', directorySlug: 'api', args: ['./setup', 'stable'], options: { command: 'setup', inputs: ['stable'], redirect: false } })
     expect(bootstrap.state()[0]).toMatchObject({ command: TARGET, status: 'running', attended: true, tag: runs[0].data.options?.tag })
     expect(bootstrap.state()[0].tag).toBeTruthy()
+
+    streams[0].end(1)
+    streams.push(new FakeStream('acme', 'api', 'setup'))
+    await vi.waitFor(() => expect(bootstrap.state()).toMatchObject([{ status: 'running', checking: false, attended: false, tag: null }]))
   })
 
   it('runs at once an action needing no confirmation, never twice in a row, proposing it when it fixed nothing', async () => {
@@ -346,6 +362,47 @@ describe('the actions of the bootstrap', () => {
     await vi.waitFor(async () => expect(await checks()).toBeGreaterThanOrEqual(done + 2), { timeout: 5000 })
     await delay(150)
     expect(runs).toHaveLength(1)
+  })
+
+  it('proposes rather than runs again an action that succeeded when its check could not tell then, until a check succeeds', async () => {
+    const check = line('test -f broken && exit 127; test -f ready && exit 0; echo missing; exit 1')
+    bootstrap.configure([entry('tools', { confirm: false, check })], folder)
+    bootstrap.start()
+    await vi.waitFor(() => expect(streams).toHaveLength(1))
+    await fs.writeFile(path.join(folder, 'broken'), '')
+    streams[0].end()
+    await vi.waitFor(() => expect(statuses()).toEqual({ tools: 'unknown' }))
+    await fs.rm(path.join(folder, 'broken'))
+    bootstrap.checkAll()
+    await vi.waitFor(() => expect(bootstrap.state()).toMatchObject([{ status: 'todo', reason: 'missing' }]))
+    expect(runs).toHaveLength(1)
+
+    await fs.writeFile(path.join(folder, 'ready'), '')
+    bootstrap.checkAll()
+    await vi.waitFor(() => expect(bootstrap.state()[0].status).toBe('done'))
+    await fs.rm(path.join(folder, 'ready'))
+    bootstrap.checkAll()
+    await vi.waitFor(() => expect(runs).toHaveLength(2))
+  })
+
+  it('follows a command started by hand, its entry to do or done, checked again once it ends', async () => {
+    const stream = new FakeStream('acme', 'api', 'setup')
+    stream.active = false
+    bootstrap.watch(stream as unknown as DevtoolCommandStream)
+    bootstrap.configure([entry('tools', { action: line('', { target: TARGET, args: ['./setup'] }) }), entry('other')], folder)
+    bootstrap.start()
+    await waitShown('tools', 'other')
+    stream.restart()
+    expect(shown()).toEqual(['other'])
+    await fs.writeFile(path.join(folder, 'tools'), '')
+    stream.end()
+    await vi.waitFor(() => expect(statuses()).toEqual({ tools: 'done', other: 'todo' }))
+    stream.restart()
+    expect(statuses()).toEqual({ tools: 'running', other: 'todo' })
+    await fs.rm(path.join(folder, 'tools'))
+    stream.end()
+    await waitShown('tools', 'other')
+    expect(runs).toEqual([])
   })
 
   it('no longer waits for an action the developer asked for once it ended, its terminal started again later', async () => {
@@ -377,7 +434,7 @@ describe('the actions of the bootstrap', () => {
     await waitShown('tools')
     streams[0].restart()
     expect(statuses()).toEqual({ tools: 'todo' })
-    expect(streams[0].events.listenerCount('update')).toBe(0)
+    expect(streams[0].events.listenerCount('update')).toBe(1)
   })
 
   it.each([true, false])('follows a command started by hand during the check rather than proposing or starting it, confirm: %s', async confirm => {
@@ -525,6 +582,24 @@ describe('a change of the configuration', () => {
     expect(readAuth.mock.calls).toEqual([['username']])
   })
 
+  it('follows the command line of an entry removed then brought back while it runs rather than running it twice', async () => {
+    const entries = [entry('tools', { confirm: false, action: line('', { args: ['./setup'] }) })]
+    bootstrap.configure(entries, folder)
+    bootstrap.start()
+    await vi.waitFor(() => expect(streams).toHaveLength(1))
+    bootstrap.configure([], folder)
+    bootstrap.configure(entries, folder)
+    expect(statuses()).toEqual({ tools: 'running' })
+    await fs.writeFile(path.join(folder, 'tools'), '')
+    streams[0].end()
+    await vi.waitFor(() => expect(statuses()).toEqual({ tools: 'done' }))
+    expect(runs).toHaveLength(1)
+
+    streams[0].restart()
+    bootstrap.configure([entry('elsewhere', { confirm: false, action: line('', { args: ['./setup'], env: { CHANNEL: 'beta' } }) })], folder)
+    await vi.waitFor(() => expect(runs).toHaveLength(2))
+  })
+
   it('leaves alone the terminal of an entry that is gone', async () => {
     bootstrap.configure([entry('tools')], folder)
     bootstrap.start()
@@ -534,6 +609,6 @@ describe('a change of the configuration', () => {
     streams[0].end(1)
     await waitChecks(1)
     expect(shown()).toEqual([])
-    expect(streams[0].events.listenerCount('update')).toBe(0)
+    expect(streams[0].events.listenerCount('update')).toBe(1)
   })
 })

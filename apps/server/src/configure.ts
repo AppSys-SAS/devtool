@@ -300,6 +300,22 @@ function gitVariables (folder: FolderInGit | undefined): Pick<VariableOwner, 'ro
   }
   return { root: folder.git?.toplevel ?? folder.real, branch: folder.git?.branch ?? '' }
 }
+
+/**
+ * Tells whether a text is a cron expression, a date being none.
+ * @param text The text.
+ * @returns True for a schedule that comes back.
+ */
+function isCronExpression (text: string): boolean {
+  try {
+    const job = new Cron(text, { paused: true })
+    job.stop()
+    return job.getPattern() !== undefined
+  } catch {
+    return false
+  }
+}
+
 const SIGNAL_REGEXP = /^SIG[A-Z0-9]+$/
 /** The names of the ports of a project, without the `:` separating the parts of a variable. */
 const PORT_NAME_REGEXP = /^[a-zA-Z0-9_.-]+$/
@@ -2647,10 +2663,10 @@ export class DevtoolConfigure {
     }
 
     const startup = this.readFlag(`${setting}.startup`, entry.startup, false)
-    if (entry.cron !== undefined && !this.checkCron(`${setting}.cron`, entry.cron)) {
+    const cron = entry.cron ?? null
+    if (cron !== null && !this.checkCron(`${setting}.cron`, cron)) {
       return null
     }
-    const cron = entry.cron ?? null
     if (!startup && cron === null) {
       this.addWarning(setting, 'is never checked, it needs startup: true or a cron')
       return null
@@ -2728,7 +2744,13 @@ export class DevtoolConfigure {
     if (cwd === null || !(await this.checkDirectory(`${setting}.path`, cwd))) {
       return null
     }
-    const command = this.readCommandLine(`${setting}.action`, entry.action, { env: toStringRecord(entry.env) ?? {}, cwd, shell: this.adt.shell, notifications: this.adt.notifications })
+    const env = toStringRecord(entry.env ?? {})
+    if (!env) {
+      const names = Object.entries(toRecord(entry.env)).filter(([, item]) => typeof item !== 'string').map(([name]) => name)
+      this.addWarning(`${setting}.env`, `must be a map of strings${names.length ? `, put the value of ${names.join(', ')} in quotes` : ''}`)
+      return null
+    }
+    const command = this.readCommandLine(`${setting}.action`, entry.action, { env, cwd, shell: this.adt.shell, notifications: this.adt.notifications })
     return command && { command, name: null, prompt: false }
   }
 
@@ -2755,15 +2777,7 @@ export class DevtoolConfigure {
    * @returns Whether it is one.
    */
   private checkCron (slug: string, value: unknown): value is string {
-    if (!this.checkString(slug, value)) {
-      return false
-    }
-    try {
-      new Cron(value as string, { paused: true }).stop()
-      return true
-    } catch {
-      return this.addWarning(slug, `${String(value)} is not a cron expression`)
-    }
+    return this.checkString(slug, value) && (isCronExpression(value as string) || this.addWarning(slug, `${String(value)} is not a cron expression`))
   }
 
   /**
