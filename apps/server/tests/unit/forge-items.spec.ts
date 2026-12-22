@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { ForgeError, LIST_PAGE_SIZE, type MediaChange, type MediaSource } from '@appsys-sas/devtool-git'
-import type { ForgeItemPayload, ForgeItemsPayload, ForgeListPayload, ForgeReportsPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
+import type { ForgeAction, ForgeItemPayload, ForgeItemsPayload, ForgeListPayload, ForgeReportsPayload, IntegrationDefinition, RuntimeConfig } from '@appsys-sas/devtool-shared'
 import { DEFAULT_AGENT_ACTIONS, DEFAULT_FORGE_FILTERS, DEFAULT_FORGE_LIST_QUERY, FORGE_COMPARED_BRANCHES, forgeComparisonTarget, logger, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommandAutomation } from '../../src/command-automation.js'
@@ -549,14 +549,22 @@ describe('the files of a pull request', () => {
 
 describe('the pages of a list, the items read alone and the suggestions of the filters', () => {
   /**
+   * Configures the items with an integration of issues.
+   * @param items The items.
+   */
+  function configureIssues (items: DevtoolForgeItems): void {
+    const issues = { slug: 'issues', name: 'Issues', type: 'issues', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    items.configure({ adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [issues], directories: {} } } } as unknown as RuntimeConfig, {}, {})
+  }
+
+  /**
    * Builds the items of an integration of issues whose forge answers with the functions given.
    * @param forge The functions of the forge.
    * @returns The items, configured.
    */
   function issuesOf (forge: Record<string, unknown>): DevtoolForgeItems {
-    const issues = { slug: 'issues', name: 'Issues', type: 'issues', url: 'https://github.com/example/api', provider: { name: 'github', label: 'GitHub' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
     const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
-    items.configure({ adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [issues], directories: {} } } } as unknown as RuntimeConfig, {}, {})
+    configureIssues(items)
     vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({ repository: { host: 'github.com', path: 'example/api' }, forge })
     return items
   }
@@ -700,6 +708,76 @@ describe('the pages of a list, the items read alone and the suggestions of the f
     expect(sent.at(-1)?.type).toBe('action')
     expect(issue).toHaveBeenCalledTimes(2)
     expect(pipelines).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads the items of the integration again after an action changing what its lists show, even one ending in an error, and not after another', async () => {
+    const act = vi.fn(async () => undefined)
+    const items = issuesOf({ act, issue: async () => ({ viewer: 'ada', item: null }), detail: async () => ({ id: 'I_4', html: '', permissions: {}, pullRequest: null }), timeline: async () => ({ events: [], before: null, remaining: 0 }) })
+    const refresh = vi.spyOn(items, 'refresh').mockResolvedValue()
+    const done = async (): Promise<void> => undefined
+    const doIt = (action: ForgeAction): Promise<void> => items.act('main/issues', 4, 9, action, { action: done, item: done, timeline: done, pipelines: done })
+
+    await doIt({ type: 'subscribe', subscribed: true })
+    expect(refresh).not.toHaveBeenCalled()
+    await doIt({ type: 'state', open: false })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    act.mockRejectedValueOnce(new ForgeError(422, 'merged but its branch is kept'))
+    await doIt({ type: 'state', open: false })
+    expect(refresh).toHaveBeenCalledTimes(2)
+    await doIt({ type: 'base', branch: 'next' })
+    expect(refresh).toHaveBeenCalledTimes(3)
+  })
+
+  it('reads the items of the integration once more when an action changed them while they were being read', async () => {
+    const waiting: (() => void)[] = []
+    const issues = vi.fn(async () => {
+      await new Promise<void>(resolve => {
+        waiting.push(resolve)
+      })
+      return { viewer: 'ada', items: [] }
+    })
+    const items = issuesOf({ issues, act: async () => undefined, issue: async () => ({ viewer: 'ada', item: null }), detail: async () => ({ id: 'I_4', html: '', permissions: {}, pullRequest: null }), timeline: async () => ({ events: [], before: null, remaining: 0 }) })
+    const done = async (): Promise<void> => undefined
+
+    const running = items.refresh('main/issues')
+    await vi.waitFor(() => expect(waiting).toHaveLength(1))
+    await items.act('main/issues', 4, 9, { type: 'state', open: false }, { action: done, item: done, timeline: done, pipelines: done })
+    expect(issues).toHaveBeenCalledTimes(1)
+    waiting[0]()
+    await vi.waitFor(() => expect(waiting).toHaveLength(2))
+    waiting[1]()
+    await running
+
+    expect(issues).toHaveBeenCalledTimes(2)
+    expect(items.state()[0].loading).toBe(false)
+  })
+
+  it('reads the items once more after an action even when a read of the configuration before ends first', async () => {
+    const waiting: (() => void)[] = []
+    const issues = vi.fn(async () => {
+      await new Promise<void>(resolve => {
+        waiting.push(resolve)
+      })
+      return { viewer: 'ada', items: [] }
+    })
+    const items = issuesOf({ issues, act: async () => undefined, issue: async () => ({ viewer: 'ada', item: null }), detail: async () => ({ id: 'I_4', html: '', permissions: {}, pullRequest: null }), timeline: async () => ({ events: [], before: null, remaining: 0 }) })
+    const done = async (): Promise<void> => undefined
+
+    const outdated = items.refresh('main/issues')
+    await vi.waitFor(() => expect(waiting).toHaveLength(1))
+    configureIssues(items)
+    const running = items.refresh('main/issues')
+    await vi.waitFor(() => expect(waiting).toHaveLength(2))
+    await items.act('main/issues', 4, 9, { type: 'state', open: false }, { action: done, item: done, timeline: done, pipelines: done })
+    waiting[0]()
+    await outdated
+    expect(issues).toHaveBeenCalledTimes(2)
+    waiting[1]()
+    await vi.waitFor(() => expect(waiting).toHaveLength(3))
+    waiting[2]()
+    await running
+
+    expect(issues).toHaveBeenCalledTimes(3)
   })
 
   it('tells a comment sent at once done once its timeline is read again, and one kept in the review once its item is too', async () => {

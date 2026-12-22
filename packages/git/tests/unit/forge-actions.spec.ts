@@ -16,7 +16,16 @@ interface Call {
   body: Record<string, unknown> | null
 }
 
+vi.mock('node:timers/promises', () => ({
+  setTimeout: async (time: number) => {
+    if (vi.isFakeTimers()) {
+      vi.setSystemTime(Date.now() + time)
+    }
+  }
+}))
+
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -548,15 +557,54 @@ describe('the comments waiting in the review of the person', () => {
 describe('the messages of a merge', () => {
   const merging = (changes: Partial<Extract<ForgeAction, { type: 'merge' }>>): ForgeAction => ({ type: 'merge', method: 'merge', squash: false, deleteBranch: false, auto: false, queue: false, head: SHA, message: 'Merge it', squashMessage: 'Squash it', ...changes })
 
+  const following = (mergeRequest: { state: string, mergeOngoing: boolean, mergeError: string | null }): Response => Response.json({ data: { project: { mergeRequest } } })
+  const nowMerged = (): Response => following({ state: 'merged', mergeOngoing: false, mergeError: null })
+
+  it('tells a GitLab merge request merged only once GitLab merged it, which it does behind its answer', async () => {
+    const states = ['opened', 'locked', 'merged']
+    const calls = answer({
+      'POST mergeRequestAccept': gitlabDone,
+      'POST graphql': () => following({ state: states.shift() ?? 'merged', mergeOngoing: states.length > 0, mergeError: null })
+    })
+
+    await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({}))
+
+    expect(states).toEqual([])
+    expect(calls.slice(1).map(call => call.body?.variables)).toEqual(Array.from({ length: 3 }, () => ({ path: 'team/api', iid: '3' })))
+  })
+
+  it('tells why GitLab gave a merge up, and nothing when only following the merge fails', async () => {
+    answer({
+      'POST mergeRequestAccept': gitlabDone,
+      'POST graphql': () => following({ state: 'opened', mergeOngoing: false, mergeError: 'the branch moved' })
+    })
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({}))).rejects.toThrow('GitLab: the branch moved')
+
+    answer({ 'POST mergeRequestAccept': gitlabDone })
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({}))).resolves.toBeUndefined()
+  })
+
+  it('stops following a merge GitLab never ends', async () => {
+    const start = Date.now()
+    vi.useFakeTimers({ toFake: ['Date'], now: start })
+    const calls = answer({ 'POST mergeRequestAccept': gitlabDone, 'POST graphql': () => following({ state: 'locked', mergeOngoing: true, mergeError: null }) })
+
+    await expect(gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({}))).resolves.toBeUndefined()
+
+    expect(calls.length).toBeGreaterThan(2)
+    expect(Date.now() - start).toBe(30_000)
+  })
+
   it('merges a GitLab merge request now, once its checks pass, through the merge train, or into it once its checks pass', async () => {
-    const calls = answer({ 'POST mergeRequestAccept': gitlabDone })
+    const calls = answer({ 'POST mergeRequestAccept': gitlabDone, 'POST graphql': nowMerged })
 
     await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({}))
     await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({ auto: true }))
     await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({ queue: true }))
     await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({ auto: true, queue: true }))
 
-    expect(calls.map(call => (call.body?.variables as { input: Record<string, unknown> }).input.strategy)).toEqual([undefined, 'MERGE_WHEN_CHECKS_PASS', 'MERGE_TRAIN', 'ADD_TO_MERGE_TRAIN_WHEN_CHECKS_PASS'])
+    const merges = calls.map(call => call.body?.variables as { input?: Record<string, unknown> })
+    expect(merges.map(variables => (variables.input ? variables.input.strategy ?? 'now' : 'followed'))).toEqual(['now', 'followed', 'MERGE_WHEN_CHECKS_PASS', 'MERGE_TRAIN', 'ADD_TO_MERGE_TRAIN_WHEN_CHECKS_PASS'])
   })
 
   it('takes a GitLab merge request out of its merge train by its car, and tells when it is no longer in it', async () => {
@@ -590,15 +638,15 @@ describe('the messages of a merge', () => {
   })
 
   it('gives GitLab the merge commit message, and the squash commit message only when it squashes', async () => {
-    const calls = answer({ 'POST mergeRequestAccept': gitlabDone })
+    const calls = answer({ 'POST mergeRequestAccept': gitlabDone, 'POST graphql': nowMerged })
 
     await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({ squash: true }))
     await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({}))
     await gitlabAct(GITLAB, 'token', 'pullRequests', 3, detail(), merging({ squash: true, message: null }))
 
-    expect(calls.map(call => {
-      const input = (call.body?.variables as { input: Record<string, unknown> }).input
-      return [input.commitMessage, input.squashCommitMessage]
+    expect(calls.flatMap(call => {
+      const { input } = call.body?.variables as { input?: Record<string, unknown> }
+      return input ? [[input.commitMessage, input.squashCommitMessage]] : []
     })).toEqual([['Merge it', 'Squash it'], ['Merge it', undefined], [undefined, 'Squash it']])
   })
 

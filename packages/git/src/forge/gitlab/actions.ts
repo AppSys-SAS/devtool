@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { ForgeAction, ForgeCodeLine, ForgeCodeTarget, ForgeItemDetail, ForgeJobOperation, ForgeKind } from '@appsys-sas/devtool-shared'
 import { ForgeError, requestJson } from '../forge.js'
 import type { ForgeRepository } from '../../repository.js'
@@ -17,6 +18,11 @@ function mergeStrategy (action: { auto: boolean, queue: boolean }): string | nul
   }
   return action.auto ? 'MERGE_WHEN_CHECKS_PASS' : null
 }
+
+/** How long a merge GitLab accepted is waited for, in milliseconds. */
+const MERGE_WAIT = 30_000
+/** How long passes between two reads of a merge request being merged, in milliseconds. */
+const MERGE_READ_EVERY = 1000
 
 /** The quick action of GitLab ending a review asking for changes, run when written in a note. */
 const REQUEST_CHANGES = '/submit_review requested_changes'
@@ -41,6 +47,34 @@ async function mutate (repository: ForgeRepository, token: string | null, name: 
   const errors = answer.result?.errors ?? []
   if (errors.length) {
     throw new ForgeError(422, `GitLab: ${errors.join(', ')}`)
+  }
+}
+
+/**
+ * Waits for a merge GitLab accepted to be done, as it merges behind its answer: until the merge request is merged, or
+ * for {@link MERGE_WAIT} at most. A read that fails ends the wait, the merge being accepted all the same.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param number The number of the merge request.
+ * @throws {ForgeError} When GitLab gave the merge up, with why.
+ */
+async function mergeDone (repository: ForgeRepository, token: string | null, number: number): Promise<void> {
+  const until = Date.now() + MERGE_WAIT
+  while (Date.now() < until) {
+    const answer = await queryGitlab<{ project: { mergeRequest: { state: string, mergeOngoing: boolean, mergeError: string | null } | null } | null }>(
+      repository,
+      token,
+      () => 'query ($path: ID!, $iid: String!) { project(fullPath: $path) { mergeRequest(iid: $iid) { state mergeOngoing mergeError } } }',
+      { path: repository.path, iid: String(number) }
+    ).catch(() => null)
+    const mergeRequest = answer?.project?.mergeRequest
+    if (!mergeRequest || mergeRequest.state === 'merged' || mergeRequest.state === 'closed') {
+      return
+    }
+    if (!mergeRequest.mergeOngoing && mergeRequest.mergeError) {
+      throw new ForgeError(422, `GitLab: ${mergeRequest.mergeError}`)
+    }
+    await delay(MERGE_READ_EVERY)
   }
 }
 
@@ -370,15 +404,17 @@ export async function gitlabAct (repository: ForgeRepository, token: string | nu
       if (!sha) {
         throw new ForgeError(409, 'GitLab: the last commit of the merge request is unknown, read it again')
       }
-      return mutate(repository, token, 'mergeRequestAccept', {
+      const strategy = mergeStrategy(action)
+      await mutate(repository, token, 'mergeRequestAccept', {
         ...item,
         sha,
         ...(action.message ? { commitMessage: action.message } : {}),
         ...(action.squash && action.squashMessage ? { squashCommitMessage: action.squashMessage } : {}),
         squash: action.squash,
         shouldRemoveSourceBranch: action.deleteBranch,
-        ...(mergeStrategy(action) ? { strategy: mergeStrategy(action) } : {})
+        ...(strategy ? { strategy } : {})
       })
+      return strategy ? undefined : mergeDone(repository, token, number)
     }
     case 'dequeue': {
       const answer = await queryGitlab<{ project: { mergeRequest: { mergeTrainCar: { id: string } | null } | null } | null }>(
