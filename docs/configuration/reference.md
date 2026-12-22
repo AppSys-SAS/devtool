@@ -69,6 +69,7 @@ such as `%{ADT:PORT:http}` or `%{ADT:URL:api}`: see [Variables](/configuration/o
 | `adt.sidebar.worktrees` | boolean | `true` | [Worktrees](/configuration/worktrees#in-the-sidebar) |
 | `adt.home.<slug>.type` | `attention`, `running`, `links`, `pullRequests`, `issues` | required | [The home page](/configuration/devtool#the-home-page) |
 | `adt.home.<slug>.name`, `.limit` | string, integer | the title of its type, every row | [The home page](/configuration/devtool#the-home-page) |
+| `adt.home.<slug>.size` | `full`, `half` | `full` | [The home page](/configuration/devtool#the-home-page) |
 | `adt.home.<slug>.only`, `.ignore` | list of `section:<slug>`, `project:<slug>` | none | [The home page](/configuration/devtool#the-home-page) |
 | `adt.home.<slug>.links` | list of `integration:<slug>`, `command:<project>/<command>` | every root integration | [The home page](/configuration/devtool#the-home-page) |
 | `adt.home.<slug>.filters.<slug>.name`, `.state`, `.labels`, `.author`, `.reviewer`, `.assignee`, `.draft` | filter | Review requested and Mine, or Assigned and Mine | [The home page](/configuration/devtool#the-home-page) |

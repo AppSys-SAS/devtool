@@ -27,8 +27,8 @@ test.describe('home page', () => {
     await page.goto('/')
     await writeFile(configPath, original.replace('adt:\n', `adt:
   home:
-    tools: { type: links, name: Tools, links: [ integration:mail, command:app/watch ] }
-    running: { type: running, only: [ project:app ] }
+    tools: { type: links, name: Tools, size: half, links: [ integration:mail, command:app/watch ] }
+    running: { type: running, size: half, only: [ project:app ] }
     attention: { type: attention }
 `))
     await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
@@ -44,10 +44,11 @@ test.describe('home page', () => {
     await expect(page.getByText('watch-e2e').first()).toBeVisible()
     await page.goto('/')
     await expect(running).toContainText('Demo')
-    const boxes = await Promise.all([tools, running, attention].map(async block => (await block.boundingBox())!))
-    const read = [...boxes].sort((left, right) => left.y - right.y || left.x - right.x)
-    expect(read).toEqual(boxes)
-    expect(boxes.some((box, index) => boxes[index + 1]?.y === box.y)).toBe(true)
+    const [left, right, below] = await Promise.all([tools, running, attention].map(async block => (await block.boundingBox())!))
+    expect([right.y, right.width, right.height]).toEqual([left.y, left.width, left.height])
+    expect(right.x).toBeGreaterThan(left.x + left.width)
+    expect(below.y).toBeGreaterThan(left.y + left.height)
+    expect(below.width).toBeGreaterThan(left.width * 2)
 
     await running.getByRole('button', { name: 'Stop Watch' }).click()
     await expect(running).toBeHidden({ timeout: 15_000 })

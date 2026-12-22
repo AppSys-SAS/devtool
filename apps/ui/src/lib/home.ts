@@ -50,8 +50,8 @@ export interface HomeItem {
   key: string
   entry: ForgeEntry
   integration: IntegrationDefinition
-  /** The first filter of the block keeping it. */
-  filter: ForgeFilter
+  /** The name of its repository. */
+  repository: string
   /** Its page in the devtool. */
   route: RouteLocationRaw
   /** Where an agent started on it works. */
@@ -67,17 +67,28 @@ export interface HomeLinkTarget {
   url: string | null
 }
 
-/** The rows of a block about the same section or repository. */
+/** The rows of a block of the same section, or kept by the same filter. */
 export interface HomeGroup<Row> {
   key: string
   name: string
-  /** Shown on hover of the name, null for nothing. */
-  title: string | null
   rows: Row[]
-  /** Why its rows could not be read. */
+}
+
+/** A repository a block of pull requests or issues shows, and how the read of its items goes. */
+export interface HomeRepository {
+  /** Its address. */
+  url: string
+  name: string
+  /** The integrations reading it. */
+  keys: string[]
+  /** When its items were last read, the oldest read of its integrations, null before any. */
+  readAt: string | null
+  /** Whether its items were never read yet. */
+  unread: boolean
+  /** Whether its items are being read. */
+  reading: boolean
+  /** Why its items could not be read last. */
   error: string | null
-  /** Whether its rows were never read yet. */
-  loading: boolean
 }
 
 /** What a block of the home page shows now. */
@@ -85,7 +96,7 @@ export type HomeContent = { block: HomeBlock } & (
   | { type: 'attention', rows: HomeAlert[] }
   | { type: 'running', groups: HomeGroup<HomeCommand>[] }
   | { type: 'links', links: HomeLinkTarget[] }
-  | { type: ForgeKind, groups: HomeGroup<HomeItem>[] }
+  | { type: ForgeKind, groups: HomeGroup<HomeItem>[], repositories: HomeRepository[] }
 )
 
 /** An integration listing pull requests or issues, with what declares it. */
@@ -184,7 +195,7 @@ function runningOf (block: HomeBlock): HomeGroup<HomeCommand>[] {
   return [...slugs, null].flatMap(slug => {
     const rows = running.filter(stream => baseSection(stream.projectSlug) === slug).map(homeCommand)
     const name = slug === null ? 'Other terminals' : configStore.projects.value?.[slug]?.name || slug
-    return rows.length ? [{ key: slug ?? '', name, title: null, rows, error: null, loading: false }] : []
+    return rows.length ? [{ key: slug ?? '', name, rows }] : []
   })
 }
 
@@ -248,55 +259,71 @@ function forgesOf (block: HomeBlock, kind: ForgeKind): HomeForge[] {
 }
 
 /**
- * Lists the pull requests or issues a block shows, by repository, each once whatever the number of integrations and of
- * filters keeping it, the last changed first.
- * @param block The block.
- * @param kind What it lists.
- * @param filters Its filters.
- * @returns The repositories with an item, not read yet, or that could not be read.
+ * Gives the address naming the repository of an integration, the same however it is written.
+ * @param forge The integration.
+ * @returns The address.
  */
-function itemsOf (block: HomeBlock, kind: ForgeKind, filters: ForgeFilter[]): HomeGroup<HomeItem>[] {
-  const repositories = new Map<string, HomeForge[]>()
-  for (const forge of forgesOf(block, kind)) {
-    const url = forge.integration.url.replace(/\/+$/, '').toLowerCase()
-    repositories.set(url, [...repositories.get(url) ?? [], forge])
-  }
-  return [...repositories].flatMap(([url, forges]) => {
-    const rows = new Map<number, HomeItem>()
-    for (const { key, integration, place, routeOf } of forges) {
-      const state = forgeItemsStore.get(key)
-      for (const entry of state ? homeEntries(state) : []) {
-        const { number } = entry.item
-        const filter = filters.find(candidate => forgeCriteriaKeep(candidate.criteria, entry))
-        if (filter && !rows.has(number)) {
-          rows.set(number, { key: `${url}#${number}`, entry, integration, filter, place, route: integrationTabRoute(key, number) ?? routeOf(number) })
-        }
+function repositoryUrl (forge: HomeForge): string {
+  return forge.integration.url.replace(/\/+$/, '').toLowerCase()
+}
+
+/**
+ * Lists the pull requests or issues a block shows by the filter keeping them, each once under the first one whatever
+ * the number of integrations giving it, as it changed last, the last changed first.
+ * @param forges The integrations the block shows.
+ * @param filters The filters of the block.
+ * @returns The filters keeping an item, in their order.
+ */
+function itemsOf (forges: HomeForge[], filters: ForgeFilter[]): HomeGroup<HomeItem>[] {
+  const names = new Map([...forges].reverse().map(forge => [repositoryUrl(forge), forge.name]))
+  const items = forges.flatMap(({ key, integration, place, routeOf }, index) => {
+    const state = forgeItemsStore.get(key)
+    const url = repositoryUrl(forges[index])
+    return (state ? homeEntries(state) : []).map((entry): HomeItem => {
+      const { number } = entry.item
+      return { key: `${url}#${number}`, entry, integration, repository: names.get(url) ?? '', place, route: integrationTabRoute(key, number) ?? routeOf(number) }
+    })
+  })
+  const changedAt = (item: HomeItem): number => Date.parse(item.entry.item.updatedAt)
+  const latest = new Map<string, number>()
+  items.forEach(item => latest.set(item.key, Math.max(latest.get(item.key) ?? 0, changedAt(item))))
+  const shown = new Set<string>()
+  return filters.flatMap(filter => {
+    const rows = items.filter(item => {
+      const kept = !shown.has(item.key) && changedAt(item) === latest.get(item.key) && forgeCriteriaKeep(filter.criteria, item.entry)
+      if (kept) {
+        shown.add(item.key)
       }
-    }
-    const states = forges.map(forge => forgeItemsStore.get(forge.key))
+      return kept
+    })
+    return rows.length ? [{ key: filter.slug, name: filter.name, rows: rows.sort((left, right) => changedAt(right) - changedAt(left)) }] : []
+  })
+}
+
+/**
+ * Tells how the read of each repository of a block goes.
+ * @param forges The integrations the block shows.
+ * @returns The repositories, each once whatever the number of integrations reading it.
+ */
+function repositoriesOf (forges: HomeForge[]): HomeRepository[] {
+  return [...new Set(forges.map(repositoryUrl))].map(url => {
+    const own = forges.filter(forge => repositoryUrl(forge) === url)
+    const states = own.map(forge => forgeItemsStore.get(forge.key))
     const error = states.find(state => state?.homeError)?.homeError ?? null
-    const loading = error === null && states.every(state => !state?.updatedAt)
-    const group = {
-      key: url,
-      name: forges[0].name,
-      title: forges[0].integration.url,
-      rows: [...rows.values()].sort((left, right) => Date.parse(right.entry.item.updatedAt) - Date.parse(left.entry.item.updatedAt)),
-      error,
-      loading
-    }
-    return group.rows.length || error || loading ? [group] : []
+    const readAt = states.flatMap(state => state?.updatedAt ?? []).sort()[0] ?? null
+    return { url, name: own[0].name, keys: own.map(forge => forge.key), readAt, unread: error === null && readAt === null, reading: states.some(state => state?.loading), error }
   })
 }
 
 /**
  * Gives what a block of the home page shows now.
  * @param block The block.
- * @returns Its content, null when it has nothing to show.
+ * @returns Its content, null when it has nothing to show, or no repository for one of pull requests or issues.
  */
 export function homeContent (block: HomeBlock): HomeContent | null {
   if (block.type === 'pullRequests' || block.type === 'issues') {
-    const groups = itemsOf(block, block.type, block.filters)
-    return groups.length ? { block, type: block.type, groups } : null
+    const forges = forgesOf(block, block.type)
+    return forges.length ? { block, type: block.type, groups: itemsOf(forges, block.filters), repositories: repositoriesOf(forges) } : null
   }
   if (block.type === 'links') {
     const links = linksOf(block.links)
@@ -308,6 +335,24 @@ export function homeContent (block: HomeBlock): HomeContent | null {
   }
   const rows = alertsOf(block)
   return rows.length ? { block, type: block.type, rows } : null
+}
+
+/**
+ * Lists the blocks taking the width of the page: those of size `full`, and those of size `half` with no other one
+ * right after or before to share the row with.
+ * @param blocks The blocks shown, in order.
+ * @returns Their slugs.
+ */
+export function wideBlocks (blocks: Pick<HomeBlock, 'slug' | 'size'>[]): Set<string> {
+  const wide = new Set<string>()
+  for (let index = 0; index < blocks.length; index += 1) {
+    if (blocks[index].size === 'half' && blocks[index + 1]?.size === 'half') {
+      index += 1
+    } else {
+      wide.add(blocks[index].slug)
+    }
+  }
+  return wide
 }
 
 /** What the blocks of the page show of what the settings of the server hold too. */
@@ -341,7 +386,7 @@ export function homeShown (contents: HomeContent[], expanded: readonly string[])
 }
 
 /**
- * Keeps the first rows of groups, the groups left without a row dropped unless they tell why.
+ * Keeps the first rows of groups, the groups left without a row dropped.
  * @param groups The groups.
  * @param limit How many rows are kept in all, null for every row.
  * @returns The groups.
@@ -354,6 +399,6 @@ export function limitGroups<Row> (groups: HomeGroup<Row>[], limit: number | null
   return groups.flatMap(group => {
     const rows = group.rows.slice(0, left)
     left -= rows.length
-    return rows.length || group.error || group.loading ? [{ ...group, rows }] : []
+    return rows.length ? [{ ...group, rows }] : []
   })
 }

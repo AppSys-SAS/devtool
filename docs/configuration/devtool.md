@@ -352,8 +352,8 @@ adt:
   their projects still run in every worktree. `adt.worktrees.ports` sets the ports given to them.
 
 ::: tip Order by drag and drop
-The Sidebar card, in the **Server settings** of the home page, edits these orders: choose the file to write
-(Personal or Shared), drag the items, then save.
+**Edit** on the Sidebar card, in the **Server settings** of the home page, opens a window changing these orders:
+choose the file to write (Personal or Shared), drag the items, then save.
 :::
 
 ## The home page
@@ -369,8 +369,8 @@ waiting for your review or written by you. Declare `adt.home` to choose:
 ```yaml [config.yml]
 adt:
   home:
-    attention: { type: attention }
-    running: { type: running, ignore: [ section:tools ] }
+    attention: { type: attention, size: half }
+    running: { type: running, size: half, ignore: [ section:tools ] }
     tools:
       type: links
       name: Tools
@@ -385,19 +385,20 @@ adt:
         mine: { name: Mine, author: true }
 ```
 
-Each entry is a block, as many of the same type as you want, in the order shown: from left to right, then from top
-to bottom. Two sides share the width when they end at about the same height, else a block takes it all; a narrow
-window shows one block under the other. A block with nothing to show is left out.
+Each entry is a block, as many of the same type as you want, in the order shown. A block takes the width of the page,
+or half of it with `size: half`: two half blocks in a row are side by side, one alone on its row takes the whole
+width, and a narrow window shows one block under the other. A block with nothing to show is left out; one of pull
+requests or issues stays as long as it has a repository to read.
 
 | `type` | Shows |
 |---|---|
 | `attention` | Commands that failed or run with [values the configuration changed](/configuration/commands), the [setup](/configuration/bootstrap) to finish, certificates to renew, warnings of the configuration. |
 | `running` | Commands running, by section, with the address of their project, and buttons to restart and stop them. |
 | `links` | Buttons: `integration:<slug>` opens a root integration, `command:<project>/<command>` runs a command and tells whether it runs. Without `links`, every root integration. |
-| `pullRequests`, `issues` | Items of your [integrations](/configuration/integrations#pull-requests-and-issues), by repository, with their labels and the state of their checks. |
+| `pullRequests`, `issues` | Items of every repository of your [integrations](/configuration/integrations#pull-requests-and-issues), by the filter keeping them, as the Git page lists them, with when they were read and a button to read them again. |
 
-- `filters` says which items show, with the [criteria of the integrations](/configuration/integrations#filter). An
-  item several filters keep shows once, under the first one.
+- `filters` says which items show and why, with the [criteria of the integrations](/configuration/integrations#filter).
+  Each filter is a group, in their order; an item several filters keep shows once, under the first one.
 - `only` and `ignore` name sections, `section:<slug>`, and projects, `project:<slug>`; `ignore` wins. A repository
   is named by the section or project declaring its integration, a worktree follows its section, and a terminal of
   no section is left out by `only`. Certificates and warnings always need attention. A name this machine does not have
@@ -507,6 +508,7 @@ The colors of a mode:
 |---|---|---|---|
 | `type` | `attention`, `running`, `links`, `pullRequests` or `issues` | required | What the block shows. |
 | `name` | text | the one of its type | Title of the block. |
+| `size` | `full` or `half` | `full` | Width of the block: the whole page, or half of it. |
 | `limit` | whole number, 1 or more | every row | Rows shown before **more**. Not for `links`. |
 | `only` | list of `section:<slug>` or `project:<slug>` | all | The only sections and projects shown. Not for `links`. |
 | `ignore` | list of `section:<slug>` or `project:<slug>` | `[]` | Sections and projects left out. Not for `links`. |
@@ -559,6 +561,7 @@ The colors of a mode:
 - `adt.home: must be a map of blocks, the default blocks are shown`
 - `adt.home.<slug>.type: must be attention, running, links, pullRequests, issues` (the block is left out)
 - `adt.home.<slug>.<key>: is no setting of a block of type <type>`
+- `adt.home.<slug>.size: must be full or half, full is used`
 - `adt.home.<slug>.limit: must be a whole number of rows, 1 or more, every row is shown`
 - `adt.home.<slug>.only: must be a list of section:<slug> or project:<slug>` (same for `ignore`), or
   `adt.home.<slug>.only[<index>]: must be section:<slug> or project:<slug>`

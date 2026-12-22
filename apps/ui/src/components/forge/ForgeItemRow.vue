@@ -16,15 +16,12 @@ const props = defineProps<{
   integration: IntegrationDefinition
   /** Gives the page of the item. */
   to: RouteLocationRaw
+  /** The name of its repository, shown where the items of several are listed together. */
+  repository?: string
 }>()
 
 const emit = defineEmits<{
   start: [action: ForgeAgentAction, agent: AgentDefinition]
-}>()
-
-defineSlots<{
-  /** Marks shown after the title. */
-  default?: () => unknown
 }>()
 
 const item = computed(() => props.entry.item)
@@ -65,7 +62,6 @@ const approvals = computed(() => {
           >
             Draft
           </Badge>
-          <slot />
         </div>
         <div
           v-if="item.labels.length"
@@ -78,6 +74,11 @@ const approvals = computed(() => {
           />
         </div>
         <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+          <span
+            v-if="repository"
+            class="font-medium text-foreground"
+            :title="integration.url"
+          >{{ repository }}</span>
           <span class="tabular-nums">{{ reference }}</span>
           <span>·</span>
           <span

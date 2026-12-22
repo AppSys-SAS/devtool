@@ -3356,14 +3356,14 @@ describe('home page', () => {
   it('reads the blocks in order, several of a type each with its own filters and places', async () => {
     const { home, warnings } = await loadHome({
       tools: { type: 'links', name: 'Tools', links: ['integration:mail', 'command:api/seed', 'command:absent/seed'] },
-      reviews: { type: 'pullRequests', limit: 10, only: ['section:main', 'project:elsewhere'], ignore: ['project:api'], filters: { ready: { name: 'Ready', labels: ['ready'], reviewer: true } } },
+      reviews: { type: 'pullRequests', size: 'half', limit: 10, only: ['section:main', 'project:elsewhere'], ignore: ['project:api'], filters: { ready: { name: 'Ready', labels: ['ready'], reviewer: true } } },
       mine: { type: 'issues' }
     })
     expect(warnings).toEqual([])
     expect(home).toMatchObject([
       { slug: 'tools', type: 'links', name: 'Tools', links: [{ type: 'integration', slug: 'mail' }, { type: 'command', projectSlug: 'main', directorySlug: 'api', slug: 'seed' }] },
-      { slug: 'reviews', name: null, limit: 10, only: [{ type: 'section', slug: 'main' }, { type: 'project', slug: 'elsewhere' }], ignore: [{ type: 'project', slug: 'api' }], filters: [{ slug: 'ready', name: 'Ready', criteria: { states: ['open'], labels: ['ready'], reviewer: true } }] },
-      { slug: 'mine', limit: null, only: null, ignore: [], filters: [{ slug: 'assigned' }, { slug: 'mine' }] }
+      { slug: 'reviews', name: null, size: 'half', limit: 10, only: [{ type: 'section', slug: 'main' }, { type: 'project', slug: 'elsewhere' }], ignore: [{ type: 'project', slug: 'api' }], filters: [{ slug: 'ready', name: 'Ready', criteria: { states: ['open'], labels: ['ready'], reviewer: true } }] },
+      { slug: 'mine', size: 'full', limit: null, only: null, ignore: [], filters: [{ slug: 'assigned' }, { slug: 'mine' }] }
     ])
   })
 
@@ -3371,18 +3371,18 @@ describe('home page', () => {
     const { home, warnings } = await loadHome({
       unknown: { type: 'charts' },
       running: { type: 'running', filters: {}, limit: 0, only: ['api'] },
-      tools: { type: 'links', only: ['project:api'], links: ['integration:nothing', 'command:api/nothing', 'mail'] },
+      tools: { type: 'links', size: 'wide', only: ['project:api'], links: ['integration:nothing', 'command:api/nothing', 'mail'] },
       reviews: { type: 'pullRequests', filters: { ready: { name: 'Ready', badge: true } } }
     })
     expect(home).toMatchObject([
       { slug: 'running', limit: null, only: [] },
-      { slug: 'tools', only: null, links: [] },
+      { slug: 'tools', size: 'full', only: null, links: [] },
       { slug: 'reviews', filters: [{ slug: 'review-requested' }, { slug: 'mine' }] }
     ])
     expect(warnings.map(warning => warning.split(': ')[0])).toEqual([
       'adt.home.unknown.type',
       'adt.home.running.filters', 'adt.home.running.limit', 'adt.home.running.only[0]',
-      'adt.home.tools.only', 'adt.home.tools.links[0]', 'adt.home.tools.links[1]', 'adt.home.tools.links[2]',
+      'adt.home.tools.only', 'adt.home.tools.size', 'adt.home.tools.links[0]', 'adt.home.tools.links[1]', 'adt.home.tools.links[2]',
       'adt.home.reviews.filters.ready.badge', 'adt.home.reviews.filters'
     ])
   })

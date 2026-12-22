@@ -88,12 +88,12 @@ const INTEGRATION_TYPES: readonly IntegrationType[] = ['web', ...FORGE_KINDS]
 /** The optional parts of the sidebar, each shown or hidden. */
 const SIDEBAR_PARTS = ['environment', 'configs', 'git', 'login', 'worktrees'] as const satisfies readonly (keyof SidebarSettings)[]
 /** The settings of a block of the home page showing what belongs to sections and projects. */
-const PLACED_BLOCK_KEYS = ['type', 'name', 'limit', 'only', 'ignore'] as const
+const PLACED_BLOCK_KEYS = ['type', 'name', 'size', 'limit', 'only', 'ignore'] as const
 /** The settings of each type of block of the home page. */
 const HOME_BLOCK_KEYS: Record<HomeBlockType, readonly string[]> = {
   attention: PLACED_BLOCK_KEYS,
   running: PLACED_BLOCK_KEYS,
-  links: ['type', 'name', 'links'],
+  links: ['type', 'name', 'size', 'links'],
   pullRequests: [...PLACED_BLOCK_KEYS, 'filters'],
   issues: [...PLACED_BLOCK_KEYS, 'filters']
 }
@@ -2780,7 +2780,7 @@ export class DevtoolConfigure {
   }
 
   /**
-   * Reads a block of `adt.home`: its `type`, `name`, `limit`, `only` and `ignore`, the `links` of a block of links and
+   * Reads a block of `adt.home`: its `type`, `name`, `size`, `limit`, `only` and `ignore`, the `links` of a block of links and
    * the `filters` of a block of pull requests or issues.
    * @param slug The slug of the block.
    * @param raw The raw block.
@@ -2796,9 +2796,13 @@ export class DevtoolConfigure {
     }
     const block = Object.fromEntries(Object.entries(raw).filter(([key]) => HOME_BLOCK_KEYS[type].includes(key) || this.addWarning(`${setting}.${key}`, `is no setting of a block of type ${type}`)))
     const limited = block.limit !== undefined && ((Number.isInteger(block.limit) && (block.limit as number) >= 1) || this.addWarning(`${setting}.limit`, 'must be a whole number of rows, 1 or more, every row is shown'))
+    if (block.size !== undefined && block.size !== 'full' && block.size !== 'half') {
+      this.addWarning(`${setting}.size`, 'must be full or half, full is used')
+    }
     const common = {
       slug,
       name: block.name !== undefined && this.checkText(`${setting}.name`, block.name) ? block.name as string : null,
+      size: block.size === 'half' ? 'half' as const : 'full' as const,
       limit: limited ? block.limit as number : null,
       only: block.only === undefined ? null : this.readHomePlaces(`${setting}.only`, block.only),
       ignore: block.ignore === undefined ? [] : this.readHomePlaces(`${setting}.ignore`, block.ignore)
