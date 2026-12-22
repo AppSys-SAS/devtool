@@ -2075,6 +2075,16 @@ export interface DirectoryDependency {
   unavailable: string | null
 }
 
+/** The copy of its project a dependency of a directory is to come from. */
+export interface DependencySource {
+  /** The key of the dependency, as the directory lists it. */
+  dependency: string
+  /** The name of the worktree whose copy gives it, null for the project in the sections themselves. */
+  worktree: string | null
+  /** When given, the folder the worktree was allowed with, the change being refused once its name names another folder. */
+  folder?: string
+}
+
 export interface DirectoryDefinition {
   slug: string
   name: string

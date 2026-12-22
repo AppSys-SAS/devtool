@@ -67,6 +67,12 @@ export interface DependencyChoice extends DependencyTarget {
   source: ServingWorktree | null
 }
 
+/** A change of the copy of the project a dependency of a project comes from. */
+export interface DependencyChange extends DependencyTarget {
+  /** The worktree of the copy, null for the project in the sections themselves, undefined to go back to the default. */
+  source: ServingWorktree | null | undefined
+}
+
 /**
  * Tells whether two worktrees are the same, null standing for the sections themselves.
  * @param left A worktree.
@@ -338,17 +344,18 @@ export class WorktreeState {
   }
 
   /**
-   * Chooses the copy of the project a dependency of a project comes from, or forgets the choice.
-   * @param target The dependency.
-   * @param source The worktree of the copy, null for the project in the sections themselves, undefined to forget the
-   * choice, the default then giving the dependency.
+   * Chooses the copies of the projects dependencies of projects come from, or forgets the choices, in one change.
+   * @param changes The dependencies and where each comes from, the last one given for a dependency applying.
    * @throws When the file cannot be read or written, or another process holds its lock.
    */
-  async depend (target: DependencyTarget, source: ServingWorktree | null | undefined): Promise<void> {
+  async depend (changes: DependencyChange[]): Promise<void> {
     await this.change(state => {
-      state.dependencies = state.dependencies.filter(choice => !sameTarget(choice, target))
-      if (source !== undefined) {
-        state.dependencies.push({ section: target.section, project: target.project, owner: target.owner, dependency: target.dependency, source })
+      for (const { section, project, owner, dependency, source } of changes) {
+        const target = { section, project, owner, dependency }
+        state.dependencies = state.dependencies.filter(choice => !sameTarget(choice, target))
+        if (source !== undefined) {
+          state.dependencies.push({ ...target, source })
+        }
       }
     })
   }

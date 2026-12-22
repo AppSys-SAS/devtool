@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { DependencySource } from '@appsys-sas/devtool-shared'
 import type { McpHost } from '../../src/host.js'
 import { terminalTools } from '../../src/terminals.js'
 import type { McpCall } from '../../src/tool.js'
@@ -41,7 +42,7 @@ function hostOf (files: (section: string, approved: unknown) => Promise<unknown>
     },
     worktreeFiles: vi.fn(files),
     serveFromWorktree: vi.fn(async (_section: string, _directory: string, _service: string, _hosts: string[] | null, worktree: string | null) => ({ applied: true, servedBy: { 'ws.example.dev': worktree } })),
-    dependOn: vi.fn(async (_section: string, _directory: string, _dependency: string, worktree: string | null) => ({ ...DEPENDENCY, from: worktree, chosen: true }))
+    dependOn: vi.fn(async (_section: string, _directory: string, sources: DependencySource[]) => sources.map(({ worktree }) => ({ ...DEPENDENCY, from: worktree, chosen: true })))
   } as unknown as McpHost
 }
 
@@ -168,7 +169,7 @@ describe('choose_dependency', () => {
       details: [{ label: 'Now', value: '3000 (the section itself)' }, { label: 'Worktree', value: '/work/.worktrees/feature' }],
       grantKey: 'control:dependency:main/api:web:port:http:/work/.worktrees/feature'
     }))
-    expect(host.dependOn).toHaveBeenCalledWith('main', 'api', 'web:port:http', 'feature', '/work/.worktrees/feature')
+    expect(host.dependOn).toHaveBeenCalledWith('main', 'api', [{ dependency: 'web:port:http', worktree: 'feature', folder: '/work/.worktrees/feature' }])
   })
 
   it('asks again to take it from the section itself, an answer for one folder never covering another', async () => {
@@ -176,7 +177,7 @@ describe('choose_dependency', () => {
     const call = acceptingCall()
     await tool(host, 'choose_dependency').run({ project: 'main/api', dependency: 'web:port:http', worktree: null }, call)
     expect(vi.mocked(call.authorize).mock.calls.map(([request]) => (request as { grantKey: string }).grantKey)).toEqual(['control:dependency:main/api:web:port:http:'])
-    expect(host.dependOn).toHaveBeenCalledWith('main', 'api', 'web:port:http', null, undefined)
+    expect(host.dependOn).toHaveBeenCalledWith('main', 'api', [{ dependency: 'web:port:http', worktree: null, folder: undefined }])
   })
 
   it('refuses a project it cannot find, a dependency the project does not list, or a worktree holding no copy of its project', async () => {
@@ -199,7 +200,7 @@ describe('choose_dependency', () => {
   it('finds a project whose section holds /, and refuses a name two sections and projects give', async () => {
     const host = hostOf()
     await tool(host, 'choose_dependency').run({ project: 'x/y/z', dependency: 'web:port:http', worktree: null }, acceptingCall())
-    expect(host.dependOn).toHaveBeenCalledWith('x/y', 'z', 'web:port:http', null, undefined)
+    expect(host.dependOn).toHaveBeenCalledWith('x/y', 'z', [{ dependency: 'web:port:http', worktree: null, folder: undefined }])
     await expect(tool(host, 'choose_dependency').run({ project: 'a/b/c', dependency: 'web:port:http', worktree: null }, acceptingCall())).rejects.toThrow('a/b/c names several projects, as slugs hold /: c of a/b, b/c of a')
   })
 })

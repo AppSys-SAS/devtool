@@ -5,6 +5,9 @@ export function cn (...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs))
 }
 
+/** The classes of the framed lists of the panel describing a project, their rows separated by a line. */
+export const GROUPED_LIST = 'divide-y divide-foreground/10 overflow-hidden rounded-md border border-foreground/15 bg-muted/70 [&_.text-muted-foreground]:text-foreground/70'
+
 /**
  * Gives the classes of the buttons of a row, shown while the row is hovered or one of them holds the focus: when they
  * push, they take no room until shown and push aside the marks following them on the row, two buttons at most, their

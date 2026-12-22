@@ -943,7 +943,8 @@ export function terminalTools (host: McpHost): McpTool[] {
           grantLabel: `Take ${dependency} of ${project} from ${source}`
         })
         try {
-          return { project, dependency: await host.dependOn(section, directory.slug, dependency, worktree, folder ?? undefined) }
+          const [taken] = await host.dependOn(section, directory.slug, [{ dependency, worktree, folder: folder ?? undefined }])
+          return { project, dependency: taken }
         } catch (error) {
           throw new McpToolError(error instanceof Error ? error.message : String(error))
         }
