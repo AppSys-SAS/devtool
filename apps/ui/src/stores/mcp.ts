@@ -22,6 +22,9 @@ class McpStore {
   /** The request the dialog asks, the oldest one waiting. */
   current = computed<McpRequestPayload | null>(() => this.state.value?.pending[0] ?? null)
 
+  /** The values typed for the inputs of the command of a waiting request, by request, the same wherever it shows. */
+  typed = shallowRef<Record<string, CommandInputValue[]>>({})
+
   private readonly _notified = new Map<string, Notification | null>()
 
   /**
@@ -43,13 +46,23 @@ class McpStore {
   }
 
   /**
-   * Takes the state sent by the server: notifies the requests not seen yet that ask for it and closes
-   * the notifications of the requests no longer waiting.
+   * Keeps the values typed for the inputs of the command of a waiting request.
+   * @param id The request.
+   * @param inputs The values.
+   */
+  type (id: string, inputs: CommandInputValue[]): void {
+    this.typed.value = { ...this.typed.value, [id]: inputs }
+  }
+
+  /**
+   * Takes the state sent by the server: notifies the requests not seen yet that ask for it, closes the
+   * notifications of the requests no longer waiting and forgets the values typed for them.
    * @param state The state.
    */
   load (state: McpStatePayload): void {
     this.state.value = state
     const waiting = new Set(state.pending.map(request => request.id))
+    this.typed.value = Object.fromEntries(Object.entries(this.typed.value).filter(([id]) => waiting.has(id)))
     for (const [id, notification] of this._notified) {
       if (!waiting.has(id)) {
         notification?.close()

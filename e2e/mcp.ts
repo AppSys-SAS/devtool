@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 
 const MCP_URL = 'http://127.0.0.1:16730/mcp'
 const PROTOCOL_VERSION = '2025-11-25'
@@ -19,6 +19,34 @@ function postMcp (body: object, session: string | null): Promise<Response> {
     },
     body: JSON.stringify(body)
   })
+}
+
+/**
+ * Denies the requests of agents still waiting, none left for the next test.
+ * @param page - A page of the devtool, its connections not replaced by the test.
+ */
+export async function denyRequests (page: Page): Promise<void> {
+  await page.evaluate(async () => new Promise<void>(resolve => {
+    const socket = new WebSocket(`ws://${window.location.host}/ws/`)
+    let pending: { id: string }[] = []
+    let ready = false
+    socket.onmessage = event => {
+      const { type, data } = JSON.parse(event.data as string) as { type: string, data: { pending: { id: string }[] } }
+      if (type === 'mcpState') {
+        pending = data.pending
+      } else if (type === 'ready') {
+        ready = true
+      } else {
+        return
+      }
+      if (ready && !pending.length) {
+        socket.close()
+        resolve()
+      } else if (ready) {
+        socket.send(JSON.stringify({ type: 'mcpAnswer', data: { id: pending[0].id, answer: 'deny', inputs: null } }))
+      }
+    }
+  }))
 }
 
 /**

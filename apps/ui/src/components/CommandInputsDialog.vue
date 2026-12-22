@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import type { CommandInputValue } from '@appsys-sas/devtool-shared'
 import CommandInputsForm from '@/components/CommandInputsForm.vue'
-import { DialogPortal } from '@/components/ui/dialog'
+import { DIALOG_PRIORITY, DialogPortal } from '@/components/ui/dialog'
 import { commandName } from '@/lib/directory-commands'
 import commandInputsStore from '@/stores/command-inputs'
 
@@ -29,7 +29,7 @@ function submit (inputs: CommandInputValue[]): void {
 
 <template>
   <DialogRoot v-model:open="open">
-    <DialogPortal>
+    <DialogPortal :priority="DIALOG_PRIORITY.form">
       <DialogOverlay class="data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/50" />
       <DialogContent
         v-if="request"

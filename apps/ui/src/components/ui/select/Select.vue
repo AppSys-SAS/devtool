@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, type HTMLAttributes } from 'vue'
+import { computed, inject, type HTMLAttributes } from 'vue'
 import { Icon } from '@iconify/vue'
 import { Check, ChevronDown } from '@lucide/vue'
 import {
@@ -14,6 +14,7 @@ import {
   SelectValue,
   SelectViewport
 } from 'reka-ui'
+import { DIALOG_LEVEL } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 
 defineOptions({ inheritAttrs: false })
@@ -26,6 +27,8 @@ const props = defineProps<{
 
 const model = defineModel<string>()
 const selected = computed(() => props.options.find(option => option.value === model.value))
+/** The level the list shows at, over the dialog holding it. */
+const level = inject(DIALOG_LEVEL, 'z-50')
 </script>
 
 <template>
@@ -59,7 +62,8 @@ const selected = computed(() => props.options.find(option => option.value === mo
         data-slot="select-content"
         position="popper"
         :side-offset="4"
-        class="bg-popover text-popover-foreground data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 relative z-50 max-h-(--reka-select-content-available-height) min-w-(--reka-select-trigger-width) overflow-y-auto rounded-md border p-1 shadow-md"
+        :class="level"
+        class="bg-popover text-popover-foreground data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 relative max-h-(--reka-select-content-available-height) min-w-(--reka-select-trigger-width) overflow-y-auto rounded-md border p-1 shadow-md"
       >
         <SelectViewport>
           <SelectItem

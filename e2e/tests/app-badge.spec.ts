@@ -1,5 +1,5 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
-import { callAsNewAgent } from '../mcp.js'
+import { callAsNewAgent, denyRequests } from '../mcp.js'
 
 /** The badges a page published, oldest first. */
 interface BadgeRecord {
@@ -34,6 +34,12 @@ function lastBadge (page: Page): Promise<number | undefined> {
 }
 
 test.describe('application badge', () => {
+  test.afterEach(async ({ context }) => {
+    const cleaning = await context.newPage()
+    await cleaning.goto('/')
+    await denyRequests(cleaning)
+  })
+
   test('counts the requests of agents and the secrets waiting while connected, and clears once they are answered', async ({ page }) => {
     const sockets: WebSocketRoute[] = []
     await page.routeWebSocket('**/ws/', socket => {
@@ -51,13 +57,11 @@ test.describe('application badge', () => {
     await expect.poll(() => lastBadge(page)).toBe(1)
     await expect(page).toHaveTitle(/^\(1\) /)
 
-    sockets.at(-1)?.send(JSON.stringify({ type: 'secretRequest', data: { id: 'e2e-badge-secret', label: 'e2e-badge-files' } }))
-    const secret = page.getByRole('dialog', { name: 'Secret needed' })
-    await expect(secret).toContainText('e2e-badge-files')
+    const secretRequest = JSON.stringify({ type: 'secretRequest', data: { id: 'e2e-badge-secret', label: 'e2e-badge-files' } })
+    sockets.at(-1)?.send(secretRequest)
     await expect.poll(() => lastBadge(page)).toBe(2)
     await expect(page).toHaveTitle(/^\(2\) /)
-    await secret.getByRole('button', { name: 'Cancel' }).click()
-    await expect.poll(() => lastBadge(page)).toBe(1)
+    await expect(page.getByText('Secret needed')).toHaveCount(0)
 
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
     await sockets.at(-1)?.close({ reason: 'Closed by the test' })
@@ -70,7 +74,13 @@ test.describe('application badge', () => {
     await expect(request).toBeVisible()
     await expect.poll(() => lastBadge(page)).toBe(1)
 
+    sockets.at(-1)?.send(secretRequest)
+    await expect.poll(() => lastBadge(page)).toBe(2)
     await request.getByRole('button', { name: 'Deny' }).click()
+    const secret = page.getByRole('dialog', { name: 'Secret needed' })
+    await expect(secret).toContainText('e2e-badge-files')
+    await expect.poll(() => lastBadge(page)).toBe(1)
+    await secret.getByRole('button', { name: 'Cancel' }).click()
     await expect.poll(() => lastBadge(page)).toBe(0)
     await expect(page).not.toHaveTitle(/^\(\d+\) /)
     expect(await answer).toContain('did not accept the client e2e-badge-agent')

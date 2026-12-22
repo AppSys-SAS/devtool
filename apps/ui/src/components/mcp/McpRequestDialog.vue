@@ -1,17 +1,32 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, provide, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import type { CommandInputValue, McpAnswer } from '@appsys-sas/devtool-shared'
 import McpRequestDetails from '@/components/mcp/McpRequestDetails.vue'
-import { DialogPortal } from '@/components/ui/dialog'
+import { DIALOG_LEVEL, DIALOG_PRIORITY, DialogPortal, openDialogs } from '@/components/ui/dialog'
 import mcpStore from '@/stores/mcp'
+
+/** Over everything the page shows, the menus of the code editors included. */
+const LEVEL = 'z-[3010]'
 
 const route = useRoute()
 const request = mcpStore.current
 const waiting = computed(() => mcpStore.state.value?.pending.length ?? 0)
 const answeredInPage = computed(() => route.name === 'agents' && route.query.tab === 'waiting')
-const open = computed(() => request.value !== null && !answeredInPage.value)
+/** Whether another dialog is open, which would cover a request answered in the page. */
+const covered = computed(() => [...openDialogs.values()].some(priority => priority < DIALOG_PRIORITY.agent))
+/** The last request another dialog was open with, asked in the dialog until it is answered. */
+const raised = shallowRef<string | null>(null)
+const open = computed(() => request.value !== null && (!answeredInPage.value || raised.value === request.value.id))
+
+provide(DIALOG_LEVEL, LEVEL)
+
+watch([() => request.value?.id, covered], ([id, isCovered]) => {
+  if (id && isCovered) {
+    raised.value = id
+  }
+}, { immediate: true })
 
 /**
  * Answers the request shown, the next one then shown.
@@ -36,12 +51,15 @@ function escape (event: KeyboardEvent): void {
 
 <template>
   <DialogRoot :open="open">
-    <DialogPortal>
-      <DialogOverlay class="data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/50" />
+    <DialogPortal :priority="DIALOG_PRIORITY.agent">
+      <DialogOverlay
+        class="data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 bg-black/50"
+        :class="LEVEL"
+      />
       <DialogContent
         v-if="request"
-        class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100%-2rem)] w-full grid-cols-1 wrap-anywhere max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-lg border p-6 shadow-lg"
-        :class="request.diff ? 'sm:max-w-3xl' : 'sm:max-w-xl'"
+        class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-1/2 left-1/2 grid max-h-[calc(100%-2rem)] w-full grid-cols-1 wrap-anywhere max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-lg border p-6 shadow-lg"
+        :class="[LEVEL, request.diff ? 'sm:max-w-3xl' : 'sm:max-w-xl']"
         @interact-outside.prevent
         @escape-key-down="escape"
       >

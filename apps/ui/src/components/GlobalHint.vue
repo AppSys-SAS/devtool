@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef } from 'vue'
+import { nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useEventListener } from '@vueuse/core'
+import { openDialogs } from '@/components/ui/dialog'
 import { hintSource, isOnShown, shownMiddle, titledAround } from '@/lib/hints'
 
 /** How long the pointer rests on an element before its hint shows, as long as a `Hint`, in milliseconds. */
@@ -249,6 +250,7 @@ useEventListener(document, 'keydown', (event: KeyboardEvent) => {
 useEventListener(document, 'scroll', release, { passive: true, capture: true })
 useEventListener(window, 'resize', release, { passive: true })
 useEventListener(window, 'blur', release)
+watch(openDialogs, release)
 
 onBeforeUnmount(release)
 </script>
@@ -259,7 +261,7 @@ onBeforeUnmount(release)
       v-if="text"
       ref="bubble"
       role="tooltip"
-      :class="['pointer-events-none fixed top-0 left-0 z-[100] max-w-md rounded-md bg-foreground px-2 py-1 text-xs break-words whitespace-pre-line text-background shadow-md', !place && 'invisible']"
+      :class="['pointer-events-none fixed top-0 left-0 z-[3020] max-w-md rounded-md bg-foreground px-2 py-1 text-xs break-words whitespace-pre-line text-background shadow-md', !place && 'invisible']"
       :style="place ? { top: `${place.top}px`, left: `${place.left}px` } : undefined"
     >
       {{ text }}
