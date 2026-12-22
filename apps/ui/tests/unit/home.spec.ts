@@ -1,7 +1,7 @@
 import type { ForgeItemsPayload, HomeBlock, IntegrationDefinition, ProjectDefinition, PullRequestPayload, StreamUpdatePayload } from '@appsys-sas/devtool-shared'
 import { defaultHomeFilters, OPEN_ITEMS } from '@appsys-sas/devtool-shared'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { homeContent, homeShown, limitGroups } from '@/lib/home'
+import { homeContent, homeShown, limitGroups, wideBlocks } from '@/lib/home'
 import bootstrapStore from '@/stores/bootstrap'
 import certificatesStore from '@/stores/certificates'
 import { CommandStreamStore } from '@/stores/command-stream'
@@ -72,7 +72,7 @@ function addStream (slug: string, payload: Partial<StreamUpdatePayload>): void {
   configStore.commandStreams.value.push(stream)
 }
 
-const COMMON = { slug: 'block', name: null, limit: null, only: null, ignore: [] }
+const COMMON = { slug: 'block', name: null, size: 'full' as const, limit: null, only: null, ignore: [] }
 const REVIEWS: HomeBlock = { ...COMMON, type: 'pullRequests', filters: defaultHomeFilters('pullRequests') }
 
 beforeEach(() => {
@@ -92,46 +92,63 @@ beforeEach(() => {
 })
 
 /**
- * Lists the numbers of the pull requests of each repository a block shows, with the filter keeping each.
+ * Lists the pull requests a block shows by the filter keeping them, each as its repository and number.
  * @param block The block.
- * @returns The rows, by name of the repository, null when the block shows nothing.
+ * @returns The rows of each filter, in order, null without the block.
  */
-function requestsOf (block: HomeBlock): Record<string, string[]> | null {
+function requestsOf (block: HomeBlock): [string, string[]][] | null {
   const content = homeContent(block)
-  return content?.type === 'pullRequests' ? Object.fromEntries(content.groups.map(group => [group.name, group.rows.map(row => `${row.filter.slug} ${row.entry.item.number}`)])) : null
+  return content?.type === 'pullRequests' ? content.groups.map(group => [group.key, group.rows.map(row => `${row.repository} ${row.entry.item.number}`)]) : null
 }
 
 describe('the pull requests of the home page', () => {
-  it('groups them by repository, each once under the first filter keeping it, the last changed first', () => {
+  it('groups them by filter, each once under the first one keeping it whichever integration gives it, the last changed first', () => {
     forgeItemsStore.load([
-      read('apps/shop/pulls', [{ number: 1, mine: true }, { number: 2, mine: true, reviewRequested: true, updatedAt: '2026-12-02T10:00:00Z' }, { number: 3 }]),
-      read('apps/cart/pulls', [{ number: 1, mine: true }]),
-      read('apps/docs/pulls', [{ number: 9 }])
+      read('apps/shop/pulls', [{ number: 1, mine: true }, { number: 2, mine: true, updatedAt: '2026-12-02T10:00:00Z' }, { number: 3 }]),
+      read('apps/cart/pulls', [{ number: 1, mine: true, reviewRequested: true, updatedAt: '2026-11-30T10:00:00Z' }, { number: 2, reviewRequested: true, updatedAt: '2026-12-02T10:00:00Z' }]),
+      read('apps/docs/pulls', [{ number: 1, mine: true, updatedAt: '2026-12-03T10:00:00Z' }])
     ])
 
-    expect(requestsOf(REVIEWS)).toEqual({ SHOP: ['review-requested 2', 'mine 1'] })
-    expect(requestsOf({ ...REVIEWS, only: [{ type: 'project', slug: 'docs' }] })).toBeNull()
+    expect(requestsOf(REVIEWS)).toEqual([['review-requested', ['SHOP 2']], ['mine', ['DOCS 1', 'SHOP 1']]])
+    expect(requestsOf({ ...REVIEWS, only: [{ type: 'project', slug: 'docs' }] })).toEqual([['mine', ['DOCS 1']]])
     expect(requestsOf({ ...REVIEWS, ignore: [{ type: 'section', slug: 'apps' }] })).toBeNull()
   })
 
   it('adds those read for the page alone, one read since in another state never coming back as it was', () => {
     forgeItemsStore.load([read('apps/shop/pulls', [{ number: 5, mine: true, state: 'merged' }], {}, [{ number: 5, mine: true }, { number: 900, mine: true }])])
 
-    expect(requestsOf(REVIEWS)).toMatchObject({ SHOP: ['mine 900'] })
+    expect(requestsOf(REVIEWS)).toEqual([['mine', ['SHOP 900']]])
 
     const closed: HomeBlock = { ...REVIEWS, filters: [{ slug: 'closed', name: 'Closed', badge: false, criteria: { ...OPEN_ITEMS, states: ['closed'] } }] }
     forgeItemsStore.load([read('apps/shop/pulls', [{ number: 7 }], {}, [{ number: 7, state: 'closed', updatedAt: '2026-12-01T10:00:05Z' }])])
-    expect(requestsOf(closed)).toMatchObject({ SHOP: ['closed 7'] })
+    expect(requestsOf(closed)).toEqual([['closed', ['SHOP 7']]])
   })
 
-  it('keeps a repository not read yet, or that could not be read, with why', () => {
+  it('keeps the block without any, telling how the read of each repository goes, once whatever the integrations reading it', () => {
     forgeItemsStore.load([
-      read('apps/shop/pulls', [], { updatedAt: null }),
+      read('apps/shop/pulls', [], { updatedAt: null, loading: true }),
       read('apps/cart/pulls', [], { updatedAt: null }),
       read('apps/docs/pulls', [], { updatedAt: null, homeError: 'GitHub 401: Bad credentials' })
     ])
+    expect(homeContent(REVIEWS)).toMatchObject({
+      groups: [],
+      repositories: [
+        { name: 'SHOP', keys: ['apps/shop/pulls', 'apps/cart/pulls'], unread: true, reading: true, error: null },
+        { name: 'DOCS', keys: ['apps/docs/pulls'], unread: false, reading: false, error: 'GitHub 401: Bad credentials' }
+      ]
+    })
 
-    expect(homeContent(REVIEWS)).toMatchObject({ groups: [{ name: 'SHOP', loading: true, error: null }, { name: 'DOCS', loading: false, error: 'GitHub 401: Bad credentials' }] })
+    forgeItemsStore.load([read('apps/shop/pulls', []), read('apps/cart/pulls', [], { updatedAt: '2026-12-01T09:00:00Z' }), read('apps/docs/pulls', [])])
+    expect(homeContent(REVIEWS)).toMatchObject({ groups: [], repositories: [{ unread: false, readAt: '2026-12-01T09:00:00Z' }, { unread: false }] })
+  })
+})
+
+describe('the width of the blocks', () => {
+  it('puts two half blocks in a row side by side, one alone on its row as wide as the page', () => {
+    const wide = (...sizes: HomeBlock['size'][]): string[] => [...wideBlocks(sizes.map((size, index) => ({ slug: String(index), size })))]
+
+    expect(wide('half', 'half', 'half', 'full', 'half')).toEqual(['2', '3', '4'])
+    expect(wide('full', 'half', 'half')).toEqual(['0'])
   })
 })
 
@@ -183,11 +200,10 @@ describe('what the settings of the server leave out', () => {
 })
 
 describe('the limit of a block', () => {
-  it('counts the rows of every group together, keeping a group telling why it has none', () => {
-    const group = (key: string, rows: number[], error: string | null = null): Parameters<typeof limitGroups<number>>[0][number] => ({ key, name: key, title: null, rows, error, loading: false })
-    const groups = [group('a', [1, 2]), group('b', [3, 4]), group('c', [5]), group('d', [], 'refused')]
+  it('counts the rows of every group together, the groups past it left out', () => {
+    const groups = [{ key: 'a', name: 'A', rows: [1, 2] }, { key: 'b', name: 'B', rows: [3, 4] }, { key: 'c', name: 'C', rows: [5] }]
 
-    expect(limitGroups(groups, 3).map(({ key, rows }) => [key, rows])).toEqual([['a', [1, 2]], ['b', [3]], ['d', []]])
+    expect(limitGroups(groups, 3).map(({ key, rows }) => [key, rows])).toEqual([['a', [1, 2]], ['b', [3]]])
     expect(limitGroups(groups, null)).toEqual(groups)
   })
 })

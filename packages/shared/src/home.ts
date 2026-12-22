@@ -18,6 +18,8 @@ export type HomeBlock = {
   slug: string
   /** Its title, null for the one of its type. */
   name: string | null
+  /** Whether it takes the width of the page, or half of it beside another such block. */
+  size: 'full' | 'half'
   /** How many rows it shows before the others are asked for, null for every row. */
   limit: number | null
   /** The only sections and projects it shows, null for all of them. */
@@ -54,10 +56,10 @@ export function defaultHomeFilters (kind: ForgeKind): ForgeFilter[] {
 export function defaultHome (): HomeBlock[] {
   const common = { name: null, limit: null, only: null, ignore: [] }
   return [
-    { ...common, slug: 'attention', type: 'attention' },
-    { ...common, slug: 'running', type: 'running' },
-    { ...common, slug: 'links', type: 'links', links: null },
-    { ...common, slug: 'pull-requests', type: 'pullRequests', filters: defaultHomeFilters('pullRequests') }
+    { ...common, slug: 'attention', type: 'attention', size: 'half' },
+    { ...common, slug: 'running', type: 'running', size: 'half' },
+    { ...common, slug: 'links', type: 'links', size: 'full', links: null },
+    { ...common, slug: 'pull-requests', type: 'pullRequests', size: 'full', filters: defaultHomeFilters('pullRequests') }
   ]
 }
 

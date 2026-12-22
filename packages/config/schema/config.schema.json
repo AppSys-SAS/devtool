@@ -621,6 +621,7 @@
       "properties": {
         "type": { "type": "string", "enum": ["attention", "running", "links", "pullRequests", "issues"], "description": "What the block shows." },
         "name": { "type": "string", "pattern": "\\S", "description": "Title of the block. Default: the one of its type." },
+        "size": { "type": "string", "enum": ["full", "half"], "default": "full", "description": "Width of the block: the whole page, or half of it beside the next half block." },
         "limit": { "type": "integer", "minimum": 1, "description": "Rows shown before the others are asked for, all by default. Not for links." },
         "only": { "$ref": "#/$defs/homePlaces", "description": "The only sections and projects shown. Default: all of them. Not for links." },
         "ignore": { "$ref": "#/$defs/homePlaces", "description": "Sections and projects left out, those of only included. Not for links." },

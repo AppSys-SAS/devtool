@@ -136,10 +136,10 @@ adt:
     lines: [ integration:s3-console ]
     worktrees: true
 
-  # The home page: its blocks from left to right then from top to bottom, two blocks sharing a line when they fit.
+  # The home page: its blocks in order, each as wide as the page or, with size: half, beside the next half block.
   home:
-    attention: { type: attention }
-    running: { type: running, ignore: [ project:stack ] }
+    attention: { type: attention, size: half }
+    running: { type: running, size: half, ignore: [ project:stack ] }
     tools:
       type: links
       name: Tools

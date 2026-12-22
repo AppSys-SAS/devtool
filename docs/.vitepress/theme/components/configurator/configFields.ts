@@ -625,7 +625,8 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
         newValue: () => ({ type: 'running' }),
         fields: [
           { path: ['type'], label: 'Shows', type: 'select', options: ['attention', 'running', 'links', 'pullRequests', 'issues'] },
-          { path: ['name'], label: 'Title', hint: 'The one of its type when unset.' }
+          { path: ['name'], label: 'Title', hint: 'The one of its type when unset.' },
+          { path: ['size'], label: 'Width', type: 'select', options: ['full', 'half'], defaultValue: 'full', hint: 'The whole page, or half of it beside the next half block.' }
         ],
         variants: HOME_BLOCK_VARIANTS
       }
