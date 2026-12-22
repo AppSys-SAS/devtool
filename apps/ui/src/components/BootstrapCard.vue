@@ -24,10 +24,7 @@ const tasks = computed(() => bootstrapStore.tasks.value.filter(task => !hidden.h
 </script>
 
 <template>
-  <Card
-    v-if="tasks.length"
-    class="max-w-3xl"
-  >
+  <Card v-if="tasks.length">
     <CardHeader>
       <CardTitle>Setup</CardTitle>
       <CardDescription>What your machine needs, as the bootstrap of the configuration checks it.</CardDescription>
