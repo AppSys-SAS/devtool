@@ -56,6 +56,64 @@ test.describe('hints', () => {
     await expect(page.locator('[data-test="named"]')).not.toHaveAttribute('aria-label')
   })
 
+  test('shows a hint on what its element shows, never on the empty space of its line, and centered on it', async ({ page }) => {
+    await page.goto('/')
+    await addBox(page, '<div style="width: 600px"><h2 title="The whole name" data-test="line"><span data-test="text">Name</span></h2><button type="button" title="Read again" style="padding: 10px" data-test="icon"><svg width="12" height="12" aria-hidden="true"></svg></button><div title="Half done" style="height: 20px" data-test="bar"></div></div>')
+    const hint = page.getByRole('tooltip')
+    const line = page.locator('[data-test="line"]')
+
+    await line.hover({ position: { x: 400, y: 8 } })
+    await page.waitForTimeout(500)
+    await expect(hint).toHaveCount(0)
+    await line.hover({ position: { x: 4, y: 8 } })
+    await expect(hint).toHaveText('The whole name')
+    const text = await page.locator('[data-test="text"]').boundingBox()
+    const bubble = await hint.boundingBox()
+    expect(bubble!.x + bubble!.width / 2).toBeCloseTo(text!.x + text!.width / 2, 0)
+    await line.hover({ position: { x: 400, y: 8 } })
+    await expect(hint).toHaveCount(0)
+    await expect(line).toHaveAttribute('title', '')
+
+    await page.locator('[data-test="icon"]').hover({ position: { x: 2, y: 2 } })
+    await expect(hint).toHaveText('Read again')
+    await expect(line).toHaveAttribute('title', 'The whole name')
+    await page.locator('[data-test="bar"]').hover({ position: { x: 500, y: 10 } })
+    await expect(hint).toHaveText('Half done')
+  })
+
+  test('leaves the browser no title to show on the empty space of an element inside another one whose hint shows', async ({ page }) => {
+    await page.goto('/')
+    await addBox(page, '<div title="The row" style="width: 600px" data-test="row"><h2 title="The name" data-test="name">Name</h2><p>The text of the row, long enough to reach the empty space</p></div><span data-test="away">away</span>')
+    const row = page.locator('[data-test="row"]')
+    const name = page.locator('[data-test="name"]')
+
+    await name.hover({ position: { x: 300, y: 4 } })
+    await expect(name).toHaveAttribute('title', '')
+    await expect(row).toHaveAttribute('title', '')
+    await name.hover({ position: { x: 4, y: 4 } })
+    await expect(page.getByRole('tooltip')).toHaveText('The name')
+    await page.locator('[data-test="away"]').hover()
+    await expect(name).toHaveAttribute('title', 'The name')
+    await expect(row).toHaveAttribute('title', 'The row')
+  })
+
+  test('keeps a hint hidden by a click until the pointer leaves its element', async ({ page }) => {
+    await page.goto('/')
+    await addBox(page, '<button type="button" title="Save the file" data-test="button">Save</button><p style="margin-top: 40px" data-test="away">away</p>')
+    const button = page.locator('[data-test="button"]')
+    const hint = page.getByRole('tooltip')
+
+    await button.hover()
+    await expect(hint).toHaveText('Save the file')
+    await button.click()
+    await button.hover({ position: { x: 6, y: 6 } })
+    await page.waitForTimeout(500)
+    await expect(hint).toHaveCount(0)
+    await page.locator('[data-test="away"]').hover()
+    await button.hover()
+    await expect(hint).toHaveText('Save the file')
+  })
+
   test('follows a title the page changes while its hint shows, and gives back none the page removed', async ({ page }) => {
     await page.goto('/')
     await addBox(page, '<button type="button" title="Stage the file" data-test="changing">+</button><span data-test="away">away</span>')
@@ -88,7 +146,7 @@ test.describe('hints', () => {
       element.prepend(titled)
     })
 
-    await page.locator('[data-test="inside"]').hover()
+    await page.locator('[data-test="inside"]').hover({ position: { x: 4, y: 8 } })
     await expect(page.getByRole('tooltip')).toHaveText('A hint inside the window')
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)

@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { hintSource } from '@/lib/hints'
+import { type HintSource, hintSource as hintAt, titledAround } from '@/lib/hints'
+
+/**
+ * Gives the hint of a place.
+ * @param node The element under the pointer.
+ * @param held The hint showing, null for none.
+ * @param reached Tells whether the place is on what an element shows, always by default.
+ * @returns Where the hint comes from, null when the place has none.
+ */
+function hintSource (node: Element, held: HintSource | null, reached: (element: Element) => boolean = () => true): HintSource | null {
+  return hintAt(node, element => (element === held?.element ? held.text : element.getAttribute('title')), reached)
+}
 
 /**
  * Builds as much of an element as a hint reads: its `title`, its classes, its text, its sizes and its parent.
@@ -62,9 +73,26 @@ describe('hintSource', () => {
   it('keeps the hint showing while the place stays inside its element, a title inside it taking over', () => {
     const row = fakeElement()
     const held = { element: row, text: 'Row' }
-    expect(hintSource(fakeElement({ parent: row }), held)).toBe(held)
+    expect(hintSource(fakeElement({ parent: row }), held)).toEqual(held)
     const inner = fakeElement({ title: 'Inner', parent: row })
     expect(hintSource(inner, held)).toEqual({ element: inner, text: 'Inner' })
     expect(hintSource(fakeElement(), held)).toBeNull()
+  })
+
+  it('leaves out an element on whose empty space the place is, showing already or not', () => {
+    const row = fakeElement({ title: 'Row' })
+    const cut = fakeElement({ classes: ['truncate'], text: 'Clipped', wide: true, title: 'Name', parent: row })
+    expect(hintSource(cut, null, element => element !== cut)).toEqual({ element: row, text: 'Row' })
+    expect(hintSource(cut, { element: cut, text: 'Name' }, () => false)).toBeNull()
+  })
+})
+
+describe('titledAround', () => {
+  it('lists the elements carrying a title at a place, the closest first, none for an embedded document', () => {
+    const row = fakeElement({ title: 'Row' })
+    const name = fakeElement({ title: 'Name', parent: fakeElement({ title: ' ', parent: row }) })
+    expect(titledAround(fakeElement({ parent: name }))).toEqual([name, row])
+    expect(titledAround(fakeElement({ tag: 'iframe', title: 'Embedded tool', parent: row }))).toEqual([])
+    expect(titledAround(null)).toEqual([])
   })
 })
