@@ -20,6 +20,7 @@ adt:
   sidebar:
     environment: true
     configs: true
+    git: true
     icons: [ integration:status, integration:logs, integration:metrics, integration:traces, integration:alerts, integration:queues, integration:mail, integration:storage, integration:deploys, integration:builds, integration:backups, integration:tickets ]
     lines: [ integration:wiki ]
 
