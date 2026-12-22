@@ -116,6 +116,8 @@ test.describe('bootstrap', () => {
     await expect(setup.getByRole('listitem').nth(0)).toContainText('The tools are not installed')
     await expect(setup.getByRole('listitem').nth(1)).toContainText('Demo / App')
     await expect(page).toHaveTitle(/^\(2\)/)
+    await expect(setup).toBeFocused()
+    await page.keyboard.press('Enter')
     await page.reload()
     await expect(setup.getByRole('listitem')).toHaveCount(2)
 
@@ -266,6 +268,7 @@ test.describe('bootstrap', () => {
     await expect(form).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(command).toContainText('Channel?')
+    await expect(command).toBeFocused()
     await expect.poll(async () => command.locator('pre').evaluate(output => output.scrollTop > 0 && output.scrollHeight - output.scrollTop - output.clientHeight < 2)).toBe(true)
   })
 

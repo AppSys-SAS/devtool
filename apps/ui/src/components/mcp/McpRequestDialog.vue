@@ -4,7 +4,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitle } from 'reka-ui'
 import type { CommandInputValue, McpAnswer } from '@appsys-sas/devtool-shared'
 import McpRequestDetails from '@/components/mcp/McpRequestDetails.vue'
-import { DIALOG_LEVEL, DIALOG_PRIORITY, DialogPortal, openDialogs } from '@/components/ui/dialog'
+import { DIALOG_LEVEL, DIALOG_PRIORITY, DialogPortal, focusContent, openDialogs } from '@/components/ui/dialog'
 import mcpStore from '@/stores/mcp'
 
 /** Over everything the page shows, the menus of the code editors included. */
@@ -58,8 +58,9 @@ function escape (event: KeyboardEvent): void {
       />
       <DialogContent
         v-if="request"
-        class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-1/2 left-1/2 grid max-h-[calc(100%-2rem)] w-full grid-cols-1 wrap-anywhere max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-lg border p-6 shadow-lg"
+        class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-1/2 left-1/2 grid max-h-[calc(100%-2rem)] w-full grid-cols-1 wrap-anywhere max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-lg border p-6 shadow-lg outline-none"
         :class="[LEVEL, request.diff ? 'sm:max-w-3xl' : 'sm:max-w-xl']"
+        @open-auto-focus="focusContent"
         @interact-outside.prevent
         @escape-key-down="escape"
       >
