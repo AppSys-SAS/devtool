@@ -36,6 +36,8 @@ export interface ForgeComposerOptions {
   thread: boolean
   /** Whether the item is closed, or opened again, once it is sent. */
   close: boolean
+  /** The text the composer opened with, which the text sent replaces when it changes one. */
+  base: string
 }
 
 /** The repository of a forge a composer writes for, and what its text is about. */
@@ -190,6 +192,20 @@ const field = useTemplateRef<HTMLTextAreaElement>('field')
 /** The text the devtool keeps as being written in the place of the composer, null for none. */
 const keptDraft = computed(() => (props.draftSlot && context ? context.draftOf(props.draftSlot) : null))
 const body = ref(keptDraft.value ?? props.modelValue ?? props.initial ?? '')
+/** Where the text a kept draft was started from is kept, in JSON as it may be empty, null for a text replacing none. */
+const baseSlot = props.draftSlot && props.initial !== undefined ? `${props.draftSlot}:base` : null
+/** The text the one written replaces, kept while the page reads a newer one. */
+let base = replacedText()
+
+/**
+ * Gives the text the one written replaces: the one its kept draft was started from, else the one the composer opens
+ * with.
+ * @returns The text, empty for a text replacing none.
+ */
+function replacedText (): string {
+  const kept = baseSlot && keptDraft.value !== null ? context?.draftOf(baseSlot) ?? null : null
+  return kept === null ? props.initial ?? '' : JSON.parse(kept) as string
+}
 
 watch(() => props.modelValue, text => {
   if (text !== undefined && text !== body.value) {
@@ -217,7 +233,11 @@ function keepNow (text: string): void {
     keeping = null
   }
   if (props.draftSlot && context) {
-    context.keepDraft(props.draftSlot, text.trim() && text !== (props.initial ?? '') ? text : null)
+    const kept = text.trim() && text !== (props.initial ?? '') ? text : null
+    if (baseSlot) {
+      context.keepDraft(baseSlot, kept === null ? null : JSON.stringify(base))
+    }
+    context.keepDraft(props.draftSlot, kept)
   }
 }
 /** Whether the composer fills the window, kept under {@link props.stateKey} when given. */
@@ -778,7 +798,8 @@ async function focusEnd (): Promise<void> {
 defineExpose({ append, focus: focusEnd })
 
 /**
- * Sends the text, keeping it with the reason when the forge refuses it, emptying the field once sent.
+ * Sends the text, keeping it with the reason when the forge refuses it, emptying the field once sent; a text typed
+ * meanwhile stays to be sent, replacing the one sent when the composer edits a text.
  * @param pending Whether it waits in the review of the person.
  * @param close Whether the item is closed, or opened again, once it is sent.
  */
@@ -788,16 +809,21 @@ async function submit (pending = false, close = false): Promise<void> {
   }
   sending.value = true
   const sent = body.value
-  error.value = await props.send(sent, { internal: asInternal.value, resolve: resolve.value, pending, thread: props.threadable === true && thread.value, close })
+  error.value = await props.send(sent, { internal: asInternal.value, resolve: resolve.value, pending, thread: props.threadable === true && thread.value, close, base })
   sending.value = false
   if (error.value === null) {
+    if (props.initial !== undefined) {
+      base = sent
+    }
     if (body.value === sent) {
       body.value = ''
     }
     keepNow(body.value)
     preview.value = false
     resolve.value = false
-    emit('sent')
+    if (!body.value.trim()) {
+      emit('sent')
+    }
   }
 }
 
@@ -811,6 +837,7 @@ function cancel (): void {
 
 watch(keptDraft, draft => {
   if (draft !== null && !changed && body.value === (props.initial ?? '')) {
+    base = replacedText()
     body.value = draft
   }
 })

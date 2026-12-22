@@ -771,7 +771,7 @@ export interface ForgePickRequest {
 /** Something the person does to an item of a forge, or to one of its comments, discussions or checks. */
 export type ForgeAction = (
   | { type: 'comment', body: string, internal: boolean, discussionId: string | null, thread: boolean, pending: boolean, resolve: boolean | null }
-  | { type: 'editNote', noteId: string, body: string }
+  | { type: 'editNote', noteId: string, body: string, base: string }
   | { type: 'deleteNote', noteId: string }
   | { type: 'hideNote', noteId: string, reason: ForgeHideReason }
   | { type: 'unhideNote', noteId: string }
@@ -796,7 +796,7 @@ export type ForgeAction = (
   | { type: 'applySuggestions', ids: string[], message: string | null }
   | { type: 'viewFile', path: string, viewed: boolean }
   | { type: 'fileComment', path: string, oldPath: string | null, body: string, pending: boolean }
-  | { type: 'editPending', id: string, body: string }
+  | { type: 'editPending', id: string, body: string, base: string }
   | { type: 'deletePending', id: string }
   | { type: 'state', open: boolean }
   | { type: 'description', body: string, base: string }

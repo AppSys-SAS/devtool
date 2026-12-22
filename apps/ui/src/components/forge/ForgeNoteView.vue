@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button'
 import { isBoolean, useKeptState } from '@/composables/useKeptState'
 import { FORGE_ITEM_CONTEXT } from '@/lib/forge-context'
 import { formatRelativeDate } from '@/lib/format'
+import { TASK_NOT_FOUND, toggleTask } from '@/lib/markdown-tasks'
 import forgeListsStore from '@/stores/forge-lists'
 import gitStore from '@/stores/git'
 import wsStore from '@/stores/ws'
@@ -206,15 +207,39 @@ function quoteOf (text: string): string {
 }
 
 /**
- * Writes the new text of the note.
+ * Writes the new text of the note, refused by the forge when the note no longer holds the text it replaces.
  * @param body The text, in Markdown.
+ * @param base The text it replaces.
  * @returns Why the forge refused it, null once written.
  */
-async function save (body: string): Promise<string | null> {
+async function save (body: string, base: string): Promise<string | null> {
   if (!context) {
     return 'Nothing can be changed here'
   }
-  return context.act(props.note.pending ? { type: 'editPending', id: props.note.id, body } : { type: 'editNote', noteId: props.note.id, body })
+  return context.act(props.note.pending ? { type: 'editPending', id: props.note.id, body, base } : { type: 'editNote', noteId: props.note.id, body, base })
+}
+
+/**
+ * Checks or unchecks a task of the note.
+ * @param index The place of the task among those of the note.
+ * @param checked Whether the task is done.
+ * @param total How many tasks the note shows.
+ * @returns Whether the forge took it.
+ */
+async function checkTask (index: number, checked: boolean, total: number): Promise<boolean> {
+  if (busy.value) {
+    return false
+  }
+  const base = props.note.body
+  const body = toggleTask(base, index, checked, total)
+  if (body === null) {
+    error.value = TASK_NOT_FOUND
+    return false
+  }
+  busy.value = true
+  error.value = await save(body, base)
+  busy.value = false
+  return error.value === null
 }
 </script>
 
@@ -560,7 +585,7 @@ async function save (body: string): Promise<string | null> {
         :draft-slot="`edit:${note.id}`"
         :state-key="context ? `${context.forgeKey}:edit:${note.id}` : undefined"
         cancellable
-        :send="body => save(body)"
+        :send="(body, { base }) => save(body, base)"
         @cancel="editing = false"
         @sent="editing = false"
       />
@@ -572,6 +597,7 @@ async function save (body: string): Promise<string | null> {
         :base-url="baseUrl"
         :media="media"
         :suggestions="note.suggestions"
+        :check="note.canEdit && context ? checkTask : undefined"
       />
       <ul
         v-if="context && note.suggestions.length && !folded"

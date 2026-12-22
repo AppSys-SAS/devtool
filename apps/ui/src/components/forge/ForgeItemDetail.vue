@@ -35,7 +35,8 @@ import type { PageShortcut } from '@/lib/page-shortcuts'
 import { useRouteQuery } from '@/composables/useRouteQuery'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import type { AgentPlace } from '@/lib/agents'
-import { FORGE_CHECK_STATES, type ForgeActivityFilter, forgeItemIcon, forgeItemReference, forgeLink, startForgeAction, toggleTask, withListQuery } from '@/lib/forge'
+import { FORGE_CHECK_STATES, type ForgeActivityFilter, forgeItemIcon, forgeItemReference, forgeLink, startForgeAction, withListQuery } from '@/lib/forge'
+import { TASK_NOT_FOUND, toggleTask } from '@/lib/markdown-tasks'
 import { pendingDiscussion } from '@/lib/forge-pending'
 import { FORGE_ITEM_CONTEXT, type ForgeItemContext } from '@/lib/forge-context'
 import forgeItemsStore from '@/stores/forge-items'
@@ -372,7 +373,6 @@ async function goToThread (which: 'first' | 'next' | 'previous'): Promise<void> 
   shown.classList.add('ring-2', 'ring-primary')
   setTimeout(() => shown.classList.remove('ring-2', 'ring-primary'), THREAD_FRAME_MS)
 }
-const description = useTemplateRef<HTMLElement>('description')
 const page = useTemplateRef<HTMLElement>('page')
 const sidebar = useTemplateRef<InstanceType<typeof ForgeItemSidebar>>('sidebar')
 const codeMenu = useTemplateRef<InstanceType<typeof ForgeCodeMenu>>('codeMenu')
@@ -695,28 +695,29 @@ function openCommit (sha: string): boolean {
 /**
  * Checks or unchecks a task of the description, as the description was read, the forge refusing the change when the
  * description changed since.
- * @param box The box of the task.
+ * @param index The place of the task among those of the description.
+ * @param checked Whether the task is done.
+ * @param total How many tasks the description shows.
+ * @returns Whether the forge took it.
  */
-async function toggleBox (box: HTMLInputElement): Promise<void> {
-  const body = entry.value?.item.body
-  const boxes = [...(description.value?.querySelectorAll('input.task-list-item-checkbox') ?? [])]
-  const changed = body === undefined ? null : toggleTask(body, boxes.indexOf(box), box.checked)
-  if (body === undefined || changed === null) {
-    box.checked = !box.checked
-    return
+async function checkTask (index: number, checked: boolean, total: number): Promise<boolean> {
+  if (busy.value) {
+    return false
   }
-  box.disabled = true
-  await headerAct({ type: 'description', body: changed, base: body })
-  box.disabled = false
-  if (error.value !== null) {
-    box.checked = !box.checked
+  const base = entry.value?.item.body ?? ''
+  const body = toggleTask(base, index, checked, total)
+  if (body === null) {
+    error.value = TASK_NOT_FOUND
+    return false
   }
+  await headerAct({ type: 'description', body, base })
+  return error.value === null
 }
 
 /**
  * Shows in the devtool what a click in the conversation leads to: an image in the viewer among the images of the
- * conversation, a box of the description checked, a commit of the pull request in the Files tab, a pull request or an
- * issue of the repository on its page; any other link opens as it is.
+ * conversation, a commit of the pull request in the Files tab, a pull request or an issue of the repository on its page;
+ * any other link opens as it is.
  * @param event The click.
  */
 function followLink (event: MouseEvent): void {
@@ -724,10 +725,6 @@ function followLink (event: MouseEvent): void {
     return
   }
   const target = event.target instanceof Element ? event.target : null
-  if (target instanceof HTMLInputElement && target.matches('.task-list-item-checkbox') && description.value?.contains(target)) {
-    void toggleBox(target)
-    return
-  }
   const picture = target?.closest('.markdown-preview img')
   if (picture instanceof HTMLImageElement) {
     event.preventDefault()
@@ -870,12 +867,6 @@ watch(
 watch(timeline, () => {
   loadingPrevious.value = false
 })
-watch([() => detail.value?.html, () => detail.value?.permissions.update, description], async ([, update]) => {
-  await nextTick()
-  for (const box of description.value?.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox') ?? []) {
-    box.disabled = update !== true
-  }
-}, { immediate: true, flush: 'post' })
 
 /**
  * Asks for the events of the timeline before those shown.
@@ -888,12 +879,14 @@ function loadPrevious (): void {
 }
 
 /**
- * Writes the new description of the item, refused by the forge when the description changed since it was read.
+ * Writes the new description of the item, refused by the forge when the item no longer has the one it replaces.
  * @param body The description, in Markdown.
+ * @param options What the composer sends with it.
+ * @param options.base The description it replaces.
  * @returns Why the forge refused it, null once written.
  */
-function saveDescription (body: string): Promise<string | null> {
-  return act({ type: 'description', body, base: entry.value?.item.body ?? '' })
+function saveDescription (body: string, { base }: { base: string }): Promise<string | null> {
+  return act({ type: 'description', body, base })
 }
 
 /**
@@ -1280,7 +1273,6 @@ const closeLabel = computed(() => {
       >
         <div class="space-y-4 xl:pt-4">
           <section
-            ref="description"
             class="group/description relative rounded-lg border bg-card"
           >
             <Button
@@ -1313,6 +1305,7 @@ const closeLabel = computed(() => {
               :html="detail?.html || undefined"
               :base-url="integration.url"
               :media="detail?.media"
+              :check="detail?.permissions.update ? checkTask : undefined"
             />
             <p
               v-else

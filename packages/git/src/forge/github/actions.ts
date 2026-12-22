@@ -177,6 +177,21 @@ async function currentItem (repository: ForgeRepository, token: string | null, k
 }
 
 /**
+ * Checks that a comment of GitHub still holds the text a new one replaces.
+ * @param repository The repository.
+ * @param token The access token.
+ * @param id The identifier of the comment: of an item, of a review, or a review itself.
+ * @param base The text replaced, in Markdown.
+ * @throws {ForgeError} When the comment holds another text, or when GitHub refuses or fails.
+ */
+async function expectNote (repository: ForgeRepository, token: string | null, id: string, base: string): Promise<void> {
+  const answer = await queryGithub<{ node: { body?: string } | null }>(repository, token, 'query ($id: ID!) { node(id: $id) { ... on Comment { body } } }', { id })
+  if (answer.node?.body !== base) {
+    throw new ForgeError(409, 'GitHub: the comment changed since it was read, edit it again from its new text')
+  }
+}
+
+/**
  * Does something to a pull request or an issue of GitHub, or to one of its comments, discussions or checks.
  * @param repository The repository.
  * @param token The access token.
@@ -184,8 +199,8 @@ async function currentItem (repository: ForgeRepository, token: string | null, k
  * @param number Its number.
  * @param detail What its page shows: its identifier and its last commit.
  * @param action What is done.
- * @throws {ForgeError} When GitHub refuses or fails, when the description changed since it was read, or for what
- * GitHub does not allow: taking an approval back, an internal comment, cancelling checks.
+ * @throws {ForgeError} When GitHub refuses or fails, when the description or the comment edited changed since it was
+ * read, or for what GitHub does not allow: taking an approval back, an internal comment, cancelling checks.
  */
 export async function githubAct (repository: ForgeRepository, token: string | null, kind: ForgeKind, number: number, detail: Pick<ForgeItemDetail, 'id' | 'pullRequest'>, action: ForgeAction): Promise<void> {
   const pullRequests = kind === 'pullRequests'
@@ -213,6 +228,7 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
       }
       return
     case 'editNote':
+      await expectNote(repository, token, action.noteId, action.base)
       if (action.noteId.startsWith('PRRC_')) {
         return mutate(repository, token, 'updatePullRequestReviewComment', { pullRequestReviewCommentId: action.noteId, body: action.body })
       }
@@ -342,6 +358,7 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
     case 'viewFile':
       return mutate(repository, token, action.viewed ? 'markFileAsViewed' : 'unmarkFileAsViewed', { pullRequestId: detail.id, path: action.path })
     case 'editPending':
+      await expectNote(repository, token, action.id, action.base)
       return mutate(repository, token, 'updatePullRequestReviewComment', { pullRequestReviewCommentId: action.id, body: action.body })
     case 'deletePending':
       return mutate(repository, token, 'deletePullRequestReviewComment', { id: action.id }, undefined, true)
@@ -351,7 +368,7 @@ export async function githubAct (repository: ForgeRepository, token: string | nu
         : mutate(repository, token, action.open ? 'reopenIssue' : 'closeIssue', { issueId: detail.id })
     case 'description': {
       if ((await currentItem(repository, token, kind, number)).body !== action.base) {
-        throw new ForgeError(409, 'GitHub: the description changed since it was read, read it again')
+        throw new ForgeError(409, 'GitHub: the description changed since it was read, edit it again from its new text')
       }
       return mutate(repository, token, pullRequests ? 'updatePullRequest' : 'updateIssue', pullRequests ? { pullRequestId: detail.id, body: action.body } : { id: detail.id, body: action.body })
     }
