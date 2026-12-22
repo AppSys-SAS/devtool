@@ -3327,6 +3327,103 @@ describe('worktrees', () => {
   })
 })
 
+describe('bootstrap', () => {
+  const SETUP = { name: 'Set up', args: ['./setup.sh'], env: { CHANNEL: 'stable' }, prompt: true, shell: '/bin/zsh', killSignal: 'SIGINT', unless: ['test', '-d', 'ready'] }
+
+  /**
+   * Reads a configuration whose project `api` has the commands of a setup.
+   * @param bootstrap - The raw bootstrap.
+   * @param root - The other settings of the configuration.
+   * @returns The configuration once read.
+   */
+  async function loadBootstrap (bootstrap: unknown, root: Record<string, unknown> = {}): Promise<DevtoolConfigure> {
+    const extras = {
+      'setup': SETUP,
+      'check': { args: ['./check.sh'], env: { CHECKED: '1' } },
+      'channel': { args: ['./channel.sh', { name: 'channel', choices: ['stable', 'beta'] }] },
+      'server': { args: ['./server.sh'], detached: true },
+      'tools/lint': { args: ['./lint.sh'] }
+    }
+    return load(sectionConfig({ api: directory('api', { env: { NODE_ENV: 'development' }, extras }), absent: directory('absent', { extras }) }, {}, { workspace, ...root, bootstrap }))
+  }
+
+  it('checks nothing unless it is declared', async () => {
+    expect((await load(sectionConfig({}))).bootstrap).toEqual([])
+  })
+
+  it('reads the commands of a project with what they declare, the check by a command running as that command does', async () => {
+    const configure = await loadBootstrap({ tools: { action: 'command:api/setup', check: 'command:api/check', startup: true, cron: '0 9 * * *' } })
+    expect(configure.warnings.filter(warning => warning.startsWith('bootstrap'))).toEqual([])
+    expect(configure.bootstrap).toMatchObject([{
+      slug: 'tools',
+      name: 'Set up',
+      startup: true,
+      cron: '0 9 * * *',
+      confirm: true,
+      prompt: true,
+      action: { target: { projectSlug: 'main', directorySlug: 'api', slug: 'setup' }, args: ['./setup.sh'], env: { NODE_ENV: 'development', CHANNEL: 'stable' }, cwd: path.join(workspace, 'api'), shell: '/bin/zsh', killSignal: 'SIGINT', automation: { unless: ['test', '-d', 'ready'] } },
+      check: { target: { slug: 'check' }, args: ['./check.sh'], env: { NODE_ENV: 'development', CHECKED: '1' }, cwd: path.join(workspace, 'api') }
+    }])
+  })
+
+  it('reads command lines of its own, run in its folder with its environment, the workspace and a terminal by default', async () => {
+    const setup = await makeFolder('setup')
+    const configure = await loadBootstrap({
+      tools: { name: 'Tools', path: 'setup', env: { TOKEN: '{{ $(printf token) }}' }, action: ['node', 'install.mjs', 2], check: ['node', 'check.mjs'], cron: '@daily', confirm: false, prompt: true },
+      plain: { action: ['./install.sh'], check: 'command:api/check', startup: true }
+    })
+    expect(configure.warnings.filter(warning => warning.startsWith('bootstrap'))).toEqual([])
+    expect(configure.bootstrap).toMatchObject([
+      { name: 'Tools', confirm: false, prompt: true, action: { target: null, args: ['node', 'install.mjs', '2'], env: { TOKEN: '{{ $(printf token) }}' }, cwd: setup }, check: { target: null, args: ['node', 'check.mjs'], env: { TOKEN: '{{ $(printf token) }}' }, cwd: setup } },
+      { name: 'plain', confirm: true, prompt: false, action: { cwd: workspace }, check: { target: { slug: 'check' }, cwd: path.join(workspace, 'api') } }
+    ])
+    expect(configure.bootstrap[0].check.automation).not.toBeNull()
+  })
+
+  it('runs a check given as a command line where the command of its project runs, and takes the settings of the entry first', async () => {
+    const [entry] = (await loadBootstrap({ tools: { name: 'Tools', action: 'command:api/tools/lint', check: ['./check.sh'], startup: true, prompt: true } })).bootstrap
+    expect(entry).toMatchObject({ name: 'Tools', prompt: true, action: { target: { directorySlug: 'api', slug: 'tools/lint' } }, check: { target: null, cwd: path.join(workspace, 'api'), env: { NODE_ENV: 'development' } } })
+  })
+
+  it('ignores without a word the entries of a project that is not on this machine, taken once it is there', async () => {
+    const configure = await loadBootstrap({
+      unknown: { action: 'command:nowhere/setup', check: ['true'], startup: true },
+      absent: { action: 'command:absent/setup', check: ['true'], startup: true },
+      check: { action: ['true'], check: 'command:absent/check', startup: true }
+    })
+    expect(configure.bootstrap).toEqual([])
+    expect(configure.warnings.filter(warning => warning.startsWith('bootstrap'))).toEqual([])
+
+    await makeFolder('absent')
+    await configure.reconfigure()
+    expect(configure.bootstrap.map(entry => entry.slug)).toEqual(['absent', 'check'])
+  })
+
+  it('ignores with a warning the entries that cannot work', async () => {
+    const valid = { action: ['true'], check: ['true'], startup: true }
+    const configure = await loadBootstrap({
+      command: { ...valid, action: 'command:api/nothing' },
+      form: { ...valid, action: 'setup' },
+      action: { check: ['true'], startup: true },
+      check: { action: ['true'], startup: true },
+      detached: { ...valid, action: 'command:api/server' },
+      input: { ...valid, check: 'command:api/channel' },
+      cron: { ...valid, cron: 'every day' },
+      never: { ...valid, startup: false },
+      folder: { ...valid, path: 'nowhere' }
+    })
+    expect(configure.bootstrap).toEqual([])
+    const warnings = configure.warnings.filter(warning => warning.startsWith('bootstrap'))
+    expect(warnings.map(warning => warning.split(':')[0])).toEqual(['bootstrap.command.action', 'bootstrap.form.action', 'bootstrap.action.action', 'bootstrap.check.check', 'bootstrap.detached.action', 'bootstrap.input.check', 'bootstrap.cron.cron', 'bootstrap.never', 'bootstrap.folder.path'])
+  })
+
+  it('keeps an action whose inputs have to be typed, and warns about the settings it does not use', async () => {
+    const configure = await loadBootstrap({ channel: { action: 'command:api/channel', check: ['true'], startup: true, path: 'setup', env: { A: '1' } } })
+    expect(configure.bootstrap.map(entry => entry.slug)).toEqual(['channel'])
+    expect(configure.warnings.filter(warning => warning.startsWith('bootstrap'))).toHaveLength(2)
+  })
+})
+
 describe('dependency keys', () => {
   it('names each dependency apart, whatever the slugs of the projects and services hold', () => {
     expect(dependencyKey({ project: 'api', kind: 'service', name: 'v1/dir' })).not.toBe(dependencyKey({ project: 'api/service/v1', kind: 'dir', name: null }))

@@ -13,6 +13,7 @@ import { type HostedPty, ptyHost } from './pty-host-client.js'
 import { TerminalViewers } from './terminal-viewers.js'
 import type { CommandStreamCreatePayload } from './types.js'
 import type { DevtoolServer } from './server.js'
+import { devtoolEnvironment, execInShell, getShellArgs, getShellCandidates, canAttemptShell, normalizeShell, readFromShell, shellEscapePosix, type ShellPlace } from './shell-command.js'
 import { realPathOf } from './utils.js'
 
 /** What the server adds to a command it starts itself, never asked for by an interface. */
@@ -63,10 +64,6 @@ function randomSlug (): string {
   return `${Math.random().toString(36).slice(2)}${now.toString(36)}`
 }
 
-function shellEscapePosix (arg: string): string {
-  return `'${arg.replace(/'/g, `'\\''`)}'`
-}
-
 function normalizeKillSignal (killSignal: string | null | undefined): string | null {
   if (typeof killSignal !== 'string') {
     return null
@@ -84,45 +81,6 @@ function normalizeKillSignal (killSignal: string | null | undefined): string | n
   return `SIG${normalized}`
 }
 
-function normalizeShell (shell: string | null | undefined): string | null {
-  if (typeof shell !== 'string') {
-    return null
-  }
-
-  const normalized = shell.trim()
-  if (!normalized.length) {
-    return null
-  }
-
-  return normalized
-}
-
-function getShellCandidates (preferredShell: string | null = null): string[] {
-  const candidates = [preferredShell, process.env.SHELL, '/bin/zsh', '/bin/bash', '/bin/sh'].filter(
-    (item): item is string => Boolean(item?.length)
-  )
-
-  const seen = new Set<string>()
-  const unique: string[] = []
-  for (const candidate of candidates) {
-    if (seen.has(candidate)) {
-      continue
-    }
-    seen.add(candidate)
-    unique.push(candidate)
-  }
-
-  return unique
-}
-
-function canAttemptShell (shell: string): boolean {
-  if (!shell.includes(path.sep)) {
-    return true
-  }
-
-  return existsSync(shell)
-}
-
 /**
  * Finds a repository of `adt.git.repositories` whose folder is missing, with the command bringing it back.
  * @param repositories The repositories of the configuration.
@@ -132,15 +90,6 @@ function canAttemptShell (shell: string): boolean {
 function missingRepository (repositories: readonly GitRepositorySetting[], folder: string): { path: string, missing: boolean, restore: ProjectRestore | null } | undefined {
   const entry = repositories.find(repository => repository.path === folder)
   return entry && { path: entry.path, missing: !existsSync(entry.path), restore: entry.restore }
-}
-
-function getShellArgs (shell: string, command: string): string[] {
-  if (!command.length) {
-    return []
-  }
-
-  const flag = shell.includes('zsh') || shell.includes('bash') ? '-lic' : '-lc'
-  return [flag, command]
 }
 
 /**
@@ -315,12 +264,7 @@ export class DevtoolCommandStream {
     })
     this.proc = null
     this.exited = null
-    this.defaultEnv = {
-      APPSYS_DEVTOOL: 'true',
-      APPSYS_DEVTOOL_CACHE_DIR: server.config.adt.cacheDir,
-      FORCE_COLOR: '3',
-      TERM: 'xterm-256color'
-    }
+    this.defaultEnv = devtoolEnvironment(server.config.adt.cacheDir)
     this.cols = 120
     this.rows = 30
   }
@@ -358,7 +302,7 @@ export class DevtoolCommandStream {
       }
       await instance.start({ withUpdate: false })
     } finally {
-      instance._starting -= 1
+      instance.startOver()
     }
 
     return instance
@@ -547,6 +491,24 @@ export class DevtoolCommandStream {
    */
   get running (): boolean {
     return this.proc !== null
+  }
+
+  /**
+   * Whether the command is running or being started.
+   * @returns True from the moment it is asked to start until it ends or its start fails.
+   */
+  get active (): boolean {
+    return this.running || this._starting > 0
+  }
+
+  /**
+   * Counts a start as over, telling the listeners once none is in progress.
+   */
+  private startOver (): void {
+    this._starting -= 1
+    if (!this._starting) {
+      this.events.emit('update')
+    }
   }
 
   /**
@@ -828,7 +790,7 @@ export class DevtoolCommandStream {
     try {
       await this.launch(options)
     } finally {
-      this._starting -= 1
+      this.startOver()
     }
   }
 
@@ -887,7 +849,7 @@ export class DevtoolCommandStream {
     const secrets = new CommandSecrets({
       account: automation?.opAccount ?? null,
       folder: this.cwd,
-      runShell: command => this.runInShell(command),
+      runShell: async command => readFromShell(command, this.shellPlace()),
       readAuth: async value => this.server.authSession.value(value)
     })
     let resolvedArgs = finalArgs
@@ -1036,7 +998,7 @@ export class DevtoolCommandStream {
    * @returns True when the check succeeded.
    */
   private async alreadyDone (unless: string[]): Promise<boolean> {
-    const result = await this.execInShell(this.replaceVariables(unless).map(shellEscapePosix).join(' '))
+    const result = await execInShell(this.replaceVariables(unless).map(shellEscapePosix).join(' '), this.shellPlace())
     if (result.code !== 0) {
       return false
     }
@@ -1084,39 +1046,11 @@ export class DevtoolCommandStream {
   }
 
   /**
-   * Runs a shell command in the shell, folder and environment of the command, without terminal.
-   * @param command The shell command.
-   * @returns Its exit code, null when it could not run, and its outputs.
+   * Gives where the shell commands around the command run: its shell, folder and environment.
+   * @returns The place.
    */
-  private execInShell (command: string): Promise<{ code: number | null, stdout: string, stderr: string }> {
-    const shell = getShellCandidates(normalizeShell(this.shell)).find(canAttemptShell)
-    if (!shell) {
-      return Promise.resolve({ code: null, stdout: '', stderr: 'No shell found' })
-    }
-
-    return new Promise(resolve => {
-      const child = spawnDetached(shell, getShellArgs(shell, command), { cwd: this.cwd, env: { ...process.env, ...this.defaultEnv, ...this.env } })
-      let stdout = ''
-      let stderr = ''
-      child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()))
-      child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()))
-      child.on('error', error => resolve({ code: null, stdout, stderr: error.message }))
-      child.on('close', code => resolve({ code, stdout, stderr }))
-    })
-  }
-
-  /**
-   * Runs a shell command in the shell of the command and gives its standard output.
-   * @param command The shell command.
-   * @returns Its standard output.
-   */
-  private async runInShell (command: string): Promise<string> {
-    const result = await this.execInShell(command)
-    if (result.code !== 0) {
-      const reason = result.stderr.trim().split('\n').at(-1)
-      throw new Error(`$(${command}) failed${reason ? `: ${reason}` : ` with code ${result.code}`}`)
-    }
-    return result.stdout
+  private shellPlace (): ShellPlace {
+    return { cwd: this.cwd, env: { ...this.defaultEnv, ...this.env }, shell: this.shell }
   }
 
   /**
@@ -1332,7 +1266,7 @@ export class DevtoolCommandStream {
       this.addOutput('info', 'Restarting process...')
       await this.start({ args })
     } finally {
-      this._starting -= 1
+      this.startOver()
     }
   }
 

@@ -74,6 +74,18 @@ watch(running, (isRunning, wasRunning) => {
   }
 })
 
+watch(stream, (current, previous) => {
+  if (previous && !current && wsStore.connected.value) {
+    emit('closed')
+  }
+})
+
+watch(wsStore.ready, ready => {
+  if (ready && !stream.value) {
+    emit('closed')
+  }
+})
+
 watch(text, async () => {
   await nextTick()
   outputElement.value?.scrollTo({ top: outputElement.value.scrollHeight })

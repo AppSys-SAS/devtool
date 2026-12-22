@@ -4,13 +4,15 @@ import net from 'node:net'
 import os from 'node:os'
 import type { DirectoryLoadBalancerRule, WorktreeDefinition } from '@appsys-sas/devtool-shared'
 import type { AgentDefinition, CertificateAcme, ForgeAgentAction, ForgeCriteria, ForgeFilter, ForgeItemState, ForgeKind, ClientConfigPayload, CommandArg, CommandChoice, CommandForm, CommandInput, DirectoryDefinition, DirectoryDependency, DirectoryFiles, DirectoryFilesType, DirectoryScripts, ScriptSettings, AdtDefinition, DirectoryDefaultAction, DirectoryShortcut, DnsDefinition, DnsRecord, DnsServerAddress, EditorSettings, GitRepositoryGroup, GitSettings, HostAccess, IntegrationDefinition, IntegrationType, LoadBalancerCertificate, McpCategory, McpEnvironmentItem, McpPatterns, McpRules, McpSettings, McpTarget, PaletteColors, PassthroughRule, ProjectDefinition, ProjectRestore, RuntimeConfig, SidebarSettings, SortMode, TerminalSettings } from '@appsys-sas/devtool-shared'
-import { DEFAULT_AGENT_ACTIONS, DEFAULT_CONFLICT_PROMPT, DEFAULT_FORGE_FILTERS, defaultAppearance, FORGE_ITEM_STATES, OPEN_ITEMS, defaultMcpRules, gitIntegrationKey, integrationKey, isMcpLevel, loadBalancerAddress, logger, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
+import { DEFAULT_AGENT_ACTIONS, DEFAULT_CONFLICT_PROMPT, DEFAULT_FORGE_FILTERS, defaultAppearance, defaultCommandInputs, FORGE_ITEM_STATES, OPEN_ITEMS, defaultMcpRules, gitIntegrationKey, integrationKey, isMcpLevel, loadBalancerAddress, logger, missingCommandInputs, readMcpRules, shortcutKey, SORT_MODES, sortKeys } from '@appsys-sas/devtool-shared'
 import { filePatternProblem } from '@appsys-sas/devtool-shared/file-filter'
 import { type AuthOptions, readAuthOptions } from '@appsys-sas/devtool-auth'
 import { readBackends } from '@appsys-sas/devtool-environment'
 import { type LegoOptionValue, legoRunArgs } from '@appsys-sas/devtool-certs'
 import { configSourceKey, resolveAppIdentity, resolveCacheFolder } from '@appsys-sas/devtool-config'
 import { FORGES, findForge, type GitFolder, type GitWorktree, listGitWorktrees, originUrl, readGitFolder, repositoryOf, stampCheckouts, worktreeNames } from '@appsys-sas/devtool-git'
+import { Cron } from 'croner'
+import type { BootstrapCommand, BootstrapEntry } from './bootstrap.js'
 import { type AuthReader, type CommandAnswer, type CommandAutomation, findInvalidValueBlocks } from './command-automation.js'
 import { type DependencyLookup, expandVariables, sharedWorktreeHosts, type VariableOwner, type VariableView } from './config-variables.js'
 import { type DependencyReader, ProjectDependencies, type WorktreeProjects } from './dependencies.js'
@@ -312,6 +314,9 @@ export class DevtoolConfigure {
 
   public projects: Record<string, ProjectDefinition>
 
+  /** What the server checks on the machine and runs when a check fails, never sent to the interfaces. */
+  public bootstrap: BootstrapEntry[] = []
+
   /** What the server does around the commands, by `<project>/<directory>/<command>`, never sent to the interfaces. */
   public automations: Record<string, CommandAutomation>
 
@@ -572,6 +577,7 @@ export class DevtoolConfigure {
     } catch (error) {
       this.addWarning('worktrees', error instanceof Error ? error.message : String(error))
     }
+    this.bootstrap = await this.readBootstrap(this.expandOwned('bootstrap', this.initialConfig.bootstrap, view, null))
     this.adt.git = await this.readGit(toRecord(this.initialConfig.adt).git)
     this.adt.sidebar.sections = this.sortItems(
       'adt.sidebar.order',
@@ -708,7 +714,7 @@ export class DevtoolConfigure {
     for (const [index, raw] of (Array.isArray(value.repositories) ? value.repositories as unknown[] : []).entries()) {
       const setting = `adt.git.repositories[${index}]`
       const entry = typeof raw === 'string' ? { path: raw } : isObject(raw) ? raw : null
-      const folder = entry ? this.readGitFolderSetting(`${setting}.path`, entry.path) : null
+      const folder = entry ? this.readWorkspaceFolder(`${setting}.path`, entry.path) : null
       if (!entry || !folder) {
         if (!entry) {
           this.addWarning(setting, 'must be a folder or { path, integrations, restore }')
@@ -735,7 +741,7 @@ export class DevtoolConfigure {
       this.addWarning('adt.git.ignore', 'must be a list of folders')
     }
     for (const [index, raw] of (ignore ?? []).entries()) {
-      const folder = this.readGitFolderSetting(`adt.git.ignore[${index}]`, raw)
+      const folder = this.readWorkspaceFolder(`adt.git.ignore[${index}]`, raw)
       if (folder && (await isDirectory(folder)) && !(await readGitFolder(folder).catch(() => null))) {
         this.addWarning(`adt.git.ignore[${index}]`, `${folder} is not in a git repository`)
       } else if (folder) {
@@ -787,13 +793,13 @@ export class DevtoolConfigure {
   }
 
   /**
-   * Reads a folder of `adt.git`, relative to the workspace like the folders of the sections, `~` standing for the home
-   * folder.
+   * Reads a folder outside of any project, relative to the workspace like the folders of the sections, `~` standing for
+   * the home folder.
    * @param slug Names the setting in warnings.
    * @param value The raw setting.
    * @returns The absolute folder, null when invalid.
    */
-  private readGitFolderSetting (slug: string, value: unknown): string | null {
+  private readWorkspaceFolder (slug: string, value: unknown): string | null {
     if (typeof value !== 'string' || !value.trim()) {
       this.addWarning(slug, 'must be a folder')
       return null
@@ -2581,6 +2587,183 @@ export class DevtoolConfigure {
     }
 
     return { unless, opAccount: typeof command.opAccount === 'string' ? command.opAccount : null, answers }
+  }
+
+  /**
+   * Reads `bootstrap`, what the server checks on the machine and the actions it proposes when a check fails, by slug.
+   * @param value The raw setting, its variables replaced.
+   * @returns The entries to check, in the order they are declared.
+   */
+  private async readBootstrap (value: unknown): Promise<BootstrapEntry[]> {
+    if (value === undefined) {
+      return []
+    }
+    if (!isObject(value)) {
+      this.addWarning('bootstrap', 'must be a map of entries')
+      return []
+    }
+    const entries: BootstrapEntry[] = []
+    for (const [slug, raw] of Object.entries(value)) {
+      const entry = this.checkSlug(`bootstrap.${slug}`, slug) ? await this.readBootstrapEntry(slug, toRecord(raw)) : null
+      if (entry) {
+        entries.push(entry)
+      }
+    }
+    return entries
+  }
+
+  /**
+   * Reads an entry of `bootstrap`: `{ action, check, startup, cron, confirm, prompt, name, path, env }`, its action and
+   * its check each a command of a project or a command line, the check running where the action does unless it is a
+   * command of a project.
+   * @param slug The slug of the entry.
+   * @param entry The raw entry.
+   * @returns The entry, null when it is invalid or names a project this machine does not have.
+   */
+  private async readBootstrapEntry (slug: string, entry: Record<string, unknown>): Promise<BootstrapEntry | null> {
+    const setting = `bootstrap.${slug}`
+    const action = typeof entry.action === 'string'
+      ? this.findBootstrapCommand(`${setting}.action`, entry.action)
+      : await this.readBootstrapLine(setting, entry)
+    if (!action) {
+      return null
+    }
+    const { target, env, cwd, shell, notifications, automation } = action.command
+    if (target) {
+      for (const key of ['path', 'env'].filter(name => entry[name] !== undefined)) {
+        this.addWarning(`${setting}.${key}`, 'only applies to an action given as a command line')
+      }
+    }
+    const check = typeof entry.check === 'string'
+      ? this.findBootstrapCommand(`${setting}.check`, entry.check)?.command
+      : this.readCommandLine(`${setting}.check`, entry.check, { env, cwd, shell, notifications, opAccount: automation?.opAccount ?? undefined })
+    if (!check) {
+      return null
+    }
+    const missing = missingCommandInputs(check.args, defaultCommandInputs(check.args))
+    if (missing.length) {
+      this.addWarning(`${setting}.check`, `needs a default value for ${missing.join(', ')}`)
+      return null
+    }
+
+    const startup = this.readFlag(`${setting}.startup`, entry.startup, false)
+    if (entry.cron !== undefined && !this.checkCron(`${setting}.cron`, entry.cron)) {
+      return null
+    }
+    const cron = entry.cron ?? null
+    if (!startup && cron === null) {
+      this.addWarning(setting, 'is never checked, it needs startup: true or a cron')
+      return null
+    }
+    return {
+      slug,
+      name: this.readOptionalString(`${setting}.name`, entry.name, action.name ?? slug),
+      action: action.command,
+      check,
+      startup,
+      cron,
+      confirm: this.readFlag(`${setting}.confirm`, entry.confirm, true),
+      prompt: this.readFlag(`${setting}.prompt`, entry.prompt, action.prompt)
+    }
+  }
+
+  /**
+   * Finds the command an entry of `bootstrap` names, `command:<project>/<command>`, among the projects themselves,
+   * their copies in worktrees left out.
+   * @param slug Names the setting in warnings.
+   * @param value The raw setting.
+   * @returns The command, its name and whether it runs in a dialog, null when it names none, without a warning when its
+   * project is not on this machine.
+   */
+  private findBootstrapCommand (slug: string, value: string): { command: BootstrapCommand, name: string, prompt: boolean } | null {
+    const target = value.startsWith('command:') ? value.slice('command:'.length) : ''
+    if (!target.includes('/')) {
+      this.addWarning(slug, 'must be command:<project>/<command> or a command line, a list of strings or numbers')
+      return null
+    }
+    const candidates = Object.values(this.projects)
+      .filter(project => !project.worktree)
+      .flatMap(project => Object.values(project.directories).map(directory => ({ project, directory, name: target.slice(directory.slug.length + 1) })))
+      .filter(({ directory }) => !directory.missing && target.startsWith(`${directory.slug}/`))
+    if (!candidates.length) {
+      return null
+    }
+    const found = candidates.find(({ directory, name }) => Object.hasOwn(directory.extras, name))
+    if (!found) {
+      this.addWarning(slug, `${value} names no command of the project ${candidates[0].directory.slug}`)
+      return null
+    }
+    const { project, directory } = found
+    const extra = directory.extras[found.name]
+    if (extra.detached) {
+      this.addWarning(slug, `${value} is detached, nothing tells when it ends`)
+      return null
+    }
+    return {
+      name: extra.name,
+      prompt: extra.prompt,
+      command: {
+        target: { projectSlug: project.slug, directorySlug: directory.slug, slug: extra.slug },
+        args: extra.args,
+        env: extra.env,
+        cwd: directory.path,
+        shell: extra.shell,
+        killSignal: extra.killSignal,
+        notifications: extra.notifications,
+        automation: this.automations[`${project.slug}/${directory.slug}/${extra.slug}`] ?? null
+      }
+    }
+  }
+
+  /**
+   * Reads the action of an entry of `bootstrap` given as a command line, run in the `path` of the entry, else in the
+   * workspace, else in the home folder, with its `env`.
+   * @param setting Names the entry in warnings.
+   * @param entry The raw entry.
+   * @returns The command, without a name and run in a terminal, null when it is invalid.
+   */
+  private async readBootstrapLine (setting: string, entry: Record<string, unknown>): Promise<{ command: BootstrapCommand, name: null, prompt: boolean } | null> {
+    const { workspace } = this.initialConfig
+    const cwd = entry.path === undefined ? (typeof workspace === 'string' ? workspace : os.homedir()) : this.readWorkspaceFolder(`${setting}.path`, entry.path)
+    if (cwd === null || !(await this.checkDirectory(`${setting}.path`, cwd))) {
+      return null
+    }
+    const command = this.readCommandLine(`${setting}.action`, entry.action, { env: toStringRecord(entry.env) ?? {}, cwd, shell: this.adt.shell, notifications: this.adt.notifications })
+    return command && { command, name: null, prompt: false }
+  }
+
+  /**
+   * Reads a command line of `bootstrap`.
+   * @param slug Names the setting in warnings.
+   * @param value The raw setting.
+   * @param place Where it runs, and the 1Password account its value blocks are read from.
+   * @returns The command, null when it is invalid.
+   */
+  private readCommandLine (slug: string, value: unknown, { opAccount, ...place }: Pick<BootstrapCommand, 'env' | 'cwd' | 'shell' | 'notifications'> & { opAccount?: string }): BootstrapCommand | null {
+    const args = toCommandArgsArray(value)
+    if (!args?.length) {
+      this.addWarning(slug, 'must be command:<project>/<command> or a command line, a list of strings or numbers')
+      return null
+    }
+    return { ...place, target: null, args, killSignal: null, automation: this.readAutomation(slug, { opAccount }, args, place.env) }
+  }
+
+  /**
+   * Checks that a setting is a cron expression, warning otherwise.
+   * @param slug Names the setting in warnings.
+   * @param value The raw setting.
+   * @returns Whether it is one.
+   */
+  private checkCron (slug: string, value: unknown): value is string {
+    if (!this.checkString(slug, value)) {
+      return false
+    }
+    try {
+      new Cron(value as string, { paused: true }).stop()
+      return true
+    } catch {
+      return this.addWarning(slug, `${String(value)} is not a cron expression`)
+    }
   }
 
   /**

@@ -53,6 +53,7 @@ function serverReading ({ afterRead = () => undefined, section = repository }: {
     fileSpaces: { configSnapshot: async () => [], configure: afterRead },
     authSession: { configure: () => undefined },
     environment: { configure: () => undefined },
+    bootstrap: { configure: () => undefined },
     certificates: { configure: async () => undefined },
     forgeItems: { configure: () => undefined },
     forgeLocal: { configure: () => undefined },

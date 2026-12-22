@@ -8,6 +8,8 @@ const props = defineProps<{
   label: string
   placeholder?: string
   hint?: string
+  /** Whether command:<project>/<command> names a command of the configuration, written as a text. */
+  commands?: boolean
 }>()
 
 const store = useConfigurator()
@@ -15,9 +17,14 @@ const args = computed(() => store.get(props.path))
 const hasInputs = computed(() => Array.isArray(args.value) && args.value.some(arg => typeof arg === 'object'))
 
 const text = computed({
-  get: () => Array.isArray(args.value) ? args.value.map(quote).join(' ') : '',
+  get: () => {
+    if (Array.isArray(args.value)) {
+      return args.value.map(quote).join(' ')
+    }
+    return props.commands && typeof args.value === 'string' ? args.value : ''
+  },
   set: (next: string) => {
-    store.set(props.path, split(next))
+    store.set(props.path, props.commands && /^\s*command:\S+\s*$/.test(next) ? next.trim() : split(next))
   }
 })
 

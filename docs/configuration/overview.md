@@ -286,6 +286,7 @@ nothing. The schema catches those, in your editor and in the configurator.
 | `sections` | map | | See [Sections](/configuration/sections). |
 | `projects` | map | | See [Projects](/configuration/projects). |
 | `integrations` | map | | Web tools of the whole devtool: see [Integrations](/configuration/integrations). |
+| `bootstrap` | map | | What the machine of each developer needs: see [Bootstrap](/configuration/bootstrap). |
 | `loadBalancers` | map | | Certificates by domain: see [Certificates](/configuration/certificates). |
 | `passthrough` | list | | See [Network and DNS](/configuration/network). |
 | `dns` | map | | See [Network and DNS](/configuration/network#the-local-dns). |

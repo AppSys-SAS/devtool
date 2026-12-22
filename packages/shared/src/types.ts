@@ -2507,6 +2507,30 @@ export interface SecretRequestPayload {
   label: string
 }
 
+/** Where an entry of the bootstrap stands: `unknown` when its check could not tell. */
+export type BootstrapStatus = 'unchecked' | 'done' | 'unknown' | 'todo' | 'running'
+
+/** An entry of the bootstrap: an action a machine may need, and what its check said last. */
+export interface BootstrapTaskPayload {
+  slug: string
+  name: string
+  /** The command of the configuration it runs, null when it runs a command line of its own. */
+  command: { projectSlug: string, directorySlug: string, slug: string } | null
+  status: BootstrapStatus
+  /** Why its action is needed, or why its check could not tell. */
+  reason: string
+  /** Whether its check is in progress. */
+  checking: boolean
+  /** When its check last answered, null before it does. */
+  checkedAt: number | null
+  /** Whether the developer put it off until its next check. */
+  postponed: boolean
+  /** Whether the developer waits for the action being run: they asked for it, or answer it in a dialog. */
+  attended: boolean
+  /** Identifies the command whose questions are answered in a dialog, null when it runs in a terminal or does not run. */
+  tag: string | null
+}
+
 /** Tables of the local database of an environment item, or key groups of its local Redis database. */
 export interface EnvironmentTablesPayload {
   path: string
@@ -2574,6 +2598,7 @@ export interface WsPayloadMap {
   environment: EnvironmentPayload
   secretRequest: SecretRequestPayload
   secretDone: { id: string }
+  bootstrap: BootstrapTaskPayload[]
   certificates: CertificatePayload[]
   forgeItems: ForgeItemsPayload[]
   forgeList: ForgeListPayload

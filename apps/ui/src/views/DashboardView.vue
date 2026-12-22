@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Icon } from '@iconify/vue'
 import { TriangleAlert } from '@lucide/vue'
+import BootstrapCard from '@/components/BootstrapCard.vue'
 import CertificatesCard from '@/components/CertificatesCard.vue'
 import IntegrationLink from '@/components/IntegrationLink.vue'
 import SidebarOrderCard from '@/components/sidebar-order/SidebarOrderCard.vue'
@@ -79,6 +80,7 @@ const version = window.devtool?.version ?? '0.0.0'
         </p>
       </CardContent>
     </Card>
+    <BootstrapCard />
     <SidebarOrderCard />
     <CertificatesCard />
   </div>

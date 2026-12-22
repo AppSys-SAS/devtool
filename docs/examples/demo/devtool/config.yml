@@ -216,6 +216,32 @@ auth:
   callbackPort: 17732
   scopes: [ openid, offline_access, groups, profile, email ]
 
+# What the machine needs, checked when the devtool starts: the entries whose check fails are proposed in a window.
+bootstrap:
+  # A command of a project, checked by another one, its question asked in a dialog.
+  api-settings:
+    action: command:api/settings
+    check: command:api/check-settings
+    startup: true
+    prompt: true
+  # A command line of its own, run in a terminal, checked every morning too.
+  release-tool:
+    name: Install the release tool
+    path: tools/setup
+    env: { TARGET: ../../data/setup }
+    action: [ sh, release-tool.sh, install ]
+    check: [ sh, release-tool.sh, check ]
+    startup: true
+    cron: "0 9 * * *"
+  # Run at once, without asking.
+  reports:
+    name: Create the folder of the reports
+    path: data
+    action: [ mkdir, -p, setup/reports ]
+    check: [ test, -d, setup/reports ]
+    startup: true
+    confirm: false
+
 # Pages of the Server page, shown in the sidebar too when adt.sidebar.icons or lines lists them.
 integrations:
   s3-console: { name: S3 console, type: web, icon: lucide:database, url: "https://s3.localhost:17731" }

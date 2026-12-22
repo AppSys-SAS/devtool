@@ -133,6 +133,14 @@ projects:
         name: Reset the shop database
         prompt: true
         args: [ sh, -c, 'printf "Reset the shop database? [y/N] "; read -r answer; echo "You answered: ${answer:-}"' ]
+      settings:
+        name: Write the local settings
+        args: [ sh, ../../tools/setup/api-settings.sh, create ]
+        env: { TARGET: ../../data/setup }
+      check-settings:
+        name: Check the local settings
+        args: [ sh, ../../tools/setup/api-settings.sh, check ]
+        env: { TARGET: ../../data/setup }
       install:
         name: Install
         unless: [ test, -d, node_modules ]

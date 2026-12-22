@@ -259,6 +259,20 @@ describe('DevtoolCommandStream skip', () => {
     expect(stream.running).toBe(false)
     expect(stream.exitCode).toBe(0)
     expect(JSON.stringify(stream.output)).toContain('Skipped: true succeeded')
+
+    let checked = (_done: boolean): void => undefined
+    vi.spyOn(stream as unknown as { alreadyDone: (unless: string[]) => Promise<boolean> }, 'alreadyDone').mockReturnValue(new Promise<boolean>(resolve => {
+      checked = resolve
+    }))
+    const told: boolean[] = []
+    stream.events.on('update', () => told.push(stream.active))
+    expect(stream.active).toBe(false)
+    const start = stream.update({ action: 'start' })
+    expect(stream).toMatchObject({ active: true, running: false })
+    checked(true)
+    await start
+    expect(stream).toMatchObject({ active: false, running: false })
+    expect(told.at(-1)).toBe(false)
   })
 })
 

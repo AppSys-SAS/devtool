@@ -9,6 +9,7 @@ import type { DirectoryDependency, DirectoryExtra, FilePayload, FileTreePayload,
 import { logger, SORT_MODES } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import { DevtoolAuthSession } from './auth-session.js'
+import { DevtoolBootstrap } from './bootstrap.js'
 import { automationValues, type CommandAutomation } from './command-automation.js'
 import { DevtoolCertificates } from './certificates.js'
 import { type CommandStreamHooks, DevtoolCommandStream } from './command-stream.js'
@@ -96,6 +97,9 @@ export class DevtoolServer implements McpServerHost {
 
   readonly certificates: DevtoolCertificates
 
+  /** What the machine needs, checked and proposed. */
+  private readonly bootstrap: DevtoolBootstrap
+
   readonly forgeItems: DevtoolForgeItems
   /** What the forges do not keep about their items: the texts being written and the files marked viewed. */
   readonly forgeLocal = new ForgeLocalStore()
@@ -176,6 +180,14 @@ export class DevtoolServer implements McpServerHost {
       reload: () => this.reconfigure(),
       synchronizedPaths: files => this.environment.synchronizedPaths(files),
       refreshEnvironment: async () => this.environment.refresh()
+    })
+    this.bootstrap = new DevtoolBootstrap({
+      publish: async tasks => {
+        await this.http?.sendToWsConnections('bootstrap', tasks)
+      },
+      run: async (data, hooks) => this.newCommandStream(data, hooks),
+      streams: () => this.commandStreams,
+      readAuth: async value => this.authSession.value(value)
     })
     this.forgeItems = new DevtoolForgeItems({
       publish: async payload => {
@@ -375,6 +387,7 @@ export class DevtoolServer implements McpServerHost {
     void instance._instances.prune()
     void instance.publishInstance()
     instance.certificates.start()
+    instance.bootstrap.start()
     instance.environment
       .refresh()
       .then(() => instance.environment.pullAtStartup())
@@ -385,7 +398,7 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Sends a new interface the configuration, the CDN sign-in state, the development environment, the
+   * Sends a new interface the configuration, the CDN sign-in state, the development environment, the bootstrap, the
    * certificates, the pull requests and issues, the command streams and the agents, then tells it the
    * state is complete; the pull requests and issues are read from the first interface on.
    * @param ws The connection of the interface.
@@ -397,6 +410,7 @@ export class DevtoolServer implements McpServerHost {
     for (const request of this.secretPrompts.waiting()) {
       await this.http.sendToWsConnections('secretRequest', request, ws)
     }
+    await this.http.sendToWsConnections('bootstrap', this.bootstrap.state(), ws)
     await this.http.sendToWsConnections('certificates', this.certificates.state(), ws)
     await this.http.sendToWsConnections('forgeItems', this.forgeItems.state(), ws)
     this.forgeItems.start()
@@ -448,6 +462,26 @@ export class DevtoolServer implements McpServerHost {
 
     if (message.type === 'secretAnswer') {
       await this.secretPrompts.answer(message.data.id, typeof message.data.value === 'string' ? message.data.value : null)
+      return
+    }
+
+    if (message.type === 'bootstrapRun') {
+      await this.bootstrap.run(message.data.slug, message.data.inputs ?? [])
+      return
+    }
+
+    if (message.type === 'bootstrapLater') {
+      this.bootstrap.postpone(message.data.slugs)
+      return
+    }
+
+    if (message.type === 'bootstrapPropose') {
+      this.bootstrap.proposeAll()
+      return
+    }
+
+    if (message.type === 'bootstrapCheck') {
+      this.bootstrap.checkAll()
       return
     }
 
@@ -1910,8 +1944,8 @@ export class DevtoolServer implements McpServerHost {
   }
 
   /**
-   * Loads the configuration and hands it to the CDN session, the readers of the headers and cookies of the
-   * services, the environment, the certificates, the pull requests and issues, the file spaces and the MCP
+   * Loads the configuration and hands it to the CDN session, the bootstrap, the readers of the headers and cookies of
+   * the services, the environment, the certificates, the pull requests and issues, the file spaces and the MCP
    * server, noting the files it was read from, then watches its folders of scripts.
    */
   private async loadConfig (): Promise<void> {
@@ -1922,6 +1956,7 @@ export class DevtoolServer implements McpServerHost {
     this.configWrapper = configWrapper
     this.config = configWrapper.runtimeConfig
     this.authSession.configure(nextConfig.raw.auth)
+    this.bootstrap.configure(configWrapper.bootstrap, this.config.adt.cacheDir)
     this.serviceHeaders = configWrapper.serviceHeaderSources(async value => this.authSession.value(value), () => this.republishConfig())
     this.environment.configure(nextConfig.raw)
     await this.certificates.configure(this.config, this.configWrapper.automations)
