@@ -127,10 +127,7 @@ defineExpose({ renew })
 </script>
 
 <template>
-  <Card
-    v-if="certificates.length"
-    class="max-w-3xl"
-  >
+  <Card v-if="certificates.length">
     <CardHeader>
       <CardTitle>Certificates</CardTitle>
       <CardDescription>Certificates the load balancer serves.</CardDescription>

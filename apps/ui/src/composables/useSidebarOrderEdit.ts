@@ -1,5 +1,6 @@
-import { computed, shallowRef } from 'vue'
-import { shortcutKey, sortKeys, type SortMode } from '@appsys-sas/devtool-shared'
+import { computed } from 'vue'
+import { shortcutKey, SORT_MODES, sortKeys, type SortMode } from '@appsys-sas/devtool-shared'
+import { isStringList, isTextOrNull, useKeptState } from '@/composables/useKeptState'
 import { iconFromMeta } from '@/lib/directory-commands'
 import configStore from '@/stores/config'
 import wsStore from '@/stores/ws'
@@ -29,14 +30,43 @@ interface Ordering {
   order: string[]
 }
 
+/** The changes waiting to be written, with the file chosen for all of them. */
+interface SidebarOrderDraft {
+  file: 'local' | 'declared'
+  /** How each list changed is ordered, by the section whose content it is, null for the sections themselves. */
+  lists: ({ section: string | null } & Ordering)[]
+}
+
 /**
- * Edits how the sidebar is ordered: the changes wait, shown at once, until they are written to the
- * file chosen once for the whole edit.
+ * Tells whether a value read back is the changes waiting to be written.
+ * @param value The value.
+ * @returns Whether it is them.
+ */
+function isSidebarOrderDraft (value: unknown): value is SidebarOrderDraft {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  const { file, lists } = value as Record<string, unknown>
+  return (file === 'local' || file === 'declared')
+    && Array.isArray(lists)
+    && lists.every((list: Record<string, unknown> | null) => list !== null && isTextOrNull(list.section) && SORT_MODES.includes(list.sort as SortMode) && isStringList(list.order))
+}
+
+/**
+ * Edits how the sidebar is ordered: the changes wait, shown at once and kept through a reload of the page, until they
+ * are written to the file chosen once for the whole edit.
  * @returns The lists, their items in the order shown, and the edit.
  */
 export function useSidebarOrderEdit () {
-  const file = shallowRef<'local' | 'declared' | null>(null)
-  const staged = shallowRef<ReadonlyMap<string | null, Ordering>>(new Map())
+  const draft = useKeptState<SidebarOrderDraft>(() => 'sidebar-order', () => ({ file: 'declared', lists: [] }), isSidebarOrderDraft)
+  const file = computed({
+    get: () => draft.value.file,
+    set: value => {
+      draft.value = { ...draft.value, file: value }
+    }
+  })
+  /** How many lists have a change waiting. */
+  const changed = computed(() => draft.value.lists.length)
 
   const sections = computed<SidebarOrderList>(() => ({
     section: null,
@@ -71,7 +101,7 @@ export function useSidebarOrderEdit () {
    * @returns Its mode and the keys in the order chosen by hand.
    */
   function ordering (list: SidebarOrderList): Ordering {
-    return staged.value.get(list.section) ?? { sort: list.sort, order: list.order }
+    return draft.value.lists.find(change => change.section === list.section) ?? list
   }
 
   /**
@@ -108,28 +138,25 @@ export function useSidebarOrderEdit () {
    * @param next Its new mode and order.
    */
   function stage (list: SidebarOrderList, next: Ordering): void {
-    staged.value = new Map(staged.value).set(list.section, next)
+    draft.value = { ...draft.value, lists: [...draft.value.lists.filter(change => change.section !== list.section), { section: list.section, ...next }] }
   }
 
   /**
-   * Starts the edit, writing to the personal override when there is one.
+   * Starts the edit from what the configuration holds, writing to the personal override when there is one.
    */
   function start (): void {
-    file.value = configStore.mcp.value?.localFile ? 'local' : 'declared'
+    draft.value = { file: configStore.mcp.value?.localFile ? 'local' : 'declared', lists: [] }
   }
 
   /**
-   * Ends the edit, writing the changes waiting when they are kept.
-   * @param keep Whether the changes are written, or dropped.
+   * Writes the changes waiting to the file chosen.
    */
-  function end (keep: boolean): void {
-    const target = file.value
-    if (keep && target && staged.value.size) {
-      wsStore.sidebarSetOrder([...staged.value].map(([section, next]) => ({ section, sort: next.sort, order: next.sort === 'manual' ? next.order : null, file: target })))
+  function save (): void {
+    const { file: target, lists } = draft.value
+    if (lists.length) {
+      wsStore.sidebarSetOrder(lists.map(({ section, sort, order }) => ({ section, sort, order: sort === 'manual' ? order : null, file: target })))
     }
-    staged.value = new Map()
-    file.value = null
   }
 
-  return { file, staged, sections, contents, ordering, shown, setSort, move, start, end }
+  return { file, changed, sections, contents, ordering, shown, setSort, move, start, save }
 }
