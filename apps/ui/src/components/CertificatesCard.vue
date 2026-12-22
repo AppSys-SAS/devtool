@@ -43,7 +43,7 @@ watch(certificates, items => {
   pending.value = null
   const ran = configStore.commandStreams.value.some(stream => stream.tag === renewal.tag)
   if (item.error) {
-    if (!ran) {
+    if (!ran && commandRunsStore.current.value?.tag === renewal.tag) {
       commandRunsStore.close()
     }
     return

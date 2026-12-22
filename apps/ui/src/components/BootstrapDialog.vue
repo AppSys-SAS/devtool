@@ -4,7 +4,7 @@ import { DialogContent, DialogDescription, DialogOverlay, DialogRoot, DialogTitl
 import { Wrench } from '@lucide/vue'
 import BootstrapTaskRow from '@/components/BootstrapTaskRow.vue'
 import { Button } from '@/components/ui/button'
-import { DialogPortal } from '@/components/ui/dialog'
+import { DialogPortal, focusContent } from '@/components/ui/dialog'
 import { isStringList, useKeptState } from '@/composables/useKeptState'
 import bootstrapStore from '@/stores/bootstrap'
 import commandInputsStore from '@/stores/command-inputs'
@@ -54,7 +54,8 @@ function escape (event: KeyboardEvent): void {
     <DialogPortal>
       <DialogOverlay class="data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/50" />
       <DialogContent
-        class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border p-6 shadow-lg sm:max-w-xl"
+        class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-lg border p-6 shadow-lg outline-none sm:max-w-xl"
+        @open-auto-focus="focusContent"
         @interact-outside.prevent
         @escape-key-down="escape"
       >
