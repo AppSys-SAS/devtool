@@ -72,6 +72,8 @@ interface BootstrapTask {
   missing: string
   /** Why its last check could not tell, null when it could. */
   failure: string | null
+  /** Whether its action just failed or was stopped, no check having ended since. */
+  failed: boolean
   /** When its check last ended, null before it does. */
   checkedAt: number | null
   /** Whether the developer put it off until its next check. */
@@ -163,7 +165,7 @@ export class DevtoolBootstrap {
       const kept = previous.get(entry.slug)
       previous.delete(entry.slug)
       const changed = kept !== undefined && entryValues(kept.entry) !== entryValues(entry)
-      const task: BootstrapTask = kept ?? { entry, status: 'unchecked', reason: '', missing: '', failure: null, checkedAt: null, postponed: false, asked: false, tag: null, check: null, unfollow: null }
+      const task: BootstrapTask = kept ?? { entry, status: 'unchecked', reason: '', missing: '', failure: null, failed: false, checkedAt: null, postponed: false, asked: false, tag: null, check: null, unfollow: null }
       if (checkValues(task.entry) !== checkValues(entry)) {
         this.forgetAnswer(task)
       }
@@ -314,14 +316,13 @@ export class DevtoolBootstrap {
   /**
    * Runs the check of an entry, replacing the one in progress, then follows, runs or proposes its action when needed.
    * A check that cannot tell proposes nothing, but an entry to do stays to do, why it could not tell kept beside its
-   * reason, and one whose action failed is to do.
+   * reason, and one whose action just failed or was stopped is to do.
    * @param task The entry.
    * @param options What follows.
    * @param options.launch Whether an action needing no confirmation may run at once.
-   * @param options.failed Whether the action just failed or was stopped.
    * @param options.quiet Whether an entry not proposed yet is only marked to do.
    */
-  private async check (task: BootstrapTask, { launch, failed = false, quiet = false }: { launch: boolean, failed?: boolean, quiet?: boolean }): Promise<void> {
+  private async check (task: BootstrapTask, { launch, quiet = false }: { launch: boolean, quiet?: boolean }): Promise<void> {
     this.stopCheck(task)
     const controller = new AbortController()
     task.check = controller
@@ -331,6 +332,8 @@ export class DevtoolBootstrap {
     if (task.check !== controller) {
       return
     }
+    const { failed } = task
+    task.failed = false
     task.check = null
     task.checkedAt = Date.now()
     task.failure = verdict.needed === null ? verdict.reason : null
@@ -503,7 +506,8 @@ export class DevtoolBootstrap {
         this.publish()
       } else {
         task.asked = false
-        void this.check(task, { launch: false, failed: stream.exitCode !== 0 || stream.stopped })
+        task.failed = stream.exitCode !== 0 || stream.stopped
+        void this.check(task, { launch: false })
       }
     }
     const unfollow = (): void => {

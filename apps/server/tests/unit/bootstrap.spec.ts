@@ -468,6 +468,25 @@ describe('a change of the configuration', () => {
     expect(bootstrap.state()[0].reason).toBe('Its action did not succeed')
   })
 
+  it('keeps to do an entry whose action was stopped when it changes during the check that follows, never run again on its own', async () => {
+    const check = line('test -f broken || { echo missing; exit 1; }; echo tools >> checks; while ! test -f go; do sleep 0.05; done; exit 127')
+    bootstrap.configure([entry('tools', { confirm: false, check })], folder)
+    bootstrap.start()
+    await vi.waitFor(() => expect(streams).toHaveLength(1))
+    await fs.writeFile(path.join(folder, 'broken'), '')
+    streams[0].end(0, true)
+    await waitChecks(1)
+    bootstrap.configure([entry('tools', { confirm: false, check, name: 'Renamed' })], folder)
+    await waitChecks(2)
+    await fs.writeFile(path.join(folder, 'go'), '')
+    await waitShown('tools')
+    expect(bootstrap.state()).toMatchObject([{ status: 'todo', reason: 'missing', failure: 'Exit code 127' }])
+    await fs.rm(path.join(folder, 'broken'))
+    bootstrap.checkAll()
+    await vi.waitFor(() => expect(bootstrap.state()).toMatchObject([{ status: 'todo', checking: false, failure: null }]))
+    expect(runs).toHaveLength(1)
+  })
+
   it('stops the schedule and the check of an entry that is gone', async () => {
     bootstrap.configure([entry('slow', { check: line('echo $$ > pid; sleep 60') }), entry('tools', { startup: false, cron: '* * * * * *' })], folder)
     bootstrap.start()
