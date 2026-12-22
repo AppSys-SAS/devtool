@@ -199,7 +199,7 @@ Also under `sections.<slug>.integrations.<slug>`, `projects.<slug>.integrations.
 | `icon` | Iconify name | by type | [Integrations](/configuration/integrations#integration) |
 | `type` | `web`, `pullRequests`, `issues` | `web` | [Integrations](/configuration/integrations#integration) |
 | `url` | string | origin remote for forges | [Integrations](/configuration/integrations#integration) |
-| `embed` | boolean | `true` | [Integrations](/configuration/integrations#web-pages) |
+| `embed`, `rightSidebar` | boolean | `true` | [Integrations](/configuration/integrations#web-pages) |
 | `provider` | `github`, `gitlab` | guessed | [Integrations](/configuration/integrations#pull-requests-and-issues) |
 | `token`, `opAccount` | string | none | [Integrations](/configuration/integrations#pull-requests-and-issues) |
 | `refresh` | number | `5` | [Integrations](/configuration/integrations#what-you-see) |

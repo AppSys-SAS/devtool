@@ -310,6 +310,7 @@ const INTEGRATION_FIELDS: FieldDefinition[] = [
   { path: ['url'], label: 'URL', placeholder: 'page, or repository by default' },
   { path: ['icon'], label: 'Icon', placeholder: 'lucide:git-pull-request' },
   { path: ['embed'], label: 'Show inside the devtool', type: 'checkbox', defaultValue: true },
+  { path: ['rightSidebar'], label: 'Keep the right sidebar of the project', type: 'checkbox', defaultValue: true, advanced: true },
   { path: ['provider'], label: 'Forge', type: 'select', options: ['github', 'gitlab'], hint: 'Guessed from the host when unset.', advanced: true },
   { path: ['token'], label: 'Token', placeholder: '{{ $(gh auth token) }}', advanced: true },
   { path: ['refresh'], label: 'Minutes between reads', type: 'number', defaultValue: 5, advanced: true },
@@ -718,7 +719,7 @@ export const CONFIG_GROUPS: readonly FieldGroup[] = [
   },
   {
     title: 'Integrations',
-    description: 'Web tools shown under Environment and Configs in the sidebar.',
+    description: 'Web tools shown under Env and Configs in the sidebar.',
     fields: [
       { ...integrationsField(['integrations'], () => ({ name: 'Mailpit', url: 'https://mail.example.dev' })), label: '' }
     ]

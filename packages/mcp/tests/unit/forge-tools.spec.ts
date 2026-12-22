@@ -28,6 +28,7 @@ function pulls (slug: string, level: McpLevel): IntegrationDefinition {
     icon: 'lucide:git-pull-request',
     url: `https://github.com/example/${slug}`,
     embed: false,
+    rightSidebar: true,
     provider: { name: 'github', label: 'GitHub' },
     filters: [],
     agentActions: [],

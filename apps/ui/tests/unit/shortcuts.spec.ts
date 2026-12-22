@@ -13,7 +13,7 @@ vi.mock('@/router', () => ({ default: { push: vi.fn() } }))
  * @returns The integration.
  */
 function integration (slug: string, embed: boolean): IntegrationDefinition {
-  return { slug, name: slug.toUpperCase(), type: 'web', icon: 'lucide:app-window', url: `https://${slug}.example.dev`, embed, provider: null, filters: [], agentActions: [], badge: false, refresh: 0, mcp: null, mcpTarget: null }
+  return { slug, name: slug.toUpperCase(), type: 'web', icon: 'lucide:app-window', url: `https://${slug}.example.dev`, embed, rightSidebar: true, provider: null, filters: [], agentActions: [], badge: false, refresh: 0, mcp: null, mcpTarget: null }
 }
 
 /**
