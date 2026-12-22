@@ -3,7 +3,7 @@ import { computed, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useLocalStorage } from '@vueuse/core'
 import { Icon } from '@iconify/vue'
-import { ArrowDownUp, Bookmark, Bot, ChevronsDownUp, ChevronsUpDown, Download, FileCog, FolderDot, FolderTree, FolderX, GitBranch, Layers, Play, RefreshCw, RotateCcw, Square, Trash2, Waypoints, Wrench } from '@lucide/vue'
+import { ArrowDownUp, Bookmark, Bot, ChevronsDownUp, ChevronsUpDown, Download, FileCog, FolderDot, FolderTree, FolderX, GitBranch, House, Layers, Play, RefreshCw, RotateCcw, Square, Trash2, Waypoints, Wrench } from '@lucide/vue'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import AuthSession from '@/components/AuthSession.vue'
 import PaletteMenu from '@/components/PaletteMenu.vue'
@@ -102,6 +102,15 @@ const everyWorktreeShown = computed(() => everyWorktree.value && configStore.sid
 const appVersion = window.devtool?.version ?? '0.0.0'
 /** The style of the links to the pages, tighter in a sidebar too narrow to hold all of them on their row. */
 const PAGE_LINK = 'h-8 gap-2 @max-2xs/links:gap-1 @max-2xs/links:text-xs @max-2xs/links:has-[>svg]:px-1.5'
+
+/**
+ * Gives the style marking the button of a page while the page, or something in it, is shown.
+ * @param name The name of the route of the page.
+ * @returns The classes, null while another page is shown.
+ */
+function shownMark (name: string): string | null {
+  return route.name === name ? 'bg-accent text-accent-foreground' : null
+}
 
 watch(
   () => bookmarkStore.slugs.value.length,
@@ -529,11 +538,15 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
               as-child
               size="sm"
               variant="ghost"
-              :class="PAGE_LINK"
+              :class="[PAGE_LINK, shownMark('environment')]"
             >
-              <RouterLink :to="{ name: 'environment' }">
+              <RouterLink
+                :to="{ name: 'environment' }"
+                title="Environment"
+                aria-label="Environment"
+              >
                 <ArrowDownUp class="size-4" />
-                Environment
+                Env
               </RouterLink>
             </Button>
             <Button
@@ -541,7 +554,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
               as-child
               size="sm"
               variant="ghost"
-              :class="PAGE_LINK"
+              :class="[PAGE_LINK, shownMark('configs')]"
             >
               <RouterLink :to="{ name: 'configs' }">
                 <FileCog class="size-4" />
@@ -553,7 +566,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
               as-child
               size="sm"
               variant="ghost"
-              :class="PAGE_LINK"
+              :class="[PAGE_LINK, shownMark('git')]"
             >
               <RouterLink :to="{ name: 'git' }">
                 <GitBranch class="size-4" />
@@ -927,19 +940,50 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
     </ScrollArea>
     <Separator />
     <AuthSession v-if="sidebarSettings.login" />
-    <div class="flex items-center justify-between gap-1 px-3 py-2">
-      <RouterLink
-        :to="{ name: 'dashboard' }"
-        class="min-w-0 truncate text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+    <div class="flex items-center justify-between px-3 pt-2">
+      <Button
+        as-child
+        size="icon"
+        variant="ghost"
+        class="size-8 shrink-0"
+        :class="shownMark('dashboard')"
       >
-        {{ configStore.displayName.value }} <sup>{{ appVersion }}</sup>
-      </RouterLink>
-
+        <RouterLink
+          :to="{ name: 'dashboard' }"
+          title="Home"
+          aria-label="Home"
+        >
+          <House class="size-3.5" />
+        </RouterLink>
+      </Button>
+      <Button
+        v-if="configStore.mcp.value?.enabled"
+        as-child
+        size="icon"
+        variant="ghost"
+        class="relative size-8 shrink-0"
+        :class="shownMark('agents')"
+      >
+        <RouterLink
+          :to="{ name: 'agents', query: mcpWaiting ? { tab: 'waiting' } : {} }"
+          :title="mcpWaiting ? `Agents: ${mcpWaiting} waiting` : 'Agents'"
+        >
+          <Bot class="size-3.5" />
+          <span
+            v-if="mcpWaiting"
+            class="absolute -top-0.5 -right-0.5 flex size-4 items-center justify-center rounded-full bg-amber-500 text-[10px] font-semibold text-white"
+          >{{ mcpWaiting }}</span>
+        </RouterLink>
+      </Button>
+      <Separator
+        orientation="vertical"
+        class="data-[orientation=vertical]:h-4"
+      />
       <Button
         v-if="foldable && projects.length"
         size="icon"
         variant="ghost"
-        class="ml-auto size-8 shrink-0"
+        class="size-8 shrink-0"
         :title="everyFolded ? 'Unfold every section' : 'Fold every section'"
         :aria-label="everyFolded ? 'Unfold every section' : 'Fold every section'"
         @click="foldAll(!everyFolded)"
@@ -958,7 +1002,6 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
         size="icon"
         variant="ghost"
         class="size-8 shrink-0"
-        :class="{ 'ml-auto': !foldable || !projects.length }"
         :title="everyWorktree ? 'Show the terminals of the worktree shown only' : 'Show the terminals of every worktree'"
         :aria-pressed="everyWorktree"
         @click="everyWorktree = !everyWorktree"
@@ -972,7 +1015,6 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
         size="icon"
         variant="ghost"
         class="size-8 shrink-0"
-        :class="{ 'ml-auto': (!foldable || !projects.length) && !(sidebarSettings.worktrees && worktreesStore.byRepository.value.size) }"
         title="Bookmarks only"
         @click="bookmarkedOnly = !bookmarkedOnly"
       >
@@ -980,28 +1022,6 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
           class="size-3.5"
           :class="{ 'fill-current': bookmarkedOnly }"
         />
-      </Button>
-      <Button
-        v-if="configStore.mcp.value?.enabled"
-        as-child
-        size="icon"
-        variant="ghost"
-        class="relative size-8 shrink-0"
-      >
-        <RouterLink
-          :to="{ name: 'agents', query: mcpWaiting ? { tab: 'waiting' } : {} }"
-          :title="mcpWaiting ? `Agents: ${mcpWaiting} waiting` : 'Agents'"
-        >
-          <Bot
-            class="size-3.5"
-            :class="{ 'text-primary': route.name === 'agents' }"
-            :stroke-width="route.name === 'agents' ? 2.5 : 2"
-          />
-          <span
-            v-if="mcpWaiting"
-            class="absolute -top-0.5 -right-0.5 flex size-4 items-center justify-center rounded-full bg-amber-500 text-[10px] font-semibold text-white"
-          >{{ mcpWaiting }}</span>
-        </RouterLink>
       </Button>
       <Button
         v-if="bootstrapStore.todo.value.length"
@@ -1025,5 +1045,11 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
       </Button>
       <PaletteMenu />
     </div>
+    <p
+      class="truncate px-3 pt-0.5 pb-1.5 text-center text-[11px] text-muted-foreground"
+      :title="`${configStore.displayName.value} ${appVersion}`"
+    >
+      {{ configStore.displayName.value }} · {{ appVersion }}
+    </p>
   </aside>
 </template>

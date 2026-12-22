@@ -55,7 +55,7 @@ test.describe('sidebar', () => {
       expect(Math.abs((centers[0] - row.x) - (row.x + row.width - centers[centers.length - 1]))).toBeLessThanOrEqual(1)
 
       const linksRow = sidebar.getByRole('link', { name: 'Environment' }).locator('..')
-      await expect(linksRow.getByRole('link')).toHaveText(['Environment', 'Configs', 'Git'])
+      await expect(linksRow.getByRole('link')).toHaveText(['Env', 'Configs', 'Git'])
       const inside = (await linksRow.boundingBox())!
       const shown = await Promise.all((await linksRow.getByRole('link').all()).map(async link => (await link.boundingBox())!))
       const before = shown[0].x - (inside.x + 4)
@@ -84,6 +84,35 @@ test.describe('sidebar', () => {
       await writeFile(configPath, original)
       await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
       await expect(sidebar.getByRole('link', { name: 'Configs' })).toBeVisible()
+    }
+  })
+
+  test('leaves the right sidebar out of the page of an integration set to go without it, and of this page only', async ({ page }) => {
+    const original = await readFile(configPath, 'utf8')
+    const right = page.locator('#right-sidebar')
+    const toggle = page.getByRole('button', { name: /the right sidebar$/ })
+    await page.goto('/')
+    try {
+      await writeFile(configPath, original.replace('    name: App\n', `    name: App
+    integrations:
+      board: { name: Board, url: "https://board.example.dev", rightSidebar: false }
+      charts: { name: Charts, url: "https://charts.example.dev" }
+`))
+      await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
+      await page.getByRole('link', { name: 'App', exact: true }).click()
+      await right.getByRole('link', { name: /Board/ }).click()
+      await expect(page).toHaveURL(/\/p\/demo\/d\/app\/i\/board$/)
+      await expect(right).toHaveCount(0)
+      await expect(toggle).toHaveCount(0)
+
+      await page.goto('/p/demo/d/app/i/charts')
+      await expect(right).toBeVisible()
+      await expect(toggle).toBeVisible()
+    } finally {
+      await writeFile(configPath, original)
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
+      await expect(page.getByText(/projects\[demo\]\.directories\[ghost\]\.path: ENOENT/)).toBeVisible()
     }
   })
 
