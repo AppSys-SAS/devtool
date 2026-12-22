@@ -99,6 +99,8 @@ const everyWorktree = useLocalStorage('devtool-sidebar-every-worktree', false)
 /** Whether the worktrees are offered, some exist, and the terminals of every worktree are listed. */
 const everyWorktreeShown = computed(() => everyWorktree.value && configStore.sidebar.value.worktrees && worktreesStore.byRepository.value.size > 0)
 const appVersion = window.devtool?.version ?? '0.0.0'
+/** The style of the links to the pages, tighter in a sidebar too narrow to hold all of them on their row. */
+const PAGE_LINK = 'h-8 gap-2 @max-2xs/links:gap-1 @max-2xs/links:text-xs @max-2xs/links:has-[>svg]:px-1.5'
 
 watch(
   () => bookmarkStore.slugs.value.length,
@@ -516,7 +518,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
           {{ configStore.warnings.value.length }} config warning{{ configStore.warnings.value.length > 1 ? "s" : "" }}
         </RouterLink>
 
-        <div class="space-y-1">
+        <div class="@container/links space-y-1">
           <div
             v-if="sidebarSettings.environment || sidebarSettings.configs || sidebarSettings.git"
             class="flex items-center justify-around rounded-md p-1"
@@ -526,7 +528,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
               as-child
               size="sm"
               variant="ghost"
-              class="h-8 gap-2"
+              :class="PAGE_LINK"
             >
               <RouterLink :to="{ name: 'environment' }">
                 <ArrowDownUp class="size-4" />
@@ -538,7 +540,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
               as-child
               size="sm"
               variant="ghost"
-              class="h-8 gap-2"
+              :class="PAGE_LINK"
             >
               <RouterLink :to="{ name: 'configs' }">
                 <FileCog class="size-4" />
@@ -550,7 +552,7 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
               as-child
               size="sm"
               variant="ghost"
-              class="h-8 gap-2"
+              :class="PAGE_LINK"
             >
               <RouterLink :to="{ name: 'git' }">
                 <GitBranch class="size-4" />

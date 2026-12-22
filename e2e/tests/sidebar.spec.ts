@@ -54,13 +54,16 @@ test.describe('sidebar', () => {
       expect(Math.max(...steps) - Math.min(...steps)).toBeLessThanOrEqual(1)
       expect(Math.abs((centers[0] - row.x) - (row.x + row.width - centers[centers.length - 1]))).toBeLessThanOrEqual(1)
 
-      const environment = (await sidebar.getByRole('link', { name: 'Environment' }).boundingBox())!
-      const linksRow = (await sidebar.getByRole('link', { name: 'Environment' }).locator('..').boundingBox())!
-      const before = environment.x - (linksRow.x + 4)
-      const between = links.x - (environment.x + environment.width)
-      const after = linksRow.x + linksRow.width - 4 - (links.x + links.width)
+      const linksRow = sidebar.getByRole('link', { name: 'Environment' }).locator('..')
+      await expect(linksRow.getByRole('link')).toHaveText(['Environment', 'Configs', 'Git'])
+      const inside = (await linksRow.boundingBox())!
+      const shown = await Promise.all((await linksRow.getByRole('link').all()).map(async link => (await link.boundingBox())!))
+      const before = shown[0].x - (inside.x + 4)
+      const after = inside.x + inside.width - 4 - (shown[shown.length - 1].x + shown[shown.length - 1].width)
       expect(Math.abs(before - after)).toBeLessThanOrEqual(1)
-      expect(Math.abs(between - 2 * before)).toBeLessThanOrEqual(1)
+      for (const [index, link] of shown.slice(1).entries()) {
+        expect(Math.abs(link.x - (shown[index].x + shown[index].width) - 2 * before)).toBeLessThanOrEqual(1)
+      }
     })
   }
 
@@ -69,11 +72,12 @@ test.describe('sidebar', () => {
     await page.goto('/')
     const sidebar = page.getByRole('complementary').first()
     try {
-      await writeFile(configPath, original.replace('environment: true\n    configs: true\n', 'environment: false\n    configs: false\n'))
+      await writeFile(configPath, original.replace('environment: true\n    configs: true\n    git: true\n', 'environment: false\n    configs: false\n    git: false\n'))
       await page.getByRole('button', { name: 'Rescan Config Paths' }).click()
 
-      await expect(sidebar.getByRole('link', { name: 'Configs' })).toHaveCount(0)
-      await expect(sidebar.getByRole('link', { name: 'Environment' })).toHaveCount(0)
+      for (const name of ['Configs', 'Environment', 'Git']) {
+        await expect(sidebar.getByRole('link', { name, exact: true })).toHaveCount(0)
+      }
       await expect(sidebar.getByRole('button', { name: 'Status board', exact: true })).toBeVisible()
       await expect(sidebar.getByRole('button', { name: 'Tickets', exact: true })).toBeVisible()
     } finally {
