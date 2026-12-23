@@ -226,31 +226,25 @@ class ConfigStore {
     }
   }
 
+  /**
+   * Gives a section of the configuration.
+   * @param projectSlug The slug of the section.
+   * @returns The section, null when the configuration holds none by that slug.
+   */
   getProject (projectSlug: string): ProjectDefinition | null {
-    const project = this.projects.value?.[projectSlug] ?? null
-    if (!project) {
-      void router.push({ name: 'dashboard' })
-      return null
-    }
-    return project
+    return this.projects.value?.[projectSlug] ?? null
   }
 
+  /**
+   * Gives a project of the configuration, with its section.
+   * @param projectSlug The slug of the section.
+   * @param directorySlug The slug of the project.
+   * @returns The section and the project, null when the configuration does not hold both.
+   */
   getDirectory (projectSlug: string, directorySlug: string): { project: ProjectDefinition, directory: ProjectDefinition['directories'][string] } | null {
     const project = this.getProject(projectSlug)
-    if (!project) {
-      return null
-    }
-
-    const directory = project.directories[directorySlug]
-    if (!directory) {
-      void router.push({ name: 'project', params: { projectSlug } })
-      return null
-    }
-
-    return {
-      project,
-      directory
-    }
+    const directory = project?.directories[directorySlug]
+    return project && directory ? { project, directory } : null
   }
 
   getAllCommandStreams (): CommandStreamStore[] {
@@ -262,23 +256,6 @@ class ConfigStore {
       item => item.projectSlug === projectSlug && item.directorySlug === directorySlug && item.primary === true
     )
     return stream?.slug ?? null
-  }
-
-  getCommandStream (streamSlug: string, projectSlug: string | null, directorySlug: string | null): CommandStreamStore | null {
-    const stream = this.commandStreams.value.find(item => item.slug === streamSlug)
-    if (stream) {
-      return stream
-    }
-
-    if (directorySlug && projectSlug) {
-      void router.push({ name: 'directory', params: { projectSlug, directorySlug } })
-    } else if (projectSlug) {
-      void router.push({ name: 'project', params: { projectSlug } })
-    } else {
-      void router.push({ name: 'dashboard' })
-    }
-
-    return null
   }
 
   getCommandStreamsOutput (streamSlug: string): CommandStreamOutputStore | null {

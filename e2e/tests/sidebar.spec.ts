@@ -144,4 +144,35 @@ test.describe('sidebar', () => {
     await expect(page.getByRole('button', { name: 'sh -c echo hello-e2e', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Hello sh -c echo hello-e2e' })).toBeVisible()
   })
+
+  test('opens a project of another section from the page of a project, and leaves the page of one the configuration does not hold', async ({ page }) => {
+    await page.goto('/p/demo/d/app')
+    const sidebar = page.getByRole('complementary').first()
+    const details = page.locator('#right-sidebar')
+    await expect(details).toContainText('App')
+    await sidebar.locator('a[href="/p/repo/d/client"]').click()
+    await expect(details).toContainText('Client')
+    await expect(page).toHaveURL(/\/p\/repo\/d\/client$/)
+    await sidebar.locator('a[href="/p/demo/d/app"]').click()
+    await expect(details).toContainText('App')
+    await expect(page).toHaveURL(/\/p\/demo\/d\/app$/)
+
+    await page.goto('/p/demo/d/gone')
+    await expect(page).toHaveURL(/\/p\/demo$/)
+    await page.goto('/p/gone/d/app')
+    await expect(page).toHaveURL(/:\d+\/$/)
+  })
+
+  test('leaves the page of a terminal that is gone in a project the configuration does not hold', async ({ page }) => {
+    await page.goto('/p/demo/d/app')
+    await expect(page.locator('#right-sidebar')).toContainText('App')
+    await page.evaluate(() => {
+      history.pushState({}, '', '/p/demo/d/gone/s/gone')
+      history.pushState({}, '', '/p/demo/d/app')
+      history.back()
+    })
+    await expect(page).toHaveURL(/\/p\/demo$/)
+    await page.waitForTimeout(300)
+    await expect(page).toHaveURL(/\/p\/demo$/)
+  })
 })

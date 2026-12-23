@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useKeptState } from '@/composables/useKeptState'
+import { useKnownPlace } from '@/composables/useKnownPlace'
 import { GROUPED_LIST } from '@/lib/utils'
 import { directoryServices, type WorktreeSharedHost, worktreeSharedHosts } from '@/lib/services'
 import bookmarkStore from '@/stores/bookmark'
@@ -28,6 +29,7 @@ const props = defineProps<{
 const TABS = ['project', 'dependencies'] as const
 const TAB_CLASS = '-mb-px flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:text-foreground'
 
+useKnownPlace()
 const directoryDefinition = computed(() => configStore.getDirectory(props.projectSlug, props.directorySlug))
 const directory = computed(() => directoryDefinition.value?.directory ?? null)
 const route = useRoute()

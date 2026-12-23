@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { Icon } from '@iconify/vue'
 import IntegrationLink from '@/components/IntegrationLink.vue'
 import DirectorySummaryCard from '@/components/project/DirectorySummaryCard.vue'
+import { useKnownPlace } from '@/composables/useKnownPlace'
 import { iconFromMeta } from '@/lib/directory-commands'
 import configStore from '@/stores/config'
 
@@ -10,6 +11,7 @@ const props = defineProps<{
   projectSlug: string
 }>()
 
+useKnownPlace()
 const project = computed(() => configStore.getProject(props.projectSlug))
 const directories = computed(() => {
   const value = project.value
