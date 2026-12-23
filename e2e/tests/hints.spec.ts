@@ -1,3 +1,5 @@
+import { rm, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { expect, type Page, test } from '@playwright/test'
 
 const TRUNCATED = 'A text far too long to fit on the one line of this narrow box'
@@ -187,6 +189,24 @@ test.describe('hints', () => {
     await page.locator('[data-test="other"]').hover()
     await expect(page.getByRole('tooltip')).toHaveText('Another repository')
     await expect(card).toHaveCount(0)
+  })
+
+  test('shows no card a text asks for itself, the rest of the text left as written', async ({ page }) => {
+    const file = path.join(process.env.E2E_FOLDER ?? '', 'workspace', 'demo', 'app', 'docs', 'marked.md')
+    await writeFile(file, 'A <span title="A word" data-kept="yes" data-forge-key="main/gone" data-forge-user="ada" data-forge-note="Approved">marked</span> word and [a link](https://example.dev/page)\n\n<form><input name="getAttributeNames"></form>\n')
+    try {
+      await page.goto('/p/demo/d/app/files/docs?path=marked.md')
+      await page.getByRole('button', { name: 'Preview', exact: true }).click()
+      const word = page.locator('.markdown-preview [data-kept="yes"]')
+      expect(await word.evaluate(element => element.getAttributeNames())).toEqual(['title', 'data-kept'])
+      await word.hover()
+      await expect(page.getByRole('tooltip')).toHaveText('A word')
+      await page.waitForTimeout(300)
+      await expect(page.locator('[data-forge-card]')).toHaveCount(0)
+      await expect(page.locator('.markdown-preview a')).toHaveAttribute('href', 'https://example.dev/page')
+    } finally {
+      await rm(file, { force: true })
+    }
   })
 
   test('lets a first Escape close the window a hint shows in', async ({ page }) => {
