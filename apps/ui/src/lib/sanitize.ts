@@ -4,8 +4,16 @@ import type { ForgeSuggestion } from '@appsys-sas/devtool-shared'
 /** A link to a file uploaded to a project of a forge: the secret of its folder, then its name. */
 const UPLOAD_LINK = /\/uploads\/([\da-f]{32})\/([^/?#]+)/
 
-/** Sanitizes HTML shown in the interface, its links opened in a new tab without access to the interface. */
+/**
+ * Sanitizes HTML shown in the interface, its links opened in a new tab without access to the interface, and without the
+ * `data-forge-*` attributes, which only the interface itself writes to tell what its hover card shows.
+ */
 export const purify = DOMPurify(window)
+purify.addHook('uponSanitizeAttribute', (_node, attribute) => {
+  if (attribute.attrName.startsWith('data-forge-')) {
+    attribute.keepAttr = false
+  }
+})
 purify.addHook('afterSanitizeAttributes', node => {
   if (node.tagName === 'A') {
     node.setAttribute('target', '_blank')
