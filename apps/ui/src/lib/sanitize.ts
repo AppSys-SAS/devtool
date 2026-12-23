@@ -22,8 +22,35 @@ purify.addHook('afterSanitizeAttributes', node => {
 })
 
 /**
+ * Gives the `title` a forge wrote in HTML as text, its lines kept, and leaves its HTML in `data-hint-html` for the hint
+ * of the element to show it as written.
+ * @param element The element carrying the `title`.
+ */
+function adoptTitle (element: Element): void {
+  const { body } = new DOMParser().parseFromString(element.getAttribute('title') ?? '', 'text/html')
+  for (const bold of body.querySelectorAll('.gl-font-bold')) {
+    const strong = document.createElement('strong')
+    strong.append(...bold.childNodes)
+    bold.replaceWith(strong)
+  }
+  element.setAttribute('data-hint-html', body.innerHTML)
+  body.querySelectorAll('br').forEach(line => line.replaceWith('\n'))
+  element.setAttribute('title', body.textContent.trim())
+}
+
+/**
+ * Sanitizes the HTML of a hint: its words, their weight and their lines, nothing else.
+ * @param html The HTML.
+ * @returns The sanitized HTML.
+ */
+export function hintHtml (html: string): string {
+  return purify.sanitize(html, { ALLOWED_TAGS: ['b', 'br', 'em', 'i', 'strong'], ALLOWED_ATTR: [], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false })
+}
+
+/**
  * Makes the HTML of a forge show from the devtool: images loaded lazily by the forge given their address, every address
- * served by the devtool for a file uploaded to the forge, or made absolute from the address of the forge.
+ * served by the devtool for a file uploaded to the forge, or made absolute from the address of the forge, and each
+ * `title` the forge wrote in HTML given as text, its HTML kept for its hint.
  * @param root The HTML.
  * @param baseUrl The address the links and images of the HTML are relative to, undefined to keep them as written.
  * @param media The address of the devtool serving each file uploaded to the forge, by its path among the uploads.
@@ -32,6 +59,7 @@ export function adoptForgeHtml (root: DocumentFragment, baseUrl: string | undefi
   for (const image of root.querySelectorAll('img[data-src]')) {
     image.setAttribute('src', image.getAttribute('data-src') ?? '')
   }
+  root.querySelectorAll('[title][data-html="true"]').forEach(adoptTitle)
   for (const element of root.querySelectorAll('[src], [href]')) {
     for (const name of ['src', 'href']) {
       const value = element.getAttribute(name)
