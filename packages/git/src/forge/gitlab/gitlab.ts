@@ -94,6 +94,7 @@ export interface GitlabCommit {
   title: string
   message?: string
   author_name: string
+  author_email?: string
   committed_date: string
   parent_ids?: string[]
   web_url?: string
@@ -232,6 +233,7 @@ export function gitlabCommit (entry: GitlabCommit): ForgeCommit {
     parents: entry.parent_ids ?? [],
     subject: entry.title,
     author: entry.author_name,
+    email: entry.author_email ?? '',
     date: Date.parse(entry.committed_date) || 0,
     body: commitBody(entry.message ?? ''),
     avatarUrl: null,
@@ -274,6 +276,11 @@ export const gitlab: GitForge = {
 
   issue (repository, token, number) {
     return readGitlabItem(repository, token, 'issues', number, (node: GitlabItemNode, viewer, origin) => gitlabIssue(node, viewer, origin))
+  },
+
+  async commit (repository, token, sha) {
+    const { project, init } = projectApi(repository, token)
+    return gitlabCommit(await requestJson<GitlabCommit>('GitLab', `${project}/repository/commits/${encodeURIComponent(sha)}`, init))
   },
 
   async options (repository, token, field, search, after) {

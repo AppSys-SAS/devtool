@@ -3,6 +3,7 @@ import type {
   ForgeChangesPayload,
   ForgeDiffPayload,
   ForgeKind,
+  ForgeTarget,
   GitBranchesPayload,
   GitBranchListPayload,
   GitBranchLostPayload,
@@ -399,6 +400,24 @@ class GitStore {
   repositoryWithGit (key: string): GitRepositoryPayload | null {
     const repository = this.repositoryShowing(key)
     return repository?.limited ? null : repository
+  }
+
+  /**
+   * Gives the integration that reads best the pull requests, the issues or the commits of a repository of a forge: one
+   * listing that kind in that repository, else any of that repository, else the integration asking when it is on that
+   * forge, else any on that forge.
+   * @param repositoryUrl The address of the repository on the forge.
+   * @param kind What is read.
+   * @param asking The integration asking, preferred to those reading as well, with the address of its repository.
+   * @returns The key of the integration and the name of its forge, null when none is on that forge.
+   */
+  integrationReading (repositoryUrl: string, kind: ForgeTarget['kind'], asking: { key: string, provider: string | null, url: string }): { key: string, provider: string | null } | null {
+    const integrations = [asking, ...(this.repositories.value ?? []).flatMap(repository => repository.integrations)
+      .map(entry => ({ key: entry.key, provider: entry.integration.provider?.name ?? null, url: entry.integration.url, kind: entry.integration.type }))]
+    const { origin } = new URL(repositoryUrl)
+    const ofRepository = integrations.filter(entry => entry.url.replace(/\/+$/, '').toLowerCase() === repositoryUrl.toLowerCase())
+    const ofKind = ofRepository.filter(entry => 'kind' in entry && entry.kind === kind)
+    return ofKind.find(entry => entry.key === asking.key) ?? ofKind[0] ?? ofRepository[0] ?? integrations.find(entry => new URL(entry.url).origin === origin) ?? null
   }
 
   /**

@@ -957,7 +957,6 @@ const closeLabel = computed(() => {
     ref="page"
     class="flex min-h-0 flex-1 flex-col"
     :data-forge-key="forgeKey"
-    :data-forge-kind="integration.type"
     :data-forge-provider="provider"
     :data-forge-url="integration.url"
   >

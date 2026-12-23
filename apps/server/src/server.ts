@@ -574,6 +574,11 @@ export class DevtoolServer implements McpServerHost {
       return
     }
 
+    if (message.type === 'forgeTargetRead') {
+      await this.http.sendToWsConnections('forgeTarget', await this.forgeItems.target(message.data.key, message.data.target), ws)
+      return
+    }
+
     if (message.type === 'forgeMarkdownRead') {
       await this.http.sendToWsConnections('forgeMarkdown', await this.forgeItems.markdown(message.data.key, message.data.id, String(message.data.text)), ws)
       return

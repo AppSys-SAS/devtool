@@ -9,6 +9,7 @@ import { useConfirm } from '@/composables/useConfirm'
 import ForgeComposer from '@/components/forge/ForgeComposer.vue'
 import ForgeFilterMenu from '@/components/forge/ForgeFilterMenu.vue'
 import GitChangeColumns from '@/components/git/GitChangeColumns.vue'
+import GitCommitAuthor from '@/components/git/GitCommitAuthor.vue'
 import { GIT_EXPANDABLE_LAYER } from '@/components/git/GitExpandable.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -289,6 +290,9 @@ function show (pullRequest: { number: number, url: string }): void {
       <DialogContent
         class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 m-auto flex h-fit max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] flex-col gap-4 overflow-hidden rounded-lg border p-6 shadow-lg sm:max-w-6xl"
         :class="compared && !created && 'sm:h-[calc(100dvh-2rem)]'"
+        :data-forge-key="pullsKey"
+        :data-forge-provider="provider"
+        :data-forge-url="baseUrl"
         @escape-key-down="event => { const handled = event.defaultPrevented; event.preventDefault(); if (!handled && !creating) leave(() => (open = false)) }"
         @interact-outside.prevent
       >
@@ -530,7 +534,10 @@ function show (pullRequest: { number: number, url: string }): void {
                     {{ commit.subject }}
                   </p>
                   <p class="text-xs text-muted-foreground">
-                    {{ commit.author }} · {{ formatRelativeDate(new Date(commit.date).toISOString()) }}
+                    <GitCommitAuthor
+                      :repository="gitStore.repositoryShowing(pullsKey)?.id ?? null"
+                      :commit="commit"
+                    /> · {{ formatRelativeDate(new Date(commit.date).toISOString()) }}
                   </p>
                 </div>
                 <span class="shrink-0 font-mono text-xs text-muted-foreground">{{ shortHash(commit.hash) }}</span>

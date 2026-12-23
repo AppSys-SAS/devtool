@@ -54,7 +54,8 @@ A repository has these tabs:
   months or years, or an interval to the minute), a file or folder the commits change; **Clear** shows it all again.
   The view options show the picture of the author of each commit, from the forge of the repository when it has an
   integration of pull requests (its initials otherwise), and the **Avatar graph** draws each commit as that picture
-  on wider, rounded lines. Rest the pointer on an author to see who they are on the forge, when it knows them.
+  on wider, rounded lines. Rest the pointer on an author, here or in any other list of commits or branches, to see who
+  they are on the forge, when it knows them.
   **Only its history**, next to the checkout chosen above the history, shows the history of the
   branch that checkout has checked out alone, and the changes it has not committed yet sit on top, on their own row:
   click it to stage them and commit, as in Checkouts. The **Branches** filter leaves merges out, and shows the history
@@ -82,7 +83,8 @@ A repository has these tabs:
   the tags: create one on the commit of the main folder, push one to `origin` (or the only remote), delete one here
   or on that remote.
 - **Pull requests** and **Issues**: the same lists as the integrations of its projects, with a **Files** tab
-  on each pull request.
+  on each pull request. Rest the pointer on a link to a pull request, an issue or a commit to see what it is, in any
+  repository of a forge an integration reads.
 - **Pipelines**: the last pipelines of the whole repository, or of the branch chosen above them, with their jobs,
   logs and artifacts. The Branches tab opens those of a branch from its row or its menu. Retry or cancel a pipeline
   or a job, or **Run a pipeline** on a branch, when the forge lets you: GitLab runs the pipeline of the branch; on

@@ -1,7 +1,7 @@
 import type { ConfigSources, RawConfig } from '@appsys-sas/devtool-config'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { McpUiMessage } from '@appsys-sas/devtool-mcp'
-import type { CommandInputValue, DependencySource, EnvironmentAction, FileEntryPayload, ForgeAction, ForgeChangesTarget, ForgePipelineAction, ForgePipelineTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
+import type { CommandInputValue, DependencySource, EnvironmentAction, FileEntryPayload, ForgeAction, ForgeChangesTarget, ForgePipelineAction, ForgePipelineTarget, ForgeTarget, GitActionRequest, GitAvatarAuthor, GitDiffTarget, GitFileHistoryCursor, GitHistoryStart, GitLineChange, GitLinesAction, GitOpenTarget, GitOrdering, GitRequestDownloadRequest, GitTreeFilter, PortConflictAction, RuntimeConfig, SidebarOrderChange, WorktreeFilesApproval, WorktreeRemovalPayload } from '@appsys-sas/devtool-shared'
 import type { WebSocket } from 'ws'
 import type { ServiceHeadersReader } from './service-headers.js'
 import type { EnvironmentTarget } from './environment.js'
@@ -193,6 +193,10 @@ export type ConnectionMessage
   | {
     type: 'forgeUserRead'
     data: { key: string, username: string }
+  }
+  | {
+    type: 'forgeTargetRead'
+    data: { key: string, target: ForgeTarget }
   }
   | {
     type: 'forgeNoteVersionsRead'

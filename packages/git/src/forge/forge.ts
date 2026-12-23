@@ -337,6 +337,15 @@ export interface GitForge {
    */
   issue(repository: ForgeRepository, token: string | null, number: number): Promise<{ viewer: string | null, item: IssuePayload | null }>
   /**
+   * Reads a commit of a repository.
+   * @param repository The repository.
+   * @param token The access token, null to read as an anonymous person.
+   * @param sha The hash of the commit, whole or its start.
+   * @returns The commit, its checks unknown.
+   * @throws {ForgeError} When the repository holds no such commit, or when the forge refuses or fails.
+   */
+  commit(repository: ForgeRepository, token: string | null, sha: string): Promise<ForgeCommit>
+  /**
    * Reads what the forge suggests for a filter of the lists of a repository, or for a branch to choose.
    * @param repository The repository.
    * @param token The access token, null to read as an anonymous person.

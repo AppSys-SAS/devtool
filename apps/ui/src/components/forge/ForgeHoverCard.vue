@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useEventListener, useMutationObserver } from '@vueuse/core'
-import { Briefcase, LoaderCircle, MapPin, Smile } from '@lucide/vue'
+import { Briefcase, GitCommitHorizontal, LoaderCircle, MapPin, Smile } from '@lucide/vue'
 import { PopoverContent, PopoverPortal, PopoverRoot } from 'reka-ui'
 import ForgeLabelBadge from '@/components/forge/ForgeLabelBadge.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
 import { openDialogs } from '@/components/ui/dialog'
-import { forgeItemReference, forgeReferenceIcon } from '@/lib/forge'
+import { forgeReferenceIcon } from '@/lib/forge'
 import { type ForgeHover, forgeHover } from '@/lib/forge-hover'
+import { formatRelativeDate } from '@/lib/format'
 import forgeListsStore from '@/stores/forge-lists'
 
 /** How long the pointer rests on a name or a link before its card shows, in milliseconds. */
@@ -17,6 +18,8 @@ const CLOSE_DELAY_MS = 200
 
 /** What the card shows, null before the first one. */
 const shown = shallowRef<ForgeHover | null>(null)
+/** The `title` of the element of the card, shown while the forge has told nothing, empty for none. */
+const hint = ref('')
 const open = ref(false)
 /** The element with a card the pointer is on, or the card itself, null for neither; a card closed there stays closed. */
 let pointed: Element | null = null
@@ -35,11 +38,13 @@ function close (): void {
 /**
  * Opens the card of an element, unless the element left the page or shows none any more.
  * @param element The element.
+ * @param title Its `title` when the pointer came on it, null for none.
  */
-function show (element: Element): void {
+function show (element: Element, title: string | null): void {
   const found = element.isConnected ? forgeHover(element) : null
   if (found) {
     shown.value = found
+    hint.value = title ?? ''
     open.value = true
   }
 }
@@ -68,7 +73,7 @@ function point (element: Element | null): void {
   if (!element) {
     closeTimer = setTimeout(close, CLOSE_DELAY_MS)
   } else if (!cardAround(element) && !(open.value && element === shown.value?.element)) {
-    openTimer = setTimeout(show, OPEN_DELAY_MS, element)
+    openTimer = setTimeout(show, OPEN_DELAY_MS, element, element.getAttribute('title'))
   }
 }
 
@@ -113,19 +118,19 @@ onBeforeUnmount(close)
 watch(shown, value => {
   if (value?.type === 'user') {
     forgeListsStore.readUser(value.key, value.username)
-  } else if (value && !forgeListsStore.itemOf(value.key, value.number)?.item) {
-    forgeListsStore.readItem(value.key, value.number)
+  } else if (value) {
+    forgeListsStore.readTarget(value.key, value.target)
   }
 })
 
 const user = computed(() => (shown.value?.type === 'user' ? forgeListsStore.userOf(shown.value.key, shown.value.username) : null))
-const item = computed(() => {
-  const value = shown.value
-  return value?.type === 'item' ? forgeListsStore.itemOf(value.key, value.number) : null
-})
-const itemIcon = computed(() => {
-  const value = shown.value
-  return value?.type === 'item' && item.value?.item ? forgeReferenceIcon(value.kind, item.value.item.state) : null
+const target = computed(() => (shown.value?.type === 'target' ? forgeListsStore.targetOf(shown.value.key, shown.value.target) : null))
+const targetIcon = computed(() => {
+  const read = target.value
+  if (read?.target.kind === 'commits') {
+    return { icon: GitCommitHorizontal, class: '' }
+  }
+  return read?.card?.state ? forgeReferenceIcon(read.target.kind, read.card.state) : null
 })
 </script>
 
@@ -150,18 +155,23 @@ const itemIcon = computed(() => {
       >
         <template v-if="shown.type === 'user'">
           <div
-            v-if="!user"
-            class="flex items-center gap-2 text-muted-foreground"
+            v-if="!user?.user"
+            class="space-y-1"
           >
-            <LoaderCircle class="size-4 animate-spin" />
-            Reading @{{ shown.username }}
+            <p
+              v-if="hint && hint !== `@${shown.username}`"
+              class="font-semibold"
+            >
+              {{ hint }}
+            </p>
+            <p class="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <LoaderCircle
+                v-if="!user"
+                class="size-4 animate-spin"
+              />
+              @{{ shown.username }}
+            </p>
           </div>
-          <p
-            v-else-if="!user.user"
-            class="text-muted-foreground"
-          >
-            {{ user.error ? `@${shown.username}: ${user.error}` : `The forge knows no @${shown.username}` }}
-          </p>
           <div
             v-else
             class="space-y-2"
@@ -212,48 +222,40 @@ const itemIcon = computed(() => {
             </p>
           </div>
         </template>
-        <template v-else>
-          <div
-            v-if="!item?.item"
-            class="flex items-center gap-2 text-muted-foreground"
+        <div
+          v-else
+          class="space-y-2"
+        >
+          <p class="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <LoaderCircle
+              v-if="!target"
+              class="size-4 shrink-0 animate-spin"
+            />
+            <component
+              :is="targetIcon.icon"
+              v-else-if="targetIcon"
+              class="size-4 shrink-0"
+              :class="targetIcon.class"
+            />
+            <span class="min-w-0 break-words">{{ [shown.reference, target?.card?.author, target?.card?.date && formatRelativeDate(new Date(target.card.date).toISOString())].filter(Boolean).join(" · ") }}</span>
+          </p>
+          <p
+            v-if="target?.card?.title || hint"
+            class="font-semibold break-words"
           >
-            <template v-if="item">
-              {{ forgeItemReference(shown.provider, shown.kind, shown.number) }}: {{ item.error ?? "not found on the forge" }}
-            </template>
-            <template v-else>
-              <LoaderCircle class="size-4 animate-spin" />
-              Reading {{ forgeItemReference(shown.provider, shown.kind, shown.number) }}
-            </template>
-          </div>
+            {{ target?.card?.title || hint }}
+          </p>
           <div
-            v-else
-            class="space-y-2"
+            v-if="target?.card?.labels.length"
+            class="flex flex-wrap gap-1"
           >
-            <p class="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <component
-                :is="itemIcon.icon"
-                v-if="itemIcon"
-                class="size-4"
-                :class="itemIcon.class"
-              />
-              {{ forgeItemReference(shown.provider, shown.kind, shown.number) }}
-              <span v-if="item.item.author">· {{ item.item.author.name }}</span>
-            </p>
-            <p class="font-semibold">
-              {{ item.item.title }}
-            </p>
-            <div
-              v-if="item.item.labels.length"
-              class="flex flex-wrap gap-1"
-            >
-              <ForgeLabelBadge
-                v-for="label in item.item.labels"
-                :key="label.name"
-                :label="label"
-              />
-            </div>
+            <ForgeLabelBadge
+              v-for="label in target.card.labels"
+              :key="label.name"
+              :label="label"
+            />
           </div>
-        </template>
+        </div>
         <p
           v-if="shown.note"
           class="mt-2 border-t pt-2 text-xs text-muted-foreground"

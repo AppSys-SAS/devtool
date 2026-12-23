@@ -1096,6 +1096,63 @@ describe('a person of the forge', () => {
   })
 })
 
+describe('what a link of the forge leads to', () => {
+  /**
+   * Builds the items of one integration whose forge gives any issue and commit of the repositories it is asked for.
+   * @returns The items, and the addresses of the repositories the forge was asked for with the token used.
+   */
+  function withForge (): { items: DevtoolForgeItems, asked: unknown[] } {
+    const issues = { slug: 'issues', name: 'Issues', type: 'issues', url: 'https://gitlab.example.dev/acme/shop', provider: { name: 'gitlab', label: 'GitLab' }, filters: [], agentActions: [], refresh: 0 } as unknown as IntegrationDefinition
+    const config = { adt: NO_GIT, projects: { main: { slug: 'main', path: folder, integrations: [issues], directories: {} } } } as unknown as RuntimeConfig
+    const items = new DevtoolForgeItems({ publish: async () => undefined, readAuth: async () => '', media: new GitMediaShelf() })
+    items.configure(config, {}, { 'main/issues': 'token' })
+    const asked: unknown[] = []
+    vi.spyOn(items as unknown as { forgeOf: () => unknown }, 'forgeOf').mockReturnValue({
+      repository: { host: 'gitlab.example.dev', path: 'acme/shop', webUrl: 'https://gitlab.example.dev/acme/shop' },
+      forge: {
+        issue: async (repository: { webUrl: string }, token: string, number: number) => {
+          asked.push([repository.webUrl, token, number])
+          return { viewer: null, item: { title: 'Broken cart', state: 'closed', author: { name: 'Ada' }, labels: [] } }
+        },
+        commit: async (_repository: unknown, _token: unknown, sha: string) => {
+          if (sha !== '1a2b3c4') {
+            throw new ForgeError(404, 'no such commit')
+          }
+          return { subject: 'fix: cart', author: 'Ada', date: 1000 }
+        }
+      }
+    })
+    return { items, asked }
+  }
+
+  it('reads it in its own repository, with the token of the integration', async () => {
+    const { items, asked } = withForge()
+    const target = { path: 'tools/lib/core', kind: 'issues', id: '12' } as const
+
+    expect(await items.target('main/issues', target)).toEqual({ key: 'main/issues', target, card: { title: 'Broken cart', state: 'closed', author: 'Ada', labels: [], date: null } })
+    expect(asked).toEqual([['https://gitlab.example.dev/tools/lib/core', 'token', 12]])
+  })
+
+  it('reads a commit, and tells nothing of one the forge does not hold', async () => {
+    const { items } = withForge()
+    const target = { path: 'acme/shop', kind: 'commits', id: '1a2b3c4' } as const
+    const missing = { ...target, id: 'ffffff0' }
+
+    expect(await items.target('main/issues', target)).toEqual({ key: 'main/issues', target, card: { title: 'fix: cart', state: null, author: 'Ada', labels: [], date: 1000 } })
+    expect(await items.target('main/issues', missing)).toEqual({ key: 'main/issues', target: missing, card: null })
+  })
+
+  it('never asks the forge for a path leading out of its repositories', async () => {
+    const { items, asked } = withForge()
+
+    for (const path of ['../user', 'acme/..', 'acme/../../user', 'acme', 'acme/shop?x=1', 'acme//shop']) {
+      expect(await items.target('main/issues', { path, kind: 'issues', id: '1' })).toMatchObject({ card: null })
+    }
+    expect(await items.target('main/issues', { path: 'acme/shop', kind: 'issues', id: '1/../2' })).toMatchObject({ card: null })
+    expect(asked).toEqual([])
+  })
+})
+
 describe('an issue opened from the devtool', () => {
   /**
    * Builds the items of a repository listing pull requests and issues, whose forge opens issues with a function.

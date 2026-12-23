@@ -445,6 +445,37 @@ export interface ForgeUserPayload {
   error: string | null
 }
 
+/** A pull request, an issue or a commit of any repository of a forge, as a link to its page names it. */
+export interface ForgeTarget {
+  /** The path of its repository on the forge, such as `group/subgroup/repo`. */
+  path: string
+  kind: ForgeKind | 'commits'
+  /** Its number, or the hash of the commit, whole or its start. */
+  id: string
+}
+
+/** What a forge tells of a pull request, an issue or a commit, shown when the pointer rests on a link to it. */
+export interface ForgeTargetCard {
+  /** Its title, or the first line of the message of the commit. */
+  title: string
+  /** Where it stands, null for a commit. */
+  state: ForgeItemState | null
+  /** The name of its author, null when unknown. */
+  author: string | null
+  labels: ForgeLabel[]
+  /** When the commit was made, in milliseconds since the epoch, null for a pull request or an issue. */
+  date: number | null
+}
+
+/** What a forge tells of a pull request, an issue or a commit, read when asked for. */
+export interface ForgeTargetPayload {
+  /** The integration whose forge was asked, `<section>[/<project>]/<slug>`. */
+  key: string
+  target: ForgeTarget
+  /** What the forge tells of it, null when it holds none or could not be read. */
+  card: ForgeTargetCard | null
+}
+
 /** Where the review of a person asked to review a pull request stands. */
 export type ForgeReviewerState = 'approved' | 'changesRequested' | 'commented' | 'pending'
 

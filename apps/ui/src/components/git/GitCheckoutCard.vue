@@ -8,6 +8,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import GitActionLine from '@/components/git/GitActionLine.vue'
 import GitBranchMenu from '@/components/git/GitBranchMenu.vue'
 import GitChangedFiles from '@/components/git/GitChangedFiles.vue'
+import GitCommitAuthor from '@/components/git/GitCommitAuthor.vue'
 import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
 import { Button } from '@/components/ui/button'
 import { isBoolean, useKeptState } from '@/composables/useKeptState'
@@ -77,7 +78,6 @@ const pullRequest = computed(() => {
     title: [`${found.item.draft ? 'Draft pull request' : 'Pull request'}: ${found.item.title}`, checks?.title, review].filter(Boolean).join(' · '),
     hover: {
       'data-forge-key': entry.key,
-      'data-forge-kind': 'pullRequests',
       'data-forge-provider': entry.integration.provider?.name,
       'data-forge-url': entry.integration.url,
       'data-forge-link': found.item.url,
@@ -337,7 +337,10 @@ function askSwitch (branch: string): void {
         class="min-w-0 truncate"
         :title="checkout.lastCommit.subject"
       >
-        <span class="font-mono">{{ shortHash(checkout.lastCommit.hash) }}</span> · {{ checkout.lastCommit.subject }} · {{ checkout.lastCommit.author }} · {{ commitDate(checkout.lastCommit) }}
+        <span class="font-mono">{{ shortHash(checkout.lastCommit.hash) }}</span> · {{ checkout.lastCommit.subject }} · <GitCommitAuthor
+          :repository="repository.id"
+          :commit="checkout.lastCommit"
+        /> · {{ commitDate(checkout.lastCommit) }}
       </p>
       <Button
         v-if="checkout.lastCommit.parents.length && !checkout.operation"
