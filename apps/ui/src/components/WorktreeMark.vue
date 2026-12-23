@@ -11,8 +11,10 @@ const props = withDefaults(defineProps<{
   cwd?: string | null
   /** Shows the icon alone, the worktree named on hover and for assistive technologies. */
   compact?: boolean
+  /** Names the section itself `base`, as the worktree menu does, a command outside any worktree being unmarked otherwise. */
+  base?: boolean
   class?: string
-}>(), { cwd: null, compact: false, class: undefined })
+}>(), { cwd: null, compact: false, base: false, class: undefined })
 
 /** The worktree the section is a copy in, or the one holding the folder of the command, null for none. */
 const worktree = computed(() => worktreeOf(props.projectSlug) ?? (props.cwd ? worktreeAt(props.cwd) : null))
@@ -20,11 +22,11 @@ const worktree = computed(() => worktreeOf(props.projectSlug) ?? (props.cwd ? wo
 
 <template>
   <span
-    v-if="worktree"
+    v-if="worktree || base"
     :class="cn('inline-flex min-w-0 shrink items-center gap-0.5 text-[11px] text-muted-foreground', !compact && 'max-w-28', props.class)"
-    :title="`Runs in the worktree ${worktree.name}`"
+    :title="worktree ? `Runs in the worktree ${worktree.name}` : 'Runs in the folder of the section'"
   >
     <GitBranch class="size-3 shrink-0" />
-    <span :class="compact ? 'sr-only' : 'truncate'">{{ worktree.name }}</span>
+    <span :class="compact ? 'sr-only' : 'truncate'">{{ worktree?.name ?? "base" }}</span>
   </span>
 </template>

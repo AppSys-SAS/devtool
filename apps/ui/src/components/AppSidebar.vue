@@ -25,7 +25,7 @@ import commandRunsStore from '@/stores/command-runs'
 import configStore from '@/stores/config'
 import layoutStore from '@/stores/layout'
 import mcpStore from '@/stores/mcp'
-import worktreesStore, { copySlug, worktreeOf } from '@/stores/worktrees'
+import worktreesStore, { copySlug } from '@/stores/worktrees'
 import wsStore from '@/stores/ws'
 import type { CommandStream } from '@/types'
 
@@ -490,18 +490,27 @@ function areArgsEqual (left: CommandArg[], right: string[]): boolean {
 }
 
 /**
- * Names a command listed under a directory: the main command of another copy, which is named as the directory, by its
- * worktree.
+ * Tells whether a command listed under a directory is the directory itself running in another place: its main command
+ * in the section itself or in a worktree, while the sidebar shows another one.
  * @param directory The directory.
  * @param stream The command.
- * @returns The name, `base` for the main command of the section itself.
+ * @returns Whether it is.
  */
-function streamLabel (directory: SidebarDirectory, stream: CommandStream): string {
-  const elsewhere = directory.absentFrom !== null || stream.projectSlug !== directory.projectSlug
-  return stream.primary && elsewhere ? worktreeOf(stream.projectSlug)?.name ?? 'base' : stream.name
+function runsElsewhere (directory: SidebarDirectory, stream: CommandStream): boolean {
+  return stream.primary && (directory.absentFrom !== null || stream.projectSlug !== directory.projectSlug)
 }
 
+/**
+ * Gives the icon of a command listed under a directory: that of the directory for the directory running elsewhere, else
+ * that of the command of the configuration it runs.
+ * @param directory The directory.
+ * @param stream The command.
+ * @returns The name of the icon.
+ */
 function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream): string {
+  if (runsElsewhere(directory, stream)) {
+    return iconFromMeta(directory.meta, 'lucide:folder-tree')
+  }
   const extras = Object.values(directory.extras)
   for (const extra of extras) {
     if (extra.name === stream.name && areArgsEqual(extra.args, stream.args)) {
@@ -933,8 +942,9 @@ function resolveStreamIcon (directory: SidebarDirectory, stream: CommandStream):
                     v-for="stream in directory.streams"
                     :key="`project/${project.slug}/directory/${directory.slug}/stream/${stream.slug}`"
                     :stream="stream"
-                    :label="streamLabel(directory, stream)"
+                    :label="runsElsewhere(directory, stream) ? directory.name : stream.name"
                     :icon="resolveStreamIcon(directory, stream)"
+                    :placed="runsElsewhere(directory, stream)"
                     nested
                     :route="{
                       name: 'directory-stream',
