@@ -135,6 +135,14 @@ test.describe('hints', () => {
     await expect(changing).not.toHaveAttribute('aria-label')
   })
 
+  test('shows the bold words and the lines of a hint written in HTML, and nothing else of it', async ({ page }) => {
+    await page.goto('/')
+    await addBox(page, '<span title="Scoped label" data-hint-html="<strong>Scoped label</strong><br>It&amp;#39;s <a href=\'https://example.dev\'>open</a><img src=x onerror=\'document.title=1\'>" data-test="label">label</span>')
+
+    await page.locator('[data-test="label"]').hover()
+    expect(await page.getByRole('tooltip').locator('span').innerHTML()).toBe('<strong>Scoped label</strong><br>It\'s open')
+  })
+
   test('shows the card of a person in place of the hint, over the window naming them, and closes it alone', async ({ page }) => {
     await page.goto('/git/tools/checkouts')
     await page.getByRole('button', { name: 'Order and group the repositories' }).click()

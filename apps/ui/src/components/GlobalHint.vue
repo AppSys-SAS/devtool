@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { openDialogs } from '@/components/ui/dialog'
 import { forgeHover } from '@/lib/forge-hover'
 import { hintSource, isOnShown, shownMiddle, titledAround } from '@/lib/hints'
+import { hintHtml } from '@/lib/sanitize'
 
 /** How long the pointer rests on an element before its hint shows, as long as a `Hint`, in milliseconds. */
 const DELAY_MS = 300
@@ -22,6 +23,11 @@ interface TakenTitle {
 const held = shallowRef<Element | null>(null)
 /** The text of the hint showing, null while none shows. */
 const text = ref<string | null>(null)
+/** The hint showing as the HTML its element carries in `data-hint-html`, sanitized, null for the text alone. */
+const html = computed(() => {
+  const written = text.value === null ? null : held.value?.getAttribute('data-hint-html')
+  return written ? hintHtml(written) : null
+})
 /** Where the hint showing is drawn, in pixels from the top left corner of the window, null until it is measured. */
 const place = ref<{ top: number, left: number } | null>(null)
 const bubble = useTemplateRef<HTMLElement>('bubble')
@@ -265,7 +271,15 @@ onBeforeUnmount(release)
       :class="['pointer-events-none fixed top-0 left-0 z-[3020] max-w-md rounded-md bg-foreground px-2 py-1 text-xs break-words whitespace-pre-line text-background shadow-md', !place && 'invisible']"
       :style="place ? { top: `${place.top}px`, left: `${place.left}px` } : undefined"
     >
-      {{ text }}
+      <!-- eslint-disable vue/no-v-html -- sanitized by DOMPurify -->
+      <span
+        v-if="html"
+        v-html="html"
+      />
+      <!-- eslint-enable vue/no-v-html -->
+      <template v-else>
+        {{ text }}
+      </template>
     </div>
   </Teleport>
 </template>
