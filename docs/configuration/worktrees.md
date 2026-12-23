@@ -220,7 +220,8 @@ the choice is remembered. Each worktree, and the folder of the section, keeps th
 or a terminal opened in it: choosing it again opens that page, or its project, else its section, once the page is
 gone. A terminal of a project running in the folder of a worktree belongs to that worktree, shown only while it is
 chosen; the button with stacked sheets, at the bottom of the sidebar, shows the terminals of every worktree at once,
-the main command of a project started in another one listed under the project by the name of its worktree.
+a project running in another one listed under itself with the name of that worktree beside it, `base` for the folder
+of the section.
 A green dot on the menu tells another worktree, or the folder of the section, runs a command.
 
 <demo-screenshot name="worktrees" alt="The worktree menu of a section header, the folder of the section and its worktree feature-login" />

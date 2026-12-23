@@ -17,6 +17,8 @@ const props = defineProps<{
   icon?: string
   /** Shows the row a little lower, for a row held by a project. */
   nested?: boolean
+  /** Writes the name of the worktree the command runs in, `base` for none, for a row named as the one above it. */
+  placed?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -29,7 +31,7 @@ const emit = defineEmits<{
 const isRunning = computed(() => props.stream.status === 'RUNNING')
 
 /** Whether marks follow the buttons of the row, pushed aside while the buttons show. */
-const hasMarks = computed(() => !!props.stream.origin || (worktreeOf(props.stream.projectSlug) ?? worktreeAt(props.stream.cwd)) !== null)
+const hasMarks = computed(() => props.placed || !!props.stream.origin || (worktreeOf(props.stream.projectSlug) ?? worktreeAt(props.stream.cwd)) !== null)
 </script>
 
 <template>
@@ -60,11 +62,16 @@ const hasMarks = computed(() => !!props.stream.origin || (worktreeOf(props.strea
       :icon="icon ?? 'ph:terminal'"
       class="size-3.5 shrink-0 text-muted-foreground"
     />
-    <span class="min-w-0 flex-1 truncate">{{ label }}</span>
+    <span
+      class="min-w-0 truncate"
+      :class="placed ? 'flex-auto' : 'flex-1'"
+    >{{ label }}</span>
     <WorktreeMark
       :project-slug="stream.projectSlug"
       :cwd="stream.cwd"
-      compact
+      :compact="!placed"
+      :base="placed"
+      :class="placed ? 'min-w-10 shrink-[9999]' : undefined"
     />
     <Badge
       v-if="stream.origin"
