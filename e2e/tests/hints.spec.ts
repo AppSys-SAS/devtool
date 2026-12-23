@@ -162,7 +162,7 @@ test.describe('hints', () => {
     const card = page.locator('[data-forge-card]')
 
     await person.hover()
-    await expect(card).toContainText('@ada: no integration main/gone')
+    await expect(card).toHaveText(/Ada Lovelace\s*@ada\s*Reviewer/)
     await expect(card).toContainText('Reviewer')
     await expect(page.getByRole('tooltip')).toHaveCount(0)
     await card.click()
@@ -179,23 +179,29 @@ test.describe('hints', () => {
     await expect(card).toHaveCount(0)
   })
 
-  test('shows the card of the item a link of the forge leads to, until the pointer leaves both, and the hint of any other link', async ({ page }) => {
+  test('shows the card of what a link leads to in any repository of the forge, without an error when it cannot be read, until the pointer leaves both, and the hint of any other link', async ({ page }) => {
     await page.goto('/')
-    await addBox(page, `<div data-forge-key="main/gone" data-forge-kind="issues" data-forge-provider="gitlab" data-forge-url="https://gitlab.example.dev/acme/shop">
+    await addBox(page, `<div data-forge-key="main/gone" data-forge-provider="gitlab" data-forge-url="https://gitlab.example.dev/acme/shop">
       <button type="button" title="The issue" data-forge-link="https://gitlab.example.dev/acme/shop/-/issues/7" data-test="item">Issue</button>
-      <button type="button" title="Another repository" data-forge-link="https://gitlab.example.dev/acme/blog/-/issues/7" data-test="other">Other</button>
+      <button type="button" title="Another repository" data-forge-link="https://gitlab.example.dev/acme/blog/-/merge_requests/8" data-test="near">Near</button>
+      <button type="button" title="Another group" data-forge-link="https://gitlab.example.dev/tools/lib/core/-/commit/1a2b3c4d5e" data-test="far">Far</button>
+      <button type="button" title="Another forge" data-forge-link="https://forge.example.dev/acme/blog/issues/7" data-test="other">Other</button>
     </div>`)
     const card = page.locator('[data-forge-card]')
 
+    await page.locator('[data-test="near"]').hover()
+    await expect(card).toHaveText(/^\s*blog!8\s*Another repository\s*$/)
+    await page.locator('[data-test="far"]').hover()
+    await expect(card).toHaveText(/^\s*tools\/lib\/core@1a2b3c4\s*Another group\s*$/)
     await page.locator('[data-test="item"]').hover()
-    await expect(card).toHaveText('#7: no integration main/gone')
+    await expect(card).toHaveText(/^\s*#7\s*The issue\s*$/)
     await card.hover()
     await page.waitForTimeout(400)
     await expect(card).toBeVisible()
     await page.mouse.move(0, 0)
     await expect(card).toHaveCount(0)
     await page.locator('[data-test="other"]').hover()
-    await expect(page.getByRole('tooltip')).toHaveText('Another repository')
+    await expect(page.getByRole('tooltip')).toHaveText('Another forge')
     await expect(card).toHaveCount(0)
   })
 

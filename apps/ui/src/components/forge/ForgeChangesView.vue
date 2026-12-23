@@ -580,6 +580,7 @@ defineExpose({ moveFile, focusFilter, toggleViewed })
       :commit="chosen?.last ?? null"
       :through="chosen && chosen.first !== chosen.last ? chosen.first : null"
       :commits="commits"
+      :repository="gitStore.repositoryShowing(forgeKey)?.id"
       :files="shownFiles"
       :files-error="changes?.error"
       multiple

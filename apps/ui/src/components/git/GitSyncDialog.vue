@@ -195,6 +195,7 @@ function forcePush (): void {
             auto-save-id="devtool-git-sync"
             :state-key="`sync:${JSON.stringify([repository, checkout.path, direction])}`"
             :commits="sync.commits"
+            :repository="repository"
             :files="files?.files ?? null"
             :files-error="files?.error"
             :content="diff?.content ?? null"

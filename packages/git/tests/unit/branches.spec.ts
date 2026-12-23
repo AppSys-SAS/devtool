@@ -68,7 +68,7 @@ describe('listBranchDetails', () => {
 
     expect(base).toBe('origin/main')
     expect(local.map(branch => branch.name)).toEqual(['feat/ahead', 'feat/gone', 'feat/in-worktree', 'feat/merged', 'main'])
-    expect(local.find(branch => branch.name === 'feat/ahead')).toMatchObject({ remote: null, upstream: 'origin/feat/ahead', ahead: 1, behind: 0, upstreamGone: false, merged: false, checkout: null, lastCommit: { subject: 'only here', author: 'Test' } })
+    expect(local.find(branch => branch.name === 'feat/ahead')).toMatchObject({ remote: null, upstream: 'origin/feat/ahead', ahead: 1, behind: 0, upstreamGone: false, merged: false, checkout: null, lastCommit: { subject: 'only here', author: 'Test', email: 'test@example.dev' } })
     expect(local.find(branch => branch.name === 'feat/gone')).toMatchObject({ upstream: 'origin/feat/gone', ahead: null, behind: null, upstreamGone: true, merged: true })
     expect(local.find(branch => branch.name === 'feat/merged')).toMatchObject({ upstream: null, ahead: null, upstreamGone: false, merged: true })
     expect(local.find(branch => branch.name === 'feat/in-worktree')?.checkout).toBe(path.join(folder, 'wt'))

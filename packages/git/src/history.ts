@@ -187,7 +187,7 @@ async function readTreePageNow (folder: string, skip: number, after: string | nu
     if (!revisions.length) {
       return { output: '', refs }
     }
-    const args = ['--literal-pathspecs', 'log', '--stdin', ...await treeLimitArgs(filter), ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}%x00%ae`, `--skip=${follows ? skip - 1 : skip}`, `-n${size + (follows ? 1 : 0)}`, '--', ...(filter.path.trim() ? [filter.path.trim()] : [])]
+    const args = ['--literal-pathspecs', 'log', '--stdin', ...await treeLimitArgs(filter), ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}`, `--skip=${follows ? skip - 1 : skip}`, `-n${size + (follows ? 1 : 0)}`, '--', ...(filter.path.trim() ? [filter.path.trim()] : [])]
     return { output: await git(folder, args, { timeout: GIT_SCAN_TIMEOUT_MS, input: `${revisions.join('\n')}\n` }), refs }
   }
   const { output, refs } = await read().catch(async (error: unknown) => {
@@ -196,7 +196,7 @@ async function readTreePageNow (folder: string, skip: number, after: string | nu
     }
     throw error
   })
-  const commits = parseCommits(output, 1).map(({ commit, fields }) => ({ ...commit, email: fields[0] ?? '', refs: refs.get(commit.hash) ?? [] }))
+  const commits = parseCommits(output).map(commit => ({ ...commit, refs: refs.get(commit.hash) ?? [] }))
   const stable = version !== null && await keptRefsVersion(folder).catch(() => null) === version ? version : null
   if (follows && commits.shift()?.hash !== after) {
     return { commits: [], restart: true, end: false, version: stable }
@@ -527,9 +527,9 @@ export async function listTracked (folder: string, files: readonly string[]): Pr
 export const FILE_HISTORY_PAGE_SIZE = 100
 
 /**
- * Reads what `git log --raw --numstat -z` writes after each commit of {@link COMMIT_FORMAT} and its email: what the
- * commit did to the one file followed, its path and, for a rename or a copy, the path before, then the lines it adds
- * and takes off, `-` for a binary file.
+ * Reads what `git log --raw --numstat -z` writes after each commit of {@link COMMIT_FORMAT}: what the commit did to the
+ * one file followed, its path and, for a rename or a copy, the path before, then the lines it adds and takes off, `-`
+ * for a binary file.
  * @param output What git wrote.
  * @returns The commits, as git orders them.
  */
@@ -571,7 +571,7 @@ export function parseFileHistory (output: string): GitFileHistoryCommit[] {
  * @throws When git cannot be run, refuses, does not answer in time or writes too much.
  */
 async function readPathCommits (folder: string, revisions: readonly string[], paths: readonly string[], skip: number, size: number): Promise<GitFileHistoryCommit[]> {
-  const args = ['--literal-pathspecs', 'log', ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}%x00%ae`, '-M', '--raw', '--numstat', '--no-abbrev', '--no-relative', '--no-ext-diff', '--no-textconv', `--skip=${skip}`, `-n${size}`, ...revisions, '--', ...paths]
+  const args = ['--literal-pathspecs', 'log', ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}`, '-M', '--raw', '--numstat', '--no-abbrev', '--no-relative', '--no-ext-diff', '--no-textconv', `--skip=${skip}`, `-n${size}`, ...revisions, '--', ...paths]
   return parseFileHistory(await git(folder, args, { timeout: GIT_SCAN_TIMEOUT_MS })).map(entry => (entry.path ? entry : { ...entry, path: paths[paths.length - 1] }))
 }
 

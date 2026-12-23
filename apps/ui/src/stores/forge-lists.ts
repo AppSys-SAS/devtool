@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import type { ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelineAction, ForgePipelinesPayload, ForgePipelineTarget, ForgeWorkflowsPayload, ForgeReportsPayload, ForgeTestCasesPayload, ForgeFindingsPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeArtifactAddressPayload, ForgeArtifactsPayload, ForgeIssueBranchPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
+import type { ForgeTarget, ForgeTargetPayload, ForgeAction, ForgeActionPayload, ForgeEntry, ForgeItemPayload, ForgeKind, ForgeJobLogPayload, ForgeLocalPayload, ForgeListPayload, ForgeMarkdownPayload, ForgePipelineAction, ForgePipelinesPayload, ForgePipelineTarget, ForgeWorkflowsPayload, ForgeReportsPayload, ForgeTestCasesPayload, ForgeFindingsPayload, ForgeListQuery, ForgeOptionField, ForgeOptionsPayload, ForgeUploadPayload, ForgeUserPayload, ForgeIssueCreatedPayload, ForgeNoteVersionsPayload, ForgeCommitRequestsPayload, ForgeArtifactAddressPayload, ForgeArtifactsPayload, ForgeIssueBranchPayload, ForgeIssueFormPayload, ForgeIssueInput, ForgePullRequestCreatedPayload, ForgePullRequestFormPayload, ForgePullRequestInput } from '@appsys-sas/devtool-shared'
 import { forgePipelinesName, LIST_PAGE_SIZE, MAX_FORGE_UPLOAD_BYTES } from '@appsys-sas/devtool-shared'
 import { refreshedEntries } from '@/lib/forge-refresh'
 import wsStore from './ws'
@@ -40,6 +40,16 @@ interface PendingRead {
  */
 export function forgeListViewKey (key: string, query: ForgeListQuery): string {
   return `${key}\n${JSON.stringify(query)}`
+}
+
+/**
+ * Names a pull request, an issue or a commit a link leads to, as read through an integration.
+ * @param key The integration.
+ * @param target The pull request, the issue or the commit.
+ * @returns Its name.
+ */
+function targetName (key: string, target: ForgeTarget): string {
+  return [key, target.path, target.kind, target.id].join('\0')
 }
 
 /**
@@ -104,6 +114,9 @@ class ForgeListsStore {
   users = shallowRef<Record<string, ForgeUserPayload>>({})
   /** The persons asked of the server and not told yet, by `<integration>\0<username>`. */
   private readonly _userReads = new Set<string>()
+
+  /** What the forges told last of the pull requests, issues and commits links lead to, by the name `targetName` gives. */
+  targets = shallowRef<Record<string, ForgeTargetPayload>>({})
 
   options = shallowRef<Record<string, ForgeOptionsPayload>>({})
 
@@ -753,6 +766,36 @@ class ForgeListsStore {
    */
   userOf (key: string, username: string): ForgeUserPayload | null {
     return this.users.value[`${key}\0${username}`] ?? null
+  }
+
+  /**
+   * Asks the forge of an integration what it tells of a pull request, an issue or a commit a link leads to.
+   * @param key The integration.
+   * @param target The pull request, the issue or the commit.
+   */
+  readTarget (key: string, target: ForgeTarget): void {
+    wsStore.send('forgeTargetRead', { key, target })
+  }
+
+  /**
+   * Takes what the forge of an integration told of a pull request, an issue or a commit, what it told before kept when
+   * it could not be read again.
+   * @param payload What it told.
+   */
+  loadTarget (payload: ForgeTargetPayload): void {
+    const name = targetName(payload.key, payload.target)
+    const kept = this.targets.value[name] as ForgeTargetPayload | undefined
+    this.targets.value = { ...this.targets.value, [name]: payload.card ? payload : kept ?? payload }
+  }
+
+  /**
+   * Gives what the forge of an integration told of a pull request, an issue or a commit.
+   * @param key The integration.
+   * @param target The pull request, the issue or the commit.
+   * @returns What it told, null before it answered.
+   */
+  targetOf (key: string, target: ForgeTarget): ForgeTargetPayload | null {
+    return this.targets.value[targetName(key, target)] ?? null
   }
 
   /**

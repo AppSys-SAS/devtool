@@ -14,7 +14,7 @@ const GITLAB_API = 'https://gitlab.example.dev/api/v4/projects/acme%2Fshop'
 const GITHUB_COMMIT = {
   sha: 'c1',
   html_url: 'https://github.com/acme/shop/commit/c1',
-  commit: { message: 'feat: login\n\nbody\n', author: { name: 'Ada', date: '2026-12-01T10:00:00Z' }, verification: { verified: true, reason: 'valid' } },
+  commit: { message: 'feat: login\n\nbody\n', author: { name: 'Ada', email: 'ada@example.dev', date: '2026-12-01T10:00:00Z' }, verification: { verified: true, reason: 'valid' } },
   author: { login: 'ada', avatar_url: 'https://avatars.example.dev/ada' },
   parents: [{ sha: 'p0' }]
 }
@@ -99,14 +99,23 @@ describe('the changes of a GitHub pull request', () => {
     })
     expect(await github.pullRequestChanges(GITHUB, 'token', 7, null)).toEqual({
       commits: [
-        { hash: 'c1', parents: ['p0'], subject: 'feat: login', author: 'ada', date: Date.parse('2026-12-01T10:00:00Z'), body: 'body', avatarUrl: 'https://avatars.example.dev/ada', username: 'ada', url: 'https://github.com/acme/shop/commit/c1', verified: true, checks: 'failure' },
-        { hash: 'c2', parents: ['c1'], subject: 'fix: typo', author: 'Ada', date: Date.parse('2026-12-01T10:00:00Z'), body: '', avatarUrl: null, username: null, url: null, verified: null, checks: null }
+        { hash: 'c1', parents: ['p0'], subject: 'feat: login', author: 'ada', email: 'ada@example.dev', date: Date.parse('2026-12-01T10:00:00Z'), body: 'body', avatarUrl: 'https://avatars.example.dev/ada', username: 'ada', url: 'https://github.com/acme/shop/commit/c1', verified: true, checks: 'failure' },
+        { hash: 'c2', parents: ['c1'], subject: 'fix: typo', author: 'Ada', email: 'ada@example.dev', date: Date.parse('2026-12-01T10:00:00Z'), body: '', avatarUrl: null, username: null, url: null, verified: null, checks: null }
       ],
       base: 'ancestor',
       head: 'c2',
       files: [{ status: 'R', path: 'src/new.ts', from: 'src/old.ts', additions: 3, deletions: 1, fingerprint: FINGERPRINT, viewed: 'changed', commentLines: { old: [[1, 1]], new: [[1, 1]] } }],
       truncated: false
     })
+  })
+
+  it('reads one commit of a repository from the start of its hash, on GitHub and on GitLab', async () => {
+    answer({
+      [`${GITHUB_API}/commits/1a2b3c4`]: GITHUB_COMMIT,
+      [`${GITLAB_API}/repository/commits/1a2b3c4`]: { id: 'c1', title: 'first', author_name: 'Ada', committed_date: '2026-12-01T10:00:00Z' }
+    })
+    expect(await github.commit(GITHUB, 'token', '1a2b3c4')).toMatchObject({ hash: 'c1', subject: 'feat: login', author: 'ada' })
+    expect(await gitlab.commit(GITLAB, 'token', '1a2b3c4')).toMatchObject({ hash: 'c1', subject: 'first', author: 'Ada' })
   })
 
   it('reads the commits without their checks without a token, which the GraphQL API of GitHub requires', async () => {
@@ -163,7 +172,7 @@ describe('the changes of a GitLab merge request', () => {
   it('reads its commits oldest first, its diffs with the lines counted, and the commits compared from its refs', async () => {
     answer({
       [`${GITLAB_API}/merge_requests/7/commits?per_page=100&page=1`]: [
-        { id: 'c2', title: 'second', message: 'second\n\n  indented body\n\n', author_name: 'Ada', committed_date: '2026-12-02T10:00:00Z', parent_ids: ['c1'], web_url: 'https://gitlab.example.dev/acme/shop/-/commit/c2' },
+        { id: 'c2', title: 'second', message: 'second\n\n  indented body\n\n', author_name: 'Ada', author_email: 'ada@example.dev', committed_date: '2026-12-02T10:00:00Z', parent_ids: ['c1'], web_url: 'https://gitlab.example.dev/acme/shop/-/commit/c2' },
         { id: 'c1', title: 'first', author_name: 'Ada', committed_date: '2026-12-01T10:00:00Z', parent_ids: ['p0'] }
       ],
       'POST https://gitlab.example.dev/api/graphql': {
@@ -189,8 +198,8 @@ describe('the changes of a GitLab merge request', () => {
     })
     expect(await gitlab.pullRequestChanges(GITLAB, 'token', 7, null)).toEqual({
       commits: [
-        { hash: 'c1', parents: ['p0'], subject: 'first', author: 'Ada', date: Date.parse('2026-12-01T10:00:00Z'), body: '', avatarUrl: null, username: null, url: null, verified: false, checks: null },
-        { hash: 'c2', parents: ['c1'], subject: 'second', author: 'Ada', date: Date.parse('2026-12-02T10:00:00Z'), body: '  indented body', avatarUrl: 'https://gitlab.example.dev/uploads/ada.png', username: 'ada', url: 'https://gitlab.example.dev/acme/shop/-/commit/c2', verified: true, checks: 'running' }
+        { hash: 'c1', parents: ['p0'], subject: 'first', author: 'Ada', email: '', date: Date.parse('2026-12-01T10:00:00Z'), body: '', avatarUrl: null, username: null, url: null, verified: false, checks: null },
+        { hash: 'c2', parents: ['c1'], subject: 'second', author: 'Ada', email: 'ada@example.dev', date: Date.parse('2026-12-02T10:00:00Z'), body: '  indented body', avatarUrl: 'https://gitlab.example.dev/uploads/ada.png', username: 'ada', url: 'https://gitlab.example.dev/acme/shop/-/commit/c2', verified: true, checks: 'running' }
       ],
       base: 'ancestor',
       head: 'c2',

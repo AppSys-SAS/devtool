@@ -160,6 +160,9 @@ class WsStore {
           case 'forgeUser':
             forgeListsStore.loadUser(payload.data as never)
             break
+          case 'forgeTarget':
+            forgeListsStore.loadTarget(payload.data as never)
+            break
           case 'forgeNoteVersions':
             forgeListsStore.loadNoteVersions(payload.data as never)
             break

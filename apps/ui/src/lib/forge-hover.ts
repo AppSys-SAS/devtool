@@ -1,18 +1,18 @@
-import type { ForgeKind, ForgeUser } from '@appsys-sas/devtool-shared'
-import { forgeLink } from '@/lib/forge'
+import type { ForgeTarget, ForgeUser } from '@appsys-sas/devtool-shared'
+import { forgeTarget, forgeTargetReference } from '@/lib/forge'
 import gitStore from '@/stores/git'
 
-/** What the hover card shows of a place of the page: a person, or a pull request or an issue. */
+/** What the hover card shows of a place of the page: a person, or a pull request, an issue or a commit. */
 export type ForgeHover = {
   /** The element the card is placed against. */
   element: HTMLElement | SVGElement
-  /** The integration whose forge knows the person or the item. */
+  /** The integration whose forge is asked. */
   key: string
-  /** What the element tells of the person or the item besides who or what it is, null for nothing. */
+  /** What the element tells besides who or what it is about, null for nothing. */
   note: string | null
 } & (
   | { type: 'user', username: string }
-  | { type: 'item', kind: ForgeKind, number: number, provider: string | null }
+  | { type: 'target', target: ForgeTarget, reference: string }
 )
 
 /** The address of the page of a robot or of a team on GitHub, which are no persons the forge can tell of. */
@@ -37,10 +37,11 @@ function mentioned (link: HTMLAnchorElement): string | null {
 }
 
 /**
- * Tells what the hover card shows for an element: the person it names by `data-forge-user` or mentions, or the item its
- * link or its `data-forge-link` leads to. The integration comes from the closest element carrying `data-forge-key`,
- * whose `data-forge-kind`, `data-forge-provider` and `data-forge-url` tell what it lists, its forge and the address of
- * its repository, without which its links show nothing.
+ * Tells what the hover card shows for an element: the person it names by `data-forge-user` or mentions, or the pull
+ * request, the issue or the commit its link or its `data-forge-link` leads to, in any repository of a forge an
+ * integration reads. The closest element carrying `data-forge-key` gives the integration the place belongs to, and its
+ * `data-forge-provider` and `data-forge-url` the forge and the address of its repository, without which its links show
+ * nothing.
  * @param node The element under the pointer.
  * @returns What the card shows, null for nothing.
  */
@@ -56,7 +57,15 @@ export function forgeHover (node: Element): ForgeHover | null {
   if (username) {
     return { type: 'user', element, key: scope.forgeKey, note, username }
   }
-  const found = scope.forgeUrl ? forgeLink(element.dataset.forgeLink ?? link?.href ?? '', scope.forgeUrl) : null
-  const key = found?.type === 'item' ? gitStore.integrationBeside(scope.forgeKey, found.kind, scope.forgeKind as ForgeKind) : null
-  return found?.type === 'item' && key ? { type: 'item', element, key, note, kind: found.kind, number: found.number, provider: scope.forgeProvider ?? null } : null
+  const found = scope.forgeUrl ? forgeTarget(element.dataset.forgeLink ?? link?.href ?? '') : null
+  if (!scope.forgeUrl || !found) {
+    return null
+  }
+  const reader = gitStore.integrationReading(found.repositoryUrl, found.target.kind, { key: scope.forgeKey, provider: scope.forgeProvider ?? null, url: scope.forgeUrl })
+  if (!reader) {
+    return null
+  }
+  const own = new URL(scope.forgeUrl)
+  const from = new URL(found.repositoryUrl).origin === own.origin ? own.pathname.replace(/^\/|\/+$/g, '') : ''
+  return { type: 'target', element, key: reader.key, note, target: found.target, reference: forgeTargetReference(reader.provider, found.target, from) }
 }

@@ -5,6 +5,7 @@ import type { ForgeCommit } from '@appsys-sas/devtool-shared'
 import Hint from '@/components/Hint.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import GitAuthorAvatar from '@/components/git/GitAuthorAvatar.vue'
+import GitCommitAuthor from '@/components/git/GitCommitAuthor.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { isStringList, useKeptState } from '@/composables/useKeptState'
@@ -131,10 +132,11 @@ async function copy (hash: string): Promise<void> {
               </Hint>
             </div>
             <p class="text-xs text-muted-foreground">
-              <span
+              <GitCommitAuthor
                 class="text-foreground"
-                :data-forge-user="commit.username"
-              >{{ commit.author }}</span> authored {{ formatRelativeDate(new Date(commit.date).toISOString()) }}
+                :repository="gitStore.repositoryShowing(forgeKey)?.id ?? null"
+                :commit="commit"
+              /> authored {{ formatRelativeDate(new Date(commit.date).toISOString()) }}
             </p>
             <pre
               v-if="commit.body && opened.has(commit.hash)"

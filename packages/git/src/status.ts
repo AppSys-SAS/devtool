@@ -20,7 +20,7 @@ export const BINARY_PROBE_BYTES = 8000
 /** The fields of each kind of entry of `git status --porcelain=v2` before its path. */
 const FIELDS_BEFORE_PATH: Record<string, number> = { 1: 8, 2: 9, u: 10 }
 /** The fields `git log` writes for each commit, see {@link parseCommits}. */
-export const COMMIT_FORMAT = '%H%x00%P%x00%an%x00%ct%x00%s'
+export const COMMIT_FORMAT = '%H%x00%P%x00%an%x00%ct%x00%s%x00%ae'
 /** The options of `git log` that keep its output as {@link COMMIT_FORMAT} writes it, whatever the configuration. */
 export const LOG_OPTIONS = ['-z', '--no-show-signature', '--no-color', '--encoding=UTF-8']
 
@@ -138,17 +138,16 @@ export async function readCheckoutStatus (folder: string): Promise<CheckoutStatu
  * Reads the commits `git log` writes with {@link COMMIT_FORMAT} and {@link LOG_OPTIONS}: the fields of each commit
  * each ended by a NUL, which none of them holds.
  * @param output What git wrote.
- * @param extra How many fields each commit has after those of {@link COMMIT_FORMAT}.
- * @returns Each commit, with its extra fields.
+ * @returns The commits.
  */
-export function parseCommits (output: string, extra = 0): { commit: GitCommit, fields: string[] }[] {
-  const size = 5 + extra
+export function parseCommits (output: string): GitCommit[] {
+  const size = 6
   const fields = output.split('\0')
-  const commits: { commit: GitCommit, fields: string[] }[] = []
+  const commits: GitCommit[] = []
   for (let index = 0; index + size <= fields.length; index += size) {
-    const [hash, parents, author, seconds, subject, ...rest] = fields.slice(index, index + size)
+    const [hash, parents, author, seconds, subject, email] = fields.slice(index, index + size)
     if (/^[0-9a-f]+$/.test(hash)) {
-      commits.push({ commit: { hash, parents: parents.split(' ').filter(Boolean), author, date: Number(seconds) * 1000, subject }, fields: rest })
+      commits.push({ hash, parents: parents.split(' ').filter(Boolean), author, email, date: Number(seconds) * 1000, subject })
     }
   }
   return commits
@@ -162,7 +161,7 @@ export function parseCommits (output: string, extra = 0): { commit: GitCommit, f
  * @throws When git cannot be run, refuses, does not answer in time or writes too much.
  */
 export async function readCommits (folder: string, args: string[]): Promise<GitCommit[]> {
-  return parseCommits(await git(folder, ['log', ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}`, ...args, '--'])).map(entry => entry.commit)
+  return parseCommits(await git(folder, ['log', ...LOG_OPTIONS, `--format=${COMMIT_FORMAT}`, ...args, '--']))
 }
 
 /**

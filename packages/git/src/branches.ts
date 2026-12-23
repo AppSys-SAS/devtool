@@ -7,7 +7,7 @@ const REMOTE_PREFIX = 'refs/remotes/'
 /** The names of branches never deleted from the page, local or of a remote, besides the default branch. */
 export const PROTECTED_BRANCHES: ReadonlySet<string> = new Set(['main', 'master'])
 /** What `for-each-ref` writes for each branch, its fields separated by a NUL byte. */
-const BRANCH_FORMAT = ['%(refname)', '%(symref)', '%(upstream:short)', '%(upstream:track,nobracket)', '%(objectname)', '%(contents:subject)', '%(authorname)', '%(committerdate:unix)', '%(worktreepath)'].join('%00')
+const BRANCH_FORMAT = ['%(refname)', '%(symref)', '%(upstream:short)', '%(upstream:track,nobracket)', '%(objectname)', '%(contents:subject)', '%(authorname)', '%(authoremail)', '%(committerdate:unix)', '%(worktreepath)'].join('%00')
 
 /** The branches of a repository and the branch they are compared with. */
 export interface BranchDetails {
@@ -124,7 +124,7 @@ async function listBranchDetailsNow (folder: string, forge: readonly string[]): 
   const local: GitBranchInfo[] = []
   const remote: GitBranchInfo[] = []
   for (const line of lines) {
-    const [ref, symref, upstream, track, hash, subject, author, date, worktree] = line.split('\0')
+    const [ref, symref, upstream, track, hash, subject, author, email, date, worktree] = line.split('\0')
     if (symref) {
       continue
     }
@@ -135,7 +135,7 @@ async function listBranchDetailsNow (folder: string, forge: readonly string[]): 
       remote: isLocal ? null : remotes.find(candidate => name.startsWith(`${candidate}/`)) ?? null,
       upstream: upstream || null,
       ...parseTrack(track, upstream !== ''),
-      lastCommit: { hash, subject, author, date: Number(date) * 1000 },
+      lastCommit: { hash, subject, author, email: email.replace(/^<|>$/g, ''), date: Number(date) * 1000 },
       merged: false,
       protected: false,
       checkout: worktree || null

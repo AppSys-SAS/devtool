@@ -31,6 +31,24 @@ afterEach(() => {
   gitStore.repositories.value = null
 })
 
+describe('the integration reading what a link leads to', () => {
+  it('is one of its repository and of its kind, else the one of the page on the same forge, else any on that forge', () => {
+    const place = { projectSlug: 'acme', directorySlug: null, path: '/' }
+    const listed = (repository: string, forge = 'https://gitlab.example.dev'): GitRepositoryPayload['integrations'] => (['pullRequests', 'issues'] as const)
+      .map(type => ({ key: `${repository}/${type}`, integration: { type, url: `${forge}/acme/${repository}`, provider: { name: 'gitlab', label: 'GitLab' } } as IntegrationDefinition, place }))
+    gitStore.repositories.value = [shop({ integrations: listed('first') }), shop({ integrations: listed('blog') }), shop({ integrations: listed('tools', 'https://forge.example.dev') })]
+    const asking = { key: 'blog/pullRequests', provider: 'gitlab', url: 'https://gitlab.example.dev/acme/blog' }
+    const reading = (url: string, kind: 'pullRequests' | 'issues' | 'commits'): string | undefined => gitStore.integrationReading(url, kind, asking)?.key
+
+    expect(reading('https://gitlab.example.dev/acme/blog', 'issues')).toBe('blog/issues')
+    expect(reading('https://gitlab.example.dev/acme/blog', 'commits')).toBe('blog/pullRequests')
+    expect(reading('https://gitlab.example.dev/acme/first', 'issues')).toBe('first/issues')
+    expect(reading('https://gitlab.example.dev/other/unknown', 'issues')).toBe('blog/pullRequests')
+    expect(reading('https://forge.example.dev/acme/unknown', 'issues')).toBe('tools/pullRequests')
+    expect(reading('https://elsewhere.example.dev/acme/blog', 'issues')).toBeUndefined()
+  })
+})
+
 describe('the tabs of a repository', () => {
   it('are those of git and of its integrations, those of git left out once it is limited', () => {
     expect(repositoryTabs(shop()).map(tab => tab.name)).toEqual(['checkouts', 'stash', 'tree', 'branches', 'pulls', 'issues', 'pipelines'])

@@ -8,6 +8,7 @@ import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue
 import ForgeNewPullRequestDialog from '@/components/forge/ForgeNewPullRequestDialog.vue'
 import LoadingRows from '@/components/LoadingRows.vue'
 import GitActionLine from '@/components/git/GitActionLine.vue'
+import GitCommitAuthor from '@/components/git/GitCommitAuthor.vue'
 import GitConflictDialog from '@/components/git/GitConflictDialog.vue'
 import GitRefusal from '@/components/git/GitRefusal.vue'
 import GitBranchPicker from '@/components/git/GitBranchPicker.vue'
@@ -951,7 +952,11 @@ useKeptScroll(() => containerProps.ref.value, () => stateName(`${tab.value}-scro
                 class="min-w-0 flex-1 truncate text-xs text-muted-foreground"
                 :title="row.branch.lastCommit.subject"
               >{{ row.branch.lastCommit.subject }}</span>
-              <span class="hidden shrink-0 text-xs text-muted-foreground md:inline">{{ row.branch.lastCommit.author }}</span>
+              <GitCommitAuthor
+                class="hidden shrink-0 text-xs text-muted-foreground md:inline"
+                :repository="repository.id"
+                :commit="row.branch.lastCommit"
+              />
               <span class="w-24 shrink-0 truncate text-right text-xs text-muted-foreground">{{ formatRelativeDate(new Date(row.branch.lastCommit.date).toISOString()) }}</span>
               <GitRefVisibilityToggle
                 :state="refVisibility"

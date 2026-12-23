@@ -302,7 +302,7 @@ interface GithubCommitAuthor {
 export interface GithubCommit {
   sha: string
   html_url?: string
-  commit: { message: string, author: { name?: string, date?: string } | null, verification?: { verified: boolean, reason?: string } | null }
+  commit: { message: string, author: { name?: string, email?: string, date?: string } | null, verification?: { verified: boolean, reason?: string } | null }
   author: GithubCommitAuthor | null
   parents: { sha: string }[]
 }
@@ -361,6 +361,7 @@ export function githubCommit (entry: GithubCommit): ForgeCommit {
     parents: entry.parents.map(parent => parent.sha),
     subject: entry.commit.message.split('\n')[0],
     author: entry.author?.login ?? entry.commit.author?.name ?? '',
+    email: entry.commit.author?.email ?? '',
     date: Date.parse(entry.commit.author?.date ?? '') || 0,
     body: commitBody(entry.commit.message),
     avatarUrl: entry.author?.avatar_url ?? null,
@@ -417,6 +418,10 @@ export const github: GitForge = {
 
   issue (repository, token, number) {
     return readItem(repository, token, 'issues', number, (node: GithubItemNode, viewer) => githubIssue(node, viewer))
+  },
+
+  async commit (repository, token, sha) {
+    return githubCommit(await requestJson<GithubCommit>('GitHub', `${restApi(repository)}/commits/${encodeURIComponent(sha)}`, restInit(token)))
   },
 
   async detail (repository, token, kind, number) {

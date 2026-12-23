@@ -9,6 +9,7 @@ import { CheckMark, Checkbox } from '@/components/ui/checkbox'
 import type { ForgeCommentLines, GitCommit, GitDiffContent, GitFileChange } from '@appsys-sas/devtool-shared'
 import ContextMenu, { type ContextMenuEntry } from '@/components/ContextMenu.vue'
 import type { DiffAnchor, DiffCommentTarget } from '@/components/DiffEditor.vue'
+import GitCommitAuthor from '@/components/git/GitCommitAuthor.vue'
 import GitDiffView from '@/components/git/GitDiffView.vue'
 import GitExpandable from '@/components/git/GitExpandable.vue'
 import GitFilesViewToggle from '@/components/git/GitFilesViewToggle.vue'
@@ -30,6 +31,8 @@ const INDENT = 12
 const props = defineProps<{
   /** The commits of the range, the first entry being the whole range; null to show no column of commits. */
   commits: GitCommit[] | null
+  /** The identifier of the repository whose forge knows the authors of the commits, none by default. */
+  repository?: string | null
   /** The files of the selection, null while they are read. */
   files: GitFileChange[] | null
   /** Why the files could not be read. */
@@ -345,7 +348,10 @@ function toggleFolder (key: string): void {
                   <span class="shrink-0 font-mono text-xs text-primary">{{ shortHash(entry.hash) }}</span>
                   <span class="truncate">{{ entry.subject }}</span>
                 </span>
-                <span class="w-full truncate text-xs text-muted-foreground">{{ entry.author }} · {{ commitDate(entry) }}</span>
+                <span class="w-full truncate text-xs text-muted-foreground"><GitCommitAuthor
+                  :repository="repository ?? null"
+                  :commit="entry"
+                /> · {{ commitDate(entry) }}</span>
               </button>
             </div>
           </div>

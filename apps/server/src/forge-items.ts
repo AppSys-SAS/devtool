@@ -32,6 +32,8 @@ import type {
   ForgeWorkflowsPayload,
   ForgePullRequestCreatedPayload,
   ForgePullRequestFormPayload,
+  ForgeTarget,
+  ForgeTargetPayload,
   ForgeUserPayload,
   ForgeFilter,
   ForgeItemsPayload,
@@ -84,8 +86,21 @@ const OPTION_FIELDS: readonly ForgeOptionField[] = ['users', 'labels', 'mileston
 const COMMIT_START = /^[\da-f]{4,64}$/
 /** A username GitLab or GitHub accepts. */
 const USERNAME = /^[\w.-]{1,255}$/
+/** The path of a repository on a forge, none of its parts being `.` or `..`. */
+const REPOSITORY_PATH = /^(?!\.{1,2}\/)[\w.-]+(?:\/(?!\.{1,2}(?:\/|$))[\w.-]+)+$/
 /** A link of a text of GitLab to a file uploaded to its project: the secret of its folder, then its name. */
 const UPLOAD_LINK = /\/uploads\/([\da-f]{32})\/([^\s)"'<>\]]+)/g
+
+/**
+ * Tells whether a pull request, an issue or a commit asked for is one a forge may hold.
+ * @param target What was asked for.
+ * @returns Whether its repository, its kind and its number or hash are written as a forge writes them.
+ */
+function isForgeTarget (target: Partial<Record<keyof ForgeTarget, unknown>> | null | undefined): target is ForgeTarget {
+  const { path: repository, kind, id } = target ?? {}
+  return typeof repository === 'string' && REPOSITORY_PATH.test(repository) && typeof id === 'string'
+    && (kind === 'commits' ? COMMIT_START.test(id) : FORGE_KINDS.includes(kind as ForgeKind) && /^\d{1,9}$/.test(id))
+}
 
 /**
  * Tells whether an action is about a comment sent at once: written, edited or deleted; its end then waits only for the
@@ -1302,6 +1317,36 @@ export class DevtoolForgeItems {
       this._users.delete(oldest)
     }
     return payload
+  }
+
+  /**
+   * Reads what the forge of an integration tells of a pull request, an issue or a commit of any of its repositories,
+   * read again each time.
+   * @param key The integration, whose token the forge is asked with.
+   * @param target The pull request, the issue or the commit.
+   * @returns What the forge tells of it, null when it holds none or could not be read.
+   */
+  async target (key: string, target: ForgeTarget): Promise<ForgeTargetPayload> {
+    const source = this._sources.get(key)
+    if (!source || !isForgeTarget(target)) {
+      return { key, target, card: null }
+    }
+    let used: Promise<string | null> | null = null
+    try {
+      const { repository: own, forge } = this.forgeOf(source)
+      const repository = { host: own.host, path: target.path, webUrl: `${new URL(own.webUrl).origin}/${target.path}` }
+      used = this.token(key, source)
+      const token = await used
+      if (target.kind === 'commits') {
+        const commit = await forge.commit(repository, token, target.id)
+        return { key, target, card: { title: commit.subject, state: null, author: commit.author || null, labels: [], date: commit.date } }
+      }
+      const { item } = target.kind === 'pullRequests' ? await forge.pullRequest(repository, token, Number(target.id)) : await forge.issue(repository, token, Number(target.id))
+      return { key, target, card: item && { title: item.title, state: item.state, author: item.author?.name ?? null, labels: item.labels, date: null } }
+    } catch (error) {
+      this.failure(key, error, used)
+      return { key, target, card: null }
+    }
   }
 
   /**

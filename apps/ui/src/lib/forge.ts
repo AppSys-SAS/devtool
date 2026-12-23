@@ -1,7 +1,7 @@
 import type { Component } from 'vue'
 import type { LocationQuery, LocationQueryValue, RouteLocationRaw } from 'vue-router'
 import { Ban, Circle, CircleArrowRight, CircleCheck, CircleDashed, Contrast, CircleDot, CircleMinus, CirclePlay, CircleSlash, CircleX, GitMerge, GitPullRequest, GitPullRequestClosed, LoaderCircle, Play, RotateCcw, RotateCw } from '@lucide/vue'
-import type { AgentDefinition, ForgeAgentAction, ForgeChangesTarget, ForgeCheckState, ForgeEntry, ForgeFindingSeverity, ForgeIssueStatusState, ForgeItemState, ForgeJob, ForgeJobOperation, ForgeKind, ForgeListQuery, ForgePersonFilter, ForgePipelineOperation } from '@appsys-sas/devtool-shared'
+import type { AgentDefinition, ForgeAgentAction, ForgeChangesTarget, ForgeCheckState, ForgeEntry, ForgeFindingSeverity, ForgeIssueStatusState, ForgeItemState, ForgeJob, ForgeJobOperation, ForgeKind, ForgeListQuery, ForgePersonFilter, ForgePipelineOperation, ForgeTarget } from '@appsys-sas/devtool-shared'
 import { agentPrompt, DEFAULT_FORGE_LIST_QUERY, forgeListQuery } from '@appsys-sas/devtool-shared'
 import { type AgentPlace, startAgent } from '@/lib/agents'
 
@@ -244,6 +244,49 @@ export function forgeLink (href: string, repositoryUrl: string): ForgeLink | nul
     }
   }
   return null
+}
+
+/**
+ * The address of a repository, at the start of the address of a pull request, an issue or a commit it holds: no file
+ * of a repository, whose own path may read as one of them.
+ */
+const REPOSITORY_OF_PAGE = /^https?:\/\/[^/?#]+((?:\/(?!(?:-|blob|blame|raw|tree)\/)[^/?#]+){2,}?)(?=\/(?:-\/)?(?:merge_requests|pull|issues|work_items|commits?)\/[\da-f])/
+
+/**
+ * Tells which pull request, issue or commit a link of a forge leads to, in any repository.
+ * @param href The address of the link.
+ * @returns The address of its repository and what the link leads to, null for any other address.
+ */
+export function forgeTarget (href: string): { repositoryUrl: string, target: ForgeTarget } | null {
+  const found = REPOSITORY_OF_PAGE.exec(href)
+  const link = found && forgeLink(href, found[0])
+  if (!link || link.type === 'changes') {
+    return null
+  }
+  const path = found[1].slice(1)
+  return {
+    repositoryUrl: found[0],
+    target: link.type === 'commit' ? { path, kind: 'commits', id: link.sha } : { path, kind: link.kind, id: String(link.number) }
+  }
+}
+
+/**
+ * Writes the reference of a pull request, an issue or a commit as its forge writes it in a text of a repository: after
+ * the path of its own repository when it is another one, its name alone in the same group of GitLab.
+ * @param provider The name of the forge.
+ * @param target The pull request, the issue or the commit.
+ * @param from The path of the repository the text is in.
+ * @returns The reference, such as `#12`, `shop#12` or `acme/shop@1a2b3c4`.
+ */
+export function forgeTargetReference (provider: string | null | undefined, target: ForgeTarget, from: string): string {
+  const own = target.kind === 'commits' ? target.id.slice(0, 7) : forgeItemReference(provider, target.kind, Number(target.id))
+  if (target.path.toLowerCase() === from.toLowerCase()) {
+    return own
+  }
+  const group = from.slice(0, from.lastIndexOf('/') + 1)
+  const name = target.path.slice(group.length)
+  const near = provider === 'gitlab' && group !== '' && target.path.startsWith(group) && !name.includes('/')
+  return `${near ? name : target.path}${target.kind === 'commits' ? '@' : ''}${own}`
 }
 
 /**

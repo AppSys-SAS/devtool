@@ -20,6 +20,8 @@ export interface GitCommit {
   /** The first line of its message. */
   subject: string
   author: string
+  /** The email of its author, empty when unknown. */
+  email: string
   /** When it was committed, in milliseconds since the epoch. */
   date: number
 }
@@ -34,8 +36,6 @@ export interface GitRef {
 
 /** A commit of the history of a repository, with the references pointing at it. */
 export interface GitTreeCommit extends GitCommit {
-  /** The email of its author. */
-  email: string
   refs: GitRef[]
 }
 
@@ -220,7 +220,7 @@ export interface GitBranchInfo {
   /** Whether the branch it follows is gone from its remote. */
   upstreamGone: boolean
   /** Its last commit. */
-  lastCommit: { hash: string, subject: string, author: string, date: number }
+  lastCommit: { hash: string, subject: string, author: string, email: string, date: number }
   /** Whether the default branch of the repository holds all its commits, false when the repository has none. */
   merged: boolean
   /** Whether it is `main`, `master` or the default branch, which the page never deletes. */
@@ -396,7 +396,6 @@ export type GitHistoryStart = { checkout: string } | { commit: string }
 
 /** A commit of the history of a file, with what it did to the file. */
 export interface GitFileHistoryCommit extends GitCommit {
-  email: string
   /** What the commit did to the file, as git tells it: `A`, `M`, `D`, `R`, `C` or `T`. */
   status: string
   /** The path of the file once the commit is made. */
