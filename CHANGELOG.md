@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.5.4](https://github.com/AppSys-SAS/devtool/compare/v1.5.3...v1.5.4) (2026-12-23)
+
+
+### Features
+
+* leave the right sidebar out of the page of an integration ([7a1208e](https://github.com/AppSys-SAS/devtool/commit/7a1208e0ae81015c3d85907449a8e044ace88773))
+* show the hover card of any pull request, issue or commit, in every repository, and of the authors of every list ([7dfeaa9](https://github.com/AppSys-SAS/devtool/commit/7dfeaa965d646735ef216a5dc2124f38bbbdc4f4))
+* show who a person is and what a pull request or an issue is on hover, everywhere in Git ([d44ad25](https://github.com/AppSys-SAS/devtool/commit/d44ad253d19a707a37f692aecdf0dc1831390573))
+* size the blocks of the home page and list its pull requests by filter ([d8d6e0a](https://github.com/AppSys-SAS/devtool/commit/d8d6e0af5a358b892c8e5772795d8a4e401cd76d))
+* **ui:** open the home page from a button of the sidebar and mark the page shown ([e3d8f10](https://github.com/AppSys-SAS/devtool/commit/e3d8f10c02f533fe5594c5b1b3d87b4af74d8937))
+* **ui:** order the sidebar in a window and give the settings of the server the whole width ([75e79bc](https://github.com/AppSys-SAS/devtool/commit/75e79bcf0488840d3fb3545aada1443ed7283f8c))
+
+
+### Bug Fixes
+
+* **ui:** leave the marks of the hover card out of the texts shown ([c50af1f](https://github.com/AppSys-SAS/devtool/commit/c50af1fd4085a3e81fc84f0b76fd025639520ea2))
+* **ui:** list the main command of another worktree under its project ([4211fea](https://github.com/AppSys-SAS/devtool/commit/4211fea366a63dd6a457523ef54b46c7afe20f67))
+* **ui:** name a project running in another worktree as itself, the worktree beside it ([34857c3](https://github.com/AppSys-SAS/devtool/commit/34857c39e88ae0009bdddbb0c88b839390489254))
+* **ui:** open a project of another section from the page of a project ([7962001](https://github.com/AppSys-SAS/devtool/commit/79620011d4190fe1fb85cbbfafbd9445cf8337e5))
+* **ui:** show the hint of a label of GitLab as GitLab does ([6b2819e](https://github.com/AppSys-SAS/devtool/commit/6b2819e7e54bfb352701d3e12d804719c2628bd8))
+
+
+### Miscellaneous Chores
+
+* release 1.5.4 ([fb861cf](https://github.com/AppSys-SAS/devtool/commit/fb861cf203079a437b045e6b4da7e6f857277d30))
+
 ## [1.5.3](https://github.com/AppSys-SAS/devtool/compare/v1.5.2...v1.5.3) (2026-12-22)
 
 
